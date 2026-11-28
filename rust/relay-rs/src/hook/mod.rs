@@ -6,12 +6,14 @@
 //! voice-correlated final replies back to the bridge. It also records bounded
 //! automatic-compaction diagnostics and the session binding. It never logs
 //! prompt text, final response text, transcript paths, summaries or raw
-//! payloads. On a foreground `UserPromptSubmit` it prints the session's
+//! payloads; a foreground turn's prompt and final message go only to the
+//! session's private chat journal (RR-556, `chat`). On a foreground `UserPromptSubmit` it prints the session's
 //! pending agent notices as the provider's prompt context (RR-525). On a
 //! foreground `PreToolUse` it enforces the checkout claim (RR-527, `claim`).
 
 mod binding;
 mod broker;
+mod chat;
 mod claim;
 mod compaction;
 mod continuation;
@@ -41,6 +43,8 @@ pub struct Settings {
     session_events_path: String,
     compaction_events_path: String,
     threshold_tokens: i64,
+    /// RR-556: the session's chat journal; empty without a spool.
+    chat_journal_path: String,
 }
 
 impl Settings {
@@ -75,6 +79,7 @@ impl Settings {
             session_events_path,
             threshold_tokens: py_int_from_str(&env_or("RELAY_AUTO_COMPACT_THRESHOLD_TOKENS", ""))
                 .map_or(150_000, |tokens| tokens.max(1)),
+            chat_journal_path: chat::journal_path(&env_text("RELAY_SESSION_SPOOL_DIR")),
         }
     }
 }
@@ -205,6 +210,8 @@ fn handle_hook_payload(settings: &Settings, payload: &Dict) -> Result<(), Failur
     compaction::record_diagnostic(&event, &name);
     match name.as_str() {
         "UserPromptSubmit" => {
+            // Before binding, which consumes the manual-submission evidence.
+            chat::record_prompt(&event);
             let bound = turns::bind_prompt_submit(&event, broker.as_ref());
             deliver_agent_notices(&event);
             bound
@@ -213,7 +220,10 @@ fn handle_hook_payload(settings: &Settings, payload: &Dict) -> Result<(), Failur
         // blocked. This hook never blocks, so there is no loop to break: a
         // turn still active here completes with this, its real final. A turn
         // an earlier Stop already completed is a duplicate.
-        "Stop" | "StopFailure" => turns::complete_turn(&event, &name, broker.as_ref()),
+        "Stop" | "StopFailure" => {
+            chat::record_final(&event, &name);
+            turns::complete_turn(&event, &name, broker.as_ref())
+        }
         _ => Ok(()),
     }
 }

@@ -1,0 +1,748 @@
+import AppKit
+import SwiftUI
+
+enum AgentChatLayout {
+    /// The chat's column: wide windows keep it centred instead of stretching
+    /// lines from edge to edge.
+    static let columnMaxWidth: CGFloat = 820
+    /// A reply's longest line, about 80 characters of body text.
+    static let replyMaxWidth: CGFloat = 720
+    static let userBubbleMaxWidth: CGFloat = 560
+    static let bubbleCornerRadius: CGFloat = 14
+    static let rowSpacing: CGFloat = 18
+    static let sideInset: CGFloat = 20
+    /// How close to the newest row still counts as following the chat.
+    static let followDistance: CGFloat = 48
+    /// The text box grows to this many lines, then scrolls.
+    static let composerMaxLines = 8
+}
+
+/// RR-556: the selected agent's chat, in the Workspace panel where its
+/// terminal is. The Mac's counterpart of the iPhone's `AgentChatFeed` and
+/// `AgentDock`: the user's turns, the agent's full replies as Markdown, quiet
+/// progress and status rows, and a text box that sends through the bridge.
+struct AgentChatPanel: View {
+    @Bindable var model: AgentChatModel
+    let agent: SessionAgent
+    /// False while the agent cannot take a message: starting, or stopped.
+    var canMessage = true
+    /// Why the text box is off, shown in it.
+    var unavailableReason: String?
+    /// The session's working folder, which relative paths in a reply are under.
+    var workingDirectory: String?
+    /// Bumped by the app to move keyboard focus to the text box.
+    var focusRequest = 0
+    var chooseFiles: (@escaping ([URL]) -> Void) -> Void = { _ in }
+    var switchToTerminal: () -> Void = {}
+
+    /// Whether the feed follows its newest row; a test passes its own to read it.
+    @State var follow = AgentChatFollowState()
+
+    @FocusState private var composerFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let bottomID = "agent-chat-bottom"
+
+    private var messages: [AgentChatMessage] { model.messages(agent) }
+    private var isWorking: Bool { model.isWorking(agent) }
+    private var need: AgentTerminalNeed.Reason? { model.terminalNeeds[agent] }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // The banner animates in its own stack, so the feed below is
+            // resized once and not on every frame of the transition.
+            VStack(spacing: 0) {
+                if let need {
+                    AgentTerminalNeedBanner(reason: need, agentName: agent.name, switchToTerminal: switchToTerminal)
+                        .padding(.bottom, 10)
+                        .transition(.relayElement)
+                }
+            }
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: need)
+            feed
+            composer
+                .padding(.top, 10)
+        }
+        .padding(.horizontal, AgentChatLayout.sideInset)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
+        .environment(\.openURL, OpenURLAction { url in
+            // A path in a reply is shown in Finder, not opened or run.
+            guard url.isFileURL else { return .systemAction }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return .handled
+        })
+        .dropDestination(for: URL.self) { urls, _ in
+            model.attach(urls, to: agent)
+            return urls.contains(where: \.isFileURL)
+        }
+        .onAppear { composerFocused = true }
+        .onChange(of: focusRequest) { _, _ in composerFocused = true }
+        .onChange(of: agent) { _, _ in
+            follow.isFollowing = true
+            follow.hasUnseen = false
+            composerFocused = true
+        }
+    }
+
+    // MARK: Feed
+
+    private var feed: some View {
+        ScrollViewReader { proxy in
+            ZStack {
+                if messages.isEmpty, !isWorking {
+                    hint.transition(.relayReplacing(.text))
+                } else {
+                    thread(proxy).transition(.relayReplacing(.surface))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.isEmpty && !isWorking)
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if !follow.isFollowing, !messages.isEmpty {
+                        AgentChatJumpButton(hasUnseen: follow.hasUnseen) { jumpToLatest(proxy) }
+                            .padding(.bottom, 8)
+                            .transition(.relayElement)
+                    }
+                }
+                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: follow.isFollowing)
+            }
+        }
+    }
+
+    private var hint: some View {
+        VStack(spacing: 6) {
+            Text("Message \(agent.name)")
+                .font(AppTypography.font(.sectionHeading))
+                .foregroundStyle(ProgramBoardStyle.secondaryText)
+            Text("Type below or talk as usual. Replies show here in full, and the terminal is one tab away.")
+                .font(AppTypography.font(.supporting))
+                .foregroundStyle(ProgramBoardStyle.mutedText)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: 390)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func thread(_ proxy: ScrollViewProxy) -> some View {
+        RelayFadingScrollView {
+            // Not lazy: a lazy stack estimates the rows it has not laid out,
+            // and with the bottom anchor the feed can land short of a long
+            // reply. A chat holds at most `AgentChatStore.limit` rows.
+            VStack(spacing: AgentChatLayout.rowSpacing) {
+                ForEach(messages) { message in
+                    AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory)
+                        .equatable()
+                        .transition(.relayElement)
+                }
+                if isWorking {
+                    AgentChatWorkingRow(agentName: agent.name)
+                        .transition(.relayElement)
+                }
+                // The feed's last points, and what "the newest row" scrolls to.
+                Color.clear
+                    .frame(height: 8)
+                    .id(Self.bottomID)
+            }
+            .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+            .onGeometryChange(for: RelayScrollExtent.self) { geometry in
+                RelayScrollExtent(offset: -geometry.frame(in: .scrollView).minY,
+                                  content: geometry.size.height,
+                                  viewport: geometry.bounds(of: .scrollView)?.height ?? 0)
+            } action: { extent in
+                // A reply that grows, or a panel that shrinks, under a feed
+                // that is following keeps it on its newest row.
+                if follow.scrolled(to: extent) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.last?.id)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
+        }
+        .defaultScrollAnchor(.bottom)
+        .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        .onChange(of: messages.last?.id) { _, _ in arrived(proxy) }
+        .onChange(of: messages.last?.text) { _, _ in arrived(proxy) }
+        .onChange(of: isWorking) { _, _ in arrived(proxy) }
+        .onChange(of: agent) { _, _ in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+    }
+
+    /// Something new is at the bottom: follow it, unless the user scrolled up
+    /// to read, in which case "jump to latest" says so.
+    private func arrived(_ proxy: ScrollViewProxy) {
+        guard follow.isFollowing else {
+            follow.hasUnseen = true
+            return
+        }
+        // Not animated: the row animates in, and an animated scroll starts
+        // from where the feed was before the row, which reads as scrolling up.
+        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        follow.isFollowing = true
+        follow.hasUnseen = false
+        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+    }
+
+    // MARK: Composer
+
+    private var draft: String { model.drafts[agent] ?? "" }
+    private var files: [AgentChatAttachment] { model.attachments[agent] ?? [] }
+
+    private var canSend: Bool {
+        canMessage && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty)
+    }
+
+    private var placeholder: String {
+        canMessage ? "Message \(agent.name)" : (unavailableReason ?? "\(agent.name) is not ready")
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !files.isEmpty {
+                // The chips wrap onto more rows instead of scrolling sideways.
+                AgentChatFlowLayout(spacing: 6) {
+                    ForEach(files) { file in
+                        AgentChatAttachmentChip(name: file.name) { model.removeAttachment(file.id, from: agent) }
+                            .transition(.relayElement)
+                    }
+                }
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                ProgramIconButton(icon: .paperclip, help: "Attach files", isEnabled: canMessage) {
+                    chooseFiles { urls in model.attach(urls, to: agent) }
+                }
+                .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
+                TextField(
+                    placeholder,
+                    text: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
+                    prompt: Text(""),
+                    axis: .vertical
+                )
+                .appPlaceholder(placeholder, when: draft.isEmpty)
+                .textFieldStyle(.plain)
+                .font(AppTypography.font(.field))
+                .foregroundStyle(ProgramBoardStyle.primaryText)
+                .lineLimit(1...AgentChatLayout.composerMaxLines)
+                .padding(.horizontal, GraphicalTheme.spaceS)
+                .padding(.vertical, 8)
+                .frame(minHeight: ProgramTicketPanelStyle.compactFieldHeight)
+                .background(ProgramTicketFieldBackground(isFocused: composerFocused))
+                .focused($composerFocused)
+                .disabled(!canMessage)
+                .onKeyPress(.return, phases: .down) { press in
+                    // Return sends; Shift-Return adds a new line.
+                    switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
+                    case .send: send()
+                    case .insertNewline: model.drafts[agent] = draft + "\n"
+                    }
+                    return .handled
+                }
+                .accessibilityLabel("Message \(agent.name)")
+                ZStack {
+                    if isWorking {
+                        ProgramIconButton(icon: .square, help: "Stop \(agent.name)") { model.stop(agent) }
+                            .transition(.relayReplacing(.element))
+                    }
+                }
+                .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
+                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
+                ProgramIconButton(icon: .arrowRight, help: "Send", isEnabled: canSend) { send() }
+                    .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
+            }
+        }
+        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+        .frame(maxWidth: .infinity)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: files.map(\.id))
+    }
+
+    private func send() {
+        guard canSend, model.send(to: agent) else { return }
+        // Sending is the user's own move to the newest row.
+        follow.isFollowing = true
+        follow.hasUnseen = false
+    }
+}
+
+/// Whether the feed is following its newest row. A reference the bottom
+/// marker writes while scrolling, so a scroll redraws only what reads it.
+@Observable
+final class AgentChatFollowState {
+    var isFollowing = true
+    /// Something arrived while the user was scrolled up.
+    var hasUnseen = false
+    /// Where the feed last was.
+    @ObservationIgnored private var extent = RelayScrollExtent()
+
+    /// Takes the feed's new scroll extent, and returns whether to put the feed
+    /// back on its newest row. Only scrolling up stops the feed following:
+    /// content that grows, or a viewport that changes, never does.
+    func scrolled(to new: RelayScrollExtent) -> Bool {
+        guard new.viewport > 0 else { return false }
+        let old = extent
+        extent = new
+        if new.content - new.viewport - new.offset <= AgentChatLayout.followDistance {
+            if !isFollowing { isFollowing = true }
+            if hasUnseen { hasUnseen = false }
+            return false
+        }
+        if new.content != old.content || new.viewport != old.viewport { return isFollowing }
+        if new.offset < old.offset - 0.5, isFollowing { isFollowing = false }
+        return false
+    }
+}
+
+// MARK: - Rows
+
+struct AgentChatRow: View, Equatable {
+    let message: AgentChatMessage
+    let agentName: String
+    var workingDirectory: String?
+    @State private var copied = false
+
+    static func == (lhs: AgentChatRow, rhs: AgentChatRow) -> Bool {
+        lhs.message == rhs.message && lhs.agentName == rhs.agentName && lhs.workingDirectory == rhs.workingDirectory
+    }
+
+    var body: some View {
+        switch message.role {
+        case .user: user
+        case .agent: agent
+        case .status: status
+        }
+    }
+
+    private var user: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(AppTypography.font(.body))
+                        .foregroundStyle(ProgramBoardStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                // The files sent with it, by name.
+                ForEach(Array((message.files ?? []).enumerated()), id: \.offset) { _, name in
+                    HStack(spacing: 6) {
+                        LucideImage(.paperclip, size: 14)
+                        Text(name)
+                            .font(AppTypography.font(.caption))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(ProgramBoardStyle.secondaryText)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
+                                                   fill: BoardDarkSurfaceStyle.cardActiveFill))
+            .frame(maxWidth: AgentChatLayout.userBubbleMaxWidth, alignment: .trailing)
+            .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+            meta("\((message.source ?? .chat).label) · \(Self.time(message.date))")
+        }
+        .padding(.leading, 48)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You: \(message.text)")
+    }
+
+    private var agent: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
+                .equatable()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
+                .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
+                                                       fill: BoardDarkSurfaceStyle.contentFill))
+                .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+            meta("\(agentName) · \(Self.time(message.date))")
+        }
+        .padding(.trailing, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var status: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            LucideImage(Self.icon(message.status), size: 14)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+            Text(message.text)
+                .font(AppTypography.font(.caption))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .foregroundStyle(ProgramBoardStyle.mutedText)
+        .padding(.leading, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Copied" takes the meta line's place for a moment after a copy.
+    private func meta(_ text: String) -> some View {
+        RelaySwap(copied ? "Copied" : text, style: .text, alignment: message.role == .user ? .trailing : .leading) {
+            Text($0)
+                .font(AppTypography.font(.caption))
+                .foregroundStyle(ProgramBoardStyle.mutedText)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    static func icon(_ kind: AgentChatMessage.StatusKind?) -> LucideIcon {
+        switch kind {
+        case .ticket: return .kanban
+        case .worker: return .gitBranch
+        case .notice: return .info
+        case .progress, nil: return .sparkles
+        }
+    }
+
+    static func time(_ date: Date) -> String {
+        date.formatted(.dateTime.hour().minute())
+    }
+}
+
+/// Right-click, or a long press as on the iPhone, copies the whole message:
+/// the reply's Markdown source, not only the text selected in it.
+private struct AgentChatCopyable: ViewModifier {
+    let text: String
+    @Binding var copied: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button("Copy Message") { copy() }
+            }
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in copy() })
+    }
+
+    private func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+    }
+}
+
+/// The compact working indicator under the newest row.
+private struct AgentChatWorkingRow: View {
+    let agentName: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TimelineView(.periodic(from: .now, by: 0.35)) { timeline in
+                let step = reduceMotion ? -1 : Int(timeline.date.timeIntervalSinceReferenceDate / 0.35) % 3
+                HStack(spacing: 4) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Circle()
+                            .frame(width: 5, height: 5)
+                            .opacity(step == index ? 1 : 0.35)
+                            .animation(reduceMotion ? nil : RelayMotion.hover, value: step)
+                    }
+                }
+            }
+            Text("\(agentName) is working")
+                .font(AppTypography.font(.caption))
+        }
+        .foregroundStyle(ProgramBoardStyle.mutedText)
+        .padding(.leading, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(agentName) is working")
+    }
+}
+
+private struct AgentChatJumpButton: View {
+    let hasUnseen: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                LucideImage(.arrowDown, size: 14)
+                RelaySwap(hasUnseen ? "New messages" : "Jump to latest", style: .text) {
+                    Text($0).font(AppTypography.font(.caption))
+                }
+            }
+            .foregroundStyle(ProgramBoardStyle.primaryText)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(BoardDarkSurfaceBackground(
+                cornerRadius: 15,
+                fill: isHovered ? BoardDarkSurfaceStyle.cardActiveFill : BoardDarkSurfaceStyle.cardFill,
+                floating: true
+            ))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .accessibilityLabel(hasUnseen ? "New messages, jump to latest" : "Jump to latest")
+    }
+}
+
+private struct AgentChatAttachmentChip: View {
+    let name: String
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LucideImage(.paperclip, size: 14)
+            Text(name)
+                .font(AppTypography.font(.label))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 220)
+            Button(action: remove) {
+                LucideImage(.x, size: 12)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.graphicalPress)
+            .notchHint("Remove \(name)")
+            .accessibilityLabel("Remove \(name)")
+        }
+        .foregroundStyle(ProgramBoardStyle.secondaryText)
+        .padding(.leading, 9)
+        .padding(.trailing, 5)
+        .frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 8).fill(BoardDarkSurfaceStyle.cardFill))
+    }
+}
+
+/// Rows of chips that wrap at the container's width.
+private struct AgentChatFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, origin) in zip(subviews, arrange(width: bounds.width, subviews: subviews).origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (CGSize(width: widest, height: y + rowHeight), origins)
+    }
+}
+
+// MARK: - Banner
+
+/// "Puck needs you in the terminal": shown while only the terminal can
+/// answer. It never switches the panel itself; the button does.
+struct AgentTerminalNeedBanner: View {
+    let reason: AgentTerminalNeed.Reason
+    let agentName: String
+    let switchToTerminal: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            LucideImage(.squareTerminal, size: 18)
+                .foregroundStyle(ProgramBoardStyle.activeTrayOrange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AgentTerminalNeed.title(reason, agent: agentName))
+                    .font(AppTypography.font(.status))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                Text(AgentTerminalNeed.detail(reason))
+                    .font(AppTypography.font(.supporting))
+                    .foregroundStyle(ProgramBoardStyle.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ProgramWorkspaceActionButton(
+                title: "Switch to Terminal",
+                icon: .squareTerminal,
+                isEnabled: true,
+                accessibilityLabel: "Switch to Terminal",
+                help: "Show \(agentName)'s terminal (⌘J)",
+                action: switchToTerminal,
+                labelFont: .action
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                .fill(ProgramBoardStyle.activeTrayOrange.opacity(0.12))
+        )
+        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: - Markdown
+
+/// An agent reply laid out from its Markdown blocks.
+struct AgentChatMarkdownView: View, Equatable {
+    let text: String
+    var workingDirectory: String?
+
+    var body: some View {
+        let context = AgentChatMarkdown.LinkContext(baseDirectory: workingDirectory)
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(AgentChatMarkdown.blocks(text).enumerated()), id: \.offset) { _, block in
+                view(block, context: context)
+            }
+        }
+        .foregroundStyle(ProgramBoardStyle.primaryText)
+        .tint(ProgramBoardStyle.primaryText)
+    }
+
+    @ViewBuilder
+    private func view(_ block: AgentChatMarkdown.Block, context: AgentChatMarkdown.LinkContext) -> some View {
+        switch block {
+        case .heading(let level, let text):
+            let size: CGFloat = level <= 1 ? GraphicalTheme.textM : (level == 2 ? 18 : GraphicalTheme.textS)
+            Text(AgentChatMarkdown.inline(text, context: context, style: .init(size: size)))
+                .font(AppTypography.font(.sectionHeading, size: size))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.top, level <= 2 ? 4 : 0)
+                .accessibilityAddTraits(.isHeader)
+        case .paragraph(let text):
+            body(text, context: context)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.marker)
+                            .font(AppTypography.font(.body))
+                            .foregroundStyle(ProgramBoardStyle.secondaryText)
+                            .monospacedDigit()
+                        body(item.text, context: context)
+                    }
+                    .padding(.leading, CGFloat(item.level) * 18)
+                }
+            }
+        case .code(_, let text):
+            AgentChatCodeBlock(text: text)
+        case .quote(let text):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(BoardDarkSurfaceStyle.fieldStroke)
+                    .frame(width: 3)
+                body(text, context: context)
+                    .foregroundStyle(ProgramBoardStyle.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        case .table(let header, let rows):
+            AgentChatTable(header: header, rows: rows, context: context)
+        case .rule:
+            Rectangle()
+                .fill(BoardDarkSurfaceStyle.fieldStroke)
+                .frame(height: 1)
+                .padding(.vertical, 2)
+        }
+    }
+
+    private func body(_ text: String, context: AgentChatMarkdown.LinkContext) -> some View {
+        Text(AgentChatMarkdown.inline(text, context: context))
+            .font(AppTypography.font(.body))
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A fenced block: monospaced, wrapped at the bubble's width so the chat
+/// never scrolls sideways, with its own copy button.
+private struct AgentChatCodeBlock: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Text(text)
+            .font(AppTypography.monospacedFont(size: 13))
+            .foregroundStyle(ProgramBoardStyle.primaryText)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 12)
+            .padding(.trailing, 36)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: GraphicalTheme.radiusXS).fill(GraphicalTheme.neutral1))
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    RelaySwap(copied) { copied in
+                        LucideImage(copied ? .check : .copy, size: 14)
+                    }
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.graphicalPress)
+                .foregroundStyle(ProgramBoardStyle.secondaryText)
+                .padding(4)
+                .notchHint(copied ? "Copied" : "Copy code")
+                .accessibilityLabel("Copy code")
+            }
+    }
+}
+
+/// A Markdown table as a grid whose cells wrap, so it fits any bubble width.
+private struct AgentChatTable: View {
+    let header: [String]
+    let rows: [[String]]
+    let context: AgentChatMarkdown.LinkContext
+
+    var body: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 8) {
+            GridRow {
+                ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
+                    self.cell(cell, style: .init(size: 14))
+                        .font(AppTypography.font(.sectionHeading, size: 14))
+                }
+            }
+            Rectangle()
+                .fill(BoardDarkSurfaceStyle.fieldStroke)
+                .frame(height: 1)
+                .gridCellUnsizedAxes(.horizontal)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                GridRow {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                        self.cell(cell, style: .init(size: 14))
+                            .font(AppTypography.font(.body, size: 14))
+                    }
+                }
+            }
+        }
+    }
+
+    private func cell(_ text: String, style: AgentChatMarkdown.InlineStyle) -> some View {
+        Text(AgentChatMarkdown.inline(text, context: context, style: style))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

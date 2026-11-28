@@ -1566,6 +1566,18 @@ final class ProgramBoardOverlayController {
         }
     }
 
+    /// RR-556: the Workspace chat's attach button. The Workspace steps aside
+    /// for the file panel and comes back on the tab it was showing.
+    func chooseChatAttachments(completion: @escaping ([URL]) -> Void) {
+        suspendForExternalWindowAnimated { [weak self] in
+            let urls = WorkspaceDirectoryPicker.runAppKitFilePanel(
+                message: "Choose files to send with your message."
+            )
+            completion(urls)
+            if let self { _ = self.resumeAfterExternalWindow(initialTab: self.lastSelectedTab) }
+        }
+    }
+
     private func commitCreate(_ request: ProgramBoardCreateRequest) {
         do {
             let result = try ProgramBoardTicketCreator.create(

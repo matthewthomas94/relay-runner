@@ -21,6 +21,8 @@ protocol EmbeddedTerminalProcess: AnyObject {
     var hasUnsubmittedInput: Bool { get }
     /// When the person last typed into the PTY (RR-473 idle clock).
     var lastUserInputAt: Date? { get }
+    /// RR-556: what the chat reads to tell when only the terminal can answer.
+    var terminalSignals: EmbeddedTerminalSignals { get }
     var onExit: ((Int32?) -> Void)? { get set }
     var onReady: (() -> Void)? { get set }
     /// The provider's interface has taken the terminal and may need the
@@ -47,7 +49,18 @@ extension EmbeddedTerminalProcess {
     func cancelContextContinuation(id: String) {}
     var hasUnsubmittedInput: Bool { false }
     var lastUserInputAt: Date? { nil }
+    var terminalSignals: EmbeddedTerminalSignals { EmbeddedTerminalSignals() }
     var onAttention: (() -> Void)? { get { nil } set {} }
+}
+
+/// RR-556: the terminal's own evidence of what its provider is showing, from
+/// the prompt reader that Shift-arrow selection uses and the PTY's output clock.
+struct EmbeddedTerminalSignals: Equatable {
+    /// Whether the provider's prompt box is on screen at the cursor; nil when
+    /// the terminal cannot tell.
+    var promptOnScreen: Bool?
+    /// When the provider last wrote to the terminal.
+    var lastOutputAt: Date?
 }
 
 enum EmbeddedTerminalProcessError: LocalizedError, Equatable {
@@ -123,6 +136,7 @@ final class EmbeddedTerminalSession {
     var hasLiveEmbeddedProcess: Bool { process?.isRunning == true }
     var hasUnsubmittedInput: Bool { process?.hasUnsubmittedInput == true }
     var lastUserInputAt: Date? { process?.lastUserInputAt }
+    var terminalSignals: EmbeddedTerminalSignals { process?.terminalSignals ?? EmbeddedTerminalSignals() }
     /// RR-473: surfaces a provider that never wrote its transcript.
     func observeTranscript(expectedPath: String?, activityObserved: Bool) {
         let exists = expectedPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -3587,6 +3601,14 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
         return userInputAt
     }
 
+    private var lastOutputAt: Date?
+    var terminalSignals: EmbeddedTerminalSignals {
+        EmbeddedTerminalSignals(
+            promptOnScreen: interactiveReady ? terminalView.providerPromptIsOnScreen : nil,
+            lastOutputAt: lastOutputAt
+        )
+    }
+
     func skipUncertainMessage(_ blocker: InboxRecoveryBlocker) -> Bool {
         localProcess.running && voiceDelivery?.skipUncertainMessage(blocker) == true
     }
@@ -3948,6 +3970,7 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
     func dataReceived(slice: ArraySlice<UInt8>) {
         if !slice.isEmpty {
             voiceDelivery?.recordProviderOutputProgress()
+            lastOutputAt = Date()
         }
         terminalView.feed(byteArray: slice)
         terminalView.providerOutputDidArrive()
@@ -4079,6 +4102,10 @@ final class EmbeddedTerminalHostNSView: NSView {
         }
     }
 
+    /// RR-556: false while the chat covers the terminal, which then never
+    /// takes the keyboard for itself.
+    var takesFocus = true
+
     func install(_ terminalView: NSView?) {
         guard installedView !== terminalView else { return }
         installedView?.removeFromSuperview()
@@ -4099,7 +4126,7 @@ final class EmbeddedTerminalHostNSView: NSView {
             terminalView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset.bottom),
         ])
         DispatchQueue.main.async { [weak self, weak terminalView] in
-            guard let self, let terminalView, self.window?.isKeyWindow == true else { return }
+            guard let self, let terminalView, self.takesFocus, self.window?.isKeyWindow == true else { return }
             self.window?.makeFirstResponder(terminalView)
         }
     }
@@ -4114,15 +4141,18 @@ final class EmbeddedTerminalHostNSView: NSView {
 
 private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     @Bindable var session: EmbeddedTerminalSession
+    var takesFocus = true
 
     func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
         let host = EmbeddedTerminalHostNSView()
+        host.takesFocus = takesFocus
         host.install(session.hostedView)
         return host
     }
 
     func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {
         _ = session.presentationRevision
+        nsView.takesFocus = takesFocus
         nsView.install(session.hostedView)
     }
 
@@ -4136,6 +4166,8 @@ struct EmbeddedTerminalTab: View {
     let recoverDelivery: () -> Void
     /// The same Start/End control as the Done column, under the empty state.
     var sessionControl: ProgramSessionControl? = nil
+    /// RR-556: false while the chat covers the terminal.
+    var takesFocus = true
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4211,7 +4243,7 @@ struct EmbeddedTerminalTab: View {
                 // left; a restart (new presentation revision) swaps in place.
                 if session.presentsTerminal {
                     ZStack {
-                        EmbeddedTerminalRepresentable(session: session)
+                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus)
                             .id(session.presentationRevision)
                     }
                     // Stays mounted, sized, and hidden while the loader stands
@@ -4304,11 +4336,14 @@ struct EmbeddedTerminalTab: View {
 
 struct WorkspaceTerminalPanel: View {
     @Bindable var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
         // and the empty state's Start both open the agent menu.
         let running = appState.sessionRegistry.hasLiveSessions
+        let mode = appState.terminalPanelMode
+        let session = appState.embeddedTerminal
         WorkspaceTerminalSurface(
             tabs: running ? appState.pmTabs : [],
             selectedID: appState.activeContext.id,
@@ -4317,24 +4352,58 @@ struct WorkspaceTerminalPanel: View {
             addMenuRequested: $appState.agentAddMenuRequested,
             select: { appState.selectPMTab($0) },
             close: { appState.stopPMTab($0) },
-            add: { appState.openPMTab(agent: $0) }
+            add: { appState.openPMTab(agent: $0) },
+            mode: mode,
+            setMode: { appState.setTerminalPanelMode($0) }
         ) {
-            EmbeddedTerminalTab(
-                session: appState.embeddedTerminal,
-                recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
-                sessionControl: ProgramSessionControl(
-                    presentation: ProgramSessionToolbarPresentation.resolve(
-                        hasActiveSession: appState.hasActiveSession,
-                        provider: appState.config.general.provider
+            // RR-556: the terminal stays mounted and sized under the chat, so
+            // switching modes never restarts it, resizes its PTY or loses its
+            // scrollback; it only stops showing and taking input.
+            ZStack {
+                EmbeddedTerminalTab(
+                    session: session,
+                    recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
+                    sessionControl: ProgramSessionControl(
+                        presentation: ProgramSessionToolbarPresentation.resolve(
+                            hasActiveSession: appState.hasActiveSession,
+                            provider: appState.config.general.provider
+                        ),
+                        isEnabled: true,
+                        action: .resolve(hasActiveSession: appState.hasActiveSession,
+                                         end: { appState.endSession() },
+                                         start: { _ = appState.newSession(agent: $0) })
                     ),
-                    isEnabled: true,
-                    action: .resolve(hasActiveSession: appState.hasActiveSession,
-                                     end: { appState.endSession() },
-                                     start: { _ = appState.newSession(agent: $0) })
+                    takesFocus: mode == .tui
                 )
-            )
+                .opacity(mode == .tui ? 1 : 0)
+                .allowsHitTesting(mode == .tui)
+                .accessibilityHidden(mode != .tui)
+                if mode == .gui {
+                    AgentChatPanel(
+                        model: appState.agentChat,
+                        agent: appState.terminalPanelAgent,
+                        canMessage: session.phase == .running,
+                        unavailableReason: Self.unavailableReason(session.phase, agent: appState.terminalPanelAgent),
+                        workingDirectory: session.workingDirectory,
+                        focusRequest: appState.agentChatFocusRequest,
+                        chooseFiles: { appState.chooseChatAttachments(completion: $0) },
+                        switchToTerminal: { appState.setTerminalPanelMode(.tui) }
+                    )
+                    .transition(.relayReplacing(.surface))
+                }
+            }
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: mode)
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
         .frame(height: BoardSurfaceLayout.columnHeight, alignment: .top)
+    }
+
+    /// Why the chat's text box is off; nil while the agent takes messages.
+    static func unavailableReason(_ phase: EmbeddedTerminalSession.Phase, agent: SessionAgent) -> String? {
+        switch phase {
+        case .running: return nil
+        case .preparing, .starting: return "\(agent.name) is starting"
+        default: return "\(agent.name) is not running"
+        }
     }
 }

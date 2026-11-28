@@ -117,7 +117,7 @@ fn pasted_content(prompt: &str) -> Option<(bool, bool, &str)> {
         .map(|content| (leading, false, content))
 }
 
-fn prompt_matches_claim(prompt: &str, claim: &Dict) -> bool {
+pub(super) fn prompt_matches_claim(prompt: &str, claim: &Dict) -> bool {
     let expected = claim
         .truthy("agent_prompt")
         .and_then(Value::as_str)

@@ -216,6 +216,8 @@ actor StateEventBus {
     private let onRemoteDeviceEvent: @MainActor (_ event: RemoteDeviceEvent) -> Void
     /// RR-534: the bridge asks for an agent a phone message is addressed to.
     private let onRemoteAgentStart: @MainActor (_ agent: SessionAgent) -> Void
+    /// RR-556: a public trace (`trace_event`), for the Workspace chat's status rows.
+    private let onTraceEvent: @MainActor (_ trace: AgentChatTrace) -> Void
 
     init(
         stateMachine: StateMachine,
@@ -235,7 +237,8 @@ actor StateEventBus {
             .failed("component_action_unavailable")
         },
         onRemoteDeviceEvent: @escaping @MainActor (_ event: RemoteDeviceEvent) -> Void = { _ in },
-        onRemoteAgentStart: @escaping @MainActor (_ agent: SessionAgent) -> Void = { _ in }
+        onRemoteAgentStart: @escaping @MainActor (_ agent: SessionAgent) -> Void = { _ in },
+        onTraceEvent: @escaping @MainActor (_ trace: AgentChatTrace) -> Void = { _ in }
     ) {
         self.stateMachine = stateMachine
         self.shouldHandleServiceEvent = shouldHandleServiceEvent
@@ -243,6 +246,7 @@ actor StateEventBus {
         self.onRecoveryAction = onRecoveryAction
         self.onRemoteDeviceEvent = onRemoteDeviceEvent
         self.onRemoteAgentStart = onRemoteAgentStart
+        self.onTraceEvent = onTraceEvent
     }
 
     func start() {
@@ -390,8 +394,11 @@ actor StateEventBus {
                 let sm = await self.stateMachine
                 let shouldHandleServiceEvent = await self.shouldHandleServiceEvent
                 let onServiceEvent = await self.onServiceEvent
+                let onTraceEvent = await self.onTraceEvent
+                let trace = state == "working" ? AgentChatTrace(json) : nil
                 await MainActor.run {
                     guard shouldHandleServiceEvent(source, tutorial) else { return }
+                    if let trace { onTraceEvent(trace) }
                     sm?.handleServiceEvent(
                         source: source,
                         newState: state,

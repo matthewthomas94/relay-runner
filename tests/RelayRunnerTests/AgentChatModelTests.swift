@@ -1,0 +1,391 @@
+import RelayRemoteProtocol
+import XCTest
+@testable import relay_runner
+
+/// RR-556: the Workspace chat's data: session events mapped to rows, the
+/// store, and sending through the bridge link.
+final class AgentChatModelTests: XCTestCase {
+    private final class FakeLink: AgentChatLinking {
+        var onFrame: ((Frame) -> Void)?
+        var sent: [Frame] = []
+        var reachable = true
+        var connects = 0
+
+        func send(_ frame: Frame) -> Bool {
+            guard reachable else { return false }
+            sent.append(frame)
+            return true
+        }
+
+        func connectIfNeeded() { connects += 1 }
+        func close() {}
+    }
+
+    private var directory: URL!
+    private var defaults: UserDefaults!
+    private var suite: String!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-chat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        suite = "agent-chat-tests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func model(_ link: FakeLink = FakeLink()) -> AgentChatModel {
+        let model = AgentChatModel(store: AgentChatStore(directory: directory.appendingPathComponent("chats")),
+                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: link)
+        model.now = { Date(timeIntervalSince1970: 2_000) }
+        return model
+    }
+
+    private let date = Date(timeIntervalSince1970: 1_000)
+
+    // MARK: Journal lines
+
+    func testJournalLinesMapEachSourceOfAUserTurn() throws {
+        func event(_ json: String) -> AgentChatEvent? { AgentChatEvent.journalLine(Data(json.utf8)) }
+
+        XCTAssertEqual(
+            event(#"{"at":1000,"kind":"user","origin":"relay","relay_command_seq":7,"text":"ship it"}"#),
+            .userTurn(text: "ship it", source: .voice, commandSeq: 7, date: date))
+        XCTAssertEqual(
+            event(#"{"at":1000,"device_id":"PHONE-1","input_source":"remote","kind":"user","origin":"relay","relay_command_seq":8,"text":"from the phone"}"#),
+            .userTurn(text: "from the phone", source: .phone, commandSeq: 8, date: date))
+        XCTAssertEqual(
+            event(#"{"at":1000,"device_id":"mac-workspace-chat","input_source":"remote","kind":"user","origin":"relay","relay_command_seq":9,"text":"from the chat"}"#),
+            .userTurn(text: "from the chat", source: .chat, commandSeq: 9, date: date))
+        XCTAssertEqual(
+            event(#"{"at":1000,"kind":"user","origin":"manual","text":"typed in the terminal"}"#),
+            .userTurn(text: "typed in the terminal", source: .terminal, commandSeq: nil, date: date))
+        XCTAssertEqual(event(##"{"at":1000,"kind":"final","text":"# Done\n\nAll of it."}"##),
+                       .finalMessage(text: "# Done\n\nAll of it.", date: date))
+        XCTAssertNil(event(#"{"at":1000,"kind":"user","origin":"manual","text":"  "}"#))
+        XCTAssertNil(event(#"{"kind":"other"}"#))
+        XCTAssertNil(event("not json"))
+    }
+
+    func testJournalReaderReturnsOnlyCompleteNewLines() throws {
+        let path = directory.appendingPathComponent("relay_chat_events.jsonl").path
+        var reader = AgentChatJournalReader()
+        XCTAssertEqual(reader.read(path), [], "A journal that does not exist yet has no lines")
+
+        FileManager.default.createFile(atPath: path, contents: Data("{\"a\":1}\n{\"b\":".utf8))
+        XCTAssertEqual(reader.read(path).map { String(decoding: $0, as: UTF8.self) }, ["{\"a\":1}"])
+        XCTAssertEqual(reader.read(path), [], "The half-written line waits")
+
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("2}\n{\"c\":3}\n".utf8))
+        try handle.close()
+        XCTAssertEqual(reader.read(path).map { String(decoding: $0, as: UTF8.self) }, ["{\"b\":2}", "{\"c\":3}"])
+
+        // A replaced, shorter file and another session's file both start over.
+        try Data("{\"d\":4}\n".utf8).write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(reader.read(path).map { String(decoding: $0, as: UTF8.self) }, ["{\"d\":4}"])
+        XCTAssertEqual(reader.read(nil), [])
+        XCTAssertEqual(reader.read(path).count, 1)
+    }
+
+    // MARK: Rows
+
+    func testTheFullFinalMessageIsPreferredOverTheSpokenText() {
+        // The usual order: the hook's full message, then Relay's spoken version.
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "status?", source: .voice, commandSeq: 4, date: date))
+        chat.apply(.finalMessage(text: "## Status\n\n- all **green**", date: date))
+        XCTAssertFalse(chat.apply(.spoken(text: "Everything is green.", commandSeq: 4, date: date)))
+        XCTAssertEqual(chat.messages.map(\.role), [.user, .agent])
+        XCTAssertEqual(chat.messages[1].text, "## Status\n\n- all **green**")
+        XCTAssertEqual(chat.messages[1].isFullMessage, true)
+        XCTAssertEqual(chat.messages[1].commandSeq, 4)
+
+        // The other order: the spoken text shows until the full message replaces it.
+        var late = AgentChatTranscript()
+        late.apply(.userTurn(text: "status?", source: .voice, commandSeq: 4, date: date))
+        late.apply(.spoken(text: "Everything is green.", commandSeq: 4, date: date))
+        XCTAssertEqual(late.messages[1].text, "Everything is green.")
+        XCTAssertEqual(late.messages[1].isFullMessage, false)
+        late.apply(.finalMessage(text: "## Status\n\n- all **green**", date: date))
+        XCTAssertEqual(late.messages.count, 2)
+        XCTAssertEqual(late.messages[1].text, "## Status\n\n- all **green**")
+        XCTAssertEqual(late.messages[1].isFullMessage, true)
+    }
+
+    func testOnlyTheSpokenTextShowsWhenNoFullMessageCame() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "hello", source: .phone, commandSeq: 2, date: date))
+        chat.apply(.finalMessage(text: "", date: date)) // a turn that ended without a final message
+        chat.apply(.spoken(text: "Hello from the reply helper.", commandSeq: 2, date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["hello", "Hello from the reply helper."])
+        XCTAssertFalse(chat.apply(.spoken(text: "Hello from the reply helper.", commandSeq: 2, date: date)),
+                       "A replay speaks a reply that is already shown")
+    }
+
+    func testTurnsFromEverySourceAndDuplicates() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "one", source: .voice, commandSeq: 1, date: date))
+        XCTAssertFalse(chat.apply(.userTurn(text: "one", source: .voice, commandSeq: 1, date: date)),
+                       "The same command is one row")
+        chat.apply(.finalMessage(text: "First.", date: date))
+        XCTAssertFalse(chat.apply(.finalMessage(text: "First.", date: date)), "A second Stop repeats the message")
+        chat.apply(.userTurn(text: "typed", source: .terminal, commandSeq: nil, date: date))
+        chat.apply(.finalMessage(text: "Second.", date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["one", "First.", "typed", "Second."])
+        XCTAssertEqual(chat.messages.map(\.source), [.voice, nil, .terminal, nil])
+        XCTAssertEqual(chat.messages[3].commandSeq, nil)
+    }
+
+    func testAQuestionIsNeverReplacedByTheFinalMessage() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "deploy", source: .voice, commandSeq: 3, date: date))
+        chat.apply(.question(text: "Which environment?", date: date))
+        chat.apply(.finalMessage(text: "Waiting on your answer.", date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["deploy", "Which environment?", "Waiting on your answer."])
+    }
+
+    func testStatusRowsAndTraces() {
+        var chat = AgentChatTranscript()
+        let created = AgentChatTrace(kind: "ticket-created", message: "Created RR-600")
+        let progress = AgentChatTrace(kind: "reasoning-summary", message: "Reading the terminal surface")
+        let dispatched = AgentChatTrace(kind: "dispatch-started", message: "Dispatched RR-600")
+        for trace in [progress, progress, created, dispatched] {
+            if let event = trace.event(date: date) { chat.apply(event) }
+        }
+        XCTAssertEqual(chat.messages.map(\.text),
+                       ["Reading the terminal surface", "Created RR-600", "Dispatched RR-600"])
+        XCTAssertEqual(chat.messages.map(\.status), [.progress, .ticket, .worker])
+        XCTAssertTrue(chat.messages.allSatisfy { $0.role == .status })
+        XCTAssertNil(AgentChatTrace(kind: "clarification-request", message: "Which one?").event(date: date),
+                     "A clarification arrives as the spoken question")
+    }
+
+    func testTraceReadsThePublicFieldsOfAStateDatagram() {
+        let json: [String: Any] = [
+            "source": "orchestrator", "state": "working", "text": "Worker finished",
+            "trace_event": [
+                "kind": "run-succeeded", "message": "Worker finished",
+                "lifecycle_detail": "RR-600 finished: the tab strip has a GUI | TUI tab",
+                "command": ["relay_command_seq": 12, "relay_command_id": "1-2-12"],
+            ],
+        ]
+        XCTAssertEqual(AgentChatTrace(json),
+                       AgentChatTrace(kind: "run-succeeded",
+                                      message: "RR-600 finished: the tab strip has a GUI | TUI tab", commandSeq: 12))
+        XCTAssertNil(AgentChatTrace(["source": "bridge", "state": "working", "text": "no trace event"]))
+    }
+
+    func testSpeechFramesKeepRepliesAndQuestionsOnly() {
+        func speech(_ kind: SpeechKind) -> Speech {
+            Speech(seq: 1, kind: kind, source: .orchestrator, text: " said ", relayCommandSeq: 5, agent: "puck")
+        }
+        XCTAssertEqual(AgentChatEvent.speech(speech(.final), date: date),
+                       .spoken(text: "said", commandSeq: 5, date: date))
+        XCTAssertEqual(AgentChatEvent.speech(speech(.fallback), date: date),
+                       .spoken(text: "said", commandSeq: 5, date: date))
+        XCTAssertEqual(AgentChatEvent.speech(speech(.clarification), date: date), .question(text: "said", date: date))
+        for kind in [SpeechKind.handoff, .progress, .control] {
+            XCTAssertNil(AgentChatEvent.speech(speech(kind), date: date), "\(kind)")
+        }
+    }
+
+    // MARK: Store
+
+    func testHistorySurvivesARelaunchWithTheNewest200PerAgent() {
+        let link = FakeLink()
+        let first = model(link)
+        for index in 0..<230 {
+            first.apply(.userTurn(text: "message \(index)", source: .voice, commandSeq: index, date: date), to: .george)
+        }
+        first.apply(.finalMessage(text: "For Puck only.", date: date), to: .puck)
+
+        let relaunched = model(link)
+        XCTAssertEqual(AgentChatStore.limit, 200)
+        XCTAssertEqual(relaunched.messages(.george).count, 200)
+        XCTAssertEqual(relaunched.messages(.george).first?.text, "message 30")
+        XCTAssertEqual(relaunched.messages(.george).last?.text, "message 229")
+        XCTAssertEqual(relaunched.messages(.puck).map(\.text), ["For Puck only."])
+        XCTAssertEqual(relaunched.messages(.puck).first?.isFullMessage, true)
+        XCTAssertEqual(relaunched.messages(.sky), [])
+    }
+
+    // MARK: Sending
+
+    func testSendingGoesThroughTheBridgeAsAnUtteranceForThatAgent() throws {
+        let link = FakeLink()
+        let model = model(link)
+        model.drafts[.george] = "  move RR-120 to ready\nthen dispatch it  "
+        XCTAssertTrue(model.send(to: .george))
+
+        guard case .utterance(let utterance) = try XCTUnwrap(link.sent.first) else { return XCTFail("not an utterance") }
+        XCTAssertEqual(utterance.agent, "george")
+        XCTAssertEqual(utterance.text, "move RR-120 to ready\nthen dispatch it")
+        XCTAssertNotNil(UUID(uuidString: utterance.clientId))
+        XCTAssertEqual(model.drafts[.george], "")
+        XCTAssertEqual(model.messages(.george).map(\.text), ["move RR-120 to ready\nthen dispatch it"])
+        XCTAssertEqual(model.messages(.george).first?.source, .chat)
+        XCTAssertTrue(model.isWorking(.george), "A sent message shows as working until its provider takes it")
+        XCTAssertEqual(model.messages(.puck), [], "Another agent's chat is untouched")
+
+        // The bridge's receipt binds the row to its Relay command, so the
+        // journal's copy of the same turn is not a second row.
+        link.onFrame?(.accepted(Accepted(clientId: utterance.clientId, relayCommandSeq: 41,
+                                         relayCommandId: "1-2-41", agent: "george")))
+        XCTAssertEqual(model.messages(.george).first?.commandSeq, 41)
+        model.apply(.userTurn(text: utterance.text, source: .chat, commandSeq: 41, date: date), to: .george)
+        XCTAssertEqual(model.messages(.george).count, 1)
+
+        // The reply appears in the same chat, and a trace naming the command
+        // is filed under its agent whichever agent is active.
+        model.activeAgent = { .puck }
+        model.receive(AgentChatTrace(kind: "ticket-created", message: "Created RR-601", commandSeq: 41))
+        link.onFrame?(.speech(Speech(seq: 3, kind: .final, source: .orchestrator, text: "Done.",
+                                     relayCommandSeq: 41, agent: "george")))
+        XCTAssertEqual(model.messages(.george).map(\.text),
+                       ["move RR-120 to ready\nthen dispatch it", "Created RR-601", "Done."])
+        XCTAssertEqual(model.messages(.puck), [])
+    }
+
+    func testAttachmentsAreNamedInTheChatAndTheirPathsSentToTheAgent() throws {
+        let link = FakeLink()
+        let model = model(link)
+        let shot = URL(fileURLWithPath: "/tmp/screens/shot one.png")
+        let notes = URL(fileURLWithPath: "/tmp/notes.md")
+        model.attach([shot, notes, shot, URL(string: "https://example.com/x")!], to: .puck)
+        XCTAssertEqual(model.attachments[.puck]?.map(\.name), ["shot one.png", "notes.md"])
+        model.removeAttachment(try XCTUnwrap(model.attachments[.puck]?.last?.id), from: .puck)
+        model.drafts[.puck] = "what is wrong here?"
+        XCTAssertTrue(model.send(to: .puck))
+
+        guard case .utterance(let utterance) = try XCTUnwrap(link.sent.first) else { return XCTFail("not an utterance") }
+        XCTAssertEqual(utterance.text,
+                       "what is wrong here?\n\nI attached a file. It is on this Mac at:\n- /tmp/screens/shot one.png")
+        XCTAssertEqual(model.messages(.puck).first?.text, "what is wrong here?")
+        XCTAssertEqual(model.messages(.puck).first?.files, ["shot one.png"])
+        XCTAssertEqual(model.attachments[.puck], [])
+
+        let files = [AgentChatAttachment(url: shot), AgentChatAttachment(url: notes)]
+        XCTAssertEqual(AgentChatModel.messageText("", files: files),
+                       "I attached files. They are on this Mac at:\n- /tmp/screens/shot one.png\n- /tmp/notes.md")
+    }
+
+    func testNothingIsSentWhenEmptyOrTheBridgeIsUnreachable() {
+        let link = FakeLink()
+        let model = model(link)
+        model.drafts[.sky] = "   \n "
+        XCTAssertFalse(model.send(to: .sky))
+        XCTAssertEqual(link.sent, [])
+
+        link.reachable = false
+        model.drafts[.sky] = "hello"
+        XCTAssertFalse(model.send(to: .sky))
+        XCTAssertEqual(model.drafts[.sky], "hello", "The message stays in the text box")
+        XCTAssertEqual(model.messages(.sky).map(\.role), [.status])
+        XCTAssertEqual(model.messages(.sky).first?.status, .notice)
+        XCTAssertFalse(model.isWorking(.sky))
+    }
+
+    func testStopSendsTheInterruptControlForThatAgent() throws {
+        let link = FakeLink()
+        let model = model(link)
+        model.drafts[.isabella] = "long job"
+        model.send(to: .isabella)
+        model.stop(.isabella)
+        guard case .control(let control) = try XCTUnwrap(link.sent.last) else { return XCTFail("not a control") }
+        XCTAssertEqual(control.action, .interrupt)
+        XCTAssertEqual(control.agent, "isabella")
+        XCTAssertFalse(model.isWorking(.isabella))
+    }
+
+    func testARefusalIsReportedInTheChatOfTheMessageWaiting() {
+        let link = FakeLink()
+        let model = model(link)
+        model.drafts[.sky] = "hello"
+        model.send(to: .sky)
+        link.onFrame?(.error(ErrorFrame(code: "agent_unavailable", message: "Sky did not start in time.")))
+        XCTAssertEqual(model.messages(.sky).map(\.text), ["hello", "Sky did not start in time."])
+        XCTAssertFalse(model.isWorking(.sky))
+    }
+
+    // MARK: Refresh
+
+    func testRefreshFilesTheJournalAndFollowsWorkingAndTheTerminalNeed() throws {
+        let link = FakeLink()
+        let model = model(link)
+        var clock = Date(timeIntervalSince1970: 5_000)
+        model.now = { clock }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl").path
+        func append(_ line: String) throws {
+            if !FileManager.default.fileExists(atPath: journal) { FileManager.default.createFile(atPath: journal, contents: nil) }
+            let handle = try XCTUnwrap(FileHandle(forWritingAtPath: journal))
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((line + "\n").utf8))
+            try handle.close()
+        }
+        func session(turnActive: Bool = false, promptOnScreen: Bool? = true) -> AgentChatSessionSnapshot {
+            AgentChatSessionSnapshot(agent: .puck, journalPath: journal, turnActive: turnActive,
+                                     signals: .init(phase: .running, promptOnScreen: promptOnScreen))
+        }
+
+        model.refresh([session()])
+        XCTAssertEqual(link.connects, 1, "A live session connects the link, so replies arrive unasked")
+        try append(#"{"at":5001,"kind":"user","origin":"relay","relay_command_seq":3,"text":"build it"}"#)
+        model.refresh([session(turnActive: true)])
+        XCTAssertEqual(model.messages(.puck).map(\.text), ["build it"])
+        XCTAssertTrue(model.isWorking(.puck))
+
+        try append(#"{"at":5002,"kind":"final","text":"Built. See `Package.swift`."}"#)
+        model.refresh([session()])
+        XCTAssertEqual(model.messages(.puck).map(\.text), ["build it", "Built. See `Package.swift`."])
+        XCTAssertFalse(model.isWorking(.puck))
+        model.refresh([session()])
+        XCTAssertEqual(model.messages(.puck).count, 2, "Lines are read once")
+
+        // The prompt box leaves the screen and stays away: the banner shows,
+        // and clears as soon as the box is back.
+        XCTAssertNil(model.terminalNeeds[.puck])
+        model.refresh([session(promptOnScreen: false)])
+        XCTAssertNil(model.terminalNeeds[.puck])
+        clock = clock.addingTimeInterval(AgentTerminalNeed.promptHold + 0.1)
+        model.refresh([session(promptOnScreen: false)])
+        XCTAssertEqual(model.terminalNeeds[.puck], .prompt)
+        model.refresh([session()])
+        XCTAssertNil(model.terminalNeeds[.puck])
+
+        // A provider that stopped mid-turn is not working, and says so.
+        model.refresh([AgentChatSessionSnapshot(agent: .puck, journalPath: journal, turnActive: true,
+                                                signals: .init(phase: .stopped))])
+        XCTAssertFalse(model.isWorking(.puck))
+        XCTAssertEqual(model.terminalNeeds[.puck], .stopped)
+
+        // The session ends: nothing is working and nothing is needed.
+        model.refresh([session(turnActive: true, promptOnScreen: false)])
+        model.refresh([])
+        XCTAssertFalse(model.isWorking(.puck))
+        XCTAssertNil(model.terminalNeeds[.puck])
+    }
+
+    func testAJournalSeenForTheFirstTimeDoesNotRepeatTurnsAlreadyFiled() throws {
+        let link = FakeLink()
+        let first = model(link)
+        first.apply(.userTurn(text: "before the relaunch", source: .voice, commandSeq: nil,
+                              date: Date(timeIntervalSince1970: 900)), to: .puck)
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl").path
+        try Data("""
+        {"at":900,"kind":"user","origin":"relay","text":"before the relaunch"}
+        {"at":950,"kind":"final","text":"A reply the chat has not seen."}
+
+        """.utf8).write(to: URL(fileURLWithPath: journal))
+
+        let relaunched = model(link)
+        relaunched.refresh([AgentChatSessionSnapshot(agent: .puck, journalPath: journal,
+                                                     signals: .init(phase: .running))])
+        XCTAssertEqual(relaunched.messages(.puck).map(\.text),
+                       ["before the relaunch", "A reply the chat has not seen."])
+    }
+}

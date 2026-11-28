@@ -27,6 +27,10 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var select: (String) -> Void = { _ in }
     var close: (String) -> Void = { _ in }
     var add: (SessionAgent) -> Void = { _ in }
+    /// RR-556: the selected agent's panel mode, switched from the raised
+    /// GUI | TUI tab on the strip's far right.
+    var mode: WorkspaceTerminalMode = .tui
+    var setMode: (WorkspaceTerminalMode) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,6 +55,8 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
                                           isMenuPresented: addMenuRequested, add: add)
                     Spacer(minLength: 0)
+                    WorkspaceModeTab(mode: mode, setMode: setMode)
+                        .anchorPreference(key: TerminalTabBounds.self, value: .bounds) { [Self.modeTabID: $0] }
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
                 .padding(.horizontal, WorkspaceTerminalLayout.horizontalPadding)
@@ -61,16 +67,16 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         .backgroundPreferenceValue(TerminalTabBounds.self) { anchors in
             GeometryReader { proxy in
                 let frame = selectedID.flatMap { anchors[$0] }.map { proxy[$0] } ?? .zero
-                WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
+                let modeFrame = anchors[Self.modeTabID].map { proxy[$0] } ?? .zero
+                let outline = WorkspaceTerminalOutline(tabFrame: frame, modeTabFrame: modeFrame, contentTop: contentTop)
+                outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
-                        WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
-                            .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                        outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
                     }
                     .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 10)
                     .background {
-                        PanelGlassUnderlay()
-                            .clipShape(WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop))
+                        PanelGlassUnderlay().clipShape(outline)
                     }
                     .animation(reduceMotion ? nil : RelayMotion.change, value: frame)
             }
@@ -78,6 +84,9 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
     }
+
+    /// The mode tab's key among the tab bounds; no context id has this form.
+    private static var modeTabID: String { "workspace-terminal-mode-tab" }
 }
 
 private struct TerminalTabBounds: PreferenceKey {
@@ -88,15 +97,44 @@ private struct TerminalTabBounds: PreferenceKey {
     }
 }
 
-/// Rounded shoulders make the raised tab flow into the terminal. Interpolating
-/// its position and width gives the selection one continuous, liquid contour.
+/// Rounded shoulders make a raised tab flow into the terminal. Interpolating
+/// the selected agent tab's position and width gives the selection one
+/// continuous, liquid contour. RR-556: the mode tab on the far right is raised
+/// the same way and always; it follows its frame without interpolation, so
+/// selecting an agent morphs only the agent tab.
 struct WorkspaceTerminalOutline: Shape {
     var tabFrame: CGRect
+    var modeTabFrame: CGRect = .zero
     let contentTop: CGFloat
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(tabFrame.minX, tabFrame.width) }
         set { tabFrame.origin.x = newValue.first; tabFrame.size.width = newValue.second }
+    }
+
+    /// A raised tab's left and right edges on the stroke's centre line.
+    struct Raised: Equatable {
+        var left: CGFloat
+        var right: CGFloat
+    }
+
+    /// The tabs the outline rises into, left to right: each clamped inside the
+    /// panel's corners, dropped when too narrow to round, and a tab that would
+    /// run into the one before it gives way to it.
+    static func raisedTabs(_ frames: [CGRect], in bounds: CGRect, contentTop: CGFloat) -> [Raised] {
+        guard contentTop > 0 else { return [] }
+        let radius = BoardDarkSurfaceStyle.columnCornerRadius - 0.5
+        let shoulder = WorkspaceTerminalLayout.shoulderRadius + 0.5
+        let cap = WorkspaceTerminalLayout.tabCornerRadius - 0.5
+        var raised: [Raised] = []
+        for frame in frames.sorted(by: { $0.minX < $1.minX }) {
+            let left = max(bounds.minX + radius + shoulder, frame.minX + 0.5)
+            let right = min(bounds.maxX - radius - shoulder, frame.maxX - 0.5)
+            guard right - left > cap * 2 else { continue }
+            if let previous = raised.last, left - previous.right < 2 { continue }
+            raised.append(Raised(left: left, right: right))
+        }
+        return raised
     }
 
     func path(in rect: CGRect) -> Path {
@@ -107,20 +145,22 @@ struct WorkspaceTerminalOutline: Shape {
         // shoulder shares its center with the adjacent tab's convex corner.
         let shoulder = WorkspaceTerminalLayout.shoulderRadius + 0.5
         let cap = WorkspaceTerminalLayout.tabCornerRadius - 0.5
-        let left = max(bounds.minX + radius + shoulder, tabFrame.minX + 0.5)
-        let right = min(bounds.maxX - radius - shoulder, tabFrame.maxX - 0.5)
+        let raised = Self.raisedTabs([tabFrame, modeTabFrame], in: bounds, contentTop: contentTop)
         var path = Path()
         path.move(to: CGPoint(x: bounds.minX, y: top + radius))
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: top), tangent2End: CGPoint(x: bounds.minX + radius, y: top), radius: radius)
-        if contentTop > 0, right - left > cap * 2 {
-            path.addLine(to: CGPoint(x: left - shoulder, y: top))
-            path.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left, y: top - shoulder), radius: shoulder)
-            path.addLine(to: CGPoint(x: left, y: bounds.minY + cap))
-            path.addArc(tangent1End: CGPoint(x: left, y: bounds.minY), tangent2End: CGPoint(x: left + cap, y: bounds.minY), radius: cap)
-            path.addLine(to: CGPoint(x: right - cap, y: bounds.minY))
-            path.addArc(tangent1End: CGPoint(x: right, y: bounds.minY), tangent2End: CGPoint(x: right, y: bounds.minY + cap), radius: cap)
-            path.addLine(to: CGPoint(x: right, y: top - shoulder))
-            path.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: right + shoulder, y: top), radius: shoulder)
+        for (index, tab) in raised.enumerated() {
+            // Two tabs closer than two shoulders share the gap between them.
+            let before = index > 0 ? min(shoulder, (tab.left - raised[index - 1].right) / 2) : shoulder
+            let after = index + 1 < raised.count ? min(shoulder, (raised[index + 1].left - tab.right) / 2) : shoulder
+            path.addLine(to: CGPoint(x: tab.left - before, y: top))
+            path.addArc(tangent1End: CGPoint(x: tab.left, y: top), tangent2End: CGPoint(x: tab.left, y: top - before), radius: before)
+            path.addLine(to: CGPoint(x: tab.left, y: bounds.minY + cap))
+            path.addArc(tangent1End: CGPoint(x: tab.left, y: bounds.minY), tangent2End: CGPoint(x: tab.left + cap, y: bounds.minY), radius: cap)
+            path.addLine(to: CGPoint(x: tab.right - cap, y: bounds.minY))
+            path.addArc(tangent1End: CGPoint(x: tab.right, y: bounds.minY), tangent2End: CGPoint(x: tab.right, y: bounds.minY + cap), radius: cap)
+            path.addLine(to: CGPoint(x: tab.right, y: top - after))
+            path.addArc(tangent1End: CGPoint(x: tab.right, y: top), tangent2End: CGPoint(x: tab.right + after, y: top), radius: after)
         }
         path.addLine(to: CGPoint(x: bounds.maxX - radius, y: top))
         path.addArc(tangent1End: CGPoint(x: bounds.maxX, y: top), tangent2End: CGPoint(x: bounds.maxX, y: top + radius), radius: radius)
@@ -130,6 +170,69 @@ struct WorkspaceTerminalOutline: Shape {
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: bounds.maxY), tangent2End: CGPoint(x: bounds.minX, y: bounds.maxY - radius), radius: radius)
         path.closeSubpath()
         return path
+    }
+}
+
+/// RR-556: the always-raised tab on the strip's far right. Its surface is the
+/// panel's own outline, like the selected agent tab's; inside, GUI | TUI
+/// switches the selected agent's panel between the chat and the terminal.
+private struct WorkspaceModeTab: View {
+    let mode: WorkspaceTerminalMode
+    let setMode: (WorkspaceTerminalMode) -> Void
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(WorkspaceTerminalMode.allCases, id: \.self) { option in
+                WorkspaceModeSegment(option: option, selected: option == mode, selection: selection) {
+                    setMode(option)
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: WorkspaceTerminalLayout.tabHeight)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: mode)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Panel mode")
+    }
+}
+
+private struct WorkspaceModeSegment: View {
+    let option: WorkspaceTerminalMode
+    let selected: Bool
+    let selection: Namespace.ID
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(option.title)
+                .font(AppTypography.font(.menuTab))
+                .lineLimit(1)
+                .foregroundStyle(selected ? ProgramBoardStyle.primaryText : ProgramBoardStyle.secondaryText)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                            .matchedGeometryEffect(id: "selection", in: selection)
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(BoardDarkSurfaceStyle.tabActionHoverFill)
+                            .transition(.opacity)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint(selected ? "\(option.accessibilityName) showing" : "Show the \(option.accessibilityName.lowercased()) (⌘J)")
+        .accessibilityLabel(option.accessibilityName)
+        .accessibilityHint("Show the selected agent's \(option.accessibilityName.lowercased()). Command-J switches.")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
