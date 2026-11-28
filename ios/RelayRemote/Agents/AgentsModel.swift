@@ -38,6 +38,8 @@ final class AgentsModel {
     /// Agents the phone asked to start, until the Mac reports them running.
     private(set) var starting: Set<String> = []
     private(set) var reachability = Reachability.reachable
+    /// RR-555: unreachable because no address answered, so Tailscale may help.
+    private(set) var noRoute = false
     /// The Mac's active agent, which owns a reply that names no agent.
     private(set) var activeAgent: String?
 
@@ -200,14 +202,17 @@ final class AgentsModel {
         switch status.phase {
         case .unreachable:
             reachability = .unreachable
+            noRoute = status.noRoute
             return
         case .appNotRunning:
             reachability = .appNotRunning
+            noRoute = false
             return
         case .connecting:
             return
         case .noSession, .starting, .ready, .failed:
             reachability = .reachable
+            noRoute = false
         }
         var next: [String: AgentActivity] = [:]
         for slug in Self.slugs { next[slug] = Self.activity(of: slug, in: status) }
@@ -290,6 +295,7 @@ final class AgentsModel {
         self.activities = activities
         self.marked = marked
         self.reachability = reachability
+        noRoute = reachability == .unreachable
         workStyles = ["puck": "direct", "isabella": "auto", "george": "auto", "sky": "orchestrated"]
         for (slug, chat) in chats {
             self.chats[slug] = chat

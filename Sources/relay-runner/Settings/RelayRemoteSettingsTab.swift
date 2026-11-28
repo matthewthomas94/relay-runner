@@ -39,6 +39,22 @@ struct RelayRemoteSettingsTab: View {
                 }
             }
 
+            SettingsSection("Tailscale") {
+                RelaySwap(controller.tailscale.state, style: .text, alignment: .leading) { state in
+                    tailscaleRow(TailscalePresentation.resolve(state))
+                }
+                ForEach(TailscalePresentation.repairHints(state: controller.tailscale.state, devices: controller.devices), id: \.self) { hint in
+                    SettingsRow {
+                        Text(hint)
+                            .font(AppTypography.font(.settingsDescription))
+                            .foregroundStyle(SettingsSurfaceColor.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .transition(.relayElement)
+                }
+            }
+
             SettingsSection("Pair a Device") {
                 RelaySwap(controller.phase, alignment: .topLeading) { phase in
                     pairingContent(phase)
@@ -71,7 +87,103 @@ struct RelayRemoteSettingsTab: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: controller.devices)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: controller.errorMessage)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: controller.tailscale.install)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: controller.tailscale.state)
         .task { await controller.refresh() }
+        .task { await controller.tailscale.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await controller.tailscale.refresh() }
+        }
+    }
+
+    private func tailscaleRow(_ presentation: TailscalePresentation) -> some View {
+        let setup = controller.tailscale
+        return SettingsRow {
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsRowLabel(presentation.title, description: presentation.description)
+                if presentation.buttons.contains(.install), let line = Self.installLine(setup.install) {
+                    Text(line.text)
+                        .font(AppTypography.font(.settingsDescription))
+                        .foregroundStyle(line.isError ? SettingsSurfaceColor.error : SettingsSurfaceColor.secondaryText)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.relayText)
+                }
+                if let error = setup.loginItemError, presentation.buttons.contains(.startAtLogin) {
+                    Text(error)
+                        .font(AppTypography.font(.settingsDescription))
+                        .foregroundStyle(SettingsSurfaceColor.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.relayText)
+                }
+                if !presentation.buttons.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(presentation.buttons, id: \.self) { button in
+                            tailscaleButton(button)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tailscaleButton(_ button: TailscalePresentation.Button) -> some View {
+        let setup = controller.tailscale
+        switch button {
+        case .install:
+            SettingsActionButton(
+                title: "Install Tailscale",
+                icon: .download,
+                prominence: .primary,
+                isEnabled: !Self.isInstalling(setup.install)
+            ) {
+                Task { await setup.installTailscale() }
+            }
+        case .downloadPage:
+            SettingsActionButton(title: "Download from Tailscale", icon: .squareArrowOutUpRight) {
+                NSWorkspace.shared.open(TailscaleSetup.downloadPageURL)
+            }
+        case .open:
+            SettingsActionButton(title: "Open Tailscale", icon: .squareArrowOutUpRight, prominence: .primary) {
+                setup.openTailscale()
+            }
+        case .startAtLogin:
+            SettingsActionButton(title: "Start at Login", icon: .power, prominence: .primary) {
+                Task { await setup.startAtLogin() }
+            }
+        case .openLoginItems:
+            SettingsActionButton(title: "Open Login Items", icon: .squareArrowOutUpRight) {
+                NSWorkspace.shared.open(TailscaleSetup.loginItemsSettingsURL)
+            }
+        case .checkAgain:
+            SettingsActionButton(title: "Check Again", icon: .refreshCw) {
+                Task { await setup.refresh() }
+            }
+        }
+    }
+
+    static func isInstalling(_ status: TailscaleSetup.InstallStatus) -> Bool {
+        switch status {
+        case .downloading, .verifying: return true
+        case .idle, .opened, .failed: return false
+        }
+    }
+
+    static func installLine(_ status: TailscaleSetup.InstallStatus) -> (text: String, isError: Bool)? {
+        switch status {
+        case .idle:
+            return nil
+        case .downloading(let fraction):
+            guard let fraction else { return ("Downloading Tailscale…", false) }
+            return ("Downloading Tailscale… \(Int((fraction * 100).rounded()))%", false)
+        case .verifying:
+            return ("Checking that the package is signed by Tailscale…", false)
+        case .opened:
+            return ("Tailscale's installer is open. Finish it, allow the network extension, then sign in.", false)
+        case .failed(let message):
+            return (message, true)
+        }
     }
 
     private func remoteLoginRow(_ presentation: RelayRemoteLoginPresentation) -> some View {
