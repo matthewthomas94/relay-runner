@@ -60,6 +60,9 @@ struct VoiceSessionSpool: Equatable {
     /// RR-519: the named agent's slug and a newline, written before the provider starts.
     var sessionAgent: String { path(SessionAgent.spoolFileName) }
     var authorizations: String { Self.sharedAuthorizationsPath }
+    /// RR-556: the completion hook's chat journal for this session
+    /// (`rust/relay-rs/src/hook/chat.rs`); a legacy spool has none.
+    var chatJournal: String? { isLegacy ? nil : path("relay_chat_events.jsonl") }
 
     /// This session's delivery files; the shared surfaces come from `base`.
     func deliveryPaths(sharing base: RelayVoiceCommandDelivery.Paths = .init()) -> RelayVoiceCommandDelivery.Paths {

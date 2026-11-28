@@ -47,6 +47,16 @@ enum WorkspaceDirectoryPicker {
         return runAppKitPanel(panel) == nil ? [] : panel.urls
     }
 
+    /// RR-556: the Workspace chat's attach button: any files or images.
+    static func runAppKitFilePanel(message: String) -> [URL] {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = message
+        return runAppKitPanel(panel) == nil ? [] : panel.urls
+    }
+
     static func runAppKitPanel(_ panel: NSSavePanel) -> URL? {
         NSApplication.shared.activate(ignoringOtherApps: true)
         placeOnActiveDisplay(panel)
