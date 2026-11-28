@@ -225,6 +225,20 @@ final class SessionControlTests: XCTestCase {
         XCTAssertFalse(core.appUnavailable)
     }
 
+    /// RR-555: Get Tailscale shows only when no address answered.
+    func testNoRouteOnlyForTheUnreachableFailure() {
+        func status(_ connection: RemoteSession.State, _ disconnect: String?, appUnavailable: Bool = false) -> MacSessionStatus {
+            MacSessionStatus(connection: connection, appUnavailable: appUnavailable, mac: nil, error: nil,
+                             lastDisconnect: disconnect)
+        }
+        XCTAssertTrue(status(.waiting(retryIn: 1), RemoteFailure.unreachable.code).noRoute)
+        XCTAssertFalse(status(.waiting(retryIn: 1), RemoteFailure.livenessTimeout.code).noRoute)
+        XCTAssertFalse(status(.waiting(retryIn: 1), RemoteFailure.unreachable.code, appUnavailable: true).noRoute)
+        XCTAssertFalse(status(.connecting, RemoteFailure.unreachable.code).noRoute)
+        XCTAssertFalse(status(.connectedToApp, RemoteFailure.unreachable.code).noRoute)
+        XCTAssertFalse(status(.waiting(retryIn: 1), nil).noRoute)
+    }
+
     // MARK: Picker
 
     func testStatusFollowsTheConnectionAndTheMacsState() {

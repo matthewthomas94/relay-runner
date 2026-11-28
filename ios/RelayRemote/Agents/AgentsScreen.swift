@@ -41,6 +41,7 @@ struct AgentsScreen: View {
     @State private var pickingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @Environment(\.hostsPanels) private var hostsPanels
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// How far the dock sits above the tab bar (Figma Final 21).
@@ -243,7 +244,8 @@ struct AgentsScreen: View {
             return nil
         case .unreachable:
             return RelayBanner(icon: .wifiOff, title: "Mac unreachable", message: "Check Wi-Fi or Tailscale.",
-                               isError: true, action: .init(title: "Retry", perform: actions.retry))
+                               isError: true, action: .init(title: "Retry", perform: actions.retry),
+                               link: state.noRoute ? .init(title: "Get Tailscale", perform: { openURL(RelayBanner.tailscaleAppStoreURL) }) : nil)
         case .appNotRunning:
             return RelayBanner(icon: .laptop, title: "Relay Runner isn’t running", message: "Open it on your Mac.",
                                action: .init(title: "Retry", perform: actions.retry))

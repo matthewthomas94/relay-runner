@@ -48,6 +48,8 @@ final class RelayRemoteController {
         let name: String
         let fingerprint: String
         let restrictedToNetwork: Bool
+        /// Its pairing code held this Mac's Tailscale address (RR-555).
+        var pairedWithTailscale = false
     }
 
     private(set) var remoteLogin = RemoteLoginState.checking
@@ -55,6 +57,7 @@ final class RelayRemoteController {
     private(set) var devices: [Device] = []
     private(set) var errorMessage: String?
     var restrictToNetwork = false
+    let tailscale = TailscaleSetup()
 
     @ObservationIgnored private let environment: RelayRemoteEnvironment
     @ObservationIgnored private let hostCandidates: @Sendable () -> [String]
@@ -83,12 +86,14 @@ final class RelayRemoteController {
     func reloadDevices() {
         do {
             let names = RelayRemoteDeviceNames.load(environment: environment)
+            let withTailscale = RelayRemoteTailscaleDevices.load(environment: environment)
             devices = try environment.authorizedKeys.deviceKeys().map { key in
                 Device(
                     id: key.deviceID,
                     name: names[key.deviceID] ?? key.deviceID,
                     fingerprint: key.publicKey.fingerprint,
-                    restrictedToNetwork: key.restrictedToNetwork
+                    restrictedToNetwork: key.restrictedToNetwork,
+                    pairedWithTailscale: withTailscale.contains(key.deviceID)
                 )
             }
         } catch {

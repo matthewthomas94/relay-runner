@@ -76,6 +76,8 @@ struct AgentsScreenState: Equatable {
     /// The Mac reports the selected agent stopped (screen 24).
     var notRunning: Bool
     var reachability: AgentsModel.Reachability
+    /// RR-555: unreachable because no address answered: the banner offers Get Tailscale.
+    var noRoute: Bool
     var isTalking: Bool
     var transcript: String
     var talkMode: TalkMode
@@ -112,6 +114,7 @@ struct AgentsScreenState: Equatable {
         isStarting = agents.isStarting(selected)
         notRunning = agents.isStopped(selected) && !voice.isTalking
         reachability = agents.reachability
+        noRoute = agents.reachability == .unreachable && agents.noRoute
         isTalking = voice.isTalking
         transcript = voice.transcript
         self.talkMode = talkMode

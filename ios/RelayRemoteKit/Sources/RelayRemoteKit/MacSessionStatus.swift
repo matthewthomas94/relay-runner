@@ -29,8 +29,12 @@ public struct MacSessionStatus: Equatable, Sendable {
     /// RR-532: every agent's state, in table order, while the Mac is reached
     /// and reports it; empty otherwise.
     public let agents: [AgentStatus]
+    /// RR-555: unreachable because no address answered (`RemoteFailure.unreachable`),
+    /// the case Tailscale fixes away from home.
+    public let noRoute: Bool
 
-    public init(connection: RemoteSession.State, appUnavailable: Bool, mac: SessionState?, error: String?) {
+    public init(connection: RemoteSession.State, appUnavailable: Bool, mac: SessionState?, error: String?,
+                lastDisconnect: String? = nil) {
         projects = mac?.projects ?? []
         agents = connection == .connected || connection == .connectedToApp ? mac?.agents ?? [] : []
         let running = mac?.session == .ready || mac?.session == .starting
@@ -61,12 +65,13 @@ public struct MacSessionStatus: Equatable, Sendable {
             }
             projectName = nil
         }
+        noRoute = phase == .unreachable && lastDisconnect == RemoteFailure.unreachable.code
     }
 
     @MainActor
     public init(_ session: RemoteSession) {
         self.init(connection: session.state, appUnavailable: session.appUnavailable, mac: session.macSession,
-                  error: session.sessionError)
+                  error: session.sessionError, lastDisconnect: session.lastDisconnect)
     }
 
     /// Start needs Relay Runner and no session, and a project that can start.
