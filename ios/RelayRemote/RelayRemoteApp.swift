@@ -1,3 +1,4 @@
+import RelayRemoteKit
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -23,6 +24,9 @@ struct RelayRemoteApp: App {
 /// before launch finishes.
 @MainActor
 final class RelayRemoteAppDelegate: NSObject, UIApplicationDelegate {
+    /// RR-561: from the app's first code to its first frame (`AppFlowRouter`).
+    static let launch = RelayPerf.begin("Launch")
+    private let launchBegan = RelayRemoteAppDelegate.launch
     let model = AppModel()
     private let notifications = NotificationRouter()
 

@@ -1,4 +1,5 @@
 import Foundation
+import RelayRemoteKit
 
 /// One line of an agent's chat (RR-540).
 struct ChatMessage: Codable, Equatable, Identifiable {
@@ -48,9 +49,11 @@ struct ChatStore {
 
     func save(_ messages: [ChatMessage], for agent: String) {
         guard let directory, let url = url(agent) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(Self.capped(messages)) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        RelayPerf.measure("ChatSave") {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard let data = try? JSONEncoder().encode(Self.capped(messages)) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     static func capped(_ messages: [ChatMessage]) -> [ChatMessage] {

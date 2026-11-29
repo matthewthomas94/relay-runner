@@ -65,7 +65,9 @@ final class AgentsModel {
         self.defaults = defaults
         let saved = defaults.string(forKey: Self.selectionKey)
         selected = saved.flatMap { Self.slugs.contains($0) ? $0 : nil } ?? Self.slugs[0]
-        for slug in Self.slugs { chats[slug] = store.load(slug) }
+        RelayPerf.measure("ChatsLoad") {
+            for slug in Self.slugs { chats[slug] = store.load(slug) }
+        }
     }
 
     static func name(_ slug: String) -> String {
@@ -142,6 +144,7 @@ final class AgentsModel {
             seqOwners[seq] = agent
             return
         }
+        RelayPerf.untilFrame("ChatAppend")
         chat.append(message)
         chat = ChatStore.capped(chat)
         chats[agent] = chat

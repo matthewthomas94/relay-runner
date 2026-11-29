@@ -65,7 +65,10 @@ private struct LiveAgentsScreen: View {
 
     private func actions(playing: String?) -> AgentsScreenActions {
         AgentsScreenActions(
-            select: { agents.select($0) },
+            select: {
+                RelayPerf.untilFrame("AgentSwitch")
+                agents.select($0)
+            },
             setWorkStyle: { agents.setWorkStyle($0, for: agents.selected) },
             send: { agents.send($0, files: $1) },
             upload: { try await agents.upload($0, name: $1, progress: $2) },
