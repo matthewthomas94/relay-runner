@@ -25,6 +25,9 @@ final class AppModel {
     private(set) var paired: PairedMac?
     private(set) var session: RemoteSession?
     private(set) var voice: VoiceController?
+    /// RR-558: Phonon 2 speech recognition, downloaded and prepared in the
+    /// background while Apple's recognizer serves.
+    let phonon: PhononModel
     /// The Agents tab's chats, selection and per-agent state (RR-540).
     let agents: AgentsModel
     private(set) var pairingState = PairingState.idle
@@ -75,13 +78,18 @@ final class AppModel {
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var bootstrapped = false
     @ObservationIgnored private var isForeground = true
+    /// RR-558: frees Phonon's memory after a long time in the background.
+    @ObservationIgnored private var phononRelease: Task<Void, Never>?
+    static let phononReleaseDelay: Duration = .seconds(600)
     @ObservationIgnored private let remoteModePreference: RemoteModePreference
     @ObservationIgnored private let playbackModePreference: PlaybackModePreference
 
     init(remoteModePreference: RemoteModePreference = RemoteModePreference(),
          playbackModePreference: PlaybackModePreference = PlaybackModePreference(),
          agents: AgentsModel? = nil,
-         notificationCenter: LocalNotificationCenter? = nil) {
+         notificationCenter: LocalNotificationCenter? = nil,
+         phonon: PhononModel? = nil) {
+        self.phonon = phonon ?? PhononModel()
         self.remoteModePreference = remoteModePreference
         self.playbackModePreference = playbackModePreference
         self.agents = agents ?? AgentsModel()
@@ -165,6 +173,29 @@ final class AppModel {
             Task { @MainActor in self?.session?.retryNow() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "relay-remote.path"))
+        // RR-558: under memory pressure in the background, Phonon goes first.
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isForeground else { return }
+                self.phonon.release()
+            }
+        }
+    }
+
+    /// RR-558: Settings › Voice › Speech Recognition.
+    func setSpeechEngine(_ engine: SpeechEngine) {
+        SpeechEnginePreference().engine = engine
+        // Choosing Apple stops a download under way and frees the model.
+        if engine == .apple { phonon.release() }
+        startPhononIfChosen()
+    }
+
+    /// Downloads or reloads Phonon when it is the chosen engine. An explicit
+    /// Apple choice never downloads it.
+    private func startPhononIfChosen() {
+        guard SpeechEnginePreference().engine == .phonon else { return }
+        phonon.start()
     }
 
     // MARK: - Talk to Relay (RR-557)
@@ -263,6 +294,9 @@ final class AppModel {
         switch phase {
         case .active:
             isForeground = true
+            phononRelease?.cancel()
+            phononRelease = nil
+            if voice != nil { startPhononIfChosen() }
             notifier.enteredForeground(showing: agents.selected)
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
@@ -273,6 +307,12 @@ final class AppModel {
         case .background:
             isForeground = false
             saveResumePoint()
+            phononRelease?.cancel()
+            phononRelease = Task { [weak self] in
+                try? await Task.sleep(for: Self.phononReleaseDelay)
+                guard !Task.isCancelled, let self, !isForeground else { return }
+                phonon.release()
+            }
             voice?.pauseAutoPlay()
             // RR-545: Reply notifications hold the audio session and keep the
             // channel open. Otherwise a reply still playing, or an utterance
@@ -307,7 +347,7 @@ final class AppModel {
         let session = RemoteSession(configuration: configuration, transport: transport,
                                     endpoints: endpoints ?? MacEndpointResolver(mac: mac))
         self.session = session
-        let voice = VoiceController(session: session)
+        let voice = VoiceController(session: session, phonon: phonon)
         voice.remoteMode = remoteMode
         voice.playbackMode = playbackMode
         voice.onAudioIdle = { [weak self] in self?.audioBecameIdle() }
@@ -338,6 +378,7 @@ final class AppModel {
         voice.onListeningChange = { TalkControlState.setTalking($0) }
         if isForeground { session.start() }
         observeStatus(of: session)
+        startPhononIfChosen()
     }
 
     private func audioBecameIdle() {

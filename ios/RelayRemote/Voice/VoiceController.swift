@@ -75,7 +75,7 @@ final class VoiceController {
     @ObservationIgnored private let session: RemoteSession
     @ObservationIgnored private let audio = AudioSessionController()
     @ObservationIgnored private let player = AudioQueueSpeechPlayer()
-    @ObservationIgnored private let recognizer = SpeechRecognizer()
+    @ObservationIgnored private let recognizer: SpeechRecognizer
     /// What the microphone hears, for the sound wave and the listening dots.
     @ObservationIgnored let micLevel = MicLevelMeter()
     @ObservationIgnored private let queue: SpeechPlaybackQueue
@@ -98,8 +98,10 @@ final class VoiceController {
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
 
-    init(session: RemoteSession) {
+    /// `phonon` is RR-558's Phonon 2; without it only Apple's recognizer is used.
+    init(session: RemoteSession, phonon: PhononModel? = nil) {
         self.session = session
+        recognizer = SpeechRecognizer(phonon: phonon)
         // No synthesizer: the phone never speaks in its own voice. The Mac
         // has taken up to 9 s to voice a reply, so its audio gets 30 s.
         queue = SpeechPlaybackQueue(synthesizer: nil, player: player, audioWait: 30, log: .system) { [weak session] ack in

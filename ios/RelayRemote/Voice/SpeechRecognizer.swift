@@ -7,6 +7,11 @@ import Speech
 /// utterance: the caller decides where an utterance ends (push-to-talk
 /// release or the second tap), calls `finishUtterance()` for the
 /// final text, and starts the next one.
+///
+/// RR-558: the one engine seam. `startUtterance` picks Phonon 2
+/// (`PhononUtterance`) when it is chosen and ready, else Apple's analyzer,
+/// and that engine serves the whole utterance. Capture, the RR-557 hold, the
+/// transcript and voice-level callbacks and the final text are the same for both.
 @MainActor
 final class SpeechRecognizer {
     enum Readiness: Equatable {
@@ -18,7 +23,8 @@ final class SpeechRecognizer {
         case failed(String)
     }
 
-    private(set) var readiness = Readiness.unknown
+    /// Apple's recognizer, and the microphone permission.
+    private(set) var appleReadiness = Readiness.unknown
     private(set) var isCapturing = false
     private var isPreparing = false
     private(set) var locale = Locale.current
@@ -39,6 +45,31 @@ final class SpeechRecognizer {
     private var resultsTask: Task<Void, Never>?
     private var finalText = ""
     private var volatileText = ""
+    /// RR-558: Phonon 2, when the app has one; nil uses Apple's only.
+    private let phonon: PhononModel?
+    private let preference: () -> SpeechEngine
+    /// The open Phonon utterance, and the token its partials carry.
+    private var phononUtterance: PhononUtterance?
+    private var phononToken: UUID?
+
+    init(phonon: PhononModel? = nil, preference: @escaping () -> SpeechEngine = { SpeechEnginePreference().engine }) {
+        self.phonon = phonon
+        self.preference = preference
+    }
+
+    /// The engine the next utterance uses: Phonon only while it is chosen
+    /// and ready. An open utterance keeps the engine it started with.
+    var activeEngine: SpeechEngine {
+        SpeechEngine.active(preference: preference(), phononReady: phonon?.isReady == true)
+    }
+
+    /// Whether talking can start: ready with a ready Phonon and the
+    /// microphone allowed, otherwise Apple's readiness.
+    var readiness: Readiness {
+        if appleReadiness == .microphoneDenied { return .microphoneDenied }
+        if activeEngine == .phonon, AVAudioApplication.shared.recordPermission == .granted { return .ready }
+        return appleReadiness
+    }
 
     /// Makes sure the microphone is allowed and the on-device model is
     /// installed. Without `prompting` an undecided microphone permission is
@@ -46,46 +77,46 @@ final class SpeechRecognizer {
     func prepare(prompting: Bool) async {
         switch AVAudioApplication.shared.recordPermission {
         case .denied:
-            readiness = .microphoneDenied
+            appleReadiness = .microphoneDenied
             return
         case .undetermined:
             guard prompting else { return }
             guard await AVAudioApplication.requestRecordPermission() else {
-                readiness = .microphoneDenied
+                appleReadiness = .microphoneDenied
                 return
             }
         default:
             break
         }
-        guard readiness != .ready, !isPreparing else { return }
+        guard appleReadiness != .ready, !isPreparing else { return }
         isPreparing = true
         defer { isPreparing = false }
         locale = Self.pickLocale(from: await SpeechTranscriber.supportedLocales)
         let probe = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
         switch await AssetInventory.status(forModules: [probe]) {
         case .unsupported:
-            readiness = .unsupported
+            appleReadiness = .unsupported
         case .installed:
-            readiness = .ready
+            appleReadiness = .ready
             warmUp()
         case .supported, .downloading:
             do {
                 if let request = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
-                    readiness = .downloading(0)
+                    appleReadiness = .downloading(0)
                     let observation = request.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
                         let fraction = progress.fractionCompleted
-                        Task { @MainActor in self?.readiness = .downloading(fraction) }
+                        Task { @MainActor in self?.appleReadiness = .downloading(fraction) }
                     }
                     defer { observation.invalidate() }
                     try await request.downloadAndInstall()
                 }
-                readiness = .ready
+                appleReadiness = .ready
                 warmUp()
             } catch {
-                readiness = .failed("model")
+                appleReadiness = .failed("model")
             }
         @unknown default:
-            readiness = .failed("model")
+            appleReadiness = .failed("model")
         }
     }
 
@@ -102,6 +133,13 @@ final class SpeechRecognizer {
     /// the analyzer gets ready and transcribed first.
     func startUtterance() async throws {
         try beginCapture()
+        if activeEngine == .phonon, let transcribe = phonon?.transcribe {
+            try startPhononUtterance(transcribe)
+            return
+        }
+        // Phonon chosen but released after a long time in the background:
+        // this utterance uses Apple's, and Phonon loads again for the next.
+        if preference() == .phonon { phonon?.start() }
         // A warm-up still loading the model finishes first; it is the same work.
         await warming?.value
         let next: (analyzer: SpeechAnalyzer, transcriber: SpeechTranscriber)
@@ -122,7 +160,9 @@ final class SpeechRecognizer {
         // The held audio goes into the stream first, then the live audio, so
         // nothing said while the analyzer starts is lost.
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        tap.begin(continuation: continuation, converter: converter, format: format)
+        tap.begin(converter: converter, format: format,
+                  deliver: { continuation.yield(AnalyzerInput(buffer: $0)) },
+                  finish: { continuation.finish() })
         self.analyzer = analyzer
         resultsTask = Task { [weak self] in
             do {
@@ -141,6 +181,11 @@ final class SpeechRecognizer {
     /// Ends the current utterance, flushes the analyzer and returns its text.
     func finishUtterance() async -> String {
         tap.end()
+        if let utterance = phononUtterance {
+            phononUtterance = nil
+            phononToken = nil
+            return await utterance.finish()
+        }
         guard let analyzer else { return "" }
         self.analyzer = nil
         try? await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -152,6 +197,12 @@ final class SpeechRecognizer {
     /// Drops the current utterance without a result.
     func cancelUtterance() async {
         tap.end()
+        if let utterance = phononUtterance {
+            phononUtterance = nil
+            phononToken = nil
+            utterance.cancel()
+            return
+        }
         guard let analyzer else { return }
         self.analyzer = nil
         await analyzer.cancelAndFinishNow()
@@ -170,7 +221,7 @@ final class SpeechRecognizer {
 
     /// Feeds the analyzer again after `pauseFeeding`, if an utterance is open.
     func resumeFeeding() {
-        guard analyzer != nil else { return }
+        guard analyzer != nil || phononUtterance != nil else { return }
         tap.setFeeding(true)
     }
 
@@ -184,9 +235,32 @@ final class SpeechRecognizer {
 
     // MARK: - Internals
 
+    /// RR-558: the microphone converted to 16 kHz mono for Phonon, with
+    /// partials from snapshots. The RR-557 hold flushes into it as into Apple's.
+    private func startPhononUtterance(_ transcribe: @escaping PhononModel.Transcribe) throws {
+        guard let converter = AVAudioConverter(from: engine.inputNode.outputFormat(forBus: 0),
+                                               to: PhononUtterance.format) else {
+            throw RecognizerError.noAudioFormat
+        }
+        // Apple's warm analyzer is not needed while Phonon serves.
+        prepared = nil
+        let token = UUID()
+        let utterance = PhononUtterance(transcribe: transcribe) { [weak self] text in
+            Task { @MainActor [weak self] in
+                guard let self, phononToken == token else { return }
+                onTranscript?(text)
+            }
+        }
+        phononToken = token
+        phononUtterance = utterance
+        tap.begin(converter: converter, format: PhononUtterance.format,
+                  deliver: { utterance.append($0) }, finish: {})
+        utterance.start()
+    }
+
     /// Loads the next utterance's analyzer and model ahead of the press.
     private func warmUp() {
-        guard readiness == .ready, prepared == nil, warming == nil else { return }
+        guard appleReadiness == .ready, activeEngine == .apple, prepared == nil, warming == nil else { return }
         warming = Task { [weak self] in
             guard let self else { return }
             let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
@@ -266,15 +340,16 @@ final class SpeechRecognizer {
     }
 
     /// Shared with the audio thread: holds tap buffers until the analyzer is
-    /// ready (`CaptureHandoff`), then converts them to the analyzer's format
-    /// and yields them while an utterance is open.
+    /// ready (`CaptureHandoff`), then converts them to the engine's format
+    /// and delivers them while an utterance is open.
     private final class TapState: @unchecked Sendable {
         /// About 45 s at 2048 frames and 48 kHz.
         static let heldLimit = 1024
 
         private let lock = NSLock()
         private var handoff = CaptureHandoff<AVAudioPCMBuffer>(limit: heldLimit)
-        private var continuation: AsyncStream<AnalyzerInput>.Continuation?
+        private var deliver: ((AVAudioPCMBuffer) -> Void)?
+        private var finish: (() -> Void)?
         private var converter: AVAudioConverter?
         private var format: AVAudioFormat?
 
@@ -283,11 +358,13 @@ final class SpeechRecognizer {
             lock.withLock { handoff.arm() }
         }
 
-        /// The analyzer is ready: the held buffers go first, in order.
-        func begin(continuation: AsyncStream<AnalyzerInput>.Continuation, converter: AVAudioConverter, format: AVAudioFormat) {
+        /// The engine is ready: the held buffers go first, in order.
+        func begin(converter: AVAudioConverter, format: AVAudioFormat,
+                   deliver: @escaping (AVAudioPCMBuffer) -> Void, finish: @escaping () -> Void) {
             lock.withLock {
-                self.continuation?.finish()
-                self.continuation = continuation
+                self.finish?()
+                self.deliver = deliver
+                self.finish = finish
                 self.converter = converter
                 self.format = format
                 handoff.arm()
@@ -302,8 +379,9 @@ final class SpeechRecognizer {
         func end() {
             lock.withLock {
                 handoff.end()
-                continuation?.finish()
-                continuation = nil
+                finish?()
+                finish = nil
+                deliver = nil
             }
         }
 
@@ -316,9 +394,9 @@ final class SpeechRecognizer {
             yield(ready)
         }
 
-        /// Converts one buffer and yields it; called with the lock held.
+        /// Converts one buffer and delivers it; called with the lock held.
         private func yield(_ buffer: AVAudioPCMBuffer) {
-            guard let continuation, let converter, let format else { return }
+            guard let deliver, let converter, let format else { return }
             let ratio = format.sampleRate / buffer.format.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -334,7 +412,7 @@ final class SpeechRecognizer {
                 return buffer
             }
             guard status != .error, converted.frameLength > 0 else { return }
-            continuation.yield(AnalyzerInput(buffer: converted))
+            deliver(converted)
         }
 
         private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {

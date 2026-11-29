@@ -64,6 +64,7 @@ private struct SettingsContent: View {
 
     @State private var settings: SettingsViewModel
     @State private var talk = TalkModePreference().mode
+    @State private var speechEngine = SpeechEnginePreference().engine
     @State private var triggerAgent = TriggerAgentPreference().agent
     @State private var notificationsOn = ReplyNotificationsPreference().isOn
     @State private var notificationsDenied = false
@@ -150,6 +151,7 @@ private struct SettingsContent: View {
                 SegmentedRow(title: "Talk", options: [("Hold", TalkMode.hold), ("Toggle", TalkMode.toggle)],
                              selection: $talk)
             }
+            SettingsRow { speechRecognition }
             SettingsRow {
                 // RR-557: who "Talk to Relay" talks to.
                 SegmentedRow(title: "Action Button Agent",
@@ -173,7 +175,30 @@ private struct SettingsContent: View {
             SettingsRow(isLast: true) { speechSpeed }
         }
         .onChange(of: talk) { _, mode in TalkModePreference().mode = mode }
+        .onChange(of: speechEngine) { _, engine in model.setSpeechEngine(engine) }
         .onChange(of: triggerAgent) { _, agent in TriggerAgentPreference().agent = agent }
+    }
+
+    /// RR-558: Phonon 2 (recommended, the default) or Apple's on-device
+    /// recognizer, and while Phonon is chosen, how far it has got.
+    private var speechRecognition: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SegmentedRow(title: "Speech Recognition",
+                         subtitle: "Phonon 2 is recommended. Apple's recognizer runs on device.",
+                         options: [("Phonon 2", SpeechEngine.phonon), ("Apple", SpeechEngine.apple)],
+                         selection: $speechEngine)
+            if speechEngine == .phonon {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(model.phonon.status.settingsLine)
+                        .relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if case .failed = model.phonon.status {
+                        Button { model.phonon.retry() } label: { RelayButtonLabel("Retry", icon: .rotateCcw) }
+                            .buttonStyle(.relaySecondary)
+                    }
+                }
+            }
+        }
     }
 
     private var speechSpeed: some View {
