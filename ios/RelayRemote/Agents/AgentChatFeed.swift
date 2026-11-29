@@ -1,3 +1,4 @@
+import RelayRemoteKit
 import SwiftUI
 
 /// The selected agent's chat, newest at the bottom. It fades out at its top
@@ -10,6 +11,41 @@ struct AgentChatFeed: View {
     /// The reply the dock's Play will play (Queue mode): a Border Beam in
     /// the playback purple runs round its edge (user, 2026-11-28).
     var waitingSeq: Int?
+    /// RR-561: how many of the oldest messages are not laid out yet. A long
+    /// chat's 200 rows take about 300 ms to lay out, and switching to its
+    /// agent, coming back to the Agents tab and the launch all waited for
+    /// that before their first frame. Only the newest `page` are laid out
+    /// while the chat rests at its newest message; the rest join the first
+    /// time it is scrolled up and comes to rest (`showHistory`).
+    @State private var held: Int
+    /// Where the chat is scrolled to, to put it back when rows join above.
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var paging = Paging()
+
+    /// Kept out of view state: a change here must not redraw the chat.
+    private final class Paging {
+        /// The held rows were asked for and have not been laid out yet.
+        var pending = false
+        /// How far the chat is scrolled up from its newest message.
+        var fromBottom: CGFloat = 0
+    }
+
+    private struct Extent: Equatable {
+        var height: CGFloat
+        var offset: CGFloat
+        var fromBottom: CGFloat
+    }
+
+    /// Rows laid out for the first frame: several screens' worth.
+    static let page = 24
+
+    init(name: String, messages: [ChatMessage], speakingSeq: Int? = nil, waitingSeq: Int? = nil) {
+        self.name = name
+        self.messages = messages
+        self.speakingSeq = speakingSeq
+        self.waitingSeq = waitingSeq
+        _held = State(initialValue: max(0, messages.count - Self.page))
+    }
 
     static let topFade: CGFloat = 32
     /// The chat's own top fade: long and eased into the black behind, so
@@ -29,7 +65,8 @@ struct AgentChatFeed: View {
                 // share it from before the Mac restarted.
                 let speakingID = speakingSeq.flatMap { seq in messages.last(where: { $0.seq == seq })?.id }
                 let waitingID = waitingSeq.flatMap { seq in messages.last(where: { $0.seq == seq })?.id }
-                ForEach(messages) { message in
+                // A chat that got shorter still shows its newest page.
+                ForEach(messages.dropFirst(min(held, max(0, messages.count - Self.page)))) { message in
                     row(message, speaking: message.id == speakingID,
                         waiting: message.id == waitingID && message.id != speakingID)
                         // New rows rise in from below, unblurring as they
@@ -50,6 +87,23 @@ struct AgentChatFeed: View {
         }
         .scrollIndicators(.hidden)
         .defaultScrollAnchor(.bottom)
+        .scrollPosition($position)
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle { showHistory() }
+        }
+        // Rows added above a scrolled chat would push what is being read
+        // down the screen, so it is moved back by their height in the same
+        // layout pass.
+        .onScrollGeometryChange(for: Extent.self) { geometry in
+            Extent(height: geometry.contentSize.height, offset: geometry.contentOffset.y,
+                   fromBottom: geometry.contentSize.height + geometry.contentInsets.bottom
+                       - geometry.containerSize.height - geometry.contentOffset.y)
+        } action: { old, new in
+            paging.fromBottom = new.fromBottom
+            guard paging.pending, new.height > old.height else { return }
+            paging.pending = false
+            position.scrollTo(y: new.offset + new.height - old.height)
+        }
         // Dragging the chat down pulls the keyboard away with it.
         .scrollDismissesKeyboard(.interactively)
         // Only the top edge fades, under the agent; the bottom scrolls straight
@@ -72,6 +126,17 @@ struct AgentChatFeed: View {
             // their glass instead of stopping at their edge.
             .ignoresSafeArea(edges: .bottom)
         }
+    }
+
+    /// The chat has come to rest scrolled up from its newest message: the
+    /// reader is going back, so the held rows are laid out. Never under a
+    /// moving finger or a coasting chat, where placing it again would stop
+    /// the scroll.
+    private func showHistory() {
+        guard held > 0, paging.fromBottom > 1 else { return }
+        RelayPerf.untilFrame("ChatHistory")
+        paging.pending = true
+        held = 0
     }
 
     @ViewBuilder
