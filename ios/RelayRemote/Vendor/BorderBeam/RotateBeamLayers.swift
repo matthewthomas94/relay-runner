@@ -150,7 +150,10 @@ struct RotateBeamLayers: View {
     @Environment(\.beamFrozenTime) private var frozenTime
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        // Relay Remote (RR-560): 30 frames a second. Uncapped, the beam's three
+        // shader layers redrew at the display's full rate for as long as a
+        // reply waited for Play; it creeps round too slowly for that to show.
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
             let t = frozenTime ?? timeline.date.timeIntervalSinceReferenceDate
             layers(at: t, fade: frozenTime != nil ? 1 : fade.value(at: timeline.date))
         }
