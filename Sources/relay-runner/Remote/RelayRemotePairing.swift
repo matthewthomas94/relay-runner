@@ -73,6 +73,8 @@ actor RelayRemotePairingSession {
     private let onFinish: @Sendable (RelayRemotePairingOutcome) async -> Void
 
     private var state = State.idle
+    /// The pairing code held a Tailscale address (RR-555).
+    private var offeredTailscale = false
     private var pairingID = ""
     private var token = Data()
     private var pairingPublicKey: SSHPublicKey?
@@ -127,9 +129,11 @@ actor RelayRemotePairingSession {
         }
         environment.log("pairing started")
 
+        let hosts = hostCandidates()
+        offeredTailscale = RelayRemoteTailscaleDevices.includesTailscale(hosts)
         return RelayRemotePairingPayload(
             user: environment.userName,
-            hosts: hostCandidates(),
+            hosts: hosts,
             port: environment.sshPort,
             hostKeys: RelayRemoteHostInfo.hostKeyFingerprints(directory: environment.hostKeyDirectory),
             pairingID: pairingID,
@@ -215,6 +219,7 @@ actor RelayRemotePairingSession {
                 return Self.errorFrame("pairing_failed", "The Mac could not save the device key")
             }
             RelayRemoteDeviceNames.set(name, for: frame.device_id, environment: environment)
+            RelayRemoteTailscaleDevices.set(frame.device_id, pairedWithTailscale: offeredTailscale, environment: environment)
             environment.log("device paired")
             await finish(.paired(deviceName: name))
             return Self.jsonLine(["type": "paired", "device_id": frame.device_id])
@@ -357,5 +362,6 @@ enum RelayRemoteDevices {
     static func unpair(deviceID: String, environment: RelayRemoteEnvironment) throws {
         try environment.authorizedKeys.replace([.device(deviceID)], with: [])
         RelayRemoteDeviceNames.set(nil, for: deviceID, environment: environment)
+        RelayRemoteTailscaleDevices.set(deviceID, pairedWithTailscale: false, environment: environment)
     }
 }

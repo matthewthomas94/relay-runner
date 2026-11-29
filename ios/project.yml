@@ -20,6 +20,10 @@ packages:
     path: RelayRemoteKit
   relay-runner:
     path: ..
+  # RR-558: Phonon 2 on the phone, at the Mac's pinned revision (Package.swift).
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    revision: 0b1f46289fe27d95b5e66ad8be46e64f5ee02ae7
 targets:
   RelayRemote:
     type: application
@@ -28,6 +32,7 @@ targets:
       - path: RelayRemote
         excludes:
           - Info.plist
+      - path: RelayRemoteShared
     configFiles:
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
@@ -37,10 +42,36 @@ targets:
         PRODUCT_NAME: RelayRemote
         INFOPLIST_FILE: RelayRemote/Info.plist
         TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/RelayRemote.entitlements
     dependencies:
+      - target: RelayRemoteControls
+        embed: true
       - package: RelayRemoteKit
       - package: relay-runner
         product: RelayRemoteProtocol
+      - package: FluidAudio
+  # RR-557: the Talk control for Control Center, the Lock Screen and the
+  # Action button. RelayRemoteShared holds the intent both targets build.
+  RelayRemoteControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RelayRemoteControls
+        excludes:
+          - Info.plist
+      - path: RelayRemoteShared
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.relayrunner.remote.controls
+        INFOPLIST_FILE: RelayRemoteControls/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Relay Remote
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: Config/RelayRemoteControls.entitlements
   RelayRemoteTests:
     type: bundle.unit-test
     platform: iOS

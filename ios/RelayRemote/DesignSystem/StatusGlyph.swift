@@ -29,24 +29,26 @@ struct StatusGlyph: View {
     @State private var changing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Frames a second. A glyph can show working, or playing while a reply
+    /// waits for Play, for hours, so their steady motion draws half as often
+    /// as a change of state or the listening glyph (RR-560).
+    static let ambientFPS = 30
+    static let activeFPS = 60
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !needsFrames)) { timeline in
-            Canvas { context, canvasSize in
-                let scale = min(canvasSize.width, canvasSize.height) / StatusGlyphRenderer.artworkSize
-                let elapsed = timeline.date.timeIntervalSince(changedAt)
-                let progress = reduceMotion ? 1 : min(1, max(0, elapsed / StatusGlyphRenderer.changeDuration))
-                let dots = StatusGlyphRenderer.dots(
-                    state: state, from: source, progress: progress,
-                    time: timeline.date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion)
-                for dot in dots where dot.alpha > 0.001 {
-                    let radius = dot.diameter / 2 * scale
-                    let center = CGPoint(x: dot.center.x * scale, y: dot.center.y * scale)
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                               width: radius * 2, height: radius * 2)),
-                        with: .color(Color(.sRGB, red: dot.color.x, green: dot.color.y, blue: dot.color.z,
-                                           opacity: dot.alpha)))
-                }
+        FrameCanvas(fps: state != .listening && !changing ? Self.ambientFPS : Self.activeFPS,
+                    paused: !needsFrames) { [state, source, changedAt, reduceMotion] context, canvasSize, now in
+            let scale = min(canvasSize.width, canvasSize.height) / StatusGlyphRenderer.artworkSize
+            let elapsed = now - changedAt.timeIntervalSinceReferenceDate
+            let progress = reduceMotion ? 1 : min(1, max(0, elapsed / StatusGlyphRenderer.changeDuration))
+            let dots = StatusGlyphRenderer.dots(
+                state: state, from: source, progress: progress, time: now, reduceMotion: reduceMotion)
+            for dot in dots where dot.alpha > 0.001 {
+                let radius = dot.diameter / 2 * scale
+                let center = CGPoint(x: dot.center.x * scale, y: dot.center.y * scale)
+                context.setFillColor(red: dot.color.x, green: dot.color.y, blue: dot.color.z, alpha: dot.alpha)
+                context.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius,
+                                               width: radius * 2, height: radius * 2))
             }
         }
         .frame(width: size, height: size)
@@ -58,6 +60,7 @@ struct StatusGlyph: View {
                 if Date.now.timeIntervalSince(changedAt) >= StatusGlyphRenderer.changeDuration { changing = false }
             }
         }
+        .accessibilityElement()
         .accessibilityLabel(Self.accessibilityLabel(state))
     }
 

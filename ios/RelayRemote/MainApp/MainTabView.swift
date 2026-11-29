@@ -1,3 +1,4 @@
+import RelayRemoteKit
 import SwiftUI
 
 /// The app after onboarding: the selected tab's content above the glass tab
@@ -338,7 +339,10 @@ struct MainTabView: View {
 
     /// The selected tab, for the tab bar and the requests that switch tabs.
     private var tabSelection: Binding<MainTab> {
-        Binding(get: { selection }, set: { selection = $0 })
+        Binding(get: { selection }, set: {
+            if $0 != selection { RelayPerf.untilFrame("TabSwitch") }
+            selection = $0
+        })
     }
 }
 

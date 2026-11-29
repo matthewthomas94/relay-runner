@@ -171,6 +171,21 @@ class SuppressedGreetingContract:
         )
 
 
+class HeldGreetingContract:
+    greeting = "hold"
+
+    def test_held_greeting_keeps_the_first_messenger_reply(self):
+        """Process: `--hold-startup-greeting` (RR-563: a phone in Remote mode
+        will reattach) speaks no greeting at start but still hands the first
+        user turn to the messenger; `__GREET__` speaks the held greeting."""
+        self.turn("this first turn reaches the messenger")
+        self.box.wait_messenger_prompt("user_turn", "this first turn reaches the messenger")
+        self.assertFalse(self.box.spoken(text=STARTUP_GREETING))
+        self.box.control("__GREET__:" + self.session.key)
+        greeting = self.box.wait_spoken(text=STARTUP_GREETING, session_key=self.session.key)
+        self.assertEqual(greeting["kind"], "fallback")
+
+
 class WithoutOrchestratorContract:
     orchestrator = False
 
@@ -249,6 +264,14 @@ class ClaudeSuppressedGreeting(SuppressedGreetingContract, BridgeCase):
 
 
 class CodexSuppressedGreeting(SuppressedGreetingContract, BridgeCase):
+    provider = "codex"
+
+
+class ClaudeHeldGreeting(HeldGreetingContract, BridgeCase):
+    provider = "claude"
+
+
+class CodexHeldGreeting(HeldGreetingContract, BridgeCase):
     provider = "codex"
 
 

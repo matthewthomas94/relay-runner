@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = E8279C08E9F7781342F5DA3E /* RelayRemoteKit */; };
 		E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */; };
+		C0DE558A0000000000000001 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = C0DE558A0000000000000002 /* FluidAudio */; };
+		C0DE557A00000000000000A2 /* RelayRemoteControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C0DE557A00000000000000A1 /* RelayRemoteControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -19,7 +21,28 @@
 			remoteGlobalIDString = 6FE2F24E5317DAFB58014F5D;
 			remoteInfo = RelayRemote;
 		};
+		C0DE557A00000000000000AB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AE17F8C7BAA99D2C95CB7638 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C0DE557A00000000000000A4;
+			remoteInfo = RelayRemoteControls;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C0DE557A00000000000000A3 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C0DE557A00000000000000A2 /* RelayRemoteControls.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
@@ -27,6 +50,9 @@
 		997A60051ED476E5AA35ABB5 /* RelayRemoteKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RelayRemoteKit; path = RelayRemoteKit; sourceTree = SOURCE_ROOT; };
 		AF9FEC78F4B98609C0BEAA92 /* RelayRemoteTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RelayRemoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FF8F3C9AA5CFE26D0241F716 /* RelayRemote.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RelayRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0DE557A00000000000000B0 /* RelayRemote.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RelayRemote.entitlements; sourceTree = "<group>"; };
+		C0DE557A00000000000000B1 /* RelayRemoteControls.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RelayRemoteControls.entitlements; sourceTree = "<group>"; };
+		C0DE557A00000000000000A1 /* RelayRemoteControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RelayRemoteControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -36,6 +62,13 @@
 				Info.plist,
 			);
 			target = 6FE2F24E5317DAFB58014F5D /* RelayRemote */;
+		};
+		C0DE557A00000000000000AE /* Exceptions for "RelayRemoteControls" folder in "RelayRemoteControls" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = C0DE557A00000000000000A4 /* RelayRemoteControls */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -53,6 +86,19 @@
 			path = RelayRemoteTests;
 			sourceTree = "<group>";
 		};
+		C0DE557A00000000000000AD /* RelayRemoteControls */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				C0DE557A00000000000000AE /* Exceptions for "RelayRemoteControls" folder in "RelayRemoteControls" target */,
+			);
+			path = RelayRemoteControls;
+			sourceTree = "<group>";
+		};
+		C0DE557A00000000000000AF /* RelayRemoteShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = RelayRemoteShared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +108,14 @@
 			files = (
 				4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */,
 				E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */,
+				C0DE558A0000000000000001 /* FluidAudio in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0DE557A00000000000000A6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -73,6 +127,7 @@
 			children = (
 				FF8F3C9AA5CFE26D0241F716 /* RelayRemote.app */,
 				AF9FEC78F4B98609C0BEAA92 /* RelayRemoteTests.xctest */,
+				C0DE557A00000000000000A1 /* RelayRemoteControls.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -84,6 +139,8 @@
 				B472EB3C951AB6C64C490DA6 /* Packages */,
 				A1B2C3D4E5F60718293A4B01 /* RelayRemote */,
 				A1B2C3D4E5F60718293A4B02 /* RelayRemoteTests */,
+				C0DE557A00000000000000AD /* RelayRemoteControls */,
+				C0DE557A00000000000000AF /* RelayRemoteShared */,
 				1833C284214402D78BA99299 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -92,6 +149,8 @@
 			isa = PBXGroup;
 			children = (
 				7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */,
+				C0DE557A00000000000000B0 /* RelayRemote.entitlements */,
+				C0DE557A00000000000000B1 /* RelayRemoteControls.entitlements */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -115,18 +174,22 @@
 				87449B024EF4A71B26E44819 /* Sources */,
 				10DA79B9F5D6844F234E1317 /* Frameworks */,
 				A1B2C3D4E5F60718293A4B04 /* Resources */,
+				C0DE557A00000000000000A3 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C0DE557A00000000000000AC /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A1B2C3D4E5F60718293A4B01 /* RelayRemote */,
+				C0DE557A00000000000000AF /* RelayRemoteShared */,
 			);
 			name = RelayRemote;
 			packageProductDependencies = (
 				E8279C08E9F7781342F5DA3E /* RelayRemoteKit */,
 				D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */,
+				C0DE558A0000000000000002 /* FluidAudio */,
 			);
 			productName = RelayRemote;
 			productReference = FF8F3C9AA5CFE26D0241F716 /* RelayRemote.app */;
@@ -153,6 +216,29 @@
 			productReference = AF9FEC78F4B98609C0BEAA92 /* RelayRemoteTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		C0DE557A00000000000000A4 /* RelayRemoteControls */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0DE557A00000000000000A8 /* Build configuration list for PBXNativeTarget "RelayRemoteControls" */;
+			buildPhases = (
+				C0DE557A00000000000000A5 /* Sources */,
+				C0DE557A00000000000000A6 /* Frameworks */,
+				C0DE557A00000000000000A7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C0DE557A00000000000000AD /* RelayRemoteControls */,
+				C0DE557A00000000000000AF /* RelayRemoteShared */,
+			);
+			name = RelayRemoteControls;
+			packageProductDependencies = (
+			);
+			productName = RelayRemoteControls;
+			productReference = C0DE557A00000000000000A1 /* RelayRemoteControls.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -166,6 +252,9 @@
 						ProvisioningStyle = Automatic;
 					};
 					80597BEBE71E95AA95F34D96 = {
+						ProvisioningStyle = Automatic;
+					};
+					C0DE557A00000000000000A4 = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -182,6 +271,7 @@
 			packageReferences = (
 				895146B93F392ADDA6A5FF6E /* XCLocalSwiftPackageReference "RelayRemoteKit" */,
 				2EEAD80DF031675D86C96DB8 /* XCLocalSwiftPackageReference ".." */,
+				C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1833C284214402D78BA99299 /* Products */;
@@ -190,12 +280,20 @@
 			targets = (
 				6FE2F24E5317DAFB58014F5D /* RelayRemote */,
 				80597BEBE71E95AA95F34D96 /* RelayRemoteTests */,
+				C0DE557A00000000000000A4 /* RelayRemoteControls */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A1B2C3D4E5F60718293A4B04 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0DE557A00000000000000A7 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -219,6 +317,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C0DE557A00000000000000A5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -226,6 +331,11 @@
 			isa = PBXTargetDependency;
 			target = 6FE2F24E5317DAFB58014F5D /* RelayRemote */;
 			targetProxy = B940887CF33AFAB480B69EE9 /* PBXContainerItemProxy */;
+		};
+		C0DE557A00000000000000AC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C0DE557A00000000000000A4 /* RelayRemoteControls */;
+			targetProxy = C0DE557A00000000000000AB /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -235,6 +345,7 @@
 			baseConfigurationReference = 7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/RelayRemote.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = RelayRemote/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -396,6 +507,7 @@
 			baseConfigurationReference = 7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/RelayRemote.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = RelayRemote/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -424,6 +536,50 @@
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RelayRemote.app/RelayRemote";
+			};
+			name = Release;
+		};
+		C0DE557A00000000000000A9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/RelayRemoteControls.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = RelayRemoteControls/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Relay Remote";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.relayrunner.remote.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C0DE557A00000000000000AA /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7C45CCDD72FFFC0ACA5B7B86 /* Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/RelayRemoteControls.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = RelayRemoteControls/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Relay Remote";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.relayrunner.remote.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -457,6 +613,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		C0DE557A00000000000000A8 /* Build configuration list for PBXNativeTarget "RelayRemoteControls" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0DE557A00000000000000A9 /* Debug */,
+				C0DE557A00000000000000AA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -470,6 +635,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = revision;
+				revision = 0b1f46289fe27d95b5e66ad8be46e64f5ee02ae7;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -478,6 +654,11 @@
 		E8279C08E9F7781342F5DA3E /* RelayRemoteKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RelayRemoteKit;
+		};
+		C0DE558A0000000000000002 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

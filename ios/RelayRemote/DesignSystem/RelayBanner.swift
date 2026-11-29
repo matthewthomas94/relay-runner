@@ -19,6 +19,11 @@ struct RelayBanner: Equatable, Identifiable {
     /// Error banners draw their icon in the error colour.
     var isError = false
     var action: Action?
+    /// A text link under the message, such as Get Tailscale (RR-555).
+    var link: Action?
+
+    /// Tailscale in the App Store (id checked against Apple's lookup, 2026-11-28).
+    static let tailscaleAppStoreURL = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
 }
 
 struct RelayBannerView: View {
@@ -37,6 +42,11 @@ struct RelayBannerView: View {
                         .relayTextStyle(.caption)
                         .foregroundStyle(RelayColor.neutral7)
                 }
+                if let link = banner.link {
+                    Button(link.title, action: link.perform)
+                        .buttonStyle(RelayBannerLinkStyle())
+                        .padding(.top, 2)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let action = banner.action {
@@ -50,6 +60,19 @@ struct RelayBannerView: View {
         .frame(minHeight: 64)
         .relayGlass(.panel)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// A banner's text link: underlined caption, the shared press feedback and tap haptic.
+private struct RelayBannerLinkStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .relayTextStyle(.caption)
+            .underline()
+            .foregroundStyle(RelayColor.neutral10)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Rectangle())
+            .relayPressed(configuration.isPressed)
     }
 }
 

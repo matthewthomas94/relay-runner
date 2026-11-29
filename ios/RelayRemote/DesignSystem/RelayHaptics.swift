@@ -8,6 +8,7 @@ import UIKit
 enum RelayHaptics {
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
     private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let notification = UINotificationFeedbackGenerator()
 
     /// A finger landing on a primary control.
     static func press() {
@@ -27,8 +28,15 @@ enum RelayHaptics {
         light.prepare()
     }
 
+    /// RR-557: an action that could not start, such as talking with the Mac unreachable.
+    static func failure() {
+        notification.notificationOccurred(.error)
+        notification.prepare()
+    }
+
     static func prepare() {
         medium.prepare()
         light.prepare()
+        notification.prepare()
     }
 }

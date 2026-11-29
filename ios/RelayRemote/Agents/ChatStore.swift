@@ -1,4 +1,5 @@
 import Foundation
+import RelayRemoteKit
 
 /// One line of an agent's chat (RR-540).
 struct ChatMessage: Codable, Equatable, Identifiable {
@@ -19,6 +20,8 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var seq: Int?
     /// The names of the files sent with a message of the user's.
     var files: [String]?
+    /// RR-557: a spoken message still waiting for the Mac or its agent; never stored.
+    var pending: Bool?
 }
 
 /// Each agent's chat on disk: one JSON file per agent under Application
@@ -46,9 +49,11 @@ struct ChatStore {
 
     func save(_ messages: [ChatMessage], for agent: String) {
         guard let directory, let url = url(agent) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(Self.capped(messages)) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        RelayPerf.measure("ChatSave") {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard let data = try? JSONEncoder().encode(Self.capped(messages)) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     static func capped(_ messages: [ChatMessage]) -> [ChatMessage] {

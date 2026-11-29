@@ -15,11 +15,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.8.8</string>
+	<string>0.8.9</string>
 	<key>CFBundleVersion</key>
-	<string>129</string>
+	<string>130</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Relay Runner uses System Events to add Tailscale to your login items, so Relay Remote can reach this Mac after a restart.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Relay Runner uses the camera for True Whisper, the experimental lip-reading input mode.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -25,6 +25,10 @@ final class AppModel {
     private(set) var paired: PairedMac?
     private(set) var session: RemoteSession?
     private(set) var voice: VoiceController?
+    /// RR-558: Phonon 2 speech recognition, downloaded and prepared in the
+    /// background while Apple's recognizer serves. RR-559: in memory only
+    /// around speech.
+    let phonon: PhononModel
     /// The Agents tab's chats, selection and per-agent state (RR-540).
     let agents: AgentsModel
     private(set) var pairingState = PairingState.idle
@@ -81,7 +85,9 @@ final class AppModel {
     init(remoteModePreference: RemoteModePreference = RemoteModePreference(),
          playbackModePreference: PlaybackModePreference = PlaybackModePreference(),
          agents: AgentsModel? = nil,
-         notificationCenter: LocalNotificationCenter? = nil) {
+         notificationCenter: LocalNotificationCenter? = nil,
+         phonon: PhononModel? = nil) {
+        self.phonon = phonon ?? PhononModel()
         self.remoteModePreference = remoteModePreference
         self.playbackModePreference = playbackModePreference
         self.agents = agents ?? AgentsModel()
@@ -157,11 +163,104 @@ final class AppModel {
         if let mac = pairingStore.load() { activate(mac) }
         #endif
         Task { await notifier.refreshAuthorization() }
+        // RR-557: nothing is recording at launch, whatever the control last showed.
+        TalkControlState.setTalking(false)
+        TalkActionInbox.shared.setHandler { [weak self] in self?.talkActionPressed() }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in self?.session?.retryNow() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "relay-remote.path"))
+        // RR-558: under memory pressure in the background, Phonon goes first.
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isForeground else { return }
+                self.phonon.release()
+            }
+        }
+    }
+
+    /// RR-558: Settings › Voice › Speech Recognition.
+    func setSpeechEngine(_ engine: SpeechEngine) {
+        SpeechEnginePreference().engine = engine
+        // Choosing Apple stops a download under way and frees the model.
+        if engine == .apple { phonon.release() }
+        startPhononIfChosen()
+    }
+
+    /// Downloads Phonon when it is the chosen engine. An explicit Apple
+    /// choice never downloads it.
+    private func startPhononIfChosen() {
+        guard SpeechEnginePreference().engine == .phonon else { return }
+        phonon.start()
+    }
+
+    /// RR-559: the user is about to talk (the Agents tab came up, or its
+    /// composer took focus): Phonon, when chosen, loads ahead of the press.
+    func speechLikely() {
+        guard voice != nil, SpeechEnginePreference().engine == .phonon else { return }
+        phonon.warm()
+    }
+
+    /// RR-559: whether the Agents tab, where the user talks, is on screen.
+    @ObservationIgnored var isVoiceSurfaceShown = false {
+        didSet { if isVoiceSurfaceShown { speechLikely() } }
+    }
+
+    // MARK: - Talk to Relay (RR-557)
+
+    /// One press of the Action button, the Talk control or the "Talk to
+    /// Relay" shortcut. The intent has already brought the app forward.
+    func talkActionPressed() {
+        let trigger = TriggerAgentPreference().agent
+        let link = session.map { TalkAction.reachability(phase: MacSessionStatus($0).phase, sessionIdle: $0.state == .idle) }
+        let context = TalkAction.Context(
+            isTalking: voice?.isListening ?? false,
+            isPaired: voice != nil,
+            remoteMode: remoteMode,
+            reachability: link ?? .reachable,
+            selected: agents.selected,
+            trigger: trigger,
+            triggerStopped: agents.isStopped(trigger),
+            triggerStarting: agents.isStarting(trigger),
+            isPlaying: voice?.isSpeaking ?? false,
+            talkMode: TalkModePreference().mode)
+        switch TalkAction.decide(context) {
+        case .stopAndSend:
+            voice?.pressToTalkEnded()
+            RelayHaptics.release()
+        case .refuse(let refusal):
+            // The Agents tab shows the connection message (and Get Tailscale).
+            if refusal != .notPaired { openAgentChat(trigger) }
+            RelayHaptics.failure()
+        case .start(let start):
+            guard let voice else { return }
+            // Always onto the Agents tab, on the trigger agent's chat.
+            openAgentChat(start.agent)
+            if start.stopsPlayback, let playing = agents.agent(ofSeq: voice.currentSeq), playing != start.agent {
+                // Talking stops the phone and the trigger agent; this stops the one playing too.
+                voice.stop(agents: [playing])
+            }
+            if start.startsAgent { agents.start(start.agent) }
+            voice.pressToTalkBegan(agent: start.agent)
+            RelayHaptics.press()
+        }
+    }
+
+    /// Keeps the agents' state current whichever tab is on screen, so a
+    /// waiting spoken message goes as soon as the Mac and its agent are ready.
+    /// A session not tried yet is left alone rather than shown unreachable.
+    private func observeStatus(of session: RemoteSession) {
+        let status = withObservationTracking {
+            MacSessionStatus(session)
+        } onChange: { [weak self, weak session] in
+            Task { @MainActor in
+                guard let self, let session, self.session === session else { return }
+                self.observeStatus(of: session)
+            }
+        }
+        if session.state != .idle { agents.update(status) }
     }
 
     func pair(code: String) async {
@@ -205,6 +304,9 @@ final class AppModel {
         switch phase {
         case .active:
             isForeground = true
+            phonon.setBackground(false)
+            if voice != nil { startPhononIfChosen() }
+            if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
@@ -215,6 +317,9 @@ final class AppModel {
         case .background:
             isForeground = false
             saveResumePoint()
+            // RR-559: Phonon leaves memory now, or once an utterance still
+            // recording has ended.
+            phonon.setBackground(true)
             voice?.pauseAutoPlay()
             // RR-545: Reply notifications hold the audio session and keep the
             // channel open. Otherwise a reply still playing, or an utterance
@@ -249,7 +354,7 @@ final class AppModel {
         let session = RemoteSession(configuration: configuration, transport: transport,
                                     endpoints: endpoints ?? MacEndpointResolver(mac: mac))
         self.session = session
-        let voice = VoiceController(session: session)
+        let voice = VoiceController(session: session, phonon: phonon)
         voice.remoteMode = remoteMode
         voice.playbackMode = playbackMode
         voice.onAudioIdle = { [weak self] in self?.audioBecameIdle() }
@@ -271,8 +376,16 @@ final class AppModel {
             // every connect, not only when Settings opens.
             if state == .connected || state == .connectedToApp { _ = session?.requestSettings() }
         }
-        voice.onSpokenRequest = { [weak self] text in self?.agents.send(text) }
+        // RR-557: a spoken request waits, shown as pending, until the Mac and
+        // its agent can take it.
+        voice.onSpokenRequest = { [weak self] text, agent in
+            guard let self else { return }
+            agents.sendSpoken(text, to: agent ?? agents.selected)
+        }
+        voice.onListeningChange = { TalkControlState.setTalking($0) }
         if isForeground { session.start() }
+        observeStatus(of: session)
+        startPhononIfChosen()
     }
 
     private func audioBecameIdle() {

@@ -153,6 +153,8 @@ final class RelayRemotePairingTests: XCTestCase {
         let outcome = await outcomes.values
         XCTAssertEqual(outcome, [.paired(deviceName: "Test iPhone")])
         XCTAssertEqual(RelayRemoteDeviceNames.load(environment: environment), ["phone-1": "Test iPhone"])
+        // RR-555: the code held no Tailscale address, so the device gets the re-pair hint.
+        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: environment.pairSocketPath))
         try assertNoSecretsLeaked(payload)
     }

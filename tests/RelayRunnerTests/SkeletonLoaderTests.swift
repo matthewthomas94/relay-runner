@@ -165,29 +165,29 @@ final class SkeletonLoaderTests: XCTestCase {
 
         // The skeleton draws in an overlay above each panel's glass.
         let sublayers = try XCTUnwrap(view.subviews.last?.layer?.sublayers)
-        let bones = try XCTUnwrap(sublayers.first { $0.sublayers?.count == DotPresence.cohorts })
+        let bones = try XCTUnwrap(sublayers.first { $0.sublayers?.count == DotGateShiftAnimation.positions })
         XCTAssertEqual(bones.opacity, FluxDotStyle.standard.opacity, "The dots look like the Workspace tabs' hover")
-        let cohorts = try XCTUnwrap(bones.sublayers, "A layer per presence cohort")
-        var dotLayers: [(phase: Int, layer: CAShapeLayer)] = []
+        XCTAssertNil(bones.mask, "Outside a transition the whole field is there, so nothing masks it")
+        view.setPresence(0.5)
+        let cohorts = try XCTUnwrap(bones.mask?.sublayers as? [CAShapeLayer], "The presence cohorts mask a field in transition")
+        XCTAssertEqual(cohorts.count, DotPresence.cohorts, "A layer per presence cohort")
         for cohort in cohorts {
-            XCTAssertEqual(cohort.opacity, 1, "Outside a transition the whole field is there")
-            let phases = try XCTUnwrap(cohort.sublayers as? [CAShapeLayer], "A layer per snake position")
-            XCTAssertEqual(phases.count, DotColumnSnakeAnimation.phases)
-            XCTAssertTrue(phases.contains { !($0.path?.isEmpty ?? true) }, "Every cohort has some of the terminal's dots")
-            dotLayers += phases.enumerated().map { ($0.offset, $0.element) }
+            XCTAssertFalse(try XCTUnwrap(cohort.path).isEmpty, "Every cohort has some of the terminal's dots")
         }
-        for (phase, dots) in dotLayers {
+        view.setPresence(1)
+        XCTAssertNil(bones.mask)
+        let places = try XCTUnwrap(bones.sublayers as? [CAShapeLayer], "A layer per place in a Gate Shift cell")
+        for (position, dots) in places.enumerated() {
+            XCTAssertFalse(try XCTUnwrap(dots.path).isEmpty, "Every place in the cell has some of the terminal's dots")
             XCTAssertEqual(dots.fillColor, SkeletonLoaderView.boneHighlightColor.cgColor, "Dots are the highlight; only their opacity moves")
-            let snake = try XCTUnwrap(dots.animation(forKey: SkeletonLoaderView.shimmerKey) as? CAKeyframeAnimation)
-            XCTAssertEqual(snake.keyPath, "opacity")
-            XCTAssertEqual(snake.calculationMode, .linear, "Dots glide between levels at the display rate")
-            XCTAssertEqual(snake.repeatCount, .infinity)
-            XCTAssertEqual(snake.duration, 1.2, accuracy: 0.001, "Dotm's 1.5 s cycle at speed 1.25")
-            XCTAssertEqual(snake.keyTimes?.map(\.doubleValue), DotColumnSnakeAnimation.keyTimes)
-            XCTAssertEqual(snake.values as? [Float], DotColumnSnakeAnimation.levels + [DotColumnSnakeAnimation.levels[0]], "Head, the dimming tail, then back to the head")
-            let delay = Double(phase) / 5 * snake.duration
-            let expectedOffset = (snake.duration - delay).truncatingRemainder(dividingBy: snake.duration)
-            XCTAssertEqual(snake.timeOffset, expectedOffset, accuracy: 0.0001, "Position \(phase) lights a fifth of a cycle after the last")
+            let gate = try XCTUnwrap(dots.animation(forKey: SkeletonLoaderView.shimmerKey) as? CAKeyframeAnimation)
+            XCTAssertEqual(gate.keyPath, "opacity")
+            XCTAssertEqual(gate.calculationMode, .linear, "Dots glide between levels at the display rate")
+            XCTAssertEqual(gate.repeatCount, .infinity)
+            XCTAssertEqual(gate.duration, 1.6 / 1.8, accuracy: 0.001, "Dotm's 1.6 s cycle at speed 1.8")
+            XCTAssertEqual(gate.keyTimes?.map(\.doubleValue), DotGateShiftAnimation.keyTimes)
+            XCTAssertEqual(gate.values as? [Float], DotGateShiftAnimation.loopValues[position], "Place \(position) plays its own levels")
+            XCTAssertEqual(gate.timeOffset, 0, "Every place starts the cycle together, so the cells stay in step")
         }
         let outline = try XCTUnwrap(sublayers.last as? CAShapeLayer)
         XCTAssertEqual(outline.opacity, SkeletonLoaderView.outlineOpacity, "Borders keep their faint look")
@@ -269,32 +269,107 @@ final class SkeletonLoaderTests: XCTestCase {
         XCTAssertEqual(bar.count, 2 * 20, "Two rows are too few to round, so a text bar keeps every dot")
     }
 
-    func testAlternateColumnsRiseAndFall() {
-        // A 5 by 5 square, like DotmSquare6: even columns rise from the
-        // bottom, odd columns fall from the top.
-        let square = SkeletonLoaderView.dots(in: CGRect(x: 0, y: 0, width: 24, height: 24), cornerRadius: 0)
-        XCTAssertEqual(square.count, 25)
-        let columns = Dictionary(grouping: square) { $0.centre.x }.sorted { $0.key < $1.key }.map(\.value)
-        let positions = columns.map { $0.sorted { $0.centre.y < $1.centre.y }.map(\.snakePosition) }
-        XCTAssertEqual(positions, [
-            [4, 3, 2, 1, 0],
-            [0, 1, 2, 3, 4],
-            [4, 3, 2, 1, 0],
-            [0, 1, 2, 3, 4],
-            [4, 3, 2, 1, 0],
-        ], "Top to bottom per column; the head lights position 0 first")
+    func testGateShiftOpacityFollowsDotmCircular7() {
+        // DotmCircular7's resolver, written out again from its source
+        // (github.com/zzzzshawn/matrix at e30b80a9).
+        func reference(row: Int, col: Int, phase: Double) -> Double {
+            let x = Double(col - 2), y = Double(row - 2)
+            let t = phase * Double.pi * 2
+            let ring = (x * x + y * y).squareRoot()
+            let angle = atan2(y, x)
+            let petalWave = 0.5 + 0.5 * cos(5 * angle - t * 1.7)
+            let ringWave = 0.5 + 0.5 * cos(ring * 3.3 - t * 1.2)
+            let chordWave = 0.5 + 0.5 * cos((x + y) * 1.6 + t * 1.35)
+            let blend = 0.68 * pow(petalWave, 2.2) + 0.22 * ringWave + 0.1 * chordWave
+            return 0.08 + (0.92 - 0.08) * blend
+        }
+        for row in 0..<5 {
+            for column in 0..<5 {
+                for phase in [0, 0.1, 0.25, 0.5, 0.731, 0.999] {
+                    XCTAssertEqual(Double(DotGateShiftAnimation.opacity(column: column, row: row, phase: phase)),
+                                   reference(row: row, col: column, phase: phase), accuracy: 0.0001,
+                                   "Row \(row) column \(column) at \(phase)")
+                }
+            }
+        }
+        // Spot values worked by hand from the formula: the centre dot at the
+        // start of the cycle has every wave at its crest, and half a cycle
+        // on the waves stand at 0.602, 0.095 and 0.273.
+        XCTAssertEqual(DotGateShiftAnimation.opacity(column: 2, row: 2, phase: 0), 0.92, accuracy: 0.0001)
+        XCTAssertEqual(DotGateShiftAnimation.opacity(column: 2, row: 2, phase: 0.5), 0.4643, accuracy: 0.0005)
+        XCTAssertEqual(DotGateShiftAnimation.cycle, 1.6 / 1.8, accuracy: 0.0001, "Dotm's 1,600 ms at its default speed of 1.8")
+
+        // The keyframes are the formula sampled evenly from the start of
+        // the cycle to its end.
+        XCTAssertEqual(DotGateShiftAnimation.keyTimes.first, 0)
+        XCTAssertEqual(DotGateShiftAnimation.keyTimes.last, 1)
+        XCTAssertEqual(DotGateShiftAnimation.loopValues.count, 25)
+        for (position, values) in DotGateShiftAnimation.loopValues.enumerated() {
+            XCTAssertEqual(values.count, DotGateShiftAnimation.keyTimes.count)
+            for (value, phase) in zip(values, DotGateShiftAnimation.keyTimes) {
+                XCTAssertEqual(Double(value), reference(row: position / 5, col: position % 5, phase: phase), accuracy: 0.0001)
+                XCTAssertGreaterThanOrEqual(value, 0.08 - 0.0001)
+                XCTAssertLessThanOrEqual(value, 0.92 + 0.0001)
+            }
+            XCTAssertEqual(DotGateShiftAnimation.restingOpacity(forPosition: position), values[0],
+                           "Held still, a dot shows the start of the cycle, as Dotm does under Reduce Motion")
+        }
+        let ends = DotGateShiftAnimation.loopValues.map { abs($0[0] - $0[DotGateShiftAnimation.steps]) }
+        XCTAssertGreaterThan(ends.max() ?? 0, 0.2, "The cycle ends away from its start: the jump back is the shift")
     }
 
-    func testSnakesLineUpAcrossBones() {
+    func testReduceMotionShowsThePatternStill() throws {
+        let layers = (0..<DotGateShiftAnimation.positions).map { _ in CAShapeLayer() }
+        DotGateShiftAnimation.run(on: layers, reduceMotion: false)
+        XCTAssertTrue(layers.allSatisfy { $0.animation(forKey: SkeletonLoaderView.shimmerKey) != nil })
+
+        // Turning Reduce Motion on stops the pattern where Dotm rests it:
+        // at the start of the cycle, each dot at its own brightness.
+        DotGateShiftAnimation.run(on: layers, reduceMotion: true)
+        for (position, layer) in layers.enumerated() {
+            XCTAssertNil(layer.animation(forKey: SkeletonLoaderView.shimmerKey), "Place \(position) holds still")
+            XCTAssertEqual(layer.opacity, DotGateShiftAnimation.opacity(column: position % 5, row: position / 5, phase: 0))
+        }
+        XCTAssertGreaterThan(Set(layers.map(\.opacity)).count, 10, "Still a pattern, not a flat fill")
+    }
+
+    func testFieldsAreTiledWithGateShiftCells() {
+        // A 5 by 5 square is one cell, its places counted row by row.
+        let square = SkeletonLoaderView.dots(in: CGRect(x: 0, y: 0, width: 24, height: 24), cornerRadius: 0)
+        XCTAssertEqual(square.count, 25)
+        let rows = Dictionary(grouping: square) { $0.centre.y }.sorted { $0.key < $1.key }.map(\.value)
+        XCTAssertEqual(rows.map { $0.sorted { $0.centre.x < $1.centre.x }.map(\.gatePosition) }, [
+            [0, 1, 2, 3, 4],
+            [5, 6, 7, 8, 9],
+            [10, 11, 12, 13, 14],
+            [15, 16, 17, 18, 19],
+            [20, 21, 22, 23, 24],
+        ])
+
+        // A wider field repeats the cell every five columns and rows.
+        let field = SkeletonLoaderView.dots(in: CGRect(x: 0, y: 0, width: 200, height: 60), cornerRadius: 0)
+        XCTAssertEqual(Set(field.map(\.gatePosition)), Set(0..<DotGateShiftAnimation.positions))
+        let pitch = SkeletonLoaderView.dotPitch
+        for dot in field {
+            let across = CGPoint(x: dot.centre.x + 5 * pitch, y: dot.centre.y)
+            let down = CGPoint(x: dot.centre.x, y: dot.centre.y + 5 * pitch)
+            for neighbour in field where neighbour.centre == across || neighbour.centre == down {
+                XCTAssertEqual(neighbour.gatePosition, dot.gatePosition, "\(dot.centre) and \(neighbour.centre) share a place")
+            }
+        }
+        XCTAssertEqual(DotGateShiftAnimation.position(column: -1, row: -1), 24, "Cells tile on past the origin")
+    }
+
+    func testCellsLineUpAcrossBones() {
         let upper = SkeletonLoaderView.dots(in: CGRect(x: 0, y: 2, width: 24, height: 8), cornerRadius: 0)
         let lower = SkeletonLoaderView.dots(in: CGRect(x: 0, y: 12, width: 24, height: 8), cornerRadius: 0)
-        XCTAssertNotEqual(upper.map(\.snakePosition), lower.map(\.snakePosition),
-                          "Bones at different heights light at different moments")
+        XCTAssertNotEqual(upper.map(\.gatePosition), lower.map(\.gatePosition),
+                          "Bones at different heights show different rows of the cell")
         for dot in lower {
             let column = Int((dot.centre.x / SkeletonLoaderView.dotPitch).rounded())
             let row = Int((dot.centre.y / SkeletonLoaderView.dotPitch).rounded())
-            XCTAssertEqual(dot.snakePosition, DotColumnSnakeAnimation.position(column: column, row: row),
-                           "Snakes count from the loader's grid, not the bone's")
+            XCTAssertEqual(dot.gatePosition, DotGateShiftAnimation.position(column: column, row: row),
+                           "Cells count from the loader's grid, not the bone's")
         }
     }
 
@@ -305,22 +380,37 @@ final class SkeletonLoaderTests: XCTestCase {
         XCTAssertNil(view.hitTest(CGPoint(x: 60, y: 12)), "Clicks reach the item underneath")
         XCTAssertEqual(view.dots.container.opacity, 1, "Hover dots are opaque so they show on dark backgrounds")
         var dotCount = 0
-        for (cohort, phases) in view.dots.phaseLayers.enumerated() {
-            for (phase, layer) in phases.enumerated() {
-                let path = try XCTUnwrap(layer.path)
-                if !path.isEmpty {
-                    dotCount += path.componentsSeparated().count
-                    XCTAssertTrue(view.bounds.contains(path.boundingBoxOfPath), "Cohort \(cohort) phase \(phase) stays inside the item")
-                }
-                XCTAssertEqual(layer.fillColor, FluxDotStyle.standard.highlight.cgColor, "In the hover colour")
-                if !RelayLayerMotion.reduceMotion {
-                    let ripple = try XCTUnwrap(layer.animation(forKey: SkeletonLoaderView.shimmerKey) as? CAKeyframeAnimation,
-                                               "Cohort \(cohort) phase \(phase) shimmers")
-                    XCTAssertEqual(ripple.values as? [Float], DotColumnSnakeAnimation.loopValues, "With the snake's levels")
-                }
+        var dotRects: [CGRect] = []
+        for (position, layer) in view.dots.patternLayers.enumerated() {
+            let path = try XCTUnwrap(layer.path)
+            XCTAssertFalse(path.isEmpty, "A tab is a cell tall, so every place has dots")
+            dotCount += path.componentsSeparated().count
+            dotRects += path.componentsSeparated().map(\.boundingBoxOfPath)
+            XCTAssertTrue(view.bounds.contains(path.boundingBoxOfPath), "Place \(position) stays inside the item")
+            XCTAssertEqual(layer.fillColor, FluxDotStyle.standard.highlight.cgColor, "In the hover colour")
+            if RelayLayerMotion.reduceMotion {
+                XCTAssertNil(layer.animation(forKey: SkeletonLoaderView.shimmerKey))
+                XCTAssertEqual(layer.opacity, DotGateShiftAnimation.restingOpacity(forPosition: position),
+                               "Reduce Motion shows the pattern still")
+            } else {
+                let gate = try XCTUnwrap(layer.animation(forKey: SkeletonLoaderView.shimmerKey) as? CAKeyframeAnimation,
+                                         "Place \(position) shimmers")
+                XCTAssertEqual(gate.values as? [Float], DotGateShiftAnimation.loopValues[position], "With Gate Shift's levels")
             }
         }
         XCTAssertEqual(dotCount, SkeletonLoaderView.dots(in: view.bounds, cornerRadius: 6).count, "Every dot is drawn once")
+
+        // The presence cohorts mask a field in transition: between them
+        // they cover every dot's square once, so a dot shows whole or not
+        // at all.
+        XCTAssertNil(view.dots.container.mask, "A field that is all there wears no mask")
+        view.dots.setPresence(0.5)
+        let mask = try XCTUnwrap(view.dots.container.mask)
+        XCTAssertEqual(mask.frame, view.bounds)
+        XCTAssertEqual(mask.sublayers as? [CAShapeLayer], view.dots.cohortLayers)
+        let covered = try view.dots.cohortLayers.flatMap { try XCTUnwrap($0.path).componentsSeparated().map(\.boundingBoxOfPath) }
+        XCTAssertEqual(covered.count, dotCount)
+        XCTAssertEqual(Set(covered.map { "\($0)" }), Set(dotRects.map { "\($0)" }))
     }
 
     func testDotsLandOnWholePixelsLikeTheGlyph() throws {
@@ -333,7 +423,7 @@ final class SkeletonLoaderTests: XCTestCase {
         window.contentView?.addSubview(view)
         view.layoutSubtreeIfNeeded()
         let diameter = try XCTUnwrap(NotchStatusGlyph.neutral.dots.first).diameter
-        for layer in view.dots.phaseLayers.flatMap({ $0 }) {
+        for layer in view.dots.patternLayers {
             for dot in try XCTUnwrap(layer.path).componentsSeparated() {
                 let rect = dot.boundingBoxOfPath
                 let pixels = window.convertToBacking(view.convert(rect, to: nil))
@@ -458,6 +548,64 @@ final class SkeletonLoaderTests: XCTestCase {
         view.dots.animatePresence(to: 1, duration: 0) { done.fulfill() }
         wait(for: [done], timeout: 1)
         XCTAssertTrue(view.dots.cohortLayers.allSatisfy { $0.opacity == 1 && $0.animation(forKey: FluxDotLayers.presenceKey) == nil })
+    }
+
+    func testTheMaskComesOffOnceAFieldIsAllThere() {
+        // In a window, so the sweeps take their time: outside one, Core
+        // Animation reports them finished at once.
+        let window = NSWindow(contentRect: CGRect(x: -5_000, y: -5_000, width: 200, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = FluxDotsView(cornerRadius: 6, style: .standard)
+        view.frame = CGRect(x: 0, y: 0, width: 120, height: 24)
+        window.contentView?.addSubview(view)
+        window.orderFront(nil)
+        view.layoutSubtreeIfNeeded()
+        view.dots.setPresence(0)
+        XCTAssertTrue(view.dots.container.isHidden, "A field with no dots there draws nothing")
+        view.dots.setPresence(0.5)
+        XCTAssertNotNil(view.dots.container.mask, "A field with dots away is masked by its cohorts")
+        XCTAssertFalse(view.dots.container.isHidden)
+        view.dots.setPresence(0)
+
+        let arrived = expectation(description: "The dots arrive")
+        view.dots.animatePresence(to: 1, duration: 0.05) { arrived.fulfill() }
+        XCTAssertNotNil(view.dots.container.mask, "Masked while the dots arrive")
+        XCTAssertFalse(view.dots.container.isHidden, "And showing")
+        wait(for: [arrived], timeout: 2)
+        XCTAssertNil(view.dots.container.mask, "All there, so the pattern runs unmasked")
+        XCTAssertFalse(view.dots.container.isHidden)
+
+        let left = expectation(description: "The dots leave")
+        view.dots.animatePresence(to: 0, duration: 0.05) { left.fulfill() }
+        XCTAssertNotNil(view.dots.container.mask, "Masked while the dots leave")
+        XCTAssertFalse(view.dots.container.isHidden, "Showing until the last has gone")
+        wait(for: [left], timeout: 2)
+        XCTAssertTrue(view.dots.container.isHidden, "Hidden once they have all gone")
+
+        // A sweep overtaken by newer ones leaves the mask to them: when the
+        // first arrival's end is reported, the dots are on their way back.
+        view.dots.setPresence(0)
+        var hasReturned = false
+        let overtaken = expectation(description: "The overtaken arrival finishes")
+        let returned = expectation(description: "The last arrival finishes")
+        view.dots.animatePresence(to: 1, duration: 0.5) {
+            if !hasReturned {
+                XCTAssertNotNil(view.dots.container.mask, "Still masked while the newest sweep runs")
+            }
+            overtaken.fulfill()
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        view.dots.animatePresence(to: 0, duration: 0.5)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        view.dots.animatePresence(to: 1, duration: 0.5) {
+            hasReturned = true
+            returned.fulfill()
+        }
+        wait(for: [overtaken, returned], timeout: 5)
+        XCTAssertNil(view.dots.container.mask)
+        XCTAssertFalse(view.dots.container.isHidden)
     }
 
     func testHoverDotsDisintegrateOutAsWellAsIn() throws {

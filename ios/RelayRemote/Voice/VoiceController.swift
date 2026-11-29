@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import RelayRemoteKit
 import RelayRemoteProtocol
 
@@ -53,7 +54,10 @@ final class VoiceController {
     private(set) var activity = Activity.idle
     private(set) var transcript = ""
     private(set) var isListening = false {
-        didSet { syncHold() }
+        didSet {
+            syncHold()
+            if isListening != oldValue { onListeningChange?(isListening) }
+        }
     }
     private(set) var lastProblem: String?
     var readiness: SpeechRecognizer.Readiness { recognizer.readiness }
@@ -61,15 +65,18 @@ final class VoiceController {
     var isAudioActive: Bool { audio.isActive }
     /// Fires when recording and playback have both ended.
     @ObservationIgnored var onAudioIdle: (() -> Void)?
-    /// RR-540: takes a finished transcript, so the app can file it in the
-    /// agent's chat and send it to that agent. Without it the transcript goes
-    /// to the focused agent.
-    @ObservationIgnored var onSpokenRequest: ((String) -> Void)?
+    /// RR-540: takes a finished transcript and the agent its press named
+    /// (nil: the focused agent), so the app can file it in the agent's chat
+    /// and send it to that agent. Without it the transcript goes to the
+    /// focused agent.
+    @ObservationIgnored var onSpokenRequest: ((String, String?) -> Void)?
+    /// RR-557: fires when `isListening` changes, for the Talk control.
+    @ObservationIgnored var onListeningChange: ((Bool) -> Void)?
 
     @ObservationIgnored private let session: RemoteSession
     @ObservationIgnored private let audio = AudioSessionController()
     @ObservationIgnored private let player = AudioQueueSpeechPlayer()
-    @ObservationIgnored private let recognizer = SpeechRecognizer()
+    @ObservationIgnored private let recognizer: SpeechRecognizer
     /// What the microphone hears, for the sound wave and the listening dots.
     @ObservationIgnored let micLevel = MicLevelMeter()
     @ObservationIgnored private let queue: SpeechPlaybackQueue
@@ -83,14 +90,23 @@ final class VoiceController {
     /// still opening; it closes that way once open.
     @ObservationIgnored private var closeWhenOpen: Bool?
     @ObservationIgnored private var busy = false
+    /// The agent the latest press named, and the one the open utterance is for.
+    @ObservationIgnored private var requestedAgent: String?
+    @ObservationIgnored private var utteranceAgent: String?
     /// Replay was pressed in Remote mode and its reply has not started playing.
     @ObservationIgnored private var replayPending = false {
         didSet { queueChanged() }
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
+    /// RR-561: from the press until the microphone and recogniser are
+    /// running, and from letting go until the text is handed on.
+    @ObservationIgnored private var talkStart: OSSignpostIntervalState?
+    @ObservationIgnored private var talkSend: OSSignpostIntervalState?
 
-    init(session: RemoteSession) {
+    /// `phonon` is RR-558's Phonon 2; without it only Apple's recognizer is used.
+    init(session: RemoteSession, phonon: PhononModel? = nil) {
         self.session = session
+        recognizer = SpeechRecognizer(phonon: phonon)
         // No synthesizer: the phone never speaks in its own voice. The Mac
         // has taken up to 9 s to voice a reply, so its audio gets 30 s.
         queue = SpeechPlaybackQueue(synthesizer: nil, player: player, audioWait: 30, log: .system) { [weak session] ack in
@@ -128,8 +144,10 @@ final class VoiceController {
     /// utterance is still being transcribed is kept rather than ignored.
     func pressToTalkBegan(agent: String? = nil) {
         guard remoteMode, !isListening else { return }
+        talkStart = RelayPerf.begin("TalkStart")
         isListening = true
         closeWhenOpen = nil
+        requestedAgent = agent
         bargeIn(agent: agent)
         if utteranceOpen || busy {
             openAfterClose = true
@@ -155,6 +173,7 @@ final class VoiceController {
 
     private func finishTalking(send: Bool) {
         guard isListening else { return }
+        if send { talkSend = RelayPerf.begin("TalkSend") }
         isListening = false
         if utteranceOpen, !busy {
             Task { await closeUtterance(send: send) }
@@ -272,9 +291,24 @@ final class VoiceController {
         busy = true
         defer {
             busy = false
+            if let talkStart { RelayPerf.end("TalkStart", talkStart) }
+            talkStart = nil
             if let send = closeWhenOpen {
                 closeWhenOpen = nil
                 Task { await closeUtterance(send: send) }
+            }
+        }
+        // RR-557: with the microphone allowed, recording starts before the
+        // speech model is checked, and what it hears is held until the
+        // analyzer is ready, so words said during a cold launch are kept.
+        var recording = false
+        if readiness != .ready, AVAudioApplication.shared.recordPermission == .granted {
+            do {
+                try await audio.startRecording()
+                recording = true
+                try await recognizer.beginCapture()
+            } catch {
+                // Tried again below once the model is ready.
             }
         }
         if readiness != .ready {
@@ -283,12 +317,17 @@ final class VoiceController {
         guard readiness == .ready else {
             lastProblem = readinessProblem
             isListening = false
+            if recording {
+                recognizer.stopCapture()
+                try? audio.setRecording(false)
+            }
             return
         }
         do {
-            try await audio.startRecording()
+            if !recording { try await audio.startRecording() }
             try await recognizer.startUtterance()
             utteranceOpen = true
+            utteranceAgent = requestedAgent
             transcript = ""
             lastProblem = nil
             if queue.isSpeaking {
@@ -308,6 +347,7 @@ final class VoiceController {
     private func closeUtterance(send: Bool) async {
         guard utteranceOpen, !busy else { return }
         busy = true
+        let agent = utteranceAgent
         let text: String
         if send {
             activity = .transcribing
@@ -320,11 +360,13 @@ final class VoiceController {
         busy = false
         if !text.isEmpty {
             if let onSpokenRequest {
-                onSpokenRequest(text)
+                onSpokenRequest(text, agent)
             } else {
                 session.send(text: text)
             }
         }
+        if let talkSend { RelayPerf.end("TalkSend", talkSend) }
+        talkSend = nil
         // The text box shows the transcript only while the user talks.
         transcript = ""
         let reopen = openAfterClose && isListening
@@ -335,9 +377,10 @@ final class VoiceController {
             return
         }
         recognizer.stopCapture()
-        try? audio.setRecording(false)
         refreshActivity()
-        notifyIfIdle()
+        await audio.stopRecording()
+        // Pressed again meanwhile: the microphone is coming back up.
+        if !busy { notifyIfIdle() }
     }
 
     private func playbackChanged(_ speaking: Bool) {
@@ -414,7 +457,9 @@ final class VoiceController {
     /// Replies wait while the user is talking or their words are still being
     /// transcribed, then play in turn.
     private func syncHold() {
-        queue.isHeld = isListening || utteranceOpen
+        let talking = isListening || utteranceOpen
+        queue.isHeld = talking
+        recognizer.setTalking(talking)
     }
 
     private func notifyIfIdle() {

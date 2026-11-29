@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import os
 import RelayRemoteProtocol
 
 public struct SessionTiming: Sendable {
@@ -174,6 +175,8 @@ public final class RemoteSession {
     @ObservationIgnored private var nextRecordID = 0
     /// The session-control channel just saw its session become ready.
     @ObservationIgnored private var reattachNow = false
+    /// RR-561: from asking for the Workspace until the Mac's list arrives.
+    @ObservationIgnored private var workspaceLoad: OSSignpostIntervalState?
 
     public init(configuration: SessionConfiguration, transport: RemoteTransport, endpoints: EndpointProvider,
                 environment: SessionEnvironment = .live, log: RemoteLogger = .system) {
@@ -318,6 +321,7 @@ public final class RemoteSession {
     @discardableResult
     public func requestWorkspace() -> Bool {
         guard let connection, core.isEstablished else { return false }
+        if workspaceLoad == nil { workspaceLoad = RelayPerf.begin("WorkspaceLoad") }
         transmit(.workspaceCommand(WorkspaceCommand(clientId: UUID().uuidString.lowercased())), on: connection)
         return true
     }
@@ -483,6 +487,8 @@ public final class RemoteSession {
         let hello = core.connectionOpened(resumeCeiling: resumeCeiling?())
         transmit(.hello(hello), on: connection)
         var welcomedAt: Double?
+        var welcome: OSSignpostIntervalState? = RelayPerf.begin("ConnectWelcome")
+        defer { if let welcome { RelayPerf.end("ConnectWelcome", welcome) } }
         for try await line in connection.lines {
             // After stop() a buffered line must not bring the session back.
             guard !Task.isCancelled else { break }
@@ -494,6 +500,7 @@ public final class RemoteSession {
                 log("frame ignored: \((error as? FrameError)?.code ?? "decode")")
                 continue
             }
+            if case .workspaceState = frame { endWorkspaceLoad() }
             if case .uploadResult(let result) = frame {
                 receive(result)
                 continue
@@ -508,6 +515,8 @@ public final class RemoteSession {
             for out in reaction.send { transmit(out, on: connection) }
             if !wasEstablished, core.isEstablished {
                 welcomedAt = environment.now()
+                if let welcome { RelayPerf.end("ConnectWelcome", welcome) }
+                welcome = nil
                 lastDisconnect = nil
                 if core.isWelcomed {
                     state = .connected
@@ -566,11 +575,15 @@ public final class RemoteSession {
     /// one address and accept another. The refusal becomes terminal only when
     /// no candidate connected and every one that answered refused the key.
     private func openChannel() async throws -> RemoteConnection {
+        let resolve = RelayPerf.begin("ConnectResolve")
         let candidates = await endpoints.candidates()
+        RelayPerf.end("ConnectResolve", resolve)
         var lastFailure: Error = RemoteFailure.unreachable
         var keyRejected = false
         for endpoint in candidates {
             try Task.checkCancellation()
+            let ssh = RelayPerf.begin("ConnectSSH")
+            defer { RelayPerf.end("ConnectSSH", ssh) }
             do {
                 let connection = try await transport.connect(to: endpoint, credentials: configuration.credentials)
                 log("channel open")
@@ -604,7 +617,13 @@ public final class RemoteSession {
         }
     }
 
+    private func endWorkspaceLoad() {
+        if let workspaceLoad { RelayPerf.end("WorkspaceLoad", workspaceLoad) }
+        workspaceLoad = nil
+    }
+
     private func finishConnection() {
+        endWorkspaceLoad()
         failUploads(.offline)
         connection?.close()
         connection = nil
