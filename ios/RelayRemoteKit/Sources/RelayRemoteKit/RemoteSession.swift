@@ -175,6 +175,8 @@ public final class RemoteSession {
     @ObservationIgnored private var nextRecordID = 0
     /// The session-control channel just saw its session become ready.
     @ObservationIgnored private var reattachNow = false
+    /// RR-561: from asking for the Workspace until the Mac's list arrives.
+    @ObservationIgnored private var workspaceLoad: OSSignpostIntervalState?
 
     public init(configuration: SessionConfiguration, transport: RemoteTransport, endpoints: EndpointProvider,
                 environment: SessionEnvironment = .live, log: RemoteLogger = .system) {
@@ -319,6 +321,7 @@ public final class RemoteSession {
     @discardableResult
     public func requestWorkspace() -> Bool {
         guard let connection, core.isEstablished else { return false }
+        if workspaceLoad == nil { workspaceLoad = RelayPerf.begin("WorkspaceLoad") }
         transmit(.workspaceCommand(WorkspaceCommand(clientId: UUID().uuidString.lowercased())), on: connection)
         return true
     }
@@ -497,6 +500,7 @@ public final class RemoteSession {
                 log("frame ignored: \((error as? FrameError)?.code ?? "decode")")
                 continue
             }
+            if case .workspaceState = frame { endWorkspaceLoad() }
             if case .uploadResult(let result) = frame {
                 receive(result)
                 continue
@@ -613,7 +617,13 @@ public final class RemoteSession {
         }
     }
 
+    private func endWorkspaceLoad() {
+        if let workspaceLoad { RelayPerf.end("WorkspaceLoad", workspaceLoad) }
+        workspaceLoad = nil
+    }
+
     private func finishConnection() {
+        endWorkspaceLoad()
         failUploads(.offline)
         connection?.close()
         connection = nil

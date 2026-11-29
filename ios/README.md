@@ -119,6 +119,29 @@ swift test
 
 `SSHTransportIntegrationTests` (macOS only) needs no privileges and does not need Remote Login. It starts a per-user `sshd` on a loopback high port with a temporary host key and `authorized_keys`. It compiles and runs the real `relay-remote-shell` forced command, and runs the real `services/relay_remote.py` bridge module with a scripted ingress. It covers the exec channel, Secure Enclave and Ed25519 authentication, host-key refusal before the forced command runs, rejection of an unknown key, pairing with the ephemeral key, and replay after a reconnect. It is skipped when `sshd` or `python3` is missing.
 
+## Measuring speed (RR-561)
+
+`RelayPerf` (in the kit) puts signpost intervals around the waits a user feels. They land in Instruments' Points of Interest track under the subsystem `com.relayrunner.remote` and carry names only, never text. Record a Release build on a phone with the Time Profiler template, which includes that track (`xcrun xctrace record --template 'Time Profiler' --device <id> --attach RelayRemote`); add the SwiftUI template when a view update is the suspect. An interval that ends "at its frame" ends once the main run loop has laid out and committed the frame the change produces, so it is the main-thread cost of a tap before anything moves.
+
+| Interval | Covers |
+| --- | --- |
+| `Launch` | The app's first code to its first frame. The `LaunchFirstFrame` event at its end carries the milliseconds since the process started. |
+| `ChatsLoad`, `ChatSave` | Reading every agent's saved chat at launch; writing one agent's chat. |
+| `ChatAppend` | A message filed in a chat, to its frame. |
+| `ChatHistory` | The older rows of a long chat joining it, to their frame (see below). |
+| `AgentSwitch`, `TabSwitch` | An agent tab or a bottom tab chosen, to its frame. |
+| `TalkStart` | Talk pressed until the utterance is open. `TalkAudioSession` (the audio session's switch to recording) and `TalkMicStart` (the microphone starting) are inside it and run off the main thread. |
+| `TalkSend` | Talk released until the transcript is handed on. |
+| `ConnectResolve`, `ConnectSSH`, `ConnectWelcome` | One connection attempt: finding the Mac's address, the SSH handshake and channel, then the Mac's welcome. |
+| `WorkspaceLoad` | The Workspace asked for until the Mac's list arrives. |
+
+What the pass changed, each from a measurement on an iPhone 17 Pro (Release build, iOS 27.2.1, 29 Nov 2026):
+
+- **Long chats lay out their newest 24 rows first.** `AgentChatFeed` laid out all of a chat's rows (up to 200 glass bubbles, about 300 ms) before the first frame of a launch, of a switch to that agent and of every return to the Agents tab. The other rows now join the first time the chat is scrolled up and comes to rest, in one step, and the chat is put back where it was in the same layout pass so nothing moves on screen. `Launch` went from 540 to 211 ms, `AgentSwitch` to a 200-message chat from 274–286 to 64–96 ms and `TabSwitch` back to Agents from 230–298 to 68–122 ms; short chats are unchanged (about 40 ms). The step itself (`ChatHistory`) takes 335–385 ms once per chat shown. A lazy stack was not used: it made the bottom-anchored chat jump.
+- **Talking keeps the main thread free.** Starting the microphone (`TalkMicStart`, about 160 ms) and switching the audio session back after a release (about 105 ms) ran on the main thread and froze the frames after each press and each release. Both run off it now; `AudioSessionController.settle()` makes any other session switch wait for a release still under way, so the order is as before. The longest frame while talking went from about 200 to 55–83 ms. `TalkStart` itself is unchanged at about 200 ms: it is the audio hardware.
+
+Measured and left alone: connecting takes 0.2–0.3 s, nearly all of it the SSH handshake (`ConnectSSH` 145–311 ms), and a return to the foreground with the channel still open costs nothing; `WorkspaceLoad` is 1.0–1.2 s and is spent on the Mac building the list; `ChatSave` is 1–7 ms; opening a ticket and Settings stay under 60 ms.
+
 ## Device builds
 
 Create `ios/Config/Signing.local.xcconfig` (gitignored) containing `DEVELOPMENT_TEAM = <team id>`, then run the `RelayRemote` scheme on a connected iPhone.
