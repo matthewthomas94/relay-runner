@@ -88,7 +88,9 @@ public struct BorderBeam<Content: View>: View {
             }
             .overlay {
                 if mounted {
-                    beamOverlay.allowsHitTesting(false)
+                    // Relay Remote (RR-560): in a view graph of its own, so a
+                    // frame of the beam does not re-render the screen it is on.
+                    IsolatedMotion { beamOverlay }.allowsHitTesting(false)
                 }
             }
             .onAppear { if active { setActive(true) } }

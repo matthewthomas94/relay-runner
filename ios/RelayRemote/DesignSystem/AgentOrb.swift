@@ -35,25 +35,34 @@ struct AgentOrb: View {
     static let headerSize = CGSize(width: 60, height: 56)
     static let headerStep: CGFloat = 6
 
+    /// Frames a second. At rest the orb drifts well under a pixel a frame,
+    /// so it draws half as often as while it follows talking or playback
+    /// (RR-560).
+    static let restingFPS = 15
+    static let activeFPS = 30
+
     @State private var engine = AgentOrbEngine()
+    /// True while the colour and motion blend after the state changes.
+    @State private var blending = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-            Canvas { context, size in
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                for dot in engine.dots(state: state, phase: phase, size: size, step: step,
-                                       gradualColor: gradualColor, now: now, reduceMotion: reduceMotion) {
-                    let rect = CGRect(x: dot.x - dot.radius, y: dot.y - dot.radius,
-                                      width: dot.radius * 2, height: dot.radius * 2)
-                    context.fill(Path(ellipseIn: rect),
-                                 with: .color(Color(.sRGB, red: dot.rgb.x, green: dot.rgb.y, blue: dot.rgb.z,
-                                                    opacity: dot.alpha)))
-                }
+        FrameCanvas(fps: state == .idle && !blending ? Self.restingFPS : Self.activeFPS,
+                    paused: reduceMotion) { [engine, state, phase, step, gradualColor, reduceMotion] context, size, now in
+            for dot in engine.dots(state: state, phase: phase, size: size, step: step,
+                                   gradualColor: gradualColor, now: now, reduceMotion: reduceMotion) {
+                context.setFillColor(red: dot.rgb.x, green: dot.rgb.y, blue: dot.rgb.z, alpha: dot.alpha)
+                context.fillEllipse(in: CGRect(x: dot.x - dot.radius, y: dot.y - dot.radius,
+                                               width: dot.radius * 2, height: dot.radius * 2))
             }
         }
         .frame(width: frameSize.width, height: frameSize.height)
         .accessibilityHidden(true)
+        .task(id: state) {
+            blending = true
+            try? await Task.sleep(for: .seconds(AgentOrbEngine.motionBlendDuration))
+            if !Task.isCancelled { blending = false }
+        }
     }
 }
 

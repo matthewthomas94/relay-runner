@@ -97,6 +97,34 @@ final class DesignSystemTests: XCTestCase {
                              "the field rises from the bottom")
     }
 
+    /// RR-560: the always-on drawings animate only on screen and unpaused,
+    /// and still draw a frame while they hold still.
+    @MainActor
+    func testFrameCanvasAnimatesOnlyOnScreenAndUnpaused() throws {
+        let view = FrameCanvasView(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
+        var frames = 0
+        view.drawFrame = { _, _, _ in frames += 1 }
+        XCTAssertFalse(view.isAnimating, "off screen")
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.addSubview(view)
+        XCTAssertTrue(view.isAnimating)
+
+        view.paused = true
+        XCTAssertFalse(view.isAnimating, "paused")
+        view.setNeedsDisplay()
+        view.layer.displayIfNeeded()
+        XCTAssertEqual(frames, 1, "a paused canvas still draws the frame it holds")
+
+        view.paused = false
+        XCTAssertTrue(view.isAnimating)
+        view.removeFromSuperview()
+        XCTAssertFalse(view.isAnimating, "off screen again")
+    }
+
     func testHeroCursorPulsesBetweenHalfAndFull() {
         let samples = stride(from: 0.0, to: 0.8, by: 0.01).map { HeroCursor.opacity(at: $0, reduceMotion: false) }
         XCTAssertEqual(samples.max() ?? 0, 1, accuracy: 0.01)
