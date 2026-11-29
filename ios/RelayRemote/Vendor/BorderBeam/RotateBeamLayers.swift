@@ -149,18 +149,42 @@ struct RotateBeamLayers: View {
 
     @Environment(\.beamFrozenTime) private var frozenTime
 
+    /// Relay Remote (RR-560): what the layers draw that depends only on the
+    /// configuration. Building these parses the spec's CSS colours, so they
+    /// are built once per update, not in every frame.
+    private struct Arrays {
+        let innerBlobs: [Float]
+        let strokeBlobs: [Float]
+        let whiteGradientStops: [Float]
+        let bloomGradientStops: [Float]
+        let innerMaskStops: [Float]
+        let beamMaskStops: [Float]
+        let innerShadowColor: BeamRGBA
+
+        init(_ config: RotateBeamConfig) {
+            innerBlobs = config.innerBlobs
+            strokeBlobs = config.strokeBlobs
+            whiteGradientStops = config.whiteGradientStops
+            bloomGradientStops = config.bloomGradientStops
+            beamMaskStops = config.beamMaskStops
+            innerMaskStops = config.size == .sm ? config.smallMaskStops : beamMaskStops
+            innerShadowColor = config.innerShadowColor
+        }
+    }
+
     var body: some View {
+        let arrays = Arrays(config)
         // Relay Remote (RR-560): 30 frames a second. Uncapped, the beam's three
         // shader layers redrew at the display's full rate for as long as a
         // reply waited for Play; it creeps round too slowly for that to show.
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
             let t = frozenTime ?? timeline.date.timeIntervalSinceReferenceDate
-            layers(at: t, fade: frozenTime != nil ? 1 : fade.value(at: timeline.date))
+            layers(at: t, fade: frozenTime != nil ? 1 : fade.value(at: timeline.date), arrays: arrays)
         }
     }
 
     @ViewBuilder
-    private func layers(at t: Double, fade: Double) -> some View {
+    private func layers(at t: Double, fade: Double, arrays: Arrays) -> some View {
         let hue = config.hueShiftDegrees(at: t)
         // Web parity: with staticColors the CSS stroke/inner layers have NO
         // filter at all — brightness/saturate exist only inside the hue-shift
@@ -191,13 +215,13 @@ struct RotateBeamLayers: View {
                     angle: angle,
                     kind: 1,
                     edgeMaskPx: config.size == .md ? config.spec.rotate.innerEdgeMaskPx : 0,
-                    blobs: config.innerBlobs,
+                    blobs: arrays.innerBlobs,
                     bg: [],
                     bgIsBlack: false,
-                    maskStops: config.size == .sm ? config.smallMaskStops : config.beamMaskStops,
+                    maskStops: arrays.innerMaskStops,
                     matrix: filterMatrix,
                     opacity: baseOpacity * config.themeConfig.innerOpacity,
-                    shadow: config.innerShadowColor,
+                    shadow: arrays.innerShadowColor,
                     shadowBlur: config.innerShadowBlur
                 )
 
@@ -208,10 +232,10 @@ struct RotateBeamLayers: View {
                     angle: angle,
                     kind: 0,
                     edgeMaskPx: 0,
-                    blobs: config.strokeBlobs,
-                    bg: config.whiteGradientStops,
+                    blobs: arrays.strokeBlobs,
+                    bg: arrays.whiteGradientStops,
                     bgIsBlack: !config.isDark,
-                    maskStops: config.beamMaskStops,
+                    maskStops: arrays.beamMaskStops,
                     matrix: filterMatrix,
                     opacity: baseOpacity * config.themeConfig.strokeOpacity,
                     shadow: .clear,
@@ -226,7 +250,7 @@ struct RotateBeamLayers: View {
                     kind: 2,
                     edgeMaskPx: 0,
                     blobs: [],
-                    bg: config.bloomGradientStops,
+                    bg: arrays.bloomGradientStops,
                     bgIsBlack: !config.isDark,
                     maskStops: [],
                     matrix: bloomMatrix,

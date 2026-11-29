@@ -29,14 +29,14 @@ struct StatusGlyph: View {
     @State private var changing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Frames a second. A working agent's glyph can spin for hours, so its
-    /// steady spin draws half as often as a change of state or the
-    /// listening and playing glyphs (RR-560).
-    static let workingFPS = 30
+    /// Frames a second. A glyph can show working, or playing while a reply
+    /// waits for Play, for hours, so their steady motion draws half as often
+    /// as a change of state or the listening glyph (RR-560).
+    static let ambientFPS = 30
     static let activeFPS = 60
 
     var body: some View {
-        FrameCanvas(fps: state == .working && !changing ? Self.workingFPS : Self.activeFPS,
+        FrameCanvas(fps: state != .listening && !changing ? Self.ambientFPS : Self.activeFPS,
                     paused: !needsFrames) { [state, source, changedAt, reduceMotion] context, canvasSize, now in
             let scale = min(canvasSize.width, canvasSize.height) / StatusGlyphRenderer.artworkSize
             let elapsed = now - changedAt.timeIntervalSinceReferenceDate
