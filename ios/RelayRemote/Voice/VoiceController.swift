@@ -306,7 +306,7 @@ final class VoiceController {
             do {
                 try await audio.startRecording()
                 recording = true
-                try recognizer.beginCapture()
+                try await recognizer.beginCapture()
             } catch {
                 // Tried again below once the model is ready.
             }
@@ -377,9 +377,10 @@ final class VoiceController {
             return
         }
         recognizer.stopCapture()
-        try? audio.setRecording(false)
         refreshActivity()
-        notifyIfIdle()
+        await audio.stopRecording()
+        // Pressed again meanwhile: the microphone is coming back up.
+        if !busy { notifyIfIdle() }
     }
 
     private func playbackChanged(_ speaking: Bool) {

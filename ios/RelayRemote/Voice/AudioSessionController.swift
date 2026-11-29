@@ -39,12 +39,23 @@ final class AudioSessionController {
     private var observers: [NSObjectProtocol] = []
     private let silence = AVAudioEngine()
     private var silenceSource: AVAudioSourceNode?
+    private var release: Release?
 
     private enum Hold {
         /// Recording or playing: `playAndRecord`, as before RR-545.
         case voice
         /// Only kept alive: mixable `playback` and silence.
         case silent
+    }
+
+    /// A switch away from recording, under way off the main thread.
+    private final class Release: @unchecked Sendable {
+        let wanted: Hold?
+        let done = DispatchGroup()
+        /// Written before `done` is left, read after it.
+        var applied = false
+
+        init(_ wanted: Hold?) { self.wanted = wanted }
     }
 
     /// True while a `KeepAliveReason` holds the session.
@@ -79,6 +90,7 @@ final class AudioSessionController {
     /// talk button's press until the microphone was up (user, 2026-11-27).
     func startRecording() async throws {
         recording = true
+        settle()
         guard hold != .voice else { return }
         stopSilence()
         do {
@@ -93,6 +105,27 @@ final class AudioSessionController {
         hold = .voice
         isActive = true
         updateSilence()
+    }
+
+    /// Stops recording with the switch back off the main thread, as
+    /// `startRecording` does. Leaving the voice configuration blocks for about
+    /// 100 ms, and on the main thread that froze the frames after every
+    /// release (RR-561). Any other switch asked for meanwhile waits for this
+    /// one (`settle`), so they still happen in order.
+    func stopRecording() async {
+        recording = false
+        settle()
+        let wanted = wanted
+        guard wanted != hold else { return }
+        if wanted != .silent { stopSilence() }
+        let release = Release(wanted)
+        self.release = release
+        release.done.enter()
+        await Task.detached(priority: .userInitiated) {
+            release.applied = (try? Self.apply(wanted, to: AVAudioSession.sharedInstance())) != nil
+            release.done.leave()
+        }.value
+        settle()
     }
 
     func setPlaying(_ on: Bool) throws {
@@ -113,26 +146,23 @@ final class AudioSessionController {
 
     /// After an interruption ends the system expects the app to reactivate.
     func reactivate() {
+        settle()
         guard isActive else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSilence()
     }
 
+    private var wanted: Hold? {
+        recording || playing ? .voice : (keepAliveReasons.isEmpty ? nil : .silent)
+    }
+
     private func update() throws {
-        let wanted: Hold? = recording || playing ? .voice : (keepAliveReasons.isEmpty ? nil : .silent)
+        settle()
+        let wanted = wanted
         guard wanted != hold else { return }
-        let session = AVAudioSession.sharedInstance()
         if wanted != .silent { stopSilence() }
         do {
-            switch wanted {
-            case .voice:
-                try Self.applyVoice(session)
-            case .silent:
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-            case nil:
-                try session.setActive(false, options: .notifyOthersOnDeactivation)
-            }
+            try Self.apply(wanted, to: AVAudioSession.sharedInstance())
         } catch {
             updateSilence()
             throw error
@@ -140,6 +170,31 @@ final class AudioSessionController {
         hold = wanted
         isActive = wanted != nil
         updateSilence()
+    }
+
+    /// Waits for a release under way and takes its result, so the next switch
+    /// starts from where that one ended.
+    private func settle() {
+        guard let release else { return }
+        release.done.wait()
+        self.release = nil
+        if release.applied {
+            hold = release.wanted
+            isActive = hold != nil
+        }
+        updateSilence()
+    }
+
+    nonisolated private static func apply(_ hold: Hold?, to session: AVAudioSession) throws {
+        switch hold {
+        case .voice:
+            try applyVoice(session)
+        case .silent:
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        case nil:
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// The voice configuration: record and play, as before RR-545.

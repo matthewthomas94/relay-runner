@@ -138,16 +138,16 @@ final class SpeechRecognizer {
     /// RR-557: starts the microphone and holds what it hears for the next
     /// utterance, before the model is checked or loaded, so the first words
     /// of a cold-launch press are kept. `startUtterance` hands them over.
-    func beginCapture() throws {
-        try startEngineIfNeeded()
+    func beginCapture() async throws {
         tap.arm()
+        try await startEngineIfNeeded()
     }
 
     /// Starts the microphone if needed and a fresh analyzer for one utterance.
     /// Audio heard since `beginCapture`, or since this call, is held while
     /// the analyzer gets ready and transcribed first.
     func startUtterance() async throws {
-        try beginCapture()
+        try await beginCapture()
         // RR-559: Phonon unloaded while idle has been loading again since the
         // press, and the tap holds what is said meanwhile. A slow load does
         // not keep the utterance waiting: Apple's serves it, if it can.
@@ -298,7 +298,7 @@ final class SpeechRecognizer {
         return format
     }
 
-    private func startEngineIfNeeded() throws {
+    private func startEngineIfNeeded() async throws {
         guard !isCapturing else { return }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -309,10 +309,15 @@ final class SpeechRecognizer {
             tap.feed(buffer)
             Task { @MainActor [weak self] in self?.onVoiceLevel?(level) }
         }
-        try RelayPerf.measure("TalkMicStart") {
-            engine.prepare()
-            try engine.start()
-        }
+        // RR-561: starting waits on the audio hardware for about 160 ms. Off
+        // the main thread, so the press's own motion is not held up by it.
+        let engine = self.engine
+        try await Task.detached(priority: .userInitiated) {
+            try RelayPerf.measure("TalkMicStart") {
+                engine.prepare()
+                try engine.start()
+            }
+        }.value
         isCapturing = true
     }
 
