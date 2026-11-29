@@ -91,56 +91,24 @@ final class WorkspaceTerminalModeTests: XCTestCase {
 
     // MARK: Outline
 
-    private let bounds = CGRect(x: 0.5, y: 0.5, width: 1199, height: 599)
-    private let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
-    private let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
-    private let modeTab = CGRect(x: 1040, y: 0, width: 124, height: 40)
-
-    func testTheOutlineRisesIntoTheAgentTabAndTheModeTab() {
-        let raised = WorkspaceTerminalOutline.raisedTabs([agentTab, modeTab], in: bounds, contentTop: contentTop)
-        XCTAssertEqual(raised, [.init(left: 36.5, right: 155.5), .init(left: 1040.5, right: 1163.5)])
-
-        let rect = CGRect(x: 0, y: 0, width: 1200, height: 600)
-        let both = WorkspaceTerminalOutline(tabFrame: agentTab, modeTabFrame: modeTab, contentTop: contentTop).path(in: rect)
-        // Inside each tab, above the panel's top edge, is part of the surface;
-        // the strip between them is not.
-        XCTAssertTrue(both.contains(CGPoint(x: agentTab.midX, y: 20)))
-        XCTAssertTrue(both.contains(CGPoint(x: modeTab.midX, y: 20)))
-        XCTAssertFalse(both.contains(CGPoint(x: 600, y: 20)))
-        XCTAssertTrue(both.contains(CGPoint(x: 600, y: 300)))
-        // The far-right tab keeps the panel's rounded corner clear of it.
-        XCTAssertFalse(both.contains(CGPoint(x: 1195, y: 20)))
-
-        let agentOnly = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: contentTop).path(in: rect)
-        XCTAssertTrue(agentOnly.contains(CGPoint(x: agentTab.midX, y: 20)))
-        XCTAssertFalse(agentOnly.contains(CGPoint(x: modeTab.midX, y: 20)))
-    }
-
-    func testSelectingAnAgentMorphsOnlyTheAgentTab() {
-        var outline = WorkspaceTerminalOutline(tabFrame: agentTab, modeTabFrame: modeTab, contentTop: contentTop)
-        XCTAssertEqual(outline.animatableData.first, agentTab.minX)
-        XCTAssertEqual(outline.animatableData.second, agentTab.width)
-        // A frame of the morph moves the agent tab and leaves the mode tab alone.
-        outline.animatableData = AnimatablePair(200, 140)
-        XCTAssertEqual(outline.tabFrame, CGRect(x: 200, y: 0, width: 140, height: 40))
-        XCTAssertEqual(outline.modeTabFrame, modeTab)
-    }
-
-    func testOutlineWithoutASessionOrWithCrowdedTabs() {
-        // No session: no strip, so nothing is raised.
-        XCTAssertEqual(WorkspaceTerminalOutline.raisedTabs([agentTab, modeTab], in: bounds, contentTop: 0), [])
-        // Before the tabs are measured there is nothing to raise.
-        XCTAssertEqual(WorkspaceTerminalOutline.raisedTabs([.zero, .zero], in: bounds, contentTop: contentTop), [])
-        // A tab that would run into the one before it gives way.
-        let overlapping = CGRect(x: 150, y: 0, width: 100, height: 40)
-        XCTAssertEqual(
-            WorkspaceTerminalOutline.raisedTabs([agentTab, overlapping], in: bounds, contentTop: contentTop).count, 1)
-        // Two tabs closer than two shoulders still draw one continuous outline.
-        let near = CGRect(x: 170, y: 0, width: 100, height: 40)
-        let path = WorkspaceTerminalOutline(tabFrame: agentTab, modeTabFrame: near, contentTop: contentTop)
+    func testTheOutlineRisesOnlyIntoTheAgentTabAndTheModeSwitchIsDetached() {
+        // The GUI | TUI switch is a free-standing toggle (user, 2026-11-29):
+        // the panel rises into the selected agent's tab and nowhere else.
+        let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
+        let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
+        let path = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: contentTop)
             .path(in: CGRect(x: 0, y: 0, width: 1200, height: 600))
-        XCTAssertTrue(path.contains(CGPoint(x: near.midX, y: 20)))
-        XCTAssertFalse(path.contains(CGPoint(x: 163, y: 10)), "The gap between the tabs stays open at the top")
+        XCTAssertTrue(path.contains(CGPoint(x: agentTab.midX, y: 20)))
+        XCTAssertFalse(path.contains(CGPoint(x: 1100, y: 20)), "Nothing rises under the far-right switch")
+        XCTAssertTrue(path.contains(CGPoint(x: 600, y: 300)))
+
+        let source = try? String(contentsOf: Self.surfaceSource, encoding: .utf8)
+        XCTAssertEqual(source?.contains("SettingsSegmentedPicker("), true, "The switch is the standard segmented toggle")
+    }
+
+    private static var surfaceSource: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Terminal/WorkspaceTerminalSurface.swift")
     }
 
     // MARK: Banner state machine

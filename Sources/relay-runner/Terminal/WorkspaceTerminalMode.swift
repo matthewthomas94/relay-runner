@@ -14,13 +14,6 @@ enum WorkspaceTerminalMode: String, CaseIterable, Equatable {
         }
     }
 
-    var accessibilityName: String {
-        switch self {
-        case .gui: return "Chat"
-        case .tui: return "Terminal"
-        }
-    }
-
     var toggled: WorkspaceTerminalMode { self == .gui ? .tui : .gui }
 }
 

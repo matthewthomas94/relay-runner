@@ -39,6 +39,7 @@ struct AgentChatPanel: View {
     @State var follow = AgentChatFollowState()
 
     @FocusState private var composerFocused: Bool
+    @State private var pasteMonitor: Any?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let bottomID = "agent-chat-bottom"
@@ -77,9 +78,18 @@ struct AgentChatPanel: View {
             model.attach(urls, to: agent)
             return urls.contains(where: \.isFileURL)
         }
-        .onAppear { composerFocused = true }
+        .onAppear {
+            composerFocused = true
+            installPasteMonitor()
+        }
+        .onDisappear {
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
+        }
         .onChange(of: focusRequest) { _, _ in composerFocused = true }
+        .onChange(of: canMessage) { _, _ in installPasteMonitor() }
         .onChange(of: agent) { _, _ in
+            installPasteMonitor()
             follow.isFollowing = true
             follow.hasUnseen = false
             composerFocused = true
@@ -257,6 +267,21 @@ struct AgentChatPanel: View {
         .frame(maxWidth: AgentChatLayout.columnMaxWidth)
         .frame(maxWidth: .infinity)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: files.map(\.id))
+    }
+
+    /// Command-V in the text box attaches copied files or a copied image;
+    /// plain text still pastes into the box.
+    private func installPasteMonitor() {
+        // Reinstalled when the agent or its availability changes, so the
+        // monitor never acts on a previous agent.
+        if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard composerFocused, canMessage, AgentChatPaste.isPaste(event),
+                  let urls = AgentChatPaste.attachments(from: .general, imageDirectory: AgentChatPaste.standardDirectory)
+            else { return event }
+            model.attach(urls, to: agent)
+            return nil
+        }
     }
 
     private func send() {
