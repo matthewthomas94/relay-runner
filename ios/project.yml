@@ -20,6 +20,10 @@ packages:
     path: RelayRemoteKit
   relay-runner:
     path: ..
+  # RR-558: Phonon 2 on the phone, at the Mac's pinned revision (Package.swift).
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    revision: 0b1f46289fe27d95b5e66ad8be46e64f5ee02ae7
 targets:
   RelayRemote:
     type: application
@@ -45,6 +49,7 @@ targets:
       - package: RelayRemoteKit
       - package: relay-runner
         product: RelayRemoteProtocol
+      - package: FluidAudio
   # RR-557: the Talk control for Control Center, the Lock Screen and the
   # Action button. RelayRemoteShared holds the intent both targets build.
   RelayRemoteControls:

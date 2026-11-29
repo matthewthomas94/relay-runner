@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = E8279C08E9F7781342F5DA3E /* RelayRemoteKit */; };
 		E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */; };
+		C0DE558A0000000000000001 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = C0DE558A0000000000000002 /* FluidAudio */; };
 		C0DE557A00000000000000A2 /* RelayRemoteControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C0DE557A00000000000000A1 /* RelayRemoteControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -107,6 +108,7 @@
 			files = (
 				4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */,
 				E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */,
+				C0DE558A0000000000000001 /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -187,6 +189,7 @@
 			packageProductDependencies = (
 				E8279C08E9F7781342F5DA3E /* RelayRemoteKit */,
 				D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */,
+				C0DE558A0000000000000002 /* FluidAudio */,
 			);
 			productName = RelayRemote;
 			productReference = FF8F3C9AA5CFE26D0241F716 /* RelayRemote.app */;
@@ -268,6 +271,7 @@
 			packageReferences = (
 				895146B93F392ADDA6A5FF6E /* XCLocalSwiftPackageReference "RelayRemoteKit" */,
 				2EEAD80DF031675D86C96DB8 /* XCLocalSwiftPackageReference ".." */,
+				C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1833C284214402D78BA99299 /* Products */;
@@ -631,6 +635,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = revision;
+				revision = 0b1f46289fe27d95b5e66ad8be46e64f5ee02ae7;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -639,6 +654,11 @@
 		E8279C08E9F7781342F5DA3E /* RelayRemoteKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RelayRemoteKit;
+		};
+		C0DE558A0000000000000002 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C0DE558A0000000000000003 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
