@@ -55,6 +55,10 @@ final class AgentsModel {
     /// Agents whose newest reply the user asked to hear again. The Mac sends
     /// a replay as a new `speech` frame; it plays but is not a new message.
     @ObservationIgnored private var replaying: Set<String> = []
+    /// RR-557: waiting spoken messages that already started their agent. A
+    /// stopped agent is started once per message, never again after the Mac
+    /// refuses; the message stays pending until the agent runs.
+    @ObservationIgnored private var startRequested: Set<UUID> = []
 
     init(store: ChatStore = .standard, defaults: UserDefaults = .standard) {
         self.store = store
@@ -181,16 +185,21 @@ final class AgentsModel {
         return activity != .off && activity != .starting && !starting.contains(agent)
     }
 
-    /// Sends the waiting spoken messages that can go now, and starts any
-    /// stopped agent one is waiting for.
+    /// Sends the waiting spoken messages that can go now, and starts a
+    /// stopped agent once for the messages waiting for it.
     func deliverPending() {
         guard !outbox.items.isEmpty else { return }
-        for agent in outbox.agents where isStopped(agent) { start(agent) }
+        for agent in outbox.agents where isStopped(agent) {
+            let waiting = outbox.pending(for: agent).map(\.id)
+            guard waiting.contains(where: { !startRequested.contains($0) }), start(agent) else { continue }
+            startRequested.formUnion(waiting)
+        }
         outbox.deliver(canReceive: canReceive) { item in
             guard let session, session.send(text: item.text, agent: item.agent) else { return false }
             file(ChatMessage(id: item.id, role: .user, text: item.text, date: item.date), to: item.agent)
             return true
         }
+        startRequested.formIntersection(outbox.items.map(\.id))
     }
 
     /// What the agent reads: the message, then where the Mac saved each file
@@ -227,9 +236,11 @@ final class AgentsModel {
     }
 
     /// Starts `agent` on the Mac with no project (its general-tasks project).
-    func start(_ agent: String) {
-        guard let session, session.send(sessionCommand: .start, agent: agent) else { return }
+    @discardableResult
+    func start(_ agent: String) -> Bool {
+        guard let session, session.send(sessionCommand: .start, agent: agent) else { return false }
         starting.insert(agent)
+        return true
     }
 
     // MARK: - The Mac's state

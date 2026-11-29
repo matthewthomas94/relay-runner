@@ -535,6 +535,37 @@ final class AgentsTests: XCTestCase {
         XCTAssertTrue(agents.outbox.items.isEmpty)
     }
 
+    /// RR-557 review: a waiting message starts its stopped agent once. When the
+    /// Mac refuses, later reports do not send another start; the message stays
+    /// pending, and a new spoken message may ask again.
+    func testARefusedStartForAWaitingMessageIsSentOnlyOnce() async throws {
+        let agents = model()
+        let (session, mac) = try await connect(agents)
+        func starts() -> Int {
+            mac.sentFrames.filter { if case .sessionCommand(let c) = $0 { return c.action == .start && c.agent == "puck" } else { return false } }.count
+        }
+        func report(error: String?, marker: String) async {
+            mac.deliver(.sessionState(SessionState(appRunning: true, session: .ready, error: error, activeAgent: "sky",
+                                                   runningAgents: ["sky"],
+                                                   agents: [AgentStatus(agent: "puck", running: false, state: .off,
+                                                                        workingOn: marker)])))
+            await eventually { session.agents.first?.workingOn == marker }
+            agents.update(MacSessionStatus(session))
+        }
+        await report(error: nil, marker: "0")
+        agents.sendSpoken("Cut a release", to: "puck")
+        XCTAssertEqual(starts(), 1, "the waiting message starts Puck")
+
+        for round in 1...5 { await report(error: "A session is already starting", marker: "\(round)") }
+        XCTAssertEqual(starts(), 1, "no start again after a refusal")
+        XCTAssertEqual(agents.feed("puck").map(\.pending), [true], "the message stays pending")
+
+        agents.sendSpoken("And tag it", to: "puck")
+        XCTAssertEqual(starts(), 2, "a new message asks once more")
+        await report(error: "A session is already starting", marker: "6")
+        XCTAssertEqual(starts(), 2)
+    }
+
     func testSampleScreensBuild() {
         for sample in AgentsSample.allCases {
             let state = sample.state
