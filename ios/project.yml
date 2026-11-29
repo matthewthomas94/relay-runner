@@ -28,6 +28,7 @@ targets:
       - path: RelayRemote
         excludes:
           - Info.plist
+      - path: RelayRemoteShared
     configFiles:
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
@@ -37,10 +38,35 @@ targets:
         PRODUCT_NAME: RelayRemote
         INFOPLIST_FILE: RelayRemote/Info.plist
         TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/RelayRemote.entitlements
     dependencies:
+      - target: RelayRemoteControls
+        embed: true
       - package: RelayRemoteKit
       - package: relay-runner
         product: RelayRemoteProtocol
+  # RR-557: the Talk control for Control Center, the Lock Screen and the
+  # Action button. RelayRemoteShared holds the intent both targets build.
+  RelayRemoteControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RelayRemoteControls
+        excludes:
+          - Info.plist
+      - path: RelayRemoteShared
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.relayrunner.remote.controls
+        INFOPLIST_FILE: RelayRemoteControls/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Relay Remote
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: Config/RelayRemoteControls.entitlements
   RelayRemoteTests:
     type: bundle.unit-test
     platform: iOS

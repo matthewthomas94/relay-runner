@@ -465,8 +465,8 @@ final class AgentsTests: XCTestCase {
         agents.select("sky")
         let (session, mac) = try await connect(agents)
         let voice = VoiceController(session: session)
-        voice.onSpokenRequest = { agents.send($0) }
-        voice.onSpokenRequest?("Hello Sky")
+        voice.onSpokenRequest = { text, _ in agents.send(text) }
+        voice.onSpokenRequest?("Hello Sky", "sky")
         XCTAssertEqual(agents.chat("sky").map(\.text), ["Hello Sky"])
         XCTAssertTrue(mac.sentFrames.contains { if case .utterance(let u) = $0 { return u.agent == "sky" } else { return false } })
         voice.stop(agents: ["sky"])
@@ -493,6 +493,46 @@ final class AgentsTests: XCTestCase {
         voice.playbackMode = .onDemand
         voice.receive(.speech(Speech(seq: 3, kind: .final, source: .orchestrator, text: "Third", agent: "sky")))
         XCTAssertEqual(voice.waitingSeqs, [3], "Queue mode still waits")
+    }
+
+    /// RR-557: a spoken message from the Action button before the Mac is
+    /// connected shows as pending, starts its stopped agent, and is sent once
+    /// the agent is running.
+    func testASpokenMessageWaitsPendingUntilTheMacAndItsAgentAreReady() async throws {
+        let agents = model()
+        agents.select("sky")
+        agents.sendSpoken("Cut a release", to: "puck")
+        XCTAssertEqual(agents.chat("puck"), [], "not sent and not filed yet")
+        XCTAssertEqual(agents.feed("puck").map(\.text), ["Cut a release"])
+        XCTAssertEqual(agents.feed("puck").first?.pending, true, "the chat shows it waiting")
+        let pendingID = agents.feed("puck").first?.id
+
+        let (session, mac) = try await connect(agents)
+        func utterances() -> [Utterance] {
+            mac.sentFrames.compactMap { if case .utterance(let u) = $0 { return u } else { return nil } }
+        }
+        func report(_ puck: AgentStatus) async {
+            mac.deliver(.sessionState(SessionState(appRunning: true, session: .ready, activeAgent: "sky",
+                                                   runningAgents: ["sky"], agents: [puck])))
+            await eventually { session.agents.first?.state == puck.state && session.agents.first?.running == puck.running }
+            agents.update(MacSessionStatus(session))
+        }
+        await report(AgentStatus(agent: "puck", running: false, state: .off))
+        XCTAssertEqual(utterances(), [], "Puck is stopped")
+        XCTAssertTrue(mac.sentFrames.contains { if case .sessionCommand(let c) = $0 { return c.action == .start && c.agent == "puck" } else { return false } },
+                      "the waiting message starts its agent")
+
+        await report(AgentStatus(agent: "puck", running: false, state: .starting))
+        XCTAssertEqual(utterances(), [], "an agent starting up takes nothing yet")
+        XCTAssertEqual(agents.feed("puck").first?.pending, true)
+
+        await report(AgentStatus(agent: "puck", running: true, state: .ready))
+        XCTAssertEqual(utterances().map(\.text), ["Cut a release"])
+        XCTAssertEqual(utterances().first?.agent, "puck")
+        XCTAssertEqual(agents.chat("puck").map(\.text), ["Cut a release"])
+        XCTAssertNil(agents.chat("puck").first?.pending)
+        XCTAssertEqual(agents.chat("puck").first?.id, pendingID, "the pending row becomes the sent one")
+        XCTAssertTrue(agents.outbox.items.isEmpty)
     }
 
     func testSampleScreensBuild() {

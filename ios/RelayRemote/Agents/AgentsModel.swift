@@ -42,6 +42,8 @@ final class AgentsModel {
     private(set) var noRoute = false
     /// The Mac's active agent, which owns a reply that names no agent.
     private(set) var activeAgent: String?
+    /// RR-557: spoken messages waiting for the connection or their agent.
+    private(set) var outbox = SpokenOutbox()
 
     /// The session messages and starts go through; nil before pairing.
     @ObservationIgnored weak var session: RemoteSession?
@@ -67,6 +69,13 @@ final class AgentsModel {
     }
 
     func chat(_ slug: String) -> [ChatMessage] { chats[slug] ?? [] }
+
+    /// RR-557: the chat with the spoken messages still waiting to be sent after it.
+    func feed(_ slug: String) -> [ChatMessage] {
+        chat(slug) + outbox.pending(for: slug).map {
+            ChatMessage(id: $0.id, role: .user, text: $0.text, date: $0.date, pending: true)
+        }
+    }
 
     /// Switches the whole chat to `slug` and remembers it across launches.
     /// Also how a notification opens an agent's chat (RR-545).
@@ -155,6 +164,35 @@ final class AgentsModel {
         return true
     }
 
+    /// RR-557: a spoken request for `agent`. It is sent at once when the
+    /// connection is up and the agent can take it; otherwise it waits, shown
+    /// as pending, and goes as soon as both are true. A stopped agent is started.
+    func sendSpoken(_ text: String, to agent: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Self.slugs.contains(agent) else { return }
+        outbox.add(SpokenOutbox.Item(id: UUID(), agent: agent, text: trimmed, date: now()))
+        deliverPending()
+    }
+
+    /// The channel is up and the Mac reports `agent` running and not starting.
+    func canReceive(_ agent: String) -> Bool {
+        guard let session, session.state == .connected || session.state == .connectedToApp,
+              let activity = activities[agent] else { return false }
+        return activity != .off && activity != .starting && !starting.contains(agent)
+    }
+
+    /// Sends the waiting spoken messages that can go now, and starts any
+    /// stopped agent one is waiting for.
+    func deliverPending() {
+        guard !outbox.items.isEmpty else { return }
+        for agent in outbox.agents where isStopped(agent) { start(agent) }
+        outbox.deliver(canReceive: canReceive) { item in
+            guard let session, session.send(text: item.text, agent: item.agent) else { return false }
+            file(ChatMessage(id: item.id, role: .user, text: item.text, date: item.date), to: item.agent)
+            return true
+        }
+    }
+
     /// What the agent reads: the message, then where the Mac saved each file
     /// (user, 2026-11-28). The chat shows only the message and the names.
     static func messageText(_ text: String, files: [SentFile]) -> String {
@@ -229,6 +267,7 @@ final class AgentsModel {
         // A start the phone asked for ends once the Mac reports the agent, or refuses.
         let refused = status.phase == .failed || status.error != nil
         starting = starting.filter { !refused && next[$0] == .off }
+        deliverPending()
     }
 
     /// One agent's state from the Mac's report: its own `agents` entry when the

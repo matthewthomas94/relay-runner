@@ -64,6 +64,7 @@ private struct SettingsContent: View {
 
     @State private var settings: SettingsViewModel
     @State private var talk = TalkModePreference().mode
+    @State private var triggerAgent = TriggerAgentPreference().agent
     @State private var notificationsOn = ReplyNotificationsPreference().isOn
     @State private var notificationsDenied = false
     @State private var confirmingStop = false
@@ -150,6 +151,13 @@ private struct SettingsContent: View {
                              selection: $talk)
             }
             SettingsRow {
+                // RR-557: who "Talk to Relay" talks to.
+                SegmentedRow(title: "Action Button Agent",
+                             subtitle: "The agent the Action button and the Talk control talk to.",
+                             options: AgentsModel.slugs.map { (AgentsModel.name($0), $0) },
+                             selection: $triggerAgent)
+            }
+            SettingsRow {
                 SegmentedRow(title: "Replies", subtitle: "Auto-play speaks replies as they arrive.",
                              options: [("Auto-play", PlaybackMode.autoPlay), ("Queue", PlaybackMode.onDemand)],
                              selection: Bindable(model).playbackMode)
@@ -165,6 +173,7 @@ private struct SettingsContent: View {
             SettingsRow(isLast: true) { speechSpeed }
         }
         .onChange(of: talk) { _, mode in TalkModePreference().mode = mode }
+        .onChange(of: triggerAgent) { _, agent in TriggerAgentPreference().agent = agent }
     }
 
     private var speechSpeed: some View {

@@ -53,7 +53,10 @@ final class VoiceController {
     private(set) var activity = Activity.idle
     private(set) var transcript = ""
     private(set) var isListening = false {
-        didSet { syncHold() }
+        didSet {
+            syncHold()
+            if isListening != oldValue { onListeningChange?(isListening) }
+        }
     }
     private(set) var lastProblem: String?
     var readiness: SpeechRecognizer.Readiness { recognizer.readiness }
@@ -61,10 +64,13 @@ final class VoiceController {
     var isAudioActive: Bool { audio.isActive }
     /// Fires when recording and playback have both ended.
     @ObservationIgnored var onAudioIdle: (() -> Void)?
-    /// RR-540: takes a finished transcript, so the app can file it in the
-    /// agent's chat and send it to that agent. Without it the transcript goes
-    /// to the focused agent.
-    @ObservationIgnored var onSpokenRequest: ((String) -> Void)?
+    /// RR-540: takes a finished transcript and the agent its press named
+    /// (nil: the focused agent), so the app can file it in the agent's chat
+    /// and send it to that agent. Without it the transcript goes to the
+    /// focused agent.
+    @ObservationIgnored var onSpokenRequest: ((String, String?) -> Void)?
+    /// RR-557: fires when `isListening` changes, for the Talk control.
+    @ObservationIgnored var onListeningChange: ((Bool) -> Void)?
 
     @ObservationIgnored private let session: RemoteSession
     @ObservationIgnored private let audio = AudioSessionController()
@@ -83,6 +89,9 @@ final class VoiceController {
     /// still opening; it closes that way once open.
     @ObservationIgnored private var closeWhenOpen: Bool?
     @ObservationIgnored private var busy = false
+    /// The agent the latest press named, and the one the open utterance is for.
+    @ObservationIgnored private var requestedAgent: String?
+    @ObservationIgnored private var utteranceAgent: String?
     /// Replay was pressed in Remote mode and its reply has not started playing.
     @ObservationIgnored private var replayPending = false {
         didSet { queueChanged() }
@@ -130,6 +139,7 @@ final class VoiceController {
         guard remoteMode, !isListening else { return }
         isListening = true
         closeWhenOpen = nil
+        requestedAgent = agent
         bargeIn(agent: agent)
         if utteranceOpen || busy {
             openAfterClose = true
@@ -277,18 +287,36 @@ final class VoiceController {
                 Task { await closeUtterance(send: send) }
             }
         }
+        // RR-557: with the microphone allowed, recording starts before the
+        // speech model is checked, and what it hears is held until the
+        // analyzer is ready, so words said during a cold launch are kept.
+        var recording = false
+        if readiness != .ready, AVAudioApplication.shared.recordPermission == .granted {
+            do {
+                try await audio.startRecording()
+                recording = true
+                try recognizer.beginCapture()
+            } catch {
+                // Tried again below once the model is ready.
+            }
+        }
         if readiness != .ready {
             await recognizer.prepare(prompting: true)
         }
         guard readiness == .ready else {
             lastProblem = readinessProblem
             isListening = false
+            if recording {
+                recognizer.stopCapture()
+                try? audio.setRecording(false)
+            }
             return
         }
         do {
-            try await audio.startRecording()
+            if !recording { try await audio.startRecording() }
             try await recognizer.startUtterance()
             utteranceOpen = true
+            utteranceAgent = requestedAgent
             transcript = ""
             lastProblem = nil
             if queue.isSpeaking {
@@ -308,6 +336,7 @@ final class VoiceController {
     private func closeUtterance(send: Bool) async {
         guard utteranceOpen, !busy else { return }
         busy = true
+        let agent = utteranceAgent
         let text: String
         if send {
             activity = .transcribing
@@ -320,7 +349,7 @@ final class VoiceController {
         busy = false
         if !text.isEmpty {
             if let onSpokenRequest {
-                onSpokenRequest(text)
+                onSpokenRequest(text, agent)
             } else {
                 session.send(text: text)
             }

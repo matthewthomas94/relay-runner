@@ -89,9 +89,19 @@ final class SpeechRecognizer {
         }
     }
 
-    /// Starts the microphone if needed and a fresh analyzer for one utterance.
-    func startUtterance() async throws {
+    /// RR-557: starts the microphone and holds what it hears for the next
+    /// utterance, before the model is checked or loaded, so the first words
+    /// of a cold-launch press are kept. `startUtterance` hands them over.
+    func beginCapture() throws {
         try startEngineIfNeeded()
+        tap.arm()
+    }
+
+    /// Starts the microphone if needed and a fresh analyzer for one utterance.
+    /// Audio heard since `beginCapture`, or since this call, is held while
+    /// the analyzer gets ready and transcribed first.
+    func startUtterance() async throws {
+        try beginCapture()
         // A warm-up still loading the model finishes first; it is the same work.
         await warming?.value
         let next: (analyzer: SpeechAnalyzer, transcriber: SpeechTranscriber)
@@ -109,8 +119,8 @@ final class SpeechRecognizer {
         }
         finalText = ""
         volatileText = ""
-        // Audio queues in the stream from here, so nothing said while the
-        // analyzer starts is lost.
+        // The held audio goes into the stream first, then the live audio, so
+        // nothing said while the analyzer starts is lost.
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         tap.begin(continuation: continuation, converter: converter, format: format)
         self.analyzer = analyzer
@@ -165,6 +175,7 @@ final class SpeechRecognizer {
     }
 
     func stopCapture() {
+        tap.end()
         guard isCapturing else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -254,32 +265,43 @@ final class SpeechRecognizer {
         case noAudioFormat
     }
 
-    /// Shared with the audio thread: converts tap buffers to the analyzer's
-    /// format and yields them while an utterance is open.
+    /// Shared with the audio thread: holds tap buffers until the analyzer is
+    /// ready (`CaptureHandoff`), then converts them to the analyzer's format
+    /// and yields them while an utterance is open.
     private final class TapState: @unchecked Sendable {
+        /// About 45 s at 2048 frames and 48 kHz.
+        static let heldLimit = 1024
+
         private let lock = NSLock()
+        private var handoff = CaptureHandoff<AVAudioPCMBuffer>(limit: heldLimit)
         private var continuation: AsyncStream<AnalyzerInput>.Continuation?
         private var converter: AVAudioConverter?
         private var format: AVAudioFormat?
-        private var feeding = false
 
+        /// Starts holding buffers for the next utterance.
+        func arm() {
+            lock.withLock { handoff.arm() }
+        }
+
+        /// The analyzer is ready: the held buffers go first, in order.
         func begin(continuation: AsyncStream<AnalyzerInput>.Continuation, converter: AVAudioConverter, format: AVAudioFormat) {
             lock.withLock {
                 self.continuation?.finish()
                 self.continuation = continuation
                 self.converter = converter
                 self.format = format
-                feeding = true
+                handoff.arm()
+                for buffer in handoff.attach() { yield(buffer) }
             }
         }
 
         func setFeeding(_ on: Bool) {
-            lock.withLock { feeding = on }
+            lock.withLock { if on { handoff.resume() } else { handoff.pause() } }
         }
 
         func end() {
             lock.withLock {
-                feeding = false
+                handoff.end()
                 continuation?.finish()
                 continuation = nil
             }
@@ -288,7 +310,15 @@ final class SpeechRecognizer {
         func feed(_ buffer: AVAudioPCMBuffer) {
             lock.lock()
             defer { lock.unlock() }
-            guard feeding, let continuation, let converter, let format else { return }
+            // The engine may reuse a tap buffer, so a held one is a copy.
+            let incoming = handoff.mode == .holding ? Self.copy(buffer) : buffer
+            guard let incoming, let ready = handoff.receive(incoming) else { return }
+            yield(ready)
+        }
+
+        /// Converts one buffer and yields it; called with the lock held.
+        private func yield(_ buffer: AVAudioPCMBuffer) {
+            guard let continuation, let converter, let format else { return }
             let ratio = format.sampleRate / buffer.format.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -305,6 +335,18 @@ final class SpeechRecognizer {
             }
             guard status != .error, converted.frameLength > 0 else { return }
             continuation.yield(AnalyzerInput(buffer: converted))
+        }
+
+        private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+            guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+            copy.frameLength = buffer.frameLength
+            let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+            let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+            for (from, to) in zip(source, destination) {
+                guard let data = from.mData, let target = to.mData else { continue }
+                memcpy(target, data, Int(min(from.mDataByteSize, to.mDataByteSize)))
+            }
+            return copy
         }
     }
 }

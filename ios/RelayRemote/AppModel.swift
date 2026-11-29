@@ -157,11 +157,69 @@ final class AppModel {
         if let mac = pairingStore.load() { activate(mac) }
         #endif
         Task { await notifier.refreshAuthorization() }
+        // RR-557: nothing is recording at launch, whatever the control last showed.
+        TalkControlState.setTalking(false)
+        TalkActionInbox.shared.setHandler { [weak self] in self?.talkActionPressed() }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in self?.session?.retryNow() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "relay-remote.path"))
+    }
+
+    // MARK: - Talk to Relay (RR-557)
+
+    /// One press of the Action button, the Talk control or the "Talk to
+    /// Relay" shortcut. The intent has already brought the app forward.
+    func talkActionPressed() {
+        let trigger = TriggerAgentPreference().agent
+        let link = session.map { TalkAction.reachability(phase: MacSessionStatus($0).phase, sessionIdle: $0.state == .idle) }
+        let context = TalkAction.Context(
+            isTalking: voice?.isListening ?? false,
+            isPaired: voice != nil,
+            remoteMode: remoteMode,
+            reachability: link ?? .reachable,
+            selected: agents.selected,
+            trigger: trigger,
+            triggerStopped: agents.isStopped(trigger),
+            triggerStarting: agents.isStarting(trigger),
+            isPlaying: voice?.isSpeaking ?? false,
+            talkMode: TalkModePreference().mode)
+        switch TalkAction.decide(context) {
+        case .stopAndSend:
+            voice?.pressToTalkEnded()
+            RelayHaptics.release()
+        case .refuse(let refusal):
+            // The Agents tab shows the connection message (and Get Tailscale).
+            if refusal != .notPaired { openAgentChat(trigger) }
+            RelayHaptics.failure()
+        case .start(let start):
+            guard let voice else { return }
+            // Always onto the Agents tab, on the trigger agent's chat.
+            openAgentChat(start.agent)
+            if start.stopsPlayback, let playing = agents.agent(ofSeq: voice.currentSeq), playing != start.agent {
+                // Talking stops the phone and the trigger agent; this stops the one playing too.
+                voice.stop(agents: [playing])
+            }
+            if start.startsAgent { agents.start(start.agent) }
+            voice.pressToTalkBegan(agent: start.agent)
+            RelayHaptics.press()
+        }
+    }
+
+    /// Keeps the agents' state current whichever tab is on screen, so a
+    /// waiting spoken message goes as soon as the Mac and its agent are ready.
+    /// A session not tried yet is left alone rather than shown unreachable.
+    private func observeStatus(of session: RemoteSession) {
+        let status = withObservationTracking {
+            MacSessionStatus(session)
+        } onChange: { [weak self, weak session] in
+            Task { @MainActor in
+                guard let self, let session, self.session === session else { return }
+                self.observeStatus(of: session)
+            }
+        }
+        if session.state != .idle { agents.update(status) }
     }
 
     func pair(code: String) async {
@@ -271,8 +329,15 @@ final class AppModel {
             // every connect, not only when Settings opens.
             if state == .connected || state == .connectedToApp { _ = session?.requestSettings() }
         }
-        voice.onSpokenRequest = { [weak self] text in self?.agents.send(text) }
+        // RR-557: a spoken request waits, shown as pending, until the Mac and
+        // its agent can take it.
+        voice.onSpokenRequest = { [weak self] text, agent in
+            guard let self else { return }
+            agents.sendSpoken(text, to: agent ?? agents.selected)
+        }
+        voice.onListeningChange = { TalkControlState.setTalking($0) }
         if isForeground { session.start() }
+        observeStatus(of: session)
     }
 
     private func audioBecameIdle() {
