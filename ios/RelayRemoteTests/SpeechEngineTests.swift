@@ -36,7 +36,7 @@ final class SpeechEngineTests: XCTestCase {
         let phonon = PhononModel(loader: FakeLoader().loader, network: FakeNetwork().network, log: .silent)
         phonon.start()
         await phonon.settle()
-        XCTAssertTrue(phonon.isReady)
+        XCTAssertTrue(phonon.isLoaded)
         let apple = SpeechRecognizer(phonon: phonon, preference: { .apple })
         XCTAssertEqual(apple.activeEngine, .apple, "a ready Phonon does not replace an explicit Apple choice")
         let chosen = SpeechRecognizer(phonon: phonon, preference: { .phonon })
@@ -68,7 +68,7 @@ final class SpeechEngineTests: XCTestCase {
         phonon.start()
         await phonon.settle()
         XCTAssertEqual(phonon.status, .ready)
-        XCTAssertTrue(phonon.isReady)
+        XCTAssertTrue(phonon.isLoaded)
         XCTAssertEqual(fake.downloads, [false])
         XCTAssertEqual(fake.loads, 1)
         XCTAssertEqual(PhononModel.Status.ready.settingsLine, "Phonon 2: ready.")
@@ -83,7 +83,7 @@ final class SpeechEngineTests: XCTestCase {
         phonon.start()
         await phonon.settle()
         XCTAssertEqual(phonon.status, .failed(PhononModel.Failure.offline.reason))
-        XCTAssertFalse(phonon.isReady)
+        XCTAssertFalse(phonon.isLoaded)
         XCTAssertTrue(phonon.status.settingsLine.contains("No internet connection."))
         phonon.start()
         await phonon.settle()
@@ -137,7 +137,7 @@ final class SpeechEngineTests: XCTestCase {
         phonon.release()
         XCTAssertEqual(phonon.status, .idle)
         XCTAssertNil(phonon.transcribe)
-        XCTAssertFalse(phonon.isReady)
+        XCTAssertFalse(phonon.isLoaded)
         let text = try? await held?([Float](repeating: 0, count: 16_000))
         XCTAssertEqual(text, "16000", "an utterance holding the model finishes after a release")
         fake.cached = true
@@ -146,6 +146,136 @@ final class SpeechEngineTests: XCTestCase {
         XCTAssertEqual(phonon.status, .ready)
         XCTAssertEqual(fake.downloads, [false], "only the first start downloaded")
         XCTAssertEqual(fake.loads, 2)
+    }
+
+    // MARK: - In memory only around speech (RR-559)
+
+    private func loadedModel(_ fake: FakeLoader, idleDelay: Duration = .seconds(60)) async -> PhononModel {
+        let phonon = PhononModel(loader: fake.loader, network: FakeNetwork().network, log: .silent, idleDelay: idleDelay)
+        phonon.warm()
+        await phonon.settle()
+        return phonon
+    }
+
+    func testTheModelIsUnloadedAfterTheIdleDelayAndStaysReady() async throws {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake, idleDelay: .milliseconds(50))
+        XCTAssertTrue(phonon.isLoaded)
+        try await waitFor { !phonon.isLoaded }
+        XCTAssertNil(phonon.transcribe)
+        XCTAssertEqual(phonon.status, .ready, "Settings still reads ready: the files are cached and checked")
+        phonon.warm()
+        await phonon.settle()
+        XCTAssertTrue(phonon.isLoaded, "the voice surface coming up loads it again")
+        XCTAssertEqual(fake.downloads, [false], "without downloading")
+        XCTAssertEqual(fake.loads, 2)
+    }
+
+    func testTheModelStaysLoadedWhileTheUserTalks() async throws {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake, idleDelay: .milliseconds(50))
+        phonon.speechBegan()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(phonon.isLoaded, "no idle unload during an utterance")
+        phonon.setBackground(true)
+        XCTAssertTrue(phonon.isLoaded, "a recording in the background keeps the model")
+        phonon.speechEnded()
+        XCTAssertFalse(phonon.isLoaded, "and it goes as soon as the recording ends")
+        XCTAssertEqual(phonon.status, .ready)
+    }
+
+    func testGoingToTheBackgroundUnloadsAtOnceAndADownloadCarriesOn() async throws {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake)
+        phonon.setBackground(true)
+        XCTAssertFalse(phonon.isLoaded)
+        XCTAssertEqual(phonon.status, .ready)
+        phonon.setBackground(false)
+        XCTAssertFalse(phonon.isLoaded, "coming back does not load it: the voice surface or a press does")
+        XCTAssertEqual(fake.loads, 1)
+
+        // A first download finishing in the background is kept, not loaded.
+        let fresh = FakeLoader()
+        let downloading = PhononModel(loader: fresh.loader, network: FakeNetwork().network, log: .silent)
+        downloading.setBackground(true)
+        downloading.start()
+        await downloading.settle()
+        XCTAssertEqual(downloading.status, .ready)
+        XCTAssertEqual(fresh.downloads, [false])
+        XCTAssertFalse(downloading.isLoaded)
+    }
+
+    func testAnUtteranceStartingWhileTheModelIsUnloadedGetsPhonon() async throws {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake)
+        phonon.setBackground(true)
+        phonon.setBackground(false)
+        XCTAssertFalse(phonon.isLoaded)
+        let recognizer = SpeechRecognizer(phonon: phonon, preference: { .phonon })
+        XCTAssertEqual(recognizer.activeEngine, .apple, "not in memory now")
+
+        // The press: the model loads while the utterance opens, and the
+        // utterance waits for it, its audio held by the tap meanwhile.
+        fake.loadDelay = .milliseconds(100)
+        recognizer.setTalking(true)
+        XCTAssertFalse(phonon.isLoaded)
+        await phonon.loaded(within: .seconds(5))
+        XCTAssertEqual(recognizer.activeEngine, .phonon)
+        let transcribe = try XCTUnwrap(phonon.transcribe)
+
+        // Everything said from the press on is in the final text.
+        let utterance = PhononUtterance(transcribe: transcribe) { _ in }
+        utterance.append(seconds(1.5))
+        let final = await utterance.finish()
+        XCTAssertEqual(final, "24000")
+        recognizer.setTalking(false)
+        XCTAssertTrue(phonon.isLoaded, "kept for the idle delay after the utterance")
+    }
+
+    func testASlowReloadLeavesTheUtteranceToApple() async throws {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake)
+        phonon.setBackground(true)
+        phonon.setBackground(false)
+        let recognizer = SpeechRecognizer(phonon: phonon, preference: { .phonon })
+        fake.loadDelay = .milliseconds(300)
+        recognizer.setTalking(true)
+        let started = ContinuousClock.now
+        await phonon.loaded(within: .milliseconds(50))
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(250), "the utterance is not kept waiting")
+        XCTAssertEqual(recognizer.activeEngine, .apple, "Apple's recognizer takes this utterance")
+        await phonon.settle()
+        XCTAssertEqual(recognizer.activeEngine, .phonon, "and Phonon the next")
+        XCTAssertEqual(phonon.status, .ready)
+    }
+
+    func testAnAppleChoiceNeverLoadsPhononForAnUtterance() async {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake)
+        phonon.setBackground(true)
+        phonon.setBackground(false)
+        let recognizer = SpeechRecognizer(phonon: phonon, preference: { .apple })
+        recognizer.setTalking(true)
+        await phonon.settle()
+        recognizer.setTalking(false)
+        XCTAssertFalse(phonon.isLoaded)
+        XCTAssertEqual(fake.loads, 1)
+    }
+
+    func testAFailedReloadShowsTheReasonAndRetryRecovers() async {
+        let fake = FakeLoader()
+        let phonon = await loadedModel(fake)
+        phonon.setBackground(true)
+        phonon.setBackground(false)
+        fake.failLoad = .preparation
+        phonon.warm()
+        await phonon.settle()
+        XCTAssertEqual(phonon.status, .failed(PhononModel.Failure.preparation.reason))
+        XCTAssertFalse(phonon.isLoaded)
+        fake.failLoad = nil
+        phonon.retry()
+        await phonon.settle()
+        XCTAssertTrue(phonon.isLoaded)
     }
 
     func testDownloadProgressIsOneFractionAcrossTheComponents() {
@@ -279,7 +409,9 @@ private final class FakeLoader: @unchecked Sendable {
     private var _loads = 0
     private var _failDownload: PhononModel.Failure?
     private var _failLoad: PhononModel.Failure?
+    private var _loadDelay: Duration?
 
+    var loadDelay: Duration? { get { lock.withLock { _loadDelay } } set { lock.withLock { _loadDelay = newValue } } }
     var cached: Bool { get { lock.withLock { _cached } } set { lock.withLock { _cached = newValue } } }
     var downloads: [Bool] { lock.withLock { _downloads } }
     var loads: Int { lock.withLock { _loads } }
@@ -307,6 +439,7 @@ private final class FakeLoader: @unchecked Sendable {
                     self._loads += 1
                     return self._failLoad
                 }
+                if let delay = self.loadDelay { try? await Task.sleep(for: delay) }
                 if let failure { throw failure }
                 return { samples in "\(samples.count)" }
             }

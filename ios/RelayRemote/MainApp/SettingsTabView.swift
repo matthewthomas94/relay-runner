@@ -184,7 +184,7 @@ private struct SettingsContent: View {
     private var speechRecognition: some View {
         VStack(alignment: .leading, spacing: 8) {
             SegmentedRow(title: "Speech Recognition",
-                         subtitle: "Phonon 2 is recommended. Apple's recognizer runs on device.",
+                         subtitle: "Phonon 2 is more accurate but uses more memory and battery. Apple is lighter and quicker, but less accurate.",
                          options: [("Phonon 2", SpeechEngine.phonon), ("Apple", SpeechEngine.apple)],
                          selection: $speechEngine)
             if speechEngine == .phonon {

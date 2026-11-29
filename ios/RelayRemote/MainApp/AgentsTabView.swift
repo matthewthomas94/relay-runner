@@ -32,7 +32,7 @@ struct AgentsTabView: View {
     @ViewBuilder
     private var live: some View {
         if let session = model.session, let voice = model.voice {
-            LiveAgentsScreen(agents: model.agents, session: session, voice: voice)
+            LiveAgentsScreen(model: model, agents: model.agents, session: session, voice: voice)
         } else {
             TabPlaceholder(title: "Agents", detail: "Pair with your Mac to talk to its agents.")
         }
@@ -40,6 +40,7 @@ struct AgentsTabView: View {
 }
 
 private struct LiveAgentsScreen: View {
+    let model: AppModel
     let agents: AgentsModel
     let session: RemoteSession
     let voice: VoiceController
@@ -53,6 +54,13 @@ private struct LiveAgentsScreen: View {
                      actions: actions(playing: agents.agent(ofSeq: snapshot.playingSeq)
                                         ?? agents.activities.first { $0.value == .playing }?.key))
             .onChange(of: MacSessionStatus(session), initial: true) { _, status in agents.update(status) }
+            // RR-559: this screen is where the user talks, so the speech model
+            // loads when it comes up, and again when the composer takes focus.
+            .onAppear { model.isVoiceSurfaceShown = true }
+            .onDisappear { model.isVoiceSurfaceShown = false }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                model.speechLikely()
+            }
     }
 
     private func actions(playing: String?) -> AgentsScreenActions {
