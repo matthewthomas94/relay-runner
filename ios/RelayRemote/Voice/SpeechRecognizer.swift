@@ -57,18 +57,32 @@ final class SpeechRecognizer {
         self.preference = preference
     }
 
-    /// The engine the next utterance uses: Phonon only while it is chosen
-    /// and ready. An open utterance keeps the engine it started with.
+    /// The engine an utterance opened now would use: Phonon only while it is
+    /// chosen and loaded. An open utterance keeps the engine it started with.
     var activeEngine: SpeechEngine {
-        SpeechEngine.active(preference: preference(), phononReady: phonon?.isReady == true)
+        SpeechEngine.active(preference: preference(), phononReady: phonon?.isLoaded == true)
     }
 
-    /// Whether talking can start: ready with a ready Phonon and the
-    /// microphone allowed, otherwise Apple's readiness.
+    /// Whether talking can start: ready with a ready Phonon (loaded, or
+    /// unloaded while idle and loaded again by the press) and the microphone
+    /// allowed, otherwise Apple's readiness.
     var readiness: Readiness {
         if appleReadiness == .microphoneDenied { return .microphoneDenied }
-        if activeEngine == .phonon, AVAudioApplication.shared.recordPermission == .granted { return .ready }
+        if preference() == .phonon, phonon?.status == .ready,
+           AVAudioApplication.shared.recordPermission == .granted { return .ready }
         return appleReadiness
+    }
+
+    /// RR-559: the user is talking, from the press until the utterance's text
+    /// is final. Phonon, when chosen, loads at the press and stays in memory
+    /// until then.
+    func setTalking(_ talking: Bool) {
+        guard let phonon else { return }
+        if !talking {
+            phonon.speechEnded()
+        } else if preference() == .phonon {
+            phonon.speechBegan()
+        }
     }
 
     /// Makes sure the microphone is allowed and the on-device model is
@@ -133,13 +147,16 @@ final class SpeechRecognizer {
     /// the analyzer gets ready and transcribed first.
     func startUtterance() async throws {
         try beginCapture()
+        // RR-559: Phonon unloaded while idle has been loading again since the
+        // press, and the tap holds what is said meanwhile. A slow load does
+        // not keep the utterance waiting: Apple's serves it, if it can.
+        if preference() == .phonon, let phonon {
+            await phonon.loaded(within: appleReadiness == .ready ? PhononModel.reloadWait : nil)
+        }
         if activeEngine == .phonon, let transcribe = phonon?.transcribe {
             try startPhononUtterance(transcribe)
             return
         }
-        // Phonon chosen but released after a long time in the background:
-        // this utterance uses Apple's, and Phonon loads again for the next.
-        if preference() == .phonon { phonon?.start() }
         // A warm-up still loading the model finishes first; it is the same work.
         await warming?.value
         let next: (analyzer: SpeechAnalyzer, transcriber: SpeechTranscriber)

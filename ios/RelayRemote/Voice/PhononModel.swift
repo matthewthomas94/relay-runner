@@ -8,17 +8,26 @@ import RelayRemoteKit
 /// Neural Engine and runs a short smoke transcription before it is `ready`.
 /// Until then `SpeechRecognizer` uses Apple's recognizer, so talking always
 /// works. Owned by `AppModel`, so the download does not depend on pairing.
+///
+/// RR-559: the loaded model takes about 350 MB while it transcribes, so it
+/// is in memory only around speech. `warm()` loads it when the user is about
+/// to talk, it is unloaded after `idleDelay` without speech and when the app
+/// goes to the background, and never while an utterance is open. Unloaded,
+/// the status stays `ready`: the files are cached and checked, and the next
+/// press loads them again. (iOS returns most of that memory by itself about
+/// 10 s after the last transcription; measurements in ios/README.md.)
 @MainActor
 @Observable
 final class PhononModel {
     enum Status: Equatable {
-        /// Not started, or released after a long time in the background.
+        /// Not started, or released.
         case idle
         /// Low Data Mode is on: the download waits for a network without it.
         case waitingForWiFi
         case downloading(Double)
         /// Loading onto the Neural Engine and the smoke transcription.
         case preparing
+        /// Downloaded and checked. In memory only around speech (`isLoaded`).
         case ready
         /// A short reason, shown in Settings with Retry.
         case failed(String)
@@ -67,30 +76,111 @@ final class PhononModel {
         var redownloads: Bool { self == .preparation || self == .smoke }
     }
 
+    /// How long an opening utterance waits for a load from the cache, its
+    /// audio held meanwhile, before Apple's recognizer takes it
+    /// (`SpeechRecognizer.startUtterance`). A reload took 0.16 to 0.43 s on
+    /// an iPhone 17 Pro (29 Nov 2026), less than the second of audio Phonon
+    /// needs for its first partial.
+    static let reloadWait: Duration = .seconds(2)
+
     private(set) var status = Status.idle
-    /// The loaded model, while `ready`. An utterance keeps its own reference,
-    /// so `release()` never interrupts one in progress.
+    /// The loaded model. An utterance keeps its own reference, so unloading
+    /// never interrupts one in progress.
     @ObservationIgnored private(set) var transcribe: Transcribe?
+    /// How long the loaded model is kept with no speech: the pauses of a
+    /// conversation, so most turns do not reload it.
+    @ObservationIgnored private let idleDelay: Duration
     @ObservationIgnored private let loader: Loader
     @ObservationIgnored private let network: Network
     @ObservationIgnored private let log: RemoteLogger
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var attempt: UUID?
     @ObservationIgnored private var lastFailure: Failure?
+    @ObservationIgnored private var idleUnload: Task<Void, Never>?
+    @ObservationIgnored private var isSpeaking = false
+    @ObservationIgnored private var isBackground = false
 
-    init(loader: Loader = .live, network: Network = .live, log: RemoteLogger = .system) {
+    init(loader: Loader = .live, network: Network = .live, log: RemoteLogger = .system,
+         idleDelay: Duration = .seconds(60)) {
         self.loader = loader
         self.network = network
         self.log = log
+        self.idleDelay = idleDelay
     }
 
-    var isReady: Bool { status == .ready && transcribe != nil }
+    /// In memory and usable now.
+    var isLoaded: Bool { status == .ready && transcribe != nil }
 
-    /// Downloads and prepares the model unless that is under way, done, or
-    /// failed (failure waits for `retry`).
+    /// Downloads and prepares the model, or loads it again after an unload,
+    /// unless that is under way, done, or failed (failure waits for `retry`).
     func start() {
-        guard status == .idle, task == nil else { return }
+        guard status == .idle || (status == .ready && transcribe == nil), task == nil else { return }
         run(force: false)
+    }
+
+    // MARK: - In memory only around speech (RR-559)
+
+    /// The user is about to talk (the voice surface came up, the composer
+    /// took focus): loads the model, and keeps it for `idleDelay` from now.
+    func warm() {
+        start()
+        settleIdle()
+    }
+
+    /// An utterance opened: the model loads and stays until it has ended.
+    func speechBegan() {
+        isSpeaking = true
+        start()
+        settleIdle()
+    }
+
+    func speechEnded() {
+        isSpeaking = false
+        settleIdle()
+    }
+
+    /// In the background the model is unloaded as soon as no one is talking.
+    func setBackground(_ background: Bool) {
+        isBackground = background
+        settleIdle()
+    }
+
+    /// Waits up to `limit` (nil: as long as it takes) for a load from the
+    /// cache that is under way. Returns at once when there is none, so never
+    /// for a download.
+    func loaded(within limit: Duration?) async {
+        let deadline = limit.map { ContinuousClock.now + $0 }
+        while status == .ready, transcribe == nil, task != nil, !Task.isCancelled {
+            if let deadline, ContinuousClock.now >= deadline { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Unloads now in the background, after `idleDelay` in the foreground,
+    /// and not at all while the user is talking.
+    private func settleIdle() {
+        idleUnload?.cancel()
+        idleUnload = nil
+        guard !isSpeaking, status == .ready else { return }
+        if isBackground {
+            unload()
+        } else if transcribe != nil {
+            idleUnload = Task { [weak self, idleDelay] in
+                try? await Task.sleep(for: idleDelay)
+                guard !Task.isCancelled else { return }
+                self?.unload()
+            }
+        }
+    }
+
+    /// Frees the model's memory and stops a load from the cache. The status
+    /// stays `ready`; `start()` loads the model again.
+    private func unload() {
+        guard status == .ready, transcribe != nil || task != nil else { return }
+        task?.cancel()
+        task = nil
+        transcribe = nil
+        log("phonon.unloaded")
     }
 
     /// Settings' Retry after a failure.
@@ -99,9 +189,12 @@ final class PhononModel {
         run(force: lastFailure?.redownloads ?? false)
     }
 
-    /// Frees the model's memory (long background, memory warning). The files
-    /// stay cached; `start()` loads them again without downloading.
+    /// Stops a download and frees the model's memory (Apple chosen, memory
+    /// warning). The files stay cached; `start()` loads them again without
+    /// downloading.
     func release() {
+        idleUnload?.cancel()
+        idleUnload = nil
         task?.cancel()
         task = nil
         guard transcribe != nil || status != .idle else { return }
@@ -130,22 +223,29 @@ final class PhononModel {
 
     private func prepare(force: Bool) async {
         let started = ContinuousClock.now
+        let before = Self.footprintMB()
         do {
             if force || loader.needsDownload() {
                 try await download(force: force)
             }
             try Task.checkCancellation()
-            status = .preparing
+            // Loading again after an unload stays `ready`.
+            if status != .ready { status = .preparing }
             let transcribe = try await loader.load()
             try Task.checkCancellation()
             self.transcribe = transcribe
             lastFailure = nil
             status = .ready
-            let seconds = Int((ContinuousClock.now - started).components.seconds)
-            log("phonon.ready seconds=\(seconds)")
+            let elapsed = (ContinuousClock.now - started).components
+            let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+            log("phonon.ready ms=\(ms) before_mb=\(before) after_mb=\(Self.footprintMB())")
+            settleIdle()
         } catch is CancellationError {
-            // Released while preparing; `start()` begins again.
+            // Released or unloaded while preparing; `start()` begins again.
         } catch {
+            // An unload does not wait for the load it stops; that load's
+            // failure is not this model's.
+            guard !Task.isCancelled else { return }
             let failure = error as? Failure ?? .download
             lastFailure = failure
             status = .failed(failure.reason)
@@ -195,6 +295,18 @@ final class PhononModel {
     private func downloadProgressed(_ fraction: Double) {
         guard case .downloading(let shown) = status, fraction > shown else { return }
         status = .downloading(min(fraction, 1))
+    }
+
+    /// The app's memory footprint, as Xcode's gauge and Instruments show it.
+    private static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
     }
 }
 

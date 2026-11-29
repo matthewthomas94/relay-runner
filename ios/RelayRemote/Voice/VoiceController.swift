@@ -445,7 +445,9 @@ final class VoiceController {
     /// Replies wait while the user is talking or their words are still being
     /// transcribed, then play in turn.
     private func syncHold() {
-        queue.isHeld = isListening || utteranceOpen
+        let talking = isListening || utteranceOpen
+        queue.isHeld = talking
+        recognizer.setTalking(talking)
     }
 
     private func notifyIfIdle() {

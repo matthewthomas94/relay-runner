@@ -26,7 +26,8 @@ final class AppModel {
     private(set) var session: RemoteSession?
     private(set) var voice: VoiceController?
     /// RR-558: Phonon 2 speech recognition, downloaded and prepared in the
-    /// background while Apple's recognizer serves.
+    /// background while Apple's recognizer serves. RR-559: in memory only
+    /// around speech.
     let phonon: PhononModel
     /// The Agents tab's chats, selection and per-agent state (RR-540).
     let agents: AgentsModel
@@ -78,9 +79,6 @@ final class AppModel {
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var bootstrapped = false
     @ObservationIgnored private var isForeground = true
-    /// RR-558: frees Phonon's memory after a long time in the background.
-    @ObservationIgnored private var phononRelease: Task<Void, Never>?
-    static let phononReleaseDelay: Duration = .seconds(600)
     @ObservationIgnored private let remoteModePreference: RemoteModePreference
     @ObservationIgnored private let playbackModePreference: PlaybackModePreference
 
@@ -191,11 +189,23 @@ final class AppModel {
         startPhononIfChosen()
     }
 
-    /// Downloads or reloads Phonon when it is the chosen engine. An explicit
-    /// Apple choice never downloads it.
+    /// Downloads Phonon when it is the chosen engine. An explicit Apple
+    /// choice never downloads it.
     private func startPhononIfChosen() {
         guard SpeechEnginePreference().engine == .phonon else { return }
         phonon.start()
+    }
+
+    /// RR-559: the user is about to talk (the Agents tab came up, or its
+    /// composer took focus): Phonon, when chosen, loads ahead of the press.
+    func speechLikely() {
+        guard voice != nil, SpeechEnginePreference().engine == .phonon else { return }
+        phonon.warm()
+    }
+
+    /// RR-559: whether the Agents tab, where the user talks, is on screen.
+    @ObservationIgnored var isVoiceSurfaceShown = false {
+        didSet { if isVoiceSurfaceShown { speechLikely() } }
     }
 
     // MARK: - Talk to Relay (RR-557)
@@ -294,9 +304,9 @@ final class AppModel {
         switch phase {
         case .active:
             isForeground = true
-            phononRelease?.cancel()
-            phononRelease = nil
+            phonon.setBackground(false)
             if voice != nil { startPhononIfChosen() }
+            if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
@@ -307,12 +317,9 @@ final class AppModel {
         case .background:
             isForeground = false
             saveResumePoint()
-            phononRelease?.cancel()
-            phononRelease = Task { [weak self] in
-                try? await Task.sleep(for: Self.phononReleaseDelay)
-                guard !Task.isCancelled, let self, !isForeground else { return }
-                phonon.release()
-            }
+            // RR-559: Phonon leaves memory now, or once an utterance still
+            // recording has ended.
+            phonon.setBackground(true)
             voice?.pauseAutoPlay()
             // RR-545: Reply notifications hold the audio session and keep the
             // channel open. Otherwise a reply still playing, or an utterance
