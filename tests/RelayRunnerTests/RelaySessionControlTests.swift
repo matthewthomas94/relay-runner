@@ -540,6 +540,46 @@ final class RelaySessionControlTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(bridge.probes, 1)
     }
 
+    /// RR-563: the phone's Remote mode comes from its `hello` and `remote_mode`
+    /// frames and lasts as long as its connection.
+    func testRemoteModeIsReadFromHelloAndRemoteModeFrames() {
+        XCTAssertEqual(RelaySessionControlServer.remoteMode(in: ["type": "hello", "remote_mode": false]), false)
+        XCTAssertEqual(RelaySessionControlServer.remoteMode(in: ["type": "hello"]), true,
+                       "a phone built before the switch always drove the turn")
+        XCTAssertEqual(RelaySessionControlServer.remoteMode(in: ["type": "remote_mode", "enabled": true]), true)
+        XCTAssertNil(RelaySessionControlServer.remoteMode(in: ["type": "ping"]))
+    }
+
+    func testSocketReportsAPhoneInRemoteModeWhileItIsConnected() async throws {
+        let directory = "/tmp/rsc-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/c.sock"
+        let server = RelaySessionControlServer(control: control, path: path, bridgePath: directory + "/b.sock",
+                                               tickInterval: 0.05)
+        try server.start()
+        defer { server.stop() }
+        XCTAssertFalse(server.phoneInRemoteMode)
+
+        do {  // the client's deinit closes its socket at the end of this scope
+            let client = try SocketClient(path: path)
+            client.send(#"{"device_id":"phone-1","type":"identify"}"#)
+            _ = try await client.frame()
+            client.send(#"{"app_version":"0.1","device_id":"phone-1","device_name":"iPhone","protocol":1,"remote_mode":false,"type":"hello"}"#)
+            client.send(#"{"type":"ping","t":1}"#)
+            while true { if case .pong = try await client.frame() { break } }
+            XCTAssertFalse(server.phoneInRemoteMode)
+
+            client.send(#"{"client_id":"c-1","enabled":true,"type":"remote_mode"}"#)
+            client.send(#"{"type":"ping","t":2}"#)
+            while true { if case .pong = try await client.frame() { break } }
+            XCTAssertTrue(server.phoneInRemoteMode)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while server.phoneInRemoteMode, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertFalse(server.phoneInRemoteMode, "a closed connection no longer counts")
+    }
+
     /// RR-535: a `workspace_command` is answered from the feed, then the phone is
     /// pushed a fresh `workspace_state` when the board changes, once for a burst.
     func testWorkspaceCommandIsAnsweredThenPushedWhenTheBoardChanges() async throws {
