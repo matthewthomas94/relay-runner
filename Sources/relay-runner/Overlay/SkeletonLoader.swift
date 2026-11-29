@@ -34,9 +34,8 @@ struct SkeletonBone: Equatable {
 /// A dot in a filled bone.
 struct SkeletonDot: Equatable {
     var centre: CGPoint
-    /// Where the dot sits along its column's snake, from 0 to 4: the head
-    /// lights position 0 first and position 4 last.
-    var snakePosition: Int
+    /// The dot's place in its Gate Shift cell, from 0 to 24 row by row.
+    var gatePosition: Int
     /// Which cohort the dot arrives and leaves with when the field
     /// disintegrates in or out.
     var cohort: Int
@@ -46,11 +45,11 @@ struct SkeletonDot: Equatable {
 /// that shimmer. It shows no text; its label is for VoiceOver only.
 ///
 /// Filled bones are drawn as a dot matrix, a grid of round dots; outlines
-/// stay solid lines. The dots shimmer as column snakes: in each column a
-/// bright head steps along with a dimming tail, alternate columns rising
-/// and falling.
+/// stay solid lines. The dots play Gate Shift: the grid is tiled with cells
+/// five dots a side, and in each the dots light in crisp groups that shift
+/// like a shutter.
 ///
-/// The shimmer is a Core Animation keyframe animation on each phase's
+/// The pattern is a Core Animation keyframe animation on each cell place's
 /// layer, so it runs on the render server without per-frame work on the
 /// main thread. Reduce Motion holds it still.
 final class SkeletonLoaderView: NSView {
@@ -223,8 +222,8 @@ final class SkeletonLoaderView: NSView {
     /// down, corner radius included, and a dot stays if it touches that
     /// rounded area, so the corner dots drop where the bone curves. Two
     /// rows or columns are too few to show a curve, so they keep every
-    /// dot. The snakes' rows count from the loader's top rather than the
-    /// bone's, so bones at different heights light at different moments.
+    /// dot. The Gate Shift cells count from the loader's corner rather than
+    /// the bone's, so every bone sits on one tiling.
     static func dots(in rect: CGRect, cornerRadius: CGFloat) -> [SkeletonDot] {
         let columns = max(1, Int(((rect.width - dotDiameter) / dotPitch).rounded(.down)) + 1)
         let rows = max(1, Int(((rect.height - dotDiameter) / dotPitch).rounded(.down)) + 1)
@@ -252,7 +251,7 @@ final class SkeletonLoaderView: NSView {
                     let loaderRow = Int((point.y / dotPitch).rounded())
                     dots.append(SkeletonDot(
                         centre: point,
-                        snakePosition: DotColumnSnakeAnimation.position(column: loaderColumn, row: loaderRow),
+                        gatePosition: DotGateShiftAnimation.position(column: loaderColumn, row: loaderRow),
                         cohort: DotPresence.cohort(column: loaderColumn, row: loaderRow)
                     ))
                 }
@@ -703,10 +702,12 @@ final class SkeletonLoaderView: NSView {
     }
 }
 
-/// The repeating shimmer, after Dotm Square 6 in the dotmatrix loaders
-/// (github.com/zzzzshawn/matrix, main at e30b80a9): each column of dots is
-/// a snake whose bright head steps one dot along it every fifth of a cycle,
-/// leaving a tail that dims behind it. Alternate columns run up and down.
+/// The Workspace modal backdrop's shimmer, after Dotm Square 6 in the
+/// dotmatrix loaders (github.com/zzzzshawn/matrix, main at e30b80a9); the
+/// skeleton loaders and hovers play `DotGateShiftAnimation`. Each column
+/// of dots is a snake whose bright head steps one dot along it every fifth
+/// of a cycle, leaving a tail that dims behind it. Alternate columns run up
+/// and down.
 /// The dots are drawn in the style's highlight, and only their opacity
 /// moves. Dotm steps between levels; here each dot glides from one level
 /// to the next so the snake reads as smooth motion at the display's rate.
