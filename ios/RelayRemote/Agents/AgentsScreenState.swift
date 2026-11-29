@@ -101,12 +101,12 @@ struct AgentsScreenState: Equatable {
                              replyWaiting: waitingAgents.contains(selected),
                              starting: agents.isStarting(selected))
         workStyle = agents.workStyle(selected)
-        let chat = agents.chat(selected)
         let mine = voice.waitingSeqs.filter { agents.agent(ofSeq: $0) == selected }
         // Every reply shows as a bubble at once (RR-554). The dock's Play
         // plays the newest waiting one and skips the agent's older ones (such
         // as the messenger's quick acknowledgement before the full reply).
-        feed = chat
+        // RR-557: spoken messages still waiting show after it as pending.
+        feed = agents.feed(selected)
         speakingSeq = playing == selected ? voice.playingSeq : nil
         isPlaying = voice.playingSeq != nil || agents.activities.values.contains(.playing)
         isPreparing = voice.isPreparing

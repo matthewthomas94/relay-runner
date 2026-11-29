@@ -19,6 +19,8 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var seq: Int?
     /// The names of the files sent with a message of the user's.
     var files: [String]?
+    /// RR-557: a spoken message still waiting for the Mac or its agent; never stored.
+    var pending: Bool?
 }
 
 /// Each agent's chat on disk: one JSON file per agent under Application

@@ -97,7 +97,15 @@ struct AgentChatFeed: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .modifier(FeedGlass(glass: .raised))
-                meta("You · \(Self.time(message.date))")
+                .opacity(message.pending == true ? 0.6 : 1)
+                .animation(RelayMotion.enter, value: message.pending == true)
+                // RR-557: a spoken message waiting for the Mac or its agent.
+                ZStack(alignment: .trailing) {
+                    meta(message.pending == true ? "You · Waiting to send" : "You · \(Self.time(message.date))")
+                        .id(message.pending == true)
+                        .transition(.relayControlSwap)
+                }
+                .animation(RelayMotion.enter, value: message.pending == true)
             }
             .padding(.leading, 72)
             .frame(maxWidth: .infinity, alignment: .trailing)
