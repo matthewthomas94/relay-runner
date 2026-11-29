@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import os
 import RelayRemoteProtocol
 
 public struct SessionTiming: Sendable {
@@ -483,6 +484,8 @@ public final class RemoteSession {
         let hello = core.connectionOpened(resumeCeiling: resumeCeiling?())
         transmit(.hello(hello), on: connection)
         var welcomedAt: Double?
+        var welcome: OSSignpostIntervalState? = RelayPerf.begin("ConnectWelcome")
+        defer { if let welcome { RelayPerf.end("ConnectWelcome", welcome) } }
         for try await line in connection.lines {
             // After stop() a buffered line must not bring the session back.
             guard !Task.isCancelled else { break }
@@ -508,6 +511,8 @@ public final class RemoteSession {
             for out in reaction.send { transmit(out, on: connection) }
             if !wasEstablished, core.isEstablished {
                 welcomedAt = environment.now()
+                if let welcome { RelayPerf.end("ConnectWelcome", welcome) }
+                welcome = nil
                 lastDisconnect = nil
                 if core.isWelcomed {
                     state = .connected
@@ -566,11 +571,15 @@ public final class RemoteSession {
     /// one address and accept another. The refusal becomes terminal only when
     /// no candidate connected and every one that answered refused the key.
     private func openChannel() async throws -> RemoteConnection {
+        let resolve = RelayPerf.begin("ConnectResolve")
         let candidates = await endpoints.candidates()
+        RelayPerf.end("ConnectResolve", resolve)
         var lastFailure: Error = RemoteFailure.unreachable
         var keyRejected = false
         for endpoint in candidates {
             try Task.checkCancellation()
+            let ssh = RelayPerf.begin("ConnectSSH")
+            defer { RelayPerf.end("ConnectSSH", ssh) }
             do {
                 let connection = try await transport.connect(to: endpoint, credentials: configuration.credentials)
                 log("channel open")

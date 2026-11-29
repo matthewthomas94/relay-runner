@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import RelayRemoteKit
 import RelayRemoteProtocol
 
@@ -97,6 +98,10 @@ final class VoiceController {
         didSet { queueChanged() }
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
+    /// RR-561: from the press until the microphone and recogniser are
+    /// running, and from letting go until the text is handed on.
+    @ObservationIgnored private var talkStart: OSSignpostIntervalState?
+    @ObservationIgnored private var talkSend: OSSignpostIntervalState?
 
     /// `phonon` is RR-558's Phonon 2; without it only Apple's recognizer is used.
     init(session: RemoteSession, phonon: PhononModel? = nil) {
@@ -139,6 +144,7 @@ final class VoiceController {
     /// utterance is still being transcribed is kept rather than ignored.
     func pressToTalkBegan(agent: String? = nil) {
         guard remoteMode, !isListening else { return }
+        talkStart = RelayPerf.begin("TalkStart")
         isListening = true
         closeWhenOpen = nil
         requestedAgent = agent
@@ -167,6 +173,7 @@ final class VoiceController {
 
     private func finishTalking(send: Bool) {
         guard isListening else { return }
+        if send { talkSend = RelayPerf.begin("TalkSend") }
         isListening = false
         if utteranceOpen, !busy {
             Task { await closeUtterance(send: send) }
@@ -284,6 +291,8 @@ final class VoiceController {
         busy = true
         defer {
             busy = false
+            if let talkStart { RelayPerf.end("TalkStart", talkStart) }
+            talkStart = nil
             if let send = closeWhenOpen {
                 closeWhenOpen = nil
                 Task { await closeUtterance(send: send) }
@@ -356,6 +365,8 @@ final class VoiceController {
                 session.send(text: text)
             }
         }
+        if let talkSend { RelayPerf.end("TalkSend", talkSend) }
+        talkSend = nil
         // The text box shows the transcript only while the user talks.
         transcript = ""
         let reopen = openAfterClose && isListening

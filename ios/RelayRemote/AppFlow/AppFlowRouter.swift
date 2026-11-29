@@ -1,3 +1,4 @@
+import RelayRemoteKit
 import SwiftUI
 
 /// The app's root: picks the stage at launch, moves through onboarding, and
@@ -75,6 +76,10 @@ struct AppFlowRouter: View {
         if launch.resetsOnboarding { progress.isFinished = false }
         stage = launch.stage ?? AppFlow.initialStage(onboardingFinished: progress.isFinished,
                                                      paired: model.paired != nil)
+        RelayPerf.untilFrame("Launch", from: RelayRemoteAppDelegate.launch) {
+            let sinceStart = RelayPerf.millisecondsSinceProcessStart()
+            RelayPerf.signposter.emitEvent("LaunchFirstFrame", "\(sinceStart) ms since process start")
+        }
     }
 
     private func advance() {

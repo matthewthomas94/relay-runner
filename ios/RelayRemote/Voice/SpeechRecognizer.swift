@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import RelayRemoteKit
 import Speech
 
 /// On-device transcription with `SpeechAnalyzer` and `SpeechTranscriber`
@@ -308,8 +309,10 @@ final class SpeechRecognizer {
             tap.feed(buffer)
             Task { @MainActor [weak self] in self?.onVoiceLevel?(level) }
         }
-        engine.prepare()
-        try engine.start()
+        try RelayPerf.measure("TalkMicStart") {
+            engine.prepare()
+            try engine.start()
+        }
         isCapturing = true
     }
 

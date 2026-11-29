@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import RelayRemoteKit
 
 /// Why the app holds its audio session in the background with nothing to
 /// record or play. Kept here, in one place, so a later reason (the Relay ring)
@@ -82,7 +83,7 @@ final class AudioSessionController {
         stopSilence()
         do {
             try await Task.detached(priority: .userInitiated) {
-                try Self.applyVoice(AVAudioSession.sharedInstance())
+                try RelayPerf.measure("TalkAudioSession") { try Self.applyVoice(AVAudioSession.sharedInstance()) }
             }.value
         } catch {
             recording = false
