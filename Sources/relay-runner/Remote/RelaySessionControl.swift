@@ -300,6 +300,9 @@ final class RelaySessionControlServer: @unchecked Sendable {
         /// `workspace_state` whenever the board changes.
         var workspaceSubscribed = false
         var lastWorkspace: WorkspaceState?
+        /// RR-563: the phone's Remote mode from its `hello` and `remote_mode`
+        /// frames; nil until it sends one.
+        var remoteMode: Bool?
 
         init(fd: Int32, source: DispatchSourceRead) {
             self.fd = fd
@@ -349,6 +352,22 @@ final class RelaySessionControlServer: @unchecked Sendable {
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
+        }
+    }
+
+    /// RR-563: true while a phone connected here has Remote mode on. A
+    /// bridge started now learns that only when the phone reconnects to it.
+    var phoneInRemoteMode: Bool {
+        queue.sync { clients.values.contains { $0.remoteMode == true } }
+    }
+
+    /// `hello` carries the mode (absent means on, as the bridge reads it);
+    /// a `remote_mode` frame changes it.
+    static func remoteMode(in object: [String: Any]?) -> Bool? {
+        switch object?["type"] as? String {
+        case "hello": return object?["remote_mode"] as? Bool ?? true
+        case "remote_mode": return object?["enabled"] as? Bool
+        default: return nil
         }
     }
 
@@ -411,6 +430,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
             let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
             let isAppCommand = object?["type"] as? String == "app_command"
             if client.role == .undecided { client.role = isAppCommand ? .app : .remote }
+            if client.role == .remote, let mode = Self.remoteMode(in: object) { client.remoteMode = mode }
             if isAppCommand {
                 perform(object ?? [:], for: client)
             } else if client.role == .remote, object?["type"] as? String == "workspace_command",

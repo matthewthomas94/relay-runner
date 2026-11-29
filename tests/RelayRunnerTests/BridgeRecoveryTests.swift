@@ -134,6 +134,25 @@ final class BridgeRecoveryTests: XCTestCase {
         ), "a bridge that never came up still greets once it does")
     }
 
+    /// RR-563: a phone in Remote mode hears the greeting of the bridge a
+    /// session starts; with the mode off the bridge greets as before.
+    func testStartupGreetingWaitsForAPhoneInRemoteModeOnlyWhenTheLaunchStartsTheBridge() {
+        func route(suppresses: Bool = false, starts: Bool = true, joins: Bool = false, remote: Bool)
+            -> AppState.StartupGreetingRoute {
+            AppState.startupGreetingRoute(suppressesStartupGreeting: suppresses, startsVoiceBridge: starts,
+                                          joinsVoiceBridge: joins, phoneInRemoteMode: remote)
+        }
+        XCTAssertEqual(route(remote: false), .bridge, "remote mode off: the bridge greets on the Mac as before")
+        XCTAssertEqual(route(remote: true), .afterRemoteDevice)
+        XCTAssertEqual(route(joins: true, remote: false), .joinedBridge)
+        XCTAssertEqual(route(joins: true, remote: true), .joinedBridge,
+                       "a running bridge already routes the join greeting to the attached phone")
+        XCTAssertEqual(route(starts: false, remote: true), .bridge, "a launch that keeps its bridge is unchanged")
+        XCTAssertEqual(route(suppresses: true, remote: false), .none)
+        XCTAssertEqual(route(suppresses: true, remote: true), .none)
+        XCTAssertEqual(route(suppresses: true, joins: true, remote: true), .none)
+    }
+
     func testVoicePausedPresentationNamesTheMessageAndItsSkipAction() {
         let presentation = AppState.voicePausedPresentation(commandSeq: 60)
 

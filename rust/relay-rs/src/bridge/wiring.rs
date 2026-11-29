@@ -34,6 +34,7 @@ use crate::support::{env_or, env_text};
 struct Arguments {
     relay: bool,
     suppress_startup_greeting: bool,
+    hold_startup_greeting: bool,
     config: Option<String>,
 }
 
@@ -43,6 +44,7 @@ fn parse_args(arguments: &[String]) -> Arguments {
         match argument.as_str() {
             "--relay" => parsed.relay = true,
             "--suppress-startup-greeting" => parsed.suppress_startup_greeting = true,
+            "--hold-startup-greeting" => parsed.hold_startup_greeting = true,
             "--config" if index + 1 < arguments.len() && parsed.config.is_none() => {
                 parsed.config = Some(arguments[index + 1].clone());
             }
@@ -363,7 +365,14 @@ fn run_relay_mode(cli: &Arguments, cfg: Dict) -> u8 {
     );
     let remote = RemoteLink::start(speech.clone());
 
-    let completed = relay::run_relay(bridge, cli.suppress_startup_greeting, remote.as_deref());
+    let completed = relay::run_relay(
+        bridge,
+        relay::StartupGreeting::from_flags(
+            cli.suppress_startup_greeting,
+            cli.hold_startup_greeting,
+        ),
+        remote.as_deref(),
+    );
 
     shutdown.set();
     if let Some(remote) = &remote {

@@ -423,6 +423,8 @@ final class AppState {
     @ObservationIgnored private var sessionControlServer: RelaySessionControlServer?
     /// RR-534: the session control the phone's commands reach, for agents the bridge asks to start.
     @ObservationIgnored private var remoteSessionControl: RelaySessionControl?
+    /// RR-563: a started session's greeting held until the phone reattaches.
+    @ObservationIgnored private var heldRemoteGreeting: (contextID: String, key: String)?
     /// RR-534: the agent started for a phone message and the context focused before it.
     @ObservationIgnored private var remoteStartFocusRestore: (agent: SessionAgent, contextID: String)?
     private var sttPollTimer: Timer?
@@ -3135,12 +3137,20 @@ final class AppState {
                 let joinsVoiceBridge = !preservesVoiceBridge
                     && sessionRegistry.liveContextIDs.contains { $0 != context.id }
                     && processManager.bridgeAlive()
+                let greetingRoute = Self.startupGreetingRoute(
+                    suppressesStartupGreeting: suppressesStartupGreeting,
+                    startsVoiceBridge: !preservesVoiceBridge,
+                    joinsVoiceBridge: joinsVoiceBridge,
+                    phoneInRemoteMode: request.destination == .embedded
+                        && sessionControlServer?.phoneInRemoteMode == true
+                )
                 let nativeResumeID = assistantSessionStore.launchResumeID(
                     for: context, provider: launchConfig.general.provider.rawValue, model: launchConfig.general.model)
                 let prepared = try processManager.prepareNewSession(
                     config: launchConfig,
                     voiceDelivery: voiceDelivery,
                     suppressStartupGreeting: suppressesStartupGreeting,
+                    holdStartupGreeting: greetingRoute == .afterRemoteDevice,
                     sessionEventPath: session.diagnosticEventPath,
                     projectScopeToken: projectScopeToken,
                     recoveryGeneration: recoveryGeneration,
@@ -3198,10 +3208,15 @@ final class AppState {
                 syncVoiceFocus(force: joinsVoiceBridge)
                 // The bridge greets only the session that starts it; one that
                 // joins it asks for its own greeting, in its agent's voice.
-                if joinsVoiceBridge, !suppressesStartupGreeting,
+                if greetingRoute == .joinedBridge,
                    let key = sessionRegistry.spool(for: context.id)?.key {
                     _ = SocketClient.bridgeSend("__GREET__:" + key)
                 }
+                // RR-563: the phone reattaches to the new bridge only after it
+                // starts, so the greeting waits for it instead of playing here.
+                heldRemoteGreeting = greetingRoute == .afterRemoteDevice
+                    ? sessionRegistry.spool(for: context.id)?.key.map { (context.id, $0) }
+                    : nil
             } catch {
                 guard pendingSessionLaunchID == launchID else { return }
                 saveAssistantSession(lifecycle: .interrupted, context: context)
@@ -4643,6 +4658,41 @@ final class AppState {
         syncNotchActivitySurface()
     }
 
+    /// RR-563: who speaks a starting session's greeting.
+    enum StartupGreetingRoute: Equatable {
+        /// No greeting.
+        case none
+        /// The bridge this launch starts greets as it starts, or (when the
+        /// launch keeps the running bridge) the bridge flag decides as before.
+        case bridge
+        /// The running bridge greets when asked with `__GREET__`.
+        case joinedBridge
+        /// The new bridge starts silent and is asked with `__GREET__` once the
+        /// phone in Remote mode reattaches, so the phone speaks it, not the Mac.
+        case afterRemoteDevice
+    }
+
+    static func startupGreetingRoute(
+        suppressesStartupGreeting: Bool,
+        startsVoiceBridge: Bool,
+        joinsVoiceBridge: Bool,
+        phoneInRemoteMode: Bool
+    ) -> StartupGreetingRoute {
+        if suppressesStartupGreeting { return .none }
+        if joinsVoiceBridge { return .joinedBridge }
+        return startsVoiceBridge && phoneInRemoteMode ? .afterRemoteDevice : .bridge
+    }
+
+    /// RR-563: the phone's first mode report from the new bridge settles the
+    /// held greeting: on, the bridge now routes it to the phone; off, it plays
+    /// on the Mac as it would have.
+    private func sendHeldRemoteGreeting(after event: RemoteDeviceEvent) {
+        guard event.kind == .active || event.kind == .inactive, let held = heldRemoteGreeting else { return }
+        heldRemoteGreeting = nil
+        guard sessionRegistry.spool(for: held.contextID)?.key == held.key else { return }
+        _ = SocketClient.bridgeSend("__GREET__:" + held.key)
+    }
+
     /// A reconnect after the session's bridge was seen is not a new session;
     /// its greeting would pause capture and talk over the user.
     static func bridgeRecoverySuppressesGreeting(
@@ -4783,6 +4833,7 @@ final class AppState {
             },
             onRemoteDeviceEvent: { [weak self] event in
                 self?.remoteDeviceSession.apply(event)
+                self?.sendHeldRemoteGreeting(after: event)
             },
             onRemoteAgentStart: { [weak self] agent in
                 self?.startAgentForRemoteMessage(agent)

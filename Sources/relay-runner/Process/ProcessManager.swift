@@ -1293,6 +1293,7 @@ final class ProcessManager {
         config: AppConfig,
         voiceDelivery: SessionVoiceDelivery = .agentSkill,
         suppressStartupGreeting: Bool = false,
+        holdStartupGreeting: Bool = false,
         sessionEventPath: String? = nil,
         projectScopeToken: ConfirmedProjectScopeToken? = nil,
         recoveryGeneration: String? = nil,
@@ -1412,6 +1413,7 @@ final class ProcessManager {
             config: config,
             voiceDelivery: voiceDelivery,
             suppressStartupGreeting: suppressStartupGreeting,
+            holdStartupGreeting: holdStartupGreeting,
             sessionEventPath: sessionEventPath,
             providerSessionID: providerSessionID,
             appSessionID: appSessionID,
@@ -1504,6 +1506,7 @@ final class ProcessManager {
         config: AppConfig,
         voiceDelivery: SessionVoiceDelivery = .agentSkill,
         suppressStartupGreeting: Bool = false,
+        holdStartupGreeting: Bool = false,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         sessionEventPath: String? = nil,
         providerSessionID: String? = nil,
@@ -1557,6 +1560,7 @@ final class ProcessManager {
             relayBridge: relayBridge,
             voiceDelivery: voiceDelivery,
             suppressStartupGreeting: suppressStartupGreeting,
+            holdStartupGreeting: holdStartupGreeting,
             startsVoiceBridge: startsVoiceBridge,
             joinsRunningVoiceBridge: joinsRunningVoiceBridge
         )
@@ -2513,6 +2517,7 @@ final class ProcessManager {
         relayBridge: String,
         voiceDelivery: SessionVoiceDelivery,
         suppressStartupGreeting: Bool,
+        holdStartupGreeting: Bool = false,
         startsVoiceBridge: Bool,
         joinsRunningVoiceBridge: Bool = false
     ) -> String {
@@ -2526,9 +2531,11 @@ final class ProcessManager {
             guard !joinsRunningVoiceBridge else {
                 return ": # Join the running shared Relay voice bridge."
             }
+            // RR-563: holding skips only the greeting, which the app asks
+            // for later; suppressing also mutes the first messenger reply.
             let greetingFlag = suppressStartupGreeting
                 ? " --suppress-startup-greeting"
-                : ""
+                : holdStartupGreeting ? " --hold-startup-greeting" : ""
             return "\(Self.shellQuoted(relayBridge)) --start-daemon\(greetingFlag) || { echo '[Relay Runner] Voice bridge failed.'; exit 1; }"
         case .agentSkill:
             return "\(Self.shellQuoted(relayBridge)) --setup-only || { relay_record_support_event shell setup failed; echo '[Relay Runner] Setup failed.'; exit 1; }"

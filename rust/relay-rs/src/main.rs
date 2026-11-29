@@ -39,7 +39,7 @@ const VERSION: &str = concat!(
 const USAGE: &str = "usage: relay-rs --version\n       \
      relay-rs hook [--record-process | --record-codex-startup | --context-continuation]\n       \
      relay-rs reply [--interim]\n       \
-     relay-rs bridge --config <path> --relay [--suppress-startup-greeting]\n       \
+     relay-rs bridge --config <path> --relay [--suppress-startup-greeting | --hold-startup-greeting]\n       \
      relay-rs fresh-install [...]\n       \
      relay-rs work-style [show|set] [STYLE] [--repo REPO]\n       \
      relay-rs harness-update --provider {codex,claude} --command COMMAND\n       \

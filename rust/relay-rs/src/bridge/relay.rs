@@ -408,15 +408,37 @@ pub fn queue_startup_greeting(bridge: &'static Bridge, session_key: Option<Strin
     );
 }
 
+/// What the bridge does about its startup greeting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupGreeting {
+    /// Speak the greeting as the bridge starts.
+    pub queue: bool,
+    /// Give the user's first turn no messenger reply (the tutorial speaks it).
+    pub suppress_first_messenger_reply: bool,
+}
+
+impl StartupGreeting {
+    /// `--suppress-startup-greeting` (tutorial, recovery) skips the greeting
+    /// and the first messenger reply. RR-563: `--hold-startup-greeting`
+    /// skips only the greeting; the app asks for it later with `__GREET__`
+    /// once a phone in Remote mode has reattached.
+    pub fn from_flags(suppress: bool, hold: bool) -> Self {
+        Self {
+            queue: !suppress && !hold,
+            suppress_first_messenger_reply: suppress,
+        }
+    }
+}
+
 /// `_run_relay`: write voice commands for the active agent and read speech
 /// from the TTS FIFO. `false` when the bridge could not start.
 pub fn run_relay(
     bridge: &'static Bridge,
-    suppress_startup_greeting: bool,
+    startup_greeting: StartupGreeting,
     remote: Option<&RemoteLink>,
 ) -> bool {
     let settings = settings();
-    let mut suppress_next_messenger_user_reply = suppress_startup_greeting;
+    let mut suppress_next_messenger_user_reply = startup_greeting.suppress_first_messenger_reply;
     let watchdog_restart = store::watchdog_restart_preserves_turns(false);
     let mut cleanup = vec![
         settings.tts_in_fifo.clone(),
@@ -475,7 +497,7 @@ pub fn run_relay(
             }
         }
     }
-    if !suppress_startup_greeting {
+    if startup_greeting.queue {
         queue_startup_greeting(bridge, targets::startup_key());
     }
     start_tts_fifo_reader(bridge);
@@ -914,5 +936,20 @@ mod tests {
             "That agent restarted before answering your last message, so please say it again."
         );
         assert_eq!(shortened("one two three", 9), "one two…");
+    }
+
+    #[test]
+    fn holding_the_greeting_keeps_the_first_messenger_reply() {
+        let held = StartupGreeting::from_flags(false, true);
+        assert!(!held.queue);
+        assert!(!held.suppress_first_messenger_reply);
+
+        let suppressed = StartupGreeting::from_flags(true, false);
+        assert!(!suppressed.queue);
+        assert!(suppressed.suppress_first_messenger_reply);
+
+        let normal = StartupGreeting::from_flags(false, false);
+        assert!(normal.queue);
+        assert!(!normal.suppress_first_messenger_reply);
     }
 }

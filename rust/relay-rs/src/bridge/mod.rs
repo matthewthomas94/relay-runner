@@ -5,7 +5,7 @@
 //! use of the continuity modules and `config.py`'s loader.
 //!
 //! It is launched as `relay-rs bridge --config <path> --relay
-//! [--suppress-startup-greeting]` and is accepted by the black-box suite in
+//! [--suppress-startup-greeting | --hold-startup-greeting]` and is accepted by the black-box suite in
 //! `tests/contract/test_bridge_contract_*.py`
 //! (docs/specs/voice-bridge-contract.md). The Python bridge stays the
 //! default until the cut-over (RR-493).
