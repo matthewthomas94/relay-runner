@@ -62,7 +62,7 @@ The sandbox also binds `VOICE_STATE_SOCK` itself and collects every datagram the
 ## Process
 
 ```
-voice_bridge --config <config.toml> --relay [--suppress-startup-greeting]
+voice_bridge --config <config.toml> --relay [--suppress-startup-greeting | --hold-startup-greeting]
 ```
 
 | Behaviour | Case |
@@ -76,6 +76,7 @@ voice_bridge --config <config.toml> --relay [--suppress-startup-greeting]
 | Restarts a crashed speech service and resubmits its queue. | restart/test_a_crashed_speech_service_is_started_again_and_given_its_queue |
 | Speaks the startup greeting once, with no command. | process/test_startup_greeting_is_spoken_once_without_a_command |
 | `--suppress-startup-greeting` skips the greeting and the messenger's first reply. | process/test_suppressed_greeting_also_skips_the_first_messenger_reply |
+| `--hold-startup-greeting` skips only the greeting; the first turn still reaches the messenger and `__GREET__` speaks it later. | process/test_held_greeting_keeps_the_first_messenger_reply |
 | Records readiness in the support journal under `RELAY_DIAGNOSTICS_DIR`. | process/test_readiness_is_recorded_in_the_support_journal |
 | `shutdown` stops the bridge, posts `/v1/orchestrator-session/stop` and removes its FIFOs, sockets and pid file. | process/test_shutdown_request_stops_the_bridge_and_removes_its_files |
 | Start-up removes a previous run's mailbox, claim, ack, turn ledger and authorization ledger and replaces the command state. | restart/test_startup_removes_files_a_previous_run_left |

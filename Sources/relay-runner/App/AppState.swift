@@ -3149,7 +3149,8 @@ final class AppState {
                 let prepared = try processManager.prepareNewSession(
                     config: launchConfig,
                     voiceDelivery: voiceDelivery,
-                    suppressStartupGreeting: suppressesStartupGreeting || greetingRoute == .afterRemoteDevice,
+                    suppressStartupGreeting: suppressesStartupGreeting,
+                    holdStartupGreeting: greetingRoute == .afterRemoteDevice,
                     sessionEventPath: session.diagnosticEventPath,
                     projectScopeToken: projectScopeToken,
                     recoveryGeneration: recoveryGeneration,

@@ -341,7 +341,7 @@ class Sandbox:
         messenger: bool = True,
         orchestrator: bool = True,
         env: dict | None = None,
-        greeting: bool = True,
+        greeting: bool | str = True,
     ):
         self.test = test
         self.provider = provider
@@ -504,7 +504,9 @@ class Sandbox:
     def command(self) -> list:
         require_built(BRIDGE_CMD)
         command = [*BRIDGE_CMD, "--config", str(self.config_path), "--relay"]
-        if not self.greeting:
+        if self.greeting == "hold":
+            command.append("--hold-startup-greeting")
+        elif not self.greeting:
             command.append("--suppress-startup-greeting")
         return command
 

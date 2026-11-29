@@ -9,6 +9,8 @@
 #   relay-bridge --start-daemon      # Bootstrap, launch detached bridge daemon, exit
 #   relay-bridge --suppress-startup-greeting
 #                                    # Skip the initial TTS greeting for tutorial sessions
+#   relay-bridge --hold-startup-greeting
+#                                    # Skip only the greeting; the app asks for it later
 #   relay-bridge --install-skills    # Force-write Relay skills/commands and exit 0
 #   relay-bridge --refresh-skills    # Install/refresh unmodified Relay skills, keep user edits
 #   relay-bridge --register-mcp <server> <binary> <label>
@@ -118,6 +120,7 @@ REFRESH_SKILLS_ONLY=false
 ROTATE_LOG_ONLY=false
 START_DAEMON_ONLY=false
 SUPPRESS_STARTUP_GREETING=false
+HOLD_STARTUP_GREETING=false
 
 if [ -z "${RELAY_CORRELATION_ID:-}" ]; then
     RELAY_CORRELATION_ID="shell-$(date +%s)-$$"
@@ -1932,6 +1935,8 @@ start_voice_bridge_daemon() {
     local voice_bridge_log
     if $SUPPRESS_STARTUP_GREETING; then
         relay_startup_flag="--suppress-startup-greeting"
+    elif $HOLD_STARTUP_GREETING; then
+        relay_startup_flag="--hold-startup-greeting"
     fi
     voice_bridge_log="$(voice_bridge_log_path)"
 
@@ -2011,6 +2016,10 @@ for arg in "$@"; do
         --start-daemon) START_DAEMON_ONLY=true ;;
         --suppress-startup-greeting)
             SUPPRESS_STARTUP_GREETING=true
+            __rb_args+=("$arg")
+            ;;
+        --hold-startup-greeting)
+            HOLD_STARTUP_GREETING=true
             __rb_args+=("$arg")
             ;;
         *) __rb_args+=("$arg") ;;

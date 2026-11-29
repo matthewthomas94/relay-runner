@@ -384,6 +384,34 @@ final class ProcessManagerLaunchTests: XCTestCase {
         }
     }
 
+    /// RR-563: a greeting held for a phone in Remote mode uses its own flag,
+    /// so the bridge keeps the first messenger reply the tutorial flag mutes.
+    func testLaunchScriptHoldsOnlyTheGreetingForCodexAndClaude() {
+        let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
+
+        for provider in [GeneralConfig.AgentProvider.codex, .claude] {
+            var config = AppConfig()
+            config.general.provider = provider
+            let target: ProcessManager.AgentTarget = provider == .codex ? .codex : .claude
+            let binary = provider == .codex ? "/usr/local/bin/codex" : "/usr/local/bin/claude"
+
+            let script = ProcessManager.launchScript(
+                relayBridge: "/Relay Runner/relay-bridge",
+                target: target,
+                agentBinary: binary,
+                config: config,
+                voiceDelivery: .appOwned,
+                holdStartupGreeting: true,
+                homeDirectory: home
+            )
+
+            XCTAssertTrue(script.contains(
+                "'/Relay Runner/relay-bridge' --start-daemon --hold-startup-greeting"
+            ))
+            XCTAssertFalse(script.contains("--suppress-startup-greeting"))
+        }
+    }
+
     func testLaunchScriptExportsEquivalentConfirmedProjectScopeForCodexAndClaude() throws {
         let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
         let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
