@@ -441,11 +441,9 @@ impl ArtifactLifecycleCoordinator {
             }
         };
         let instant = self.instant();
-        let resumed = if field(&fields, "run_state") == Some("verification_resumed") {
-            field(&fields, "verification_resumed_run_id").map(str::to_string)
-        } else {
-            None
-        };
+        // RR-580: the marker outlives failed, canceled and retried resumed
+        // attempts; only a user edit since the resume drops it.
+        let resumed = resumed_closeout_marker(&fields);
         let claimed = rewrite_ticket(
             ticket_bytes,
             &updates(&[
@@ -1335,15 +1333,20 @@ impl ArtifactLifecycleCoordinator {
     ) -> Result<LifecycleWriteResult> {
         let reason = bounded_text(reason, "verification resume reason", MAX_SUMMARY_BYTES)?;
         let event_id = format!("lifecycle:run:{run_id}:verification-resume");
-        if let Some(prior) = self.prior_event(&event_id)? {
-            return Ok(prior);
-        }
+        let prior = self.prior_event(&event_id)?;
         let snapshot = self.store.snapshot()?;
         let ticket_path = format!(".orchestrator/{ticket_id}.md");
         let content = snapshot
             .file(&ticket_path)
             .ok_or_else(|| validation(format!("canonical ticket {ticket_id} is missing")))?;
         let (fields, _) = split_ticket(content)?;
+        if let Some(prior) = prior {
+            if resumed_closeout_marker(&fields).as_deref() == Some(run_id.to_string().as_str()) {
+                return Ok(prior);
+            }
+            return self
+                .restore_verification_resume(&snapshot, run_id, ticket_id, provider, &reason);
+        }
         if field(&fields, "status") != Some("verification_blocked") {
             return Err(validation(format!(
                 "ticket {ticket_id} is not verification blocked"
@@ -1366,6 +1369,84 @@ impl ArtifactLifecycleCoordinator {
             clear_verification: true,
             extra_updates: &[("verification_resumed_run_id", some(run_id.to_string()))],
         })
+    }
+
+    /// RR-580: resuming a run whose resume is already recorded, on a ticket
+    /// that no longer carries its marker. An unclaimed, uncanceled ticket
+    /// gets the marker back and returns to `ready`; any other state is
+    /// refused with the state the resume needs.
+    fn restore_verification_resume(
+        &self,
+        snapshot: &Snapshot,
+        run_id: i64,
+        ticket_id: &str,
+        provider: &str,
+        reason: &str,
+    ) -> Result<LifecycleWriteResult> {
+        validate_provider(provider)?;
+        let path = format!(".orchestrator/{ticket_id}.md");
+        let content = snapshot
+            .file(&path)
+            .ok_or_else(|| validation(format!("canonical ticket {ticket_id} is missing")))?;
+        let (fields, _) = split_ticket(content)?;
+        let status = field(&fields, "status").unwrap_or("backlog");
+        let current_run = pystr::strip(field(&fields, "run_id").unwrap_or("")).to_lowercase();
+        if truthy(field(&fields, "canceled").unwrap_or("false")) {
+            return Err(validation(format!(
+                "ticket {ticket_id} is canceled; reopen it, then resume verification for run {run_id} again"
+            )));
+        }
+        if status == "in_progress" {
+            return Err(validation(format!(
+                "ticket {ticket_id} is in progress under run {current_run}; cancel that run, then resume verification for run {run_id} again"
+            )));
+        }
+        if !matches!(status, "ready" | "backlog")
+            || !(current_run.is_empty() || current_run == "null")
+        {
+            return Err(validation(format!(
+                "ticket {ticket_id} is {}; resuming verification for run {run_id} needs it verification_blocked by that run, or unclaimed in ready or backlog after a resumed attempt",
+                pystr::repr(status)
+            )));
+        }
+        let artifact_id = required_artifact_id(&fields, ticket_id)?;
+        let instant = self.instant();
+        let changes = updates(&[
+            ("status", some("ready")),
+            ("run_id", some("null")),
+            ("run_state", some("verification_resumed")),
+            ("run_outcome_at", some(instant.clone())),
+            ("activity_at", some(instant)),
+            ("verification_blocker", None),
+            ("verification_resume", None),
+            ("verification_resumed_run_id", some(run_id.to_string())),
+        ]);
+        let restored = append_run_log(
+            &rewrite_ticket(content, &changes)?,
+            run_id,
+            &bounded_text(
+                &format!("verification resume restored: {reason}"),
+                "run summary",
+                MAX_SUMMARY_BYTES,
+            )?,
+        )?;
+        let event_id = format!(
+            "lifecycle:run:{run_id}:verification-resume:{}",
+            snapshot.commit_id
+        );
+        let write = self.store.mutate(&self.mutation(
+            &event_id,
+            "system",
+            Some(provider),
+            &snapshot.commit_id,
+            vec![ticket_write(ticket_id, &artifact_id, restored)],
+            format!("Restore verification resume for {ticket_id} run {run_id}"),
+        ))?;
+        Ok(LifecycleWriteResult::new(
+            &event_id,
+            &write.commit_id,
+            write.idempotent,
+        ))
     }
 
     /// `recover_leases`: release every active lease whose run `run_state`
@@ -2244,6 +2325,26 @@ fn field<'f>(fields: &'f TicketFields, key: &str) -> Option<&'f str> {
     fields.get(key).map(String::as_str)
 }
 
+/// RR-580: the ticket's verification-resume marker while it still stands.
+/// Lifecycle writes (the resume itself, and a resumed attempt that fails,
+/// is canceled or is sent back for a retry) keep it; a user or PM edit
+/// after the latest of them (a reset, re-scope or cancellation through the
+/// board) ends the close-out. Only the recorded merge and resume events
+/// make a marked run a close-out, so this never authorizes one by itself.
+fn resumed_closeout_marker(fields: &TicketFields) -> Option<String> {
+    let marker = field(fields, "verification_resumed_run_id")?;
+    py_isdigit_int(marker).filter(|run_id| *run_id > 0)?;
+    let instant =
+        |key| field(fields, key).and_then(|text| Instant::fromisoformat_z(text).ok().flatten());
+    if field(fields, "user_edited_at").is_some() {
+        match (instant("user_edited_at"), instant("run_outcome_at")) {
+            (Some(edited), Some(lifecycle)) if edited <= lifecycle => {}
+            _ => return None,
+        }
+    }
+    Some(marker.to_string())
+}
+
 fn sorted_files(snapshot: &Snapshot) -> BTreeMap<&str, &[u8]> {
     snapshot
         .files
@@ -3078,5 +3179,427 @@ mod tests {
             SPIKE_REPORT.replace_all(text, "").into_owned(),
             "---\nid: X\n---\n\n## Run log\n\n- x\n"
         );
+    }
+
+    /// RR-580: a resumed verification close-out across failed, canceled and
+    /// retried attempts, on a temporary repository and artifact store.
+    mod resumed_closeout {
+        use std::process::Command;
+        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+        use super::*;
+        use crate::store::StoreOptions;
+
+        const TICKET: &str = "RR-1";
+
+        struct Fixture {
+            root: PathBuf,
+            repo: PathBuf,
+            lifecycle: ArtifactLifecycleCoordinator,
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+
+        fn git(repo: &Path, arguments: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args([
+                    "-c",
+                    "user.name=Lifecycle Tests",
+                    "-c",
+                    "user.email=lifecycle@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {arguments:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        }
+
+        fn fixture() -> Fixture {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "relay-rr580-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let repo = root.join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "--initial-branch=main", "--quiet"]);
+            fs::write(repo.join("source.txt"), "base\n").unwrap();
+            git(&repo, &["add", "source.txt"]);
+            git(&repo, &["commit", "-q", "-m", "source base"]);
+            let store = ArtifactStore::open(
+                &repo,
+                "lifecycle-project",
+                &root.join("state"),
+                StoreOptions {
+                    enabled: true,
+                    ..StoreOptions::default()
+                },
+            )
+            .unwrap();
+            store.initialize("daemon-device", "system").unwrap();
+            let snapshot = store.snapshot().unwrap();
+            let config =
+                String::from_utf8(snapshot.file(".orchestrator/config.toml").unwrap().to_vec())
+                    .unwrap()
+                    .replace(
+                        "artifact_lifecycle = \"legacy\"",
+                        "artifact_lifecycle = \"enabled\"",
+                    );
+            let mut enable = Mutation::new(
+                "enable-lifecycle",
+                "user",
+                "daemon-device",
+                vec![Operation::ConfigWrite {
+                    content: config.into_bytes(),
+                }],
+            );
+            enable.expected_base = Some(snapshot.commit_id.clone());
+            store.mutate(&enable).unwrap();
+            // A clock that moves a second per reading, so each write is
+            // ordered after the one before it.
+            let start = Instant::fromisoformat_z("2026-08-04T05:06:07.123456Z")
+                .unwrap()
+                .unwrap();
+            let ticks = AtomicI64::new(0);
+            let clock = move || {
+                start
+                    .add_micros(ticks.fetch_add(1_000_000, Ordering::SeqCst))
+                    .unwrap()
+            };
+            let lifecycle = ArtifactLifecycleCoordinator::new(
+                store,
+                &root.join("registry.json"),
+                "daemon-device",
+                Some(Box::new(clock)),
+            )
+            .unwrap();
+            let fixture = Fixture {
+                root,
+                repo,
+                lifecycle,
+            };
+            fixture.write_ticket(
+                "write-RR-1",
+                "---\nid: RR-1\nartifact_id: artifact-RR-1\ntitle: Physical proof\nstatus: ready\nrun_id: null\ndepends_on: []\ncanceled: false\n---\n\n## Description\n\nPhysical proof\n",
+            );
+            fixture
+        }
+
+        impl Fixture {
+            fn write_ticket(&self, event_id: &str, markdown: &str) {
+                let mut mutation = Mutation::new(
+                    event_id,
+                    "user",
+                    "daemon-device",
+                    vec![ticket_write(TICKET, "artifact-RR-1", markdown.into())],
+                );
+                mutation.expected_base = Some(self.lifecycle.store.snapshot().unwrap().commit_id);
+                self.lifecycle.store.mutate(&mutation).unwrap();
+            }
+
+            fn ticket(&self) -> String {
+                let snapshot = self.lifecycle.store.snapshot().unwrap();
+                String::from_utf8(snapshot.file(".orchestrator/RR-1.md").unwrap().to_vec()).unwrap()
+            }
+
+            fn marker(&self) -> Option<String> {
+                let (fields, _) = split_ticket(self.ticket().as_bytes()).unwrap();
+                field(&fields, "verification_resumed_run_id").map(str::to_string)
+            }
+
+            /// Claim the ticket for `run_id` in a fresh worktree off main.
+            fn claim(&self, run_id: i64) -> (PathBuf, String) {
+                let branch = format!("run-{run_id}");
+                let worktree = self.root.join(&branch);
+                git(
+                    &self.repo,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        &branch,
+                        &worktree.to_string_lossy(),
+                        "main",
+                    ],
+                );
+                self.lifecycle
+                    .claim_and_materialize(TICKET, run_id, "claude", &worktree)
+                    .unwrap();
+                let head = git(&worktree, &["rev-parse", "HEAD"]);
+                (worktree, head)
+            }
+
+            /// Run 4 merges source and ends verification blocked; the PM
+            /// resumes it.
+            fn block_merge_and_resume(&self) {
+                let (worktree, _) = self.claim(4);
+                fs::write(worktree.join("source.txt"), "reviewable\n").unwrap();
+                git(&worktree, &["add", "source.txt"]);
+                git(&worktree, &["commit", "-q", "-m", "fix: reviewable"]);
+                let mut payload = Dict::new();
+                payload.insert("status", "verification_blocked");
+                payload.insert("summary", "Source implementation is complete.");
+                payload.insert("changed_paths", vec![Value::from("source.txt")]);
+                payload.insert("verification", vec![Value::from("source tests passed")]);
+                payload.insert("source_commit", git(&worktree, &["rev-parse", "HEAD"]));
+                payload.insert(
+                    "verification_blocker",
+                    "Signed installed app needs physical input.",
+                );
+                payload.insert(
+                    "verification_resume",
+                    "Install signed build and perform physical input.",
+                );
+                self.lifecycle
+                    .submit_outcome(4, TICKET, "claude", &payload, None)
+                    .unwrap();
+                self.lifecycle.begin_review(4, "claude").unwrap();
+                git(
+                    &self.repo,
+                    &["merge", "--no-ff", "--quiet", "run-4", "-m", "merge run 4"],
+                );
+                let merged = git(&self.repo, &["rev-parse", "HEAD"]);
+                self.lifecycle
+                    .publish_merge_success(4, TICKET, "claude", &merged)
+                    .unwrap();
+                assert!(self.ticket().contains("status: verification_blocked"));
+                self.lifecycle
+                    .resume_verification(4, TICKET, "claude", "Signed build installed.")
+                    .unwrap();
+                assert_eq!(self.marker().as_deref(), Some("4"));
+            }
+
+            fn closeout_payload(head: &str) -> Dict {
+                let mut payload = Dict::new();
+                payload.insert("status", "completed");
+                payload.insert(
+                    "summary",
+                    "External verification passed; no source change was needed.",
+                );
+                payload.insert("changed_paths", Vec::<Value>::new());
+                payload.insert(
+                    "verification",
+                    vec![Value::from("physical input confirmed on the signed build")],
+                );
+                payload.insert("source_commit", head);
+                payload
+            }
+
+            fn submit_closeout(&self, run_id: i64, head: &str) -> Result<StructuredWorkerOutcome> {
+                self.lifecycle.submit_outcome(
+                    run_id,
+                    TICKET,
+                    "claude",
+                    &Self::closeout_payload(head),
+                    None,
+                )
+            }
+
+            /// The attempt's close-out is accepted and the ticket closes.
+            fn close_out(&self, run_id: i64) {
+                let (worktree, head) = self.claim(run_id);
+                assert_eq!(self.marker().as_deref(), Some("4"));
+                self.submit_closeout(run_id, &head).unwrap();
+                let (declared, reason) = self
+                    .lifecycle
+                    .validate_worker_completion(&worktree, TICKET, run_id, "claude", Some(&head))
+                    .unwrap();
+                assert_eq!(
+                    declared.as_deref(),
+                    Some("verification_closeout"),
+                    "{reason}"
+                );
+                self.lifecycle
+                    .publish_verification_closeout(run_id, TICKET, "claude")
+                    .unwrap();
+                let ticket = self.ticket();
+                assert!(ticket.contains("status: done"), "{ticket}");
+                assert!(ticket.contains("verification-only close-out after run 4"));
+                assert_eq!(self.marker(), None);
+            }
+
+            fn fail(&self, run_id: i64, kind: FailureKind) {
+                self.claim(run_id);
+                assert_eq!(self.marker().as_deref(), Some("4"));
+                self.lifecycle
+                    .record_failure(run_id, TICKET, "claude", "provider check failed", kind)
+                    .unwrap();
+                assert_eq!(self.marker().as_deref(), Some("4"));
+            }
+        }
+
+        const FAILED: FailureKind = FailureKind {
+            canceled: false,
+            retry: false,
+        };
+
+        #[test]
+        fn failed_attempt_keeps_the_marker_and_the_next_attempt_closes_out() {
+            let fixture = fixture();
+            fixture.block_merge_and_resume();
+            fixture.fail(5, FAILED);
+            assert!(fixture.ticket().contains("status: backlog"));
+            fixture.close_out(6);
+        }
+
+        #[test]
+        fn canceled_attempt_keeps_the_marker_and_the_next_attempt_closes_out() {
+            let fixture = fixture();
+            fixture.block_merge_and_resume();
+            fixture.fail(
+                5,
+                FailureKind {
+                    canceled: true,
+                    retry: false,
+                },
+            );
+            assert!(fixture.ticket().contains("run_state: canceled"));
+            fixture.close_out(6);
+        }
+
+        #[test]
+        fn two_failures_in_a_row_keep_the_marker() {
+            let fixture = fixture();
+            fixture.block_merge_and_resume();
+            fixture.fail(
+                5,
+                FailureKind {
+                    canceled: false,
+                    retry: true,
+                },
+            );
+            assert!(fixture.ticket().contains("status: ready"));
+            fixture.fail(6, FAILED);
+            fixture.close_out(7);
+        }
+
+        #[test]
+        fn ordinary_run_without_changes_is_still_rejected() {
+            let fixture = fixture();
+            let (_, head) = fixture.claim(5);
+            assert_eq!(fixture.marker(), None);
+            let error = fixture.submit_closeout(5, &head).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("changed_paths is empty or exceeds its bound"),
+                "{}",
+                error.message
+            );
+        }
+
+        #[test]
+        fn user_edit_ends_the_closeout_and_resume_restores_it() {
+            let fixture = fixture();
+            fixture.block_merge_and_resume();
+            fixture.fail(5, FAILED);
+            // The PM re-scopes the ticket after the failed attempt.
+            let (fields, _) = split_ticket(fixture.ticket().as_bytes()).unwrap();
+            let failed_at = Instant::fromisoformat_z(field(&fields, "run_outcome_at").unwrap())
+                .unwrap()
+                .unwrap();
+            let edited_at = format_instant(failed_at.add_micros(1).unwrap());
+            let edited = rewrite_ticket(
+                fixture.ticket().as_bytes(),
+                &updates(&[("user_edited_at", some(edited_at))]),
+            )
+            .unwrap();
+            fixture.write_ticket("rescope-RR-1", std::str::from_utf8(&edited).unwrap());
+            let (_, head) = fixture.claim(6);
+            assert_eq!(fixture.marker(), None);
+            let error = fixture.submit_closeout(6, &head).unwrap_err();
+            assert!(error.message.contains("changed_paths is empty"));
+            // A resume while a run holds the ticket says what it needs.
+            let error = fixture
+                .lifecycle
+                .resume_verification(4, TICKET, "claude", "Checked again.")
+                .unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("is in progress under run 6; cancel that run"),
+                "{}",
+                error.message
+            );
+            fixture
+                .lifecycle
+                .record_failure(
+                    6,
+                    TICKET,
+                    "claude",
+                    "canceled by user",
+                    FailureKind {
+                        canceled: true,
+                        retry: false,
+                    },
+                )
+                .unwrap();
+            let restored = fixture
+                .lifecycle
+                .resume_verification(4, TICKET, "claude", "Checked again.")
+                .unwrap();
+            assert!(!restored.idempotent);
+            assert_eq!(fixture.marker().as_deref(), Some("4"));
+            assert!(fixture.ticket().contains("status: ready"));
+            // Asking again while the marker stands changes nothing.
+            let again = fixture
+                .lifecycle
+                .resume_verification(4, TICKET, "claude", "Checked again.")
+                .unwrap();
+            assert!(again.idempotent);
+            fixture.close_out(7);
+            let error = fixture
+                .lifecycle
+                .resume_verification(4, TICKET, "claude", "Checked again.")
+                .unwrap_err();
+            assert!(error.message.contains("is 'done'"), "{}", error.message);
+        }
+
+        #[test]
+        fn marker_needs_a_lifecycle_write_after_any_user_edit() {
+            let fields = |pairs: &[(&str, &str)]| -> TicketFields {
+                pairs
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .collect()
+            };
+            let resumed = [
+                ("verification_resumed_run_id", "4"),
+                ("run_outcome_at", "2026-08-04T05:00:00.000000Z"),
+            ];
+            assert_eq!(
+                resumed_closeout_marker(&fields(&resumed)).as_deref(),
+                Some("4")
+            );
+            let mut earlier = resumed.to_vec();
+            earlier.push(("user_edited_at", "2026-08-04T04:00:00Z"));
+            assert_eq!(
+                resumed_closeout_marker(&fields(&earlier)).as_deref(),
+                Some("4")
+            );
+            let mut later = resumed.to_vec();
+            later.push(("user_edited_at", "2026-08-04T05:00:00.000001Z"));
+            assert_eq!(resumed_closeout_marker(&fields(&later)), None);
+            assert_eq!(
+                resumed_closeout_marker(&fields(&[("verification_resumed_run_id", "null")])),
+                None
+            );
+        }
     }
 }
