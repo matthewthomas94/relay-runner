@@ -301,6 +301,11 @@ pub fn find_agent_bin(agent: &str, configured: &str) -> Outcome<String> {
             return Ok(candidate.to_string());
         }
     }
+    // RR-572: the standalone CLI that Relay Runner's setup installs.
+    let managed = expand("~/Library/Application Support/relay-runner/harnesses/codex/bin/codex");
+    if executable(&managed) {
+        return Ok(managed.to_string_lossy().into_owned());
+    }
     which("codex").ok_or_else(|| {
         Failure::runtime("codex CLI not found on PATH or in the ChatGPT/Codex applications")
     })

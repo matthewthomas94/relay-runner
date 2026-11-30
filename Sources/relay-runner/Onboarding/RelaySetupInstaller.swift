@@ -97,7 +97,8 @@ struct RelaySetupProgressState {
 }
 
 /// Drives first-run service bootstrap from inside the app: it downloads the
-/// voice model itself (RR-570), then invokes `relay-orchestrator --install`
+/// voice model itself (RR-570), installs the selected provider's CLI when it
+/// is missing (RR-572), then invokes `relay-orchestrator --install`
 /// and streams its output. That launcher delegates skills to relay-bridge,
 /// then installs and health-checks the launchd daemon and provider tools
 /// before reporting success.
@@ -142,9 +143,24 @@ final class RelaySetupInstaller {
     @ObservationIgnored
     private let voiceModel: VoiceModelDownload
 
-    init(incident: SetupIncident = .shared, voiceModel: VoiceModelDownload = .shared) {
+    /// RR-572: the app installs the chosen provider's CLI, and only that one.
+    @ObservationIgnored
+    private let providerCLI: ProviderCLIInstall
+
+    /// Blocking: Claude's lookup may ask the launch shell.
+    @ObservationIgnored
+    private let isCLIInstalled: (GeneralConfig.AgentProvider) -> Bool
+
+    init(
+        incident: SetupIncident = .shared,
+        voiceModel: VoiceModelDownload = .shared,
+        providerCLI: ProviderCLIInstall = .shared,
+        isCLIInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { RelaySetupInstaller.cliInstalled(for: $0) }
+    ) {
         self.incident = incident
         self.voiceModel = voiceModel
+        self.providerCLI = providerCLI
+        self.isCLIInstalled = isCLIInstalled
     }
 
     /// True when every runtime dependency a session needs is on disk:
@@ -189,10 +205,9 @@ final class RelaySetupInstaller {
         cliInstalled(for: .codex) || cliInstalled(for: .claude)
     }
 
-    static let codexCLIPaths = [
-        "/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Applications/Codex.app/Contents/Resources/codex",
-    ]
+    /// RR-572: a standalone Codex CLI counts, not only the desktop apps'.
+    static var codexCLIPaths: [String] { CodexCLI.candidatePaths() }
+
     /// Blocking: runs `launchctl print` and a health request. Call off the
     /// main thread.
     static var orchestratorReady: Bool {
@@ -306,8 +321,74 @@ final class RelaySetupInstaller {
         }
         downloadVoiceModel(incidentID: incidentID, retryAttempt: retryAttempt, correlationID: correlationID,
                            provider: provider) { [weak self] in
-            self?.runInstallScript(for: provider, incidentID: incidentID, retryAttempt: retryAttempt,
-                                   correlationID: correlationID)
+            self?.installProviderCLI(provider, incidentID: incidentID, retryAttempt: retryAttempt,
+                                     correlationID: correlationID) { [weak self] in
+                self?.runInstallScript(for: provider, incidentID: incidentID, retryAttempt: retryAttempt,
+                                       correlationID: correlationID)
+            }
+        }
+    }
+
+    /// RR-572: installs the chosen provider's CLI when it is missing, then
+    /// continues. Setup without a chosen provider installs none, and a Codex
+    /// choice never installs Claude. A failure stops setup with its reason.
+    private func installProviderCLI(
+        _ provider: GeneralConfig.AgentProvider?,
+        incidentID: String,
+        retryAttempt: Int,
+        correlationID: String,
+        then next: @escaping () -> Void
+    ) {
+        guard let provider else {
+            next()
+            return
+        }
+        let isCLIInstalled = isCLIInstalled
+        DispatchQueue.global(qos: .userInitiated).async {
+            let installed = isCLIInstalled(provider)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard !installed else {
+                    next()
+                    return
+                }
+                self.status = .running(message: Self.providerInstallMessage(provider), progress: nil)
+                self.providerCLI.ensure(provider) { [weak self] result in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        next()
+                    case .failure(let error):
+                        // RR-571: the install's error, as the item and its cause.
+                        let failure = SetupFailure(providerInstall: error)
+                        self.incident.fail(failure)
+                        self.status = .failed(message: Self.failureMessage(
+                            failure,
+                            provider: provider,
+                            incidentID: incidentID,
+                            detail: SetupFailure.downloadDetail(error)
+                        ))
+                        RelayDiagnostics.shared.record(
+                            process: "setup",
+                            phase: "provider_install",
+                            outcome: "failed",
+                            incidentID: incidentID,
+                            retryAttempt: retryAttempt,
+                            correlationID: correlationID,
+                            provider: provider.rawValue,
+                            summary: "provider install failed",
+                            attributes: failure.diagnosticAttributes
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    static func providerInstallMessage(_ provider: GeneralConfig.AgentProvider) -> String {
+        switch provider {
+        case .claude: return "Installing Claude Code\u{2026}"
+        case .codex: return "Installing the Codex CLI\u{2026}"
         }
     }
 
@@ -387,8 +468,8 @@ final class RelaySetupInstaller {
         environment["RELAY_CORRELATION_ID"] = correlationID
         environment["RELAY_INCIDENT_ID"] = incidentID
         environment["RELAY_RETRY_ATTEMPT"] = String(retryAttempt)
-        // relay-bridge installs Claude Code when Claude is the selected
-        // provider, even if Codex is already present.
+        // relay-bridge checks the selected provider's CLI, which the app has
+        // installed by now; it never installs one itself (RR-572).
         if let provider {
             environment["RELAY_RUNNER_PROVIDER"] = provider.rawValue
         }
@@ -543,8 +624,7 @@ final class RelaySetupInstaller {
             return .succeeded
         }
         if terminationStatus == 0, let provider {
-            // Setup ran to the end, but the provider's command isn't there
-            // (Codex comes with its own app, which setup doesn't install).
+            // Setup ran to the end, but the provider's command isn't there.
             return .failed(
                 message: "\(provider.displayName) setup finished, but the \(provider.displayName) command is still missing. Incident \(incidentID)."
             )

@@ -146,6 +146,21 @@ extension SetupFailure {
         self.init(item: .voiceModel, reason: SetupFailureReason(downloadError: error))
     }
 
+    /// RR-572: a failed install of the chosen provider's CLI. Download,
+    /// network and file errors keep their own cause.
+    init(providerInstall error: Error) {
+        let reason: SetupFailureReason
+        switch error as? ProviderCLIInstallError {
+        case .release: reason = .serverUnavailable
+        // The download is removed, so Try again fetches a fresh copy.
+        case .unsigned: reason = .checksumMismatch
+        case .setupFailed, .unverified: reason = .installerFailed
+        case .missingTool: reason = .componentMissing
+        case nil: reason = SetupFailureReason(downloadError: error)
+        }
+        self.init(item: .providerCLI, reason: reason)
+    }
+
     /// The sizes behind a full disk, which the generic copy can't state.
     static func downloadDetail(_ error: Error) -> String? {
         guard case .insufficientDisk(let needed, let available) = error as? RelayDownloadError else { return nil }

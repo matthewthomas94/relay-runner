@@ -208,7 +208,15 @@ enum OnboardingIntroPromptCopy {
     }
 
     static func agentLogin(_ presentation: OnboardingAgentLoginPromptPresentation) -> String {
-        "Sign in to \(presentation.provider.displayName) /"
+        "\(signInTitle(presentation.provider)) /"
+    }
+
+    /// RR-572: Codex signs in with a ChatGPT account, so it says so.
+    static func signInTitle(_ provider: GeneralConfig.AgentProvider) -> String {
+        switch provider {
+        case .claude: return "Sign in to Claude"
+        case .codex: return "Sign in with ChatGPT"
+        }
     }
 }
 
@@ -1849,19 +1857,31 @@ struct OnboardingIntroAgentChoicePromptView: View {
     let codexAction: () -> Void
     let claudeAction: () -> Void
 
+    /// RR-572: choosing is the consent to install the agent's command line
+    /// tool, so the step says so before anything is fetched.
+    static let installNote = "If this Mac doesn't have it yet, Relay Runner downloads and installs the one you choose."
+
     var body: some View {
         OnboardingIntroPromptContentLayout {
-            HStack(spacing: 18) {
-                OnboardingIntroWhiteActionButton(
-                    title: "Codex",
-                    accessibilityLabel: providerAccessibilityLabel(.codex),
-                    action: codexAction
-                )
-                OnboardingIntroWhiteActionButton(
-                    title: "Claude",
-                    accessibilityLabel: providerAccessibilityLabel(.claude),
-                    action: claudeAction
-                )
+            VStack(spacing: 24) {
+                HStack(spacing: 18) {
+                    OnboardingIntroWhiteActionButton(
+                        title: "Codex",
+                        accessibilityLabel: providerAccessibilityLabel(.codex),
+                        action: codexAction
+                    )
+                    OnboardingIntroWhiteActionButton(
+                        title: "Claude",
+                        accessibilityLabel: providerAccessibilityLabel(.claude),
+                        action: claudeAction
+                    )
+                }
+                Text(Self.installNote)
+                    .font(AppTypography.font(.caption))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: OnboardingPermissionTreatment.supportingMaxWidth)
             }
         }
         .accessibilityElement(children: .contain)
@@ -2122,13 +2142,10 @@ struct OnboardingIntroAgentLoginPromptView: View {
         if presentation.retry, let message = presentation.message {
             return message
         }
-        return "Your browser opens to sign in with your \(subscriptionName(presentation.provider)) subscription."
-    }
-
-    private static func subscriptionName(_ provider: GeneralConfig.AgentProvider) -> String {
-        switch provider {
-        case .claude: return "Claude"
-        case .codex: return "ChatGPT"
+        // RR-572: Claude's plans are named so the right account is picked.
+        switch presentation.provider {
+        case .claude: return "Your browser opens; pick the account with your Pro or Max plan."
+        case .codex: return "Your browser opens to sign in with your ChatGPT subscription."
         }
     }
 
@@ -2159,7 +2176,7 @@ struct OnboardingIntroAgentLoginPromptView: View {
                                 title: presentation.retry ? "Try again" : "Sign in",
                                 accessibilityLabel: presentation.retry
                                     ? "Try signing in to \(presentation.provider.displayName) again"
-                                    : "Sign in to \(presentation.provider.displayName)",
+                                    : OnboardingIntroPromptCopy.signInTitle(presentation.provider),
                                 action: signInAction
                             )
                             if let finishLaterAction {

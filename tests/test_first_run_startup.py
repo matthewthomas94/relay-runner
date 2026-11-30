@@ -86,14 +86,12 @@ class FirstRunStartupTests(unittest.TestCase):
             if row["phase"] == "setup" and row["outcome"] == "failed"
         ]
 
-    def test_claude_install_failures_name_the_provider_step(self):
-        cases = [
-            ("#!/bin/bash\nexit 6\n", "no_network"),
-            ("#!/bin/bash\necho 'exit 3'\n", "installer_failed"),
-            ("#!/bin/bash\necho 'exit 0'\n", "installer_failed"),
-        ]
-        for curl, reason in cases:
-            with self.subTest(reason=reason, curl=curl), tempfile.TemporaryDirectory() as temp:
+    def test_a_missing_agent_names_the_provider_step_without_installing(self):
+        """RR-572: relay-bridge never installs an agent, not even Claude for a
+        Codex user. RR-571: a missing CLI still stops setup with its item and
+        cause, so the app names it and Try again reruns its own install."""
+        for provider in ("claude", "codex", ""):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 scripts, fake_bin, home = (root / name for name in ("scripts", "bin", "home"))
                 for directory in (scripts, fake_bin, home):
@@ -104,28 +102,28 @@ class FirstRunStartupTests(unittest.TestCase):
                 )
                 self.mark_ready(home)
                 (home / ".local/bin/claude").unlink()
-                self.write_executable(fake_bin / "curl", curl)
+                curl_log = root / "curl.log"
+                self.write_executable(fake_bin / "curl", f'#!/bin/bash\necho "$*" >> "{curl_log}"\nexit 1\n')
+                env = {
+                    **os.environ,
+                    "HOME": str(home),
+                    "PATH": f"{fake_bin}:/usr/bin:/bin",
+                    "RELAY_RUNNER_PROVIDER": provider,
+                    "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
+                }
 
                 result = subprocess.run(
-                    [str(launcher), "--setup-only"],
-                    env={
-                        **os.environ,
-                        "HOME": str(home),
-                        "PATH": f"{fake_bin}:/usr/bin:/bin",
-                        "RELAY_RUNNER_PROVIDER": "claude",
-                        "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
-                    },
-                    text=True,
-                    capture_output=True,
-                    check=False,
+                    [str(launcher), "--setup-only"], env=env, text=True, capture_output=True, check=False
                 )
 
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(f"RELAY_ERROR:provider-cli:{reason}", result.stderr.splitlines())
+                self.assertIn("RELAY_ERROR:provider-cli:installer_failed", result.stderr.splitlines())
                 self.assertEqual(
                     self.setup_failures(root)[0]["attributes"],
-                    {"error_code": reason, "setup_item": "provider-cli"},
+                    {"error_code": "installer_failed", "setup_item": "provider-cli"},
                 )
+                self.assertFalse(curl_log.exists(), curl_log.read_text() if curl_log.exists() else "")
+                self.assertFalse((home / ".local/bin/claude").exists())
 
     def test_upgrade_removes_only_the_retired_python_runtime(self):
         """RR-487: an install upgraded from a Python release loses its venv
@@ -172,25 +170,36 @@ class FirstRunStartupTests(unittest.TestCase):
                 for path in kept:
                     self.assertEqual(path.read_text(), "data\n", path)
 
-    def test_claude_setup_installs_claude_even_when_codex_is_present(self):
-        for provider, expect_install in (("claude", True), ("codex", False), ("", False)):
-            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as temp:
+    def test_setup_checks_the_selected_provider_and_never_installs_one(self):
+        """RR-572: the app installs the chosen CLI; relay-bridge only checks it,
+        never installs Claude (least of all for a Codex user), on a base Mac."""
+        managed = "Library/Application Support/relay-runner/harnesses/codex/bin/codex"
+        cases = (
+            # provider, installed CLIs, exit status, message
+            ("codex", {"managed-codex"}, 0, None),
+            ("codex", set(), 1, "The Codex CLI isn't installed."),
+            ("codex", {"claude"}, 1, "The Codex CLI isn't installed."),
+            ("claude", {"managed-codex"}, 1, "Claude Code isn't installed."),
+            ("claude", {"claude"}, 0, None),
+            ("", set(), 1, "A coding agent isn't installed."),
+        )
+        for provider, installed, status, message in cases:
+            with self.subTest(provider=provider, installed=installed), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 scripts = root / "scripts"
                 fake_bin = root / "bin"
                 home = root / "home"
-                for directory in (scripts, fake_bin, home):
+                apps = root / "Applications"
+                for directory in (scripts, fake_bin, home, apps):
                     directory.mkdir()
 
+                # The real lookups, with the test machine's apps and Homebrew
+                # kept out of the result.
                 source = (ROOT / "scripts" / "relay-bridge").read_text()
-                start = source.index("find_codex_bin() {")
-                end = source.index("\n}\n", start) + 3
-                source = source[:start] + 'find_codex_bin() {\n    echo "$FAKE_CODEX"\n}\n' + source[end:]
-                # Keep a Homebrew Claude on the test machine out of the result.
+                source = source.replace('"/Applications/', f'"{apps}/')
                 source = source.replace(" /opt/homebrew/bin/claude /usr/local/bin/claude", "")
                 launcher = scripts / "relay-bridge"
-                launcher.write_text(source)
-                launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+                self.write_executable(launcher, source)
 
                 for relative in (
                     ".claude/skills/relay-bridge/SKILL.md",
@@ -208,26 +217,27 @@ class FirstRunStartupTests(unittest.TestCase):
                     path = home / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("ready\n")
-                codex = fake_bin / "codex"
-                self.write_executable(codex, "#!/bin/bash\nexit 0\n")
-                installed = root / "curl-called"
-                self.write_executable(
-                    fake_bin / "curl",
-                    """#!/bin/bash
-touch "$FAKE_CURL_CALLED"
-cat <<'SH'
-mkdir -p "$HOME/.local/bin"
-printf '#!/bin/bash\\nexit 0\\n' > "$HOME/.local/bin/claude"
-chmod +x "$HOME/.local/bin/claude"
-SH
-""",
-                )
+                if "managed-codex" in installed:
+                    (home / managed).parent.mkdir(parents=True)
+                    self.write_executable(home / managed, "#!/bin/bash\nexit 0\n")
+                if "claude" in installed:
+                    (home / ".local/bin").mkdir(parents=True)
+                    self.write_executable(home / ".local/bin/claude", "#!/bin/bash\nexit 0\n")
+
+                # A base Mac: Apple's developer-tool stubs, and a curl that
+                # records any download attempt.
+                for tool in ("git", "python3", "clang", "make"):
+                    self.write_executable(
+                        fake_bin / tool,
+                        '#!/bin/bash\necho "xcode-select: note: No developer tools were found, '
+                        'requesting install." >&2\nexit 1\n',
+                    )
+                curl_called = root / "curl-called"
+                self.write_executable(fake_bin / "curl", f'#!/bin/bash\ntouch "{curl_called}"\nexit 1\n')
                 env = {
                     **os.environ,
                     "HOME": str(home),
                     "PATH": f"{fake_bin}:/usr/bin:/bin",
-                    "FAKE_CODEX": str(codex),
-                    "FAKE_CURL_CALLED": str(installed),
                     "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
                 }
                 env.pop("RELAY_RUNNER_PROVIDER", None)
@@ -242,11 +252,13 @@ SH
                     check=False,
                 )
 
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(installed.exists(), expect_install, result.stdout)
-                self.assertEqual((home / ".local/bin/claude").exists(), expect_install)
-                if expect_install:
-                    self.assertIn("Claude Code CLI not found", result.stdout)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertFalse(curl_called.exists(), "setup never downloads an agent")
+                self.assertEqual((home / ".local/bin/claude").exists(), "claude" in installed)
+                if message:
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertIn("Setup ready (--setup-only)", result.stdout)
 
     def test_missing_daemon_binary_is_safe_and_stops_launchd_retry_churn(self):
         with tempfile.TemporaryDirectory() as temp:

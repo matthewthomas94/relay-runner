@@ -1909,14 +1909,9 @@ final class ProcessManager {
         }
         switch target {
         case .codex:
-            let bundledCandidates = [
-                "/Applications/ChatGPT.app/Contents/Resources/codex",
-                "/Applications/Codex.app/Contents/Resources/codex",
-            ]
-            if let bundled = bundledCandidates.first(where: isExecutable) {
-                return bundled
-            }
-            return "codex"
+            // RR-572: after the desktop apps, the standalone CLI setup
+            // installs into Relay's bin.
+            return CodexCLI.candidatePaths().first(where: isExecutable) ?? "codex"
         case .claude:
             // A bare name resolves on the launch shell's PATH once the
             // profile loads, which covers npm and custom installs.

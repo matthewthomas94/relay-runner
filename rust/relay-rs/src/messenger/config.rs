@@ -15,9 +15,12 @@ pub const CODEX_DEFAULT_EFFORT: &str = "low";
 pub const CLAUDE_DEFAULT_MODEL: &str = "haiku";
 pub const CLAUDE_DEFAULT_EFFORT: &str = "default";
 
-const CODEX_CLI_CANDIDATES: [&str; 2] = [
+/// RR-572: after the desktop apps, the standalone CLI that Relay Runner's
+/// setup installs into its own bin.
+const CODEX_CLI_CANDIDATES: [&str; 3] = [
     "/Applications/ChatGPT.app/Contents/Resources/codex",
     "/Applications/Codex.app/Contents/Resources/codex",
+    "~/Library/Application Support/relay-runner/harnesses/codex/bin/codex",
 ];
 const CLAUDE_CLI_CANDIDATES: [&str; 3] = [
     "~/.local/bin/claude",
