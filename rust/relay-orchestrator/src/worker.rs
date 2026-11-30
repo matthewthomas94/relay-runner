@@ -408,7 +408,14 @@ fn claude_subscription_error(
         environment.insert(key.into(), value.into());
     }
     let readiness = subscription::check(&command[..1], cwd, &environment);
-    (!readiness.ready()).then_some(readiness.message)
+    if readiness.ready() {
+        return None;
+    }
+    eprintln!(
+        "[orchestrator] Claude subscription check {} ({}): {}",
+        readiness.state, readiness.reason, readiness.message
+    );
+    Some(readiness.message)
 }
 
 // -- the provider process ------------------------------------------------------
