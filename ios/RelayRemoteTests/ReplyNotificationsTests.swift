@@ -26,6 +26,8 @@ final class ReplyNotificationsTests: XCTestCase {
     private var center: FakeNotificationCenter!
     /// Every hold (true) and release (false) the notifier asked of the audio session.
     private var holds: [Bool] = []
+    /// The same, with the reason for each.
+    private var reasons: [(Bool, KeepAliveReason)] = []
     private var audioHolds = true
 
     override func setUp() async throws {
@@ -33,6 +35,7 @@ final class ReplyNotificationsTests: XCTestCase {
         defaults = UserDefaults(suiteName: suite)
         center = FakeNotificationCenter()
         holds = []
+        reasons = []
         audioHolds = true
     }
 
@@ -45,8 +48,9 @@ final class ReplyNotificationsTests: XCTestCase {
         preference.isOn = preferenceOn
         center.authorized = authorized
         let notifier = ReplyNotifier(center: center, preference: preference)
-        notifier.holdAudio = { [unowned self] on in
+        notifier.holdAudio = { [unowned self] on, reason in
             holds.append(on)
+            reasons.append((on, reason))
             return on && audioHolds
         }
         await notifier.refreshAuthorization()
@@ -212,6 +216,71 @@ final class ReplyNotificationsTests: XCTestCase {
         XCTAssertTrue(watch.observe(.failed(.authenticationRejected)))
         XCTAssertFalse(watch.observe(.connected))
         for _ in 0..<(ConnectionLossWatch.attemptLimit * 2) { XCTAssertFalse(watch.observe(.waiting(retryIn: 1))) }
+    }
+
+    // MARK: - Background playback (RR-568)
+
+    private func reasonLog() -> [String] {
+        reasons.map { "\($0.0 ? "hold" : "release") \($0.1)" }
+    }
+
+    func testBackgroundPlaybackHoldsItsOwnReasonEvenWithNotificationsOff() async {
+        let notifier = await notifier(preferenceOn: false)
+        XCTAssertTrue(notifier.enteredBackground(sessionUsable: true, backgroundPlayback: true))
+        XCTAssertTrue(notifier.isSpeakingReplies)
+        XCTAssertFalse(notifier.isNotifying)
+        XCTAssertEqual(reasonLog(), ["hold backgroundPlayback"])
+        notifier.receive(speech(1, .final, "Done."), agent: "george")
+        XCTAssertEqual(center.posted, [], "no notification with Reply notifications off")
+        notifier.enteredForeground(showing: "george")
+        XCTAssertEqual(reasonLog(), ["hold backgroundPlayback", "release backgroundPlayback"])
+        XCTAssertFalse(notifier.isKeepingAlive)
+    }
+
+    func testBackgroundPlaybackNeedsAUsableSession() async {
+        let notifier = await notifier(preferenceOn: false)
+        XCTAssertFalse(notifier.enteredBackground(sessionUsable: false, backgroundPlayback: true))
+        XCTAssertEqual(holds, [])
+    }
+
+    func testWithBothOnRepliesPostWithoutASound() async {
+        let notifier = await notifier()
+        notifier.enteredBackground(sessionUsable: true, backgroundPlayback: true)
+        XCTAssertEqual(reasonLog(), ["hold backgroundPlayback", "hold replyNotifications"])
+        notifier.receive(speech(1, .final, "It passed."), agent: "george")
+        XCTAssertEqual(center.posted, [LocalNotification(id: "reply.george.1", title: "George", body: "It passed.",
+                                                         threadID: "agent.george", agent: "george", silent: true)])
+    }
+
+    func testNotificationsKeepTheirSoundWithBackgroundPlaybackOff() async {
+        let notifier = await notifier()
+        notifier.enteredBackground(sessionUsable: true, backgroundPlayback: false)
+        notifier.receive(speech(1, .final, "It passed."), agent: "george")
+        XCTAssertEqual(center.posted.map(\.silent), [false])
+    }
+
+    func testALostConnectionReleasesBackgroundPlaybackAndPostsOnce() async {
+        let notifier = await notifier(preferenceOn: false)
+        notifier.enteredBackground(sessionUsable: true, backgroundPlayback: true)
+        XCTAssertFalse(notifier.sessionStateChanged(.connecting))
+        XCTAssertTrue(notifier.sessionStateChanged(.failed(.unreachable)))
+        XCTAssertEqual(center.posted.map(\.body), [ReplyNotifier.lostConnectionText])
+        XCTAssertEqual(reasonLog(), ["hold backgroundPlayback", "release backgroundPlayback"])
+        XCTAssertFalse(notifier.isKeepingAlive)
+        XCTAssertFalse(notifier.sessionStateChanged(.failed(.unreachable)))
+        XCTAssertEqual(center.posted.count, 1)
+    }
+
+    func testBothHoldsAreClearedBeforeEitherIsReleased() async {
+        let notifier = await notifier()
+        notifier.enteredBackground(sessionUsable: true, backgroundPlayback: true)
+        var keptAliveDuringRelease: [Bool] = []
+        notifier.holdAudio = { [unowned notifier] _, _ in
+            keptAliveDuringRelease.append(notifier.isKeepingAlive)
+            return false
+        }
+        notifier.sessionStateChanged(.failed(.unreachable))
+        XCTAssertEqual(keptAliveDuringRelease, [false, false], "the release that idles the audio finds no hold left")
     }
 
     // MARK: - Opening a chat from a notification

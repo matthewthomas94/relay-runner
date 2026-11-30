@@ -25,7 +25,8 @@ import Foundation
 /// - `--reset-onboarding` forgets that onboarding finished, as a fresh install,
 /// - `--scripted-mac=<seconds>` connects to a scripted Mac inside the app that
 ///   sends a reply from George every `seconds`, and `--scripted-mac-drop=<seconds>`
-///   makes it unreachable after `seconds` (RR-545, reply notifications).
+///   makes it unreachable after `seconds` (RR-545, reply notifications);
+///   `--scripted-mac-voiced` voices its replies on the phone (RR-568).
 /// Release builds ignore them.
 struct LaunchOptions: Equatable {
     var showsGallery = false
@@ -43,6 +44,7 @@ struct LaunchOptions: Equatable {
     var scrollsToBottom = false
     var scriptedMacReplyEvery: Double?
     var scriptedMacDropAfter: Double?
+    var scriptedMacVoiced = false
     var cycleTabsEvery: Double?
     /// Debug: switches the sample agent every so many seconds, or opens and
     /// closes the sample ticket, to record those transitions.
@@ -60,6 +62,7 @@ struct LaunchOptions: Equatable {
             if argument == "--reset-onboarding" { resetsOnboarding = true }
             if argument == "--scroll-bottom" { scrollsToBottom = true }
             if argument == "--sample-settings" { sampleSettings = true }
+            if argument == "--scripted-mac-voiced" { scriptedMacVoiced = true }
             if let value = Self.value(of: "--stage", in: argument) { stage = AppStage(rawValue: value) }
             if let value = Self.value(of: "--pairing-step", in: argument) { pairingStep = value }
             if let value = Self.value(of: "--permission-step", in: argument) { permissionStep = PermissionStep(rawValue: value) }

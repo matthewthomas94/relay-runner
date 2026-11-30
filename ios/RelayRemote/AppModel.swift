@@ -11,7 +11,9 @@ import UIKit
 /// mode, in which case it closes once the audio ends. It is reopened with
 /// `resume_after_seq` when the app returns. RR-545: with Reply notifications on
 /// and allowed, `ReplyNotifier` holds the audio session instead, the channel
-/// stays open, and each reply posts a local notification.
+/// stays open, and each reply posts a local notification. RR-568: with
+/// Background playback on, it holds the session the same way and replies are
+/// spoken as they would be in the app.
 @MainActor
 @Observable
 final class AppModel {
@@ -65,12 +67,24 @@ final class AppModel {
         }
     }
 
-    /// Auto-play or play on demand (RR-458). Persisted.
+    /// Auto-play or play on demand (RR-458). Persisted. Choosing Queue turns
+    /// Background playback off (RR-568).
     var playbackMode: PlaybackMode {
         didSet {
             guard playbackMode != oldValue else { return }
             playbackModePreference.mode = playbackMode
             voice?.playbackMode = playbackMode
+            if playbackMode == .onDemand { backgroundPlayback = false }
+        }
+    }
+
+    /// RR-568: replies are spoken while the app is in the background or the
+    /// phone is locked. Persisted. Turning it on sets Auto-play, which it needs.
+    var backgroundPlayback: Bool {
+        didSet {
+            guard backgroundPlayback != oldValue else { return }
+            backgroundPlaybackPreference.isOn = backgroundPlayback
+            if backgroundPlayback { playbackMode = .autoPlay }
         }
     }
 
@@ -81,21 +95,26 @@ final class AppModel {
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private let remoteModePreference: RemoteModePreference
     @ObservationIgnored private let playbackModePreference: PlaybackModePreference
+    @ObservationIgnored private let backgroundPlaybackPreference: BackgroundPlaybackPreference
 
     init(remoteModePreference: RemoteModePreference = RemoteModePreference(),
          playbackModePreference: PlaybackModePreference = PlaybackModePreference(),
+         backgroundPlaybackPreference: BackgroundPlaybackPreference = BackgroundPlaybackPreference(),
          agents: AgentsModel? = nil,
          notificationCenter: LocalNotificationCenter? = nil,
          phonon: PhononModel? = nil) {
         self.phonon = phonon ?? PhononModel()
         self.remoteModePreference = remoteModePreference
         self.playbackModePreference = playbackModePreference
+        self.backgroundPlaybackPreference = backgroundPlaybackPreference
         self.agents = agents ?? AgentsModel()
         notifier = ReplyNotifier(center: notificationCenter ?? SystemNotificationCenter())
         remoteMode = remoteModePreference.isOn
-        playbackMode = playbackModePreference.mode
-        notifier.holdAudio = { [weak self] on in
-            self?.voice?.setKeepAlive(on, for: .replyNotifications) ?? false
+        let mode = playbackModePreference.mode
+        playbackMode = mode
+        backgroundPlayback = backgroundPlaybackPreference.isOn && mode == .autoPlay
+        notifier.holdAudio = { [weak self] on, reason in
+            self?.voice?.setKeepAlive(on, for: reason) ?? false
         }
     }
 
@@ -154,7 +173,8 @@ final class AppModel {
         #if DEBUG
         let launch = LaunchOptions.current
         if let every = launch.scriptedMacReplyEvery {
-            activate(ScriptedMac.mac, transport: ScriptedMac(replyEvery: every, dropAfter: launch.scriptedMacDropAfter),
+            activate(ScriptedMac.mac, transport: ScriptedMac(replyEvery: every, dropAfter: launch.scriptedMacDropAfter,
+                                                             voiced: launch.scriptedMacVoiced),
                      endpoints: ScriptedMac.endpoints)
         } else if let mac = pairingStore.load() {
             activate(mac)
@@ -308,6 +328,7 @@ final class AppModel {
             if voice != nil { startPhononIfChosen() }
             if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
+            voice?.appBecameActive()
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
             if let session, session.state != .failed(.hostKeyMismatch),
@@ -320,11 +341,15 @@ final class AppModel {
             // RR-559: Phonon leaves memory now, or once an utterance still
             // recording has ended.
             phonon.setBackground(true)
-            voice?.pauseAutoPlay()
             // RR-545: Reply notifications hold the audio session and keep the
-            // channel open. Otherwise a reply still playing, or an utterance
-            // still recording, keeps it open and `audioBecameIdle` closes it afterwards.
-            let keptAlive = notifier.enteredBackground(sessionUsable: isSessionUsable)
+            // channel open, as RR-568's Background playback does. Otherwise a
+            // reply still playing, or an utterance still recording, keeps it
+            // open and `audioBecameIdle` closes it afterwards.
+            let keptAlive = notifier.enteredBackground(
+                sessionUsable: isSessionUsable,
+                backgroundPlayback: backgroundPlayback && remoteMode && playbackMode == .autoPlay)
+            // Auto-play waits away from the app, unless replies are spoken there.
+            if !notifier.isSpeakingReplies { voice?.pauseAutoPlay() }
             if !keptAlive, voice?.isAudioActive != true { session?.stop() }
         default:
             break
@@ -371,7 +396,9 @@ final class AppModel {
             self.voice?.receive(frame)
         }
         session.onStateChange = { [weak self, weak session] state in
-            self?.notifier.sessionStateChanged(state)
+            // A lost connection releases the hold; replies then wait for Play,
+            // as they do whenever the app is away without Background playback.
+            if self?.notifier.sessionStateChanged(state) == true { self?.voice?.pauseAutoPlay() }
             // The phone plays replies at the Mac's speech speed, so learn it on
             // every connect, not only when Settings opens.
             if state == .connected || state == .connectedToApp { _ = session?.requestSettings() }

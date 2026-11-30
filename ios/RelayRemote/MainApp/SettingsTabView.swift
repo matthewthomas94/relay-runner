@@ -165,6 +165,12 @@ private struct SettingsContent: View {
                              selection: Bindable(model).playbackMode)
             }
             SettingsRow {
+                // RR-568: on sets Replies to Auto-play; Queue turns it off.
+                ToggleRow(title: "Background playback",
+                          subtitle: "Speaks replies when you're in another app or the phone is locked.",
+                          isOn: Bindable(model).backgroundPlayback)
+            }
+            SettingsRow {
                 ToggleRow(title: "Reply notifications",
                           subtitle: notificationsDenied
                               ? "Notifications are off for Relay Runner. Turn them on in iOS Settings."
