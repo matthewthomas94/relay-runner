@@ -22,12 +22,15 @@ enum KeepAliveReason: Hashable {
 /// interrupts the user's music nor opens the microphone, with an
 /// `AVAudioEngine` rendering silence, because an active session that plays
 /// nothing is suspended. Recording or playing a reply switches to the voice
-/// configuration and back, so a reply plays exactly as before.
+/// configuration and back.
 ///
-/// RR-568: a reply that starts while Background playback holds the session
-/// plays under `playback`, ducking other audio, since nothing records away
-/// from the app. Leaving a ducking configuration for the silent hold
-/// deactivates first, which is what lets the ducked audio come back up.
+/// RR-579: a reply plays under `playback` without mixing or ducking, so it
+/// interrupts (pauses) other audio, in the app and with Background playback
+/// (RR-568) away from it, as the Mac pauses media while it speaks. The queue
+/// reports one playing span for replies that follow each other, so the media
+/// stays paused between them. Leaving the reply's configuration deactivates
+/// with `notifyOthersOnDeactivation`, which is what lets the paused app resume,
+/// before the mixable silent hold comes back without interrupting it again.
 @MainActor
 final class AudioSessionController {
     enum Interruption: Equatable {
@@ -49,13 +52,37 @@ final class AudioSessionController {
     private var release: Release?
 
     enum Hold {
-        /// Recording or playing: `playAndRecord`, as before RR-545.
+        /// Recording, or a reply that started while recording:
+        /// `playAndRecord`, ducking other audio, as before RR-545.
         case voice
         /// Only kept alive: mixable `playback` and silence.
         case silent
-        /// RR-568: playing a reply while Background playback holds the
-        /// session: `playback`, ducking other audio.
+        /// RR-579: playing a reply: `playback`, interrupting other audio.
         case spoken
+    }
+
+    /// A category, mode and options for the shared session.
+    struct Configuration: Equatable {
+        let category: AVAudioSession.Category
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+    }
+
+    /// What `hold` applies, preferred first: a later one is tried only when
+    /// iOS refuses the one before.
+    nonisolated static func configurations(for hold: Hold) -> [Configuration] {
+        switch hold {
+        case .voice:
+            return [Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])]
+        case .silent:
+            return [Configuration(category: .playback, mode: .default, options: [.mixWithOthers])]
+        case .spoken:
+            // Interrupt other audio, like the Mac's pause (RR-579). If iOS
+            // refuses to interrupt from the background, duck it (RR-568).
+            return [Configuration(category: .playback, mode: .spokenAudio, options: []),
+                    Configuration(category: .playback, mode: .spokenAudio, options: [.duckOthers])]
+        }
     }
 
     /// A switch away from recording, under way off the main thread.
@@ -174,10 +201,10 @@ final class AudioSessionController {
     static func hold(recording: Bool, playing: Bool, reasons: Set<KeepAliveReason>, current: Hold?) -> Hold? {
         if recording { return .voice }
         if playing {
-            // A reply keeps the configuration it started in, so the session
-            // does not switch under it when the app comes or goes.
-            if current == .voice || current == .spoken { return current }
-            return reasons.contains(.backgroundPlayback) ? .spoken : .voice
+            // A reply that started while recording keeps that configuration,
+            // so the session does not switch under it when the user lets go.
+            if current == .voice { return .voice }
+            return .spoken
         }
         return reasons.isEmpty ? nil : .silent
     }
@@ -218,37 +245,48 @@ final class AudioSessionController {
         case .voice:
             try applyVoice(session)
         case .silent:
-            // Ducked audio comes back up only when the ducking session
-            // deactivates, not when its options change (RR-568).
+            // Ducked or paused audio comes back only when the session that
+            // ducked or interrupted it deactivates, not when its options
+            // change (RR-568, RR-579).
             if held == .voice || held == .spoken {
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
             }
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
+            try activate(configurations(for: .silent)[0], on: session)
         case .spoken:
             // iOS refuses to turn an active mixable session into a ducking one
             // in the background ('!int', cannot interrupt others), but lets an
             // inactive one activate ducking (RR-578, on device).
             if held == .silent { try? session.setActive(false) }
-            do {
-                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-                try session.setActive(true)
-            } catch {
-                // Keep the hold, so the app is not suspended: the reply plays
-                // mixed with other audio instead of ducking it.
-                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try? session.setActive(true)
-                throw error
+            var refused: Error?
+            for configuration in configurations(for: .spoken) {
+                do {
+                    try activate(configuration, on: session)
+                    if let refused {
+                        LifecycleLog.note("audio session spoken \(configuration.options.rawValue) after \((refused as NSError).code)")
+                    }
+                    return
+                } catch {
+                    refused = error
+                }
             }
+            // Keep the hold, so the app is not suspended: the reply plays
+            // mixed with other audio instead.
+            try? activate(configurations(for: .silent)[0], on: session)
+            if let refused { throw refused }
         case nil:
             try session.setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
+    nonisolated private static func activate(_ configuration: Configuration, on session: AVAudioSession) throws {
+        try session.setCategory(configuration.category, mode: configuration.mode, options: configuration.options)
+        try session.setActive(true)
+    }
+
     /// The voice configuration: record and play, as before RR-545.
     nonisolated private static func applyVoice(_ session: AVAudioSession) throws {
-        try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])
+        let voice = configurations(for: .voice)[0]
+        try session.setCategory(voice.category, mode: voice.mode, options: voice.options)
         // iOS mutes haptics while recording unless asked, which left
         // the tap that sends with no feedback.
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
