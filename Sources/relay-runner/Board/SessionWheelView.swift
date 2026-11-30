@@ -191,8 +191,9 @@ struct SessionWheelView: View {
         let sessionHint = "Open Workspace on the Terminal tab. Move outward to start, switch to or stop an agent."
         let presentation = ProgramBoardInteractionPresentation.resolve(
             surface: .projectCard,
-            isSelected: (session?.isFocused == true
-                || (shortcut == .noteTaker && model.notePhase.ownsForeground)),
+            // RR-521: the session tile is always Terminal, so a running
+            // session doesn't light it; only hover (and a recording Note Taker) does.
+            isSelected: shortcut == .noteTaker && model.notePhase.ownsForeground,
             isHovered: !menuMotion.motion.isAnimating && model.hoveredSlot == index, reduceMotion: reduceMotion
         )
         let shape = SessionWheelSector(slot: index, innerRadius: geometry.segmentInnerRadius,
