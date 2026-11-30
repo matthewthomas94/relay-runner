@@ -148,6 +148,11 @@ final class ProgramBoardOverlayController {
     private var terminalContentProvider: ((String?) -> AnyView?)?
     private var terminalHasFocusProvider: () -> Bool = { false }
     private var terminalFocusHandler: (() -> Void)?
+    private var finishSetupHandler: (() -> Void)?
+    /// RR-566: how long the Workspace waits for a board that has never
+    /// loaded before it shows the failure, so it never loads for ever.
+    var firstLoadTimeout: TimeInterval = 15
+    private var firstLoadDeadline: Task<Void, Never>?
     private var themePollTimer: Timer?
     private var statusPollTimer: Timer?
     /// The scoped ticket files last seen by the activity poll (RR-471).
@@ -211,6 +216,16 @@ final class ProgramBoardOverlayController {
 
     func setNoSessionHandler(_ handler: @escaping () -> Void) {
         self.noSessionHandler = handler
+    }
+
+    /// RR-566: RR-565's readiness, so a board that can't load names the
+    /// setup it is waiting on, and the step that fixes it.
+    func setSetupHandlers(
+        blocker: @escaping () -> WorkspaceSetupBlocker?,
+        finishSetup: @escaping () -> Void
+    ) {
+        model.setupBlocker = blocker
+        finishSetupHandler = finishSetup
     }
 
     func setLoadingStateHandler(_ handler: @escaping (ProgramBoardLoadingState) -> Void) {
@@ -899,8 +914,9 @@ final class ProgramBoardOverlayController {
                 },
                 onDismiss: { [weak self] in self?.hide() },
                 onWorkspaceTabChange: { [weak self] tab in self?.workspaceTabDidChange(tab) },
-                onRefresh: { [weak self] in self?.checkForUpdates(inBackground: false) },
+                onRefresh: { [weak self] in self?.retryLoad() },
                 onCreateDiagnostics: { [weak self] in self?.exportSupportBundle() },
+                onFinishSetup: { [weak self] in self?.finishSetupHandler?() },
                 onHistoryStart: { [weak self] in self?.beginHistory() },
                 onSelectHistoryProject: { [weak self] repoPath in self?.beginHistory(repoPath: repoPath) },
                 onHistoryClose: { [weak self] in self?.closeHistory() },
@@ -979,6 +995,9 @@ final class ProgramBoardOverlayController {
         missionControlObserver.start()
         updatePanelKeyEligibility()
         DispatchQueue.main.async { [weak self, weak container] in
+            // RR-566: a close before this turn already started the dismiss;
+            // a late reveal would cancel it and leave the surface open.
+            guard let current = self?.revealGeneration, generation == current else { return }
             container?.animateReveal(
                 firstMotion: {
                     probe.log("command_to_first_motion")
@@ -999,7 +1018,58 @@ final class ProgramBoardOverlayController {
             checkForUpdates(inBackground: true)
         } else {
             loadingStateHandler?(.idle)
+            explainUnloadableBoard()
         }
+    }
+
+    /// Retry: loads the board again, or, with no board to load, says why again.
+    private func retryLoad() {
+        refreshContextPresentation()
+        guard workspace.isGeneralContext else {
+            checkForUpdates(inBackground: false)
+            return
+        }
+        explainUnloadableBoard(again: true)
+    }
+
+    /// RR-566: a Work tab with no board it can load, as when the general-tasks
+    /// project could not be created, says why instead of loading for ever.
+    /// Once per opening or Retry, not on every status poll.
+    private func explainUnloadableBoard(again: Bool = false) {
+        guard workspace.showsWorkTab, model.snapshot == nil, !model.hasReloadInFlight else { return }
+        if case .failed = model.reloadState, !again { return }
+        MainActor.assumeIsolated {
+            model.failLoad(WorkspaceSetupBlocker.boardUnavailableMessage)
+        }
+    }
+
+    /// RR-566: a board that has never loaded gets `firstLoadTimeout`. Past
+    /// it the load is dropped and the Workspace shows its failure, with the
+    /// incident, Retry and Export Diagnostics, whatever the load still waits
+    /// on (an unreachable daemon, a service being reinstalled).
+    private func armFirstLoadDeadline() {
+        firstLoadDeadline?.cancel()
+        firstLoadDeadline = nil
+        guard model.snapshot == nil else { return }
+        let timeout = firstLoadTimeout
+        firstLoadDeadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.firstLoadDeadline = nil
+            guard self.isVisible, self.model.snapshot == nil, self.model.hasReloadInFlight else { return }
+            self.updateCheckTask?.cancel()
+            self.updateCheckTask = nil
+            self.model.failLoad(WorkspaceSetupBlocker.serviceNotRespondingMessage)
+            self.contentLoadBlocked = false
+            self.revealContainer?.setLoading(false)
+            self.revealContainer?.setUpdateCheckActive(false)
+            self.loadingStateHandler?(.idle)
+        }
+    }
+
+    private func cancelFirstLoadDeadline() {
+        firstLoadDeadline?.cancel()
+        firstLoadDeadline = nil
     }
 
     private func exportSupportBundle() {
@@ -1105,6 +1175,7 @@ final class ProgramBoardOverlayController {
         }
         updateCheckTask?.cancel()
         updateCheckTask = nil
+        cancelFirstLoadDeadline()
         boardChangeRefreshTask?.cancel()
         boardChangeRefreshTask = nil
         model.cancelReload()
@@ -1185,6 +1256,7 @@ final class ProgramBoardOverlayController {
         }
         if let container {
             DispatchQueue.main.async { [weak self] in
+                guard let current = self?.revealGeneration, generation == current else { return }
                 container.animateReveal(
                     firstMotion: {},
                     surfaceExpanded: { self?.detachAfterReveal(generation: generation) },
@@ -1231,6 +1303,7 @@ final class ProgramBoardOverlayController {
         )
         updateCheckTask?.cancel()
         updateCheckTask = nil
+        cancelFirstLoadDeadline()
         boardChangeRefreshTask?.cancel()
         boardChangeRefreshTask = nil
         model.cancelReload()
@@ -1368,6 +1441,7 @@ final class ProgramBoardOverlayController {
             revealContainer?.setLoading(false)
             revealContainer?.setUpdateCheckActive(false)
             loadingStateHandler?(.idle)
+            explainUnloadableBoard()
             return
         }
         if model.hasReloadInFlight {
@@ -1410,9 +1484,11 @@ final class ProgramBoardOverlayController {
     }
 
     private func observeReload(_ reloadTask: Task<Void, Never>, blocksContent: Bool) {
+        armFirstLoadDeadline()
         updateCheckTask = Task { @MainActor [weak self] in
             await reloadTask.value
             guard !Task.isCancelled, let self else { return }
+            self.cancelFirstLoadDeadline()
             self.updateCheckTask = nil
             guard self.isVisible else { return }
 

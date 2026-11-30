@@ -3202,10 +3202,11 @@ final class ProgramBoardStatusTests: XCTestCase {
         )
     }
 
-    /// RR-569: with no usable Git the board says it is still setting up and
-    /// asks the daemon for nothing.
+    /// RR-569: with no usable Git the board asks the daemon for nothing.
+    /// RR-566: it names the missing developer tools, with an incident and
+    /// Finish setup, instead of setting up for ever.
     @MainActor
-    func testWithoutGitTheBoardIsStillSettingUpAndFetchesNothing() async {
+    func testWithoutGitTheBoardNamesTheDeveloperToolsAndFetchesNothing() async throws {
         XCTAssertEqual(
             ProgramBoardContentPresentation.resolve(
                 hasSnapshot: true,
@@ -3215,22 +3216,123 @@ final class ProgramBoardStatusTests: XCTestCase {
             ),
             .settingUp
         )
+        XCTAssertEqual(
+            ProgramBoardContentPresentation.resolve(
+                hasSnapshot: false,
+                hasRegisteredProjects: false,
+                reloadState: .failed("no git"),
+                gitReady: false
+            ),
+            .loadFailure
+        )
         var fetches = 0
-        let model = ProgramBoardViewModel(fetchDashboard: { _ in
-            fetches += 1
-            return .empty()
-        })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = ProgramBoardViewModel(
+            fetchDashboardRequest: { _ in
+                fetches += 1
+                return .empty()
+            },
+            diagnostics: RelayDiagnostics(directory: root)
+        )
         model.gitAvailability = { false }
         await model.reload().value
-        await model.refreshInBackground().value
         XCTAssertFalse(model.gitReady)
         XCTAssertEqual(fetches, 0)
-        XCTAssertEqual(model.reloadState, .idle)
+        guard case .failed = model.reloadState else {
+            return XCTFail("Expected the developer tools failure, got \(model.reloadState)")
+        }
+        let message = try XCTUnwrap(model.errorMessage)
+        XCTAssertTrue(message.hasPrefix(WorkspaceSetupBlocker.developerToolsMessage), message)
+        XCTAssertTrue(message.contains("Incident inc-"), message)
+        XCTAssertTrue(model.setupBlocked)
+        let attempt = model.workspaceRetryAttempt
+
+        // A status poll records it once, not on every refresh.
+        await model.refreshInBackground().value
+        XCTAssertEqual(model.workspaceRetryAttempt, attempt)
+        XCTAssertEqual(fetches, 0)
 
         model.gitAvailability = { true }
         await model.reload().value
         XCTAssertTrue(model.gitReady)
         XCTAssertEqual(fetches, 1)
+        XCTAssertEqual(model.reloadState, .succeeded)
+        XCTAssertFalse(model.setupBlocked)
+    }
+
+    /// RR-566: the Workspace's bounded wait ends a first load that never
+    /// answers with the failure, its incident and the setup reason; a late
+    /// answer to that load is dropped.
+    @MainActor
+    func testFailLoadEndsAFirstLoadThatNeverAnswers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var blocker: WorkspaceSetupBlocker?
+        let model = ProgramBoardViewModel(
+            fetchDashboardRequest: { _ in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return .empty()
+            },
+            diagnostics: RelayDiagnostics(directory: root)
+        )
+        model.gitAvailability = { true }
+        model.setupBlocker = { blocker }
+        model.setProjectScope(["/tmp/rr-566-project"])
+
+        let load = model.reload()
+        XCTAssertTrue(model.hasReloadInFlight)
+        let incident = try XCTUnwrap(model.workspaceIncidentID)
+        model.failLoad(WorkspaceSetupBlocker.serviceNotRespondingMessage)
+        await load.value
+
+        XCTAssertFalse(model.hasReloadInFlight)
+        XCTAssertEqual(
+            model.errorMessage,
+            "\(WorkspaceSetupBlocker.serviceNotRespondingMessage) Incident \(incident)."
+        )
+        XCTAssertEqual(model.workspaceRetryAttempt, 1, "The load's own incident attempt is the one that failed")
+        XCTAssertFalse(model.setupBlocked)
+        XCTAssertNil(model.snapshot)
+
+        // Unfinished setup is the reason the board names.
+        blocker = .unfinishedSetup
+        let retry = model.reload()
+        model.failLoad(WorkspaceSetupBlocker.serviceNotRespondingMessage)
+        await retry.value
+        XCTAssertEqual(
+            model.errorMessage,
+            "\(WorkspaceSetupBlocker.unfinishedSetupMessage) Incident \(incident)."
+        )
+        XCTAssertTrue(model.setupBlocked)
+    }
+
+    func testSetupBlockerNamesGitOnlyWhileSetupIsUnfinished() {
+        func snapshot(git: SetupItemState) -> SetupReadinessSnapshot {
+            SetupReadinessSnapshot(entries: [
+                .init(id: .git, title: "Git", resumeStep: .voiceSetup, state: git),
+                .init(id: .orchestrator, title: "Relay background service", resumeStep: .voiceSetup,
+                      state: .missing(nil)),
+            ])
+        }
+        XCTAssertNil(WorkspaceSetupBlocker.resolve(snapshot(git: .missing(nil)), setupUnfinished: false))
+        XCTAssertEqual(
+            WorkspaceSetupBlocker.resolve(snapshot(git: .missing(nil)), setupUnfinished: true),
+            .developerTools
+        )
+        XCTAssertEqual(
+            WorkspaceSetupBlocker.resolve(snapshot(git: .failed("x")), setupUnfinished: true),
+            .developerTools
+        )
+        XCTAssertEqual(
+            WorkspaceSetupBlocker.resolve(snapshot(git: .ready), setupUnfinished: true),
+            .unfinishedSetup
+        )
+        XCTAssertEqual(
+            WorkspaceSetupBlocker.developerToolsMessage,
+            "Relay's task board couldn't start because Apple's developer tools aren't installed."
+        )
+        XCTAssertEqual(WorkspaceSetupBlocker.finishSetupTitle, "Finish setup")
     }
 
     func testProgramBoardContentPresentationTransitionsFromPassiveLoadingToBoard() {

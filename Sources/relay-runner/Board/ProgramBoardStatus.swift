@@ -1578,6 +1578,42 @@ struct ProgramTicketDetail: Equatable, Identifiable {
     }
 }
 
+/// RR-566: why the task board can't start, in plain language. The Workspace
+/// names it instead of loading for ever, and offers Finish setup.
+enum WorkspaceSetupBlocker: Equatable {
+    /// No usable Git: Apple's command line developer tools are missing.
+    case developerTools
+    /// RR-565's readiness model says setup isn't finished.
+    case unfinishedSetup
+
+    static let developerToolsMessage =
+        "Relay's task board couldn't start because Apple's developer tools aren't installed."
+    static let unfinishedSetupMessage =
+        "Relay's task board couldn't start because Relay's setup isn't finished."
+    static let serviceNotRespondingMessage =
+        "Relay's task board couldn't start because its background service isn't responding."
+    static let boardUnavailableMessage =
+        "Relay's task board couldn't start because its general-tasks project isn't set up."
+    static let finishSetupTitle = SetupGate.finishSetupLabel
+
+    var message: String {
+        switch self {
+        case .developerTools: return Self.developerToolsMessage
+        case .unfinishedSetup: return Self.unfinishedSetupMessage
+        }
+    }
+
+    /// Nil while setup is finished. `setupUnfinished` is the app's Finish
+    /// setup decision; the readiness snapshot says whether Git is the cause.
+    static func resolve(_ snapshot: SetupReadinessSnapshot, setupUnfinished: Bool) -> WorkspaceSetupBlocker? {
+        guard setupUnfinished else { return nil }
+        switch snapshot.state(of: .git) {
+        case .missing?, .failed?: return .developerTools
+        default: return .unfinishedSetup
+        }
+    }
+}
+
 /// One dashboard fetch. A refresh for a board write that just landed skips
 /// the daemon's ready sweep (RR-471).
 struct ProgramBoardDashboardRequest: Equatable {
@@ -1594,6 +1630,13 @@ final class ProgramBoardViewModel {
     /// still setting up and asks the daemon for nothing.
     private(set) var gitReady = true
     @ObservationIgnored var gitAvailability: () -> Bool = { RelayGit.current() != nil }
+    /// RR-566: what keeps the board from starting, read when a load fails
+    /// before the board has ever loaded.
+    @ObservationIgnored var setupBlocker: () -> WorkspaceSetupBlocker? = { nil }
+    /// RR-566: the current failure comes from unfinished setup, so it offers
+    /// Finish setup.
+    private(set) var setupBlocked = false
+    @ObservationIgnored private var gitFailureRecorded = false
     var errorMessage: String?
     var isDiagnosticsExporting = false
     private(set) var workspaceIncidentID: String?
@@ -1655,6 +1698,8 @@ final class ProgramBoardViewModel {
     @ObservationIgnored private var reloadInFlight = false
     /// The projects the in-flight reload fetches.
     @ObservationIgnored private var reloadProjectPaths: [String]?
+    /// The readiness incident the in-flight reload reports to.
+    @ObservationIgnored private var reloadAttempt: (incidentID: String, attempt: Int, correlationID: String)?
     @ObservationIgnored private var fetchDashboard: (ProgramBoardDashboardRequest) async throws -> ProgramDashboardSnapshot
     @ObservationIgnored private var fetchNotes: ([String]) async -> ProgramBoardNoteLoadResult = { _ in .empty }
     @ObservationIgnored private let diagnostics: RelayDiagnostics
@@ -1724,6 +1769,35 @@ final class ProgramBoardViewModel {
         reloadTask = nil
         reloadInFlight = false
         reloadProjectPaths = nil
+        reloadAttempt = nil
+    }
+
+    /// RR-566: ends a load the Workspace has stopped waiting for, or one that
+    /// cannot start, with the failure surface: the message, the incident,
+    /// Retry and Export Diagnostics. A late answer to the dropped load is
+    /// ignored; Retry fetches again.
+    @MainActor
+    func failLoad(_ message: String) {
+        let attempt = reloadAttempt
+        cancelReload()
+        finishReload(errorMessage: message, attempt: attempt)
+    }
+
+    /// RR-569/RR-566: without Git the board asks the daemon for nothing and
+    /// names the missing developer tools. A status poll records it once, not
+    /// on every refresh; Retry records it again.
+    private func gitUnavailable(recordsAgain: Bool) -> Task<Void, Never> {
+        guard recordsAgain || !gitFailureRecorded else { return Task {} }
+        gitFailureRecorded = true
+        cancelReload()
+        let attempt = beginWorkspaceAttempt()
+        return Task { @MainActor [weak self] in
+            self?.finishReload(
+                errorMessage: WorkspaceSetupBlocker.developerToolsMessage,
+                attempt: attempt,
+                blocker: .developerTools
+            )
+        }
     }
 
     func setNoteFetcher(_ fetchNotes: @escaping ([String]) async -> ProgramBoardNoteLoadResult) {
@@ -1765,9 +1839,11 @@ final class ProgramBoardViewModel {
     @discardableResult
     func reload() -> Task<Void, Never> {
         gitReady = gitAvailability()
-        guard gitReady else { return Task {} }
+        guard gitReady else { return gitUnavailable(recordsAgain: true) }
+        gitFailureRecorded = false
         cancelReload()
         let attempt = beginWorkspaceAttempt()
+        reloadAttempt = attempt
         reloadInFlight = true
         reloadState = .loading
         errorMessage = nil
@@ -1797,12 +1873,14 @@ final class ProgramBoardViewModel {
     @discardableResult
     func refreshInBackground(sweepsReadyTickets: Bool = true) -> Task<Void, Never> {
         gitReady = gitAvailability()
-        guard gitReady else { return Task {} }
+        guard gitReady else { return gitUnavailable(recordsAgain: false) }
+        gitFailureRecorded = false
         cancelReload()
         // A refresh of a healthy board opens no readiness incident; a failure
         // opens one and the next success closes it. The 10 s status poll
         // otherwise journaled a new started/ready incident each time (RR-440).
         let attempt = reloadState == .succeeded ? nil : beginWorkspaceAttempt()
+        reloadAttempt = attempt
         reloadInFlight = true
         let fetchDashboard = fetchDashboard
         let projectPaths = projectPaths
@@ -2316,6 +2394,9 @@ final class ProgramBoardViewModel {
         if errorMessage != nil {
             errorMessage = nil
         }
+        if setupBlocked {
+            setupBlocked = false
+        }
         reloadTask = nil
         reloadInFlight = false
         reloadProjectPaths = nil
@@ -2339,9 +2420,15 @@ final class ProgramBoardViewModel {
     @MainActor
     private func finishReload(
         errorMessage: String,
-        attempt: (incidentID: String, attempt: Int, correlationID: String)?
+        attempt: (incidentID: String, attempt: Int, correlationID: String)?,
+        blocker: WorkspaceSetupBlocker? = nil
     ) {
         let attempt = attempt ?? beginWorkspaceAttempt()
+        // RR-566: before the board has ever loaded, unfinished setup is the
+        // reason to name, and the failure offers Finish setup.
+        let blocker = blocker ?? (snapshot == nil ? setupBlocker() : nil)
+        setupBlocked = blocker != nil
+        let errorMessage = blocker?.message ?? errorMessage
         let displayedMessage = "\(errorMessage) Incident \(attempt.incidentID)."
         self.errorMessage = displayedMessage
         reloadState = .failed(displayedMessage)

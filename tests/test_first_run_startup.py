@@ -252,6 +252,30 @@ SH
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("repaired stale launchd registration", result.stdout)
 
+    def test_install_service_reinstalls_only_the_launch_agent(self):
+        # RR-566: the Workspace's repair writes the plist and starts the
+        # daemon; it never re-runs relay-bridge setup or its downloads.
+        seen = {}
+
+        def inspect(home, bridge_runs):
+            seen["plist"] = (home / "Library/LaunchAgents/com.relay.orchestrator.plist").is_file()
+            seen["bridge_ran"] = bridge_runs.exists()
+
+        result = self.run_launcher(
+            stale_bootstrap=False, healthy=True, mode="--install-service", inspect=inspect
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(seen["plist"])
+        self.assertFalse(seen["bridge_ran"], "--install-service must not run relay-bridge setup")
+        self.assertIn("daemon loaded via launchctl bootstrap", result.stdout)
+
+    def test_workspace_repairs_the_service_without_running_setup(self):
+        source = (ROOT / "Sources" / "relay-runner" / "Board" / "OrchestratorClient.swift").read_text()
+
+        self.assertIn('launchAgentRepairArguments = ["--install-service"]', source)
+        self.assertNotIn('["--install"]', source)
+
     def test_slow_or_crashing_daemon_fails_with_bounded_diagnostics(self):
         result = self.run_launcher(stale_bootstrap=False, healthy=False)
 
@@ -436,7 +460,14 @@ printf 'gui/501/com.relay.orchestrator = {\\n\\tstate = running\\n\\tpid = %s\\n
             self.assertNotIn(str(test_daemon.pid), loaded)
             self.assertNotIn("workspaces", loaded)
 
-    def run_launcher(self, *, stale_bootstrap: bool, healthy: bool) -> subprocess.CompletedProcess:
+    def run_launcher(
+        self,
+        *,
+        stale_bootstrap: bool,
+        healthy: bool,
+        mode: str = "--restart-if-idle",
+        inspect=None,
+    ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             scripts = root / "scripts"
@@ -447,7 +478,11 @@ printf 'gui/501/com.relay.orchestrator = {\\n\\tstate = running\\n\\tpid = %s\\n
             home.mkdir()
             launcher = scripts / "relay-orchestrator"
             shutil.copy2(ROOT / "scripts" / "relay-orchestrator", launcher)
-            self.write_executable(scripts / "relay-bridge", "#!/bin/bash\nexit 0\n")
+            bridge_runs = root / "bridge-runs"
+            self.write_executable(
+                scripts / "relay-bridge",
+                f"#!/bin/bash\necho \"$*\" >> '{bridge_runs}'\nexit 0\n",
+            )
             self.fake_daemon(root)
             state = root / "launchd-state"
             bootstrap_count = root / "bootstrap-count"
@@ -493,13 +528,16 @@ esac
                 "RELAY_ORCHESTRATOR_ERR_FILE": str(error_file),
                 "RELAY_ORCHESTRATOR_LOG_FILE": str(root / "orchestrator.log"),
             })
-            return subprocess.run(
-                [str(launcher), "--restart-if-idle"],
+            result = subprocess.run(
+                [str(launcher), mode],
                 env=env,
                 text=True,
                 capture_output=True,
                 check=False,
             )
+            if inspect is not None:
+                inspect(home, bridge_runs)
+            return result
 
     def bridge_launcher(self, scripts: Path) -> Path:
         """scripts/relay-bridge with no Codex, so setup checks only Claude."""

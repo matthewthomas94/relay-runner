@@ -17,6 +17,13 @@ enum BoardRevealTransitionTiming {
     static var dismissAnimationDuration: TimeInterval {
         contentHideDuration + dismissToFullWidthDuration + compactDuration
     }
+
+    /// RR-566: past this, an opening surface that has not reached its full
+    /// height is set there, so the reveal always finishes. The margin covers
+    /// a slow first open, whose animation catches up by elapsed time.
+    static var revealDeadline: TimeInterval {
+        expandToFullWidthDuration + expandDuration + 1
+    }
 }
 
 struct BoardRevealTransitionPlan: Equatable {
@@ -124,6 +131,9 @@ final class BoardRevealContainerView: NSView {
     private var revealExpanded = false
     private var contentVisible = false
     private var contentBlurGeneration = 0
+    /// RR-566: identifies the reveal in progress; a newer opening or a
+    /// dismiss retires it.
+    private var revealGeneration = 0
     private var loading: Bool
 
     override var isFlipped: Bool { true }
@@ -251,6 +261,7 @@ final class BoardRevealContainerView: NSView {
     }
 
     func prepareForOpening(startsLoading: Bool) {
+        revealGeneration += 1
         revealView.cancelAnimation()
         revealView.showCompact()
         revealExpanded = false
@@ -274,30 +285,46 @@ final class BoardRevealContainerView: NSView {
 
     /// `surfaceExpanded` runs once the surface has opened fully, as the
     /// content starts to arrive; the Workspace detaches from there.
+    ///
+    /// RR-566: the surface opens whether or not the board has loaded; a
+    /// loading board shows the loader. Should the surface animation not
+    /// finish by `deadline`, the surface is set fully open then, so the
+    /// reveal can never stop halfway.
     func animateReveal(
         firstMotion: @escaping () -> Void,
         surfaceExpanded: @escaping () -> Void = {},
+        deadline: TimeInterval = BoardRevealTransitionTiming.revealDeadline,
         completion: @escaping () -> Void
     ) {
+        revealGeneration += 1
+        let generation = revealGeneration
+        var finished = false
+        let finish: (_ snap: Bool) -> Void = { [weak self] snap in
+            guard let self, !finished, generation == self.revealGeneration else { return }
+            finished = true
+            if snap { self.revealView.showExpanded() }
+            self.revealExpanded = true
+            self.revealContentIfReady(completion: completion)
+            surfaceExpanded()
+        }
+
         guard !reduceMotion else {
             firstMotion()
-            revealExpanded = true
-            revealView.showExpanded()
-            revealContentIfReady(completion: completion)
-            surfaceExpanded()
+            finish(true)
             return
         }
 
         revealView.animateToFullWidth(firstMotion: firstMotion) { [weak self] in
             guard let self else { return }
-            self.revealView.animateToExpanded { [weak self] in
-                guard let self else { return }
-                self.revealExpanded = true
-                self.revealContentIfReady(completion: completion)
-                surfaceExpanded()
-            }
+            self.revealView.animateToExpanded { finish(false) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
+            finish(true)
         }
     }
+
+    /// Whether the surface has opened to its full height.
+    var isRevealExpanded: Bool { revealExpanded }
 
     func animateReveal(completion: @escaping () -> Void) {
         animateReveal(firstMotion: {}, completion: completion)
@@ -307,6 +334,8 @@ final class BoardRevealContainerView: NSView {
         firstMotion: @escaping () -> Void,
         completion: @escaping () -> Void
     ) {
+        // A dismiss from any point of the reveal retires it.
+        revealGeneration += 1
         guard !reduceMotion else {
             firstMotion()
             revealView.cancelAnimation()

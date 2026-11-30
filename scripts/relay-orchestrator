@@ -4,6 +4,7 @@
 # Usage:
 #   relay-orchestrator                # Run the daemon in the foreground (used by launchd)
 #   relay-orchestrator --install      # First-run install: skills + MCP + launchd plist + load
+#   relay-orchestrator --install-service  # Reinstall only the launchd plist and start it (no downloads)
 #   relay-orchestrator --uninstall    # Reverse --install
 #   relay-orchestrator --start        # Load the launchd plist (start daemon in background)
 #   relay-orchestrator --stop         # Unload the launchd plist (stop daemon)
@@ -568,6 +569,16 @@ cmd_install() {
     echo "    relay-dispatch        (dispatch a ticket from .orchestrator/ to a sub-agent)"
 }
 
+# RR-566: the Workspace's repair when the daemon's LaunchAgent has gone. It
+# writes the plist and starts the daemon only: no relay-bridge setup, model
+# downloads, skills or provider registration, which stay with --install.
+cmd_install_service() {
+    ensure_support_correlation
+    daemon_preflight || return 1
+    write_plist
+    launchctl_restart_if_idle
+}
+
 cmd_uninstall() {
     launchctl_unload
     remove_plist
@@ -582,6 +593,7 @@ cmd_uninstall() {
 mode="${1:-run}"
 case "$mode" in
     --install)            shift || true; cmd_install   "$@" ;;
+    --install-service)    shift || true; cmd_install_service ;;
     --uninstall)          shift || true; cmd_uninstall "$@" ;;
     --start)              shift || true; ensure_runtime; launchctl_load ;;
     --restart-if-idle)    shift || true; ensure_runtime; launchctl_restart_if_idle ;;
@@ -593,7 +605,7 @@ case "$mode" in
         cmd_run "$@"
         ;;
     -h|--help)
-        sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'
+        sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'
         ;;
     *)
         echo "Unknown subcommand: $mode" >&2

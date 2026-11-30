@@ -1085,6 +1085,18 @@ final class AppState {
         programBoardOverlay.setRequiresConfirmedProjectProvider { [weak self] in
             self?.projectRegistryV2 != nil
         }
+        // RR-566: a board that can't load names unfinished setup and offers
+        // Finish setup; it never runs setup itself.
+        programBoardOverlay.setSetupHandlers(
+            blocker: { [weak self] in
+                guard let self else { return nil }
+                return WorkspaceSetupBlocker.resolve(
+                    self.setupReadiness.snapshot,
+                    setupUnfinished: self.finishSetupLabel != nil
+                )
+            },
+            finishSetup: { [weak self] in self?.finishSetup() }
+        )
         programBoardOverlay.setProjectScopeTokenProvider { [weak self] repoPath in
             guard let registry = self?.projectRegistryV2 else { return nil }
             return try? registry.scopeToken(matching: repoPath).encodedValue
@@ -3660,6 +3672,12 @@ final class AppState {
     /// Work to that repo; workspace sessions aggregate discovered child repos.
     @discardableResult
     func toggleBoard(recognizedAt: CFTimeInterval? = nil) -> Bool {
+        // RR-566: an open Workspace always closes, whatever setup state
+        // arrived while it was open.
+        if programBoardOverlay.isVisible {
+            programBoardOverlay.hide(recognizedAt: recognizedAt)
+            return true
+        }
         guard allowsAppShellAccess else { return false }
         return programBoardOverlay.toggle(recognizedAt: recognizedAt)
     }
