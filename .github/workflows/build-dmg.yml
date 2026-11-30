@@ -245,6 +245,7 @@ jobs:
             dist/RelayRunner.dmg
             dist/RelayRunner.zip
             dist/appcast.xml
+            dist/git-*.tar.xz
 
       - name: Upload public Sparkle update artifacts
         if: startsWith(github.ref, 'refs/tags/v')
@@ -259,3 +260,4 @@ jobs:
             dist/RelayRunner.dmg
             dist/RelayRunner.zip
             dist/appcast.xml
+            dist/git-*.tar.xz

@@ -143,6 +143,13 @@ echo "==> Building Rust workspace (release, $RUST_TARGET)..."
 echo "==> Fetching agent-desktop (Relay Desktop)..."
 AGENT_DESKTOP_DIR="$("$SCRIPT_DIR/fetch-agent-desktop.sh")"
 
+# RR-569: Relay ships its own Git, built from the pinned, checksum-verified
+# source, so a Mac without Apple's command line developer tools never runs the
+# /usr/bin/git launcher. The user's own Git still wins when they have one.
+echo "==> Building Git (bundled for Macs without the developer tools)..."
+GIT_BUILD_DIR="$("$SCRIPT_DIR/build-git.sh")"
+GIT_SOURCE_TARBALL="$(find "$GIT_BUILD_DIR" -maxdepth 1 -name 'git-*.tar.xz' -print -quit)"
+
 echo "==> Creating app bundle..."
 remove_tree "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
@@ -333,6 +340,14 @@ fi
 # verified LICENSE is copied from the fetch cache.
 cp "$AGENT_DESKTOP_DIR/LICENSE" "$THIRD_PARTY_LICENSES_DIR/agent-desktop.txt"
 
+# Relay's Git (GPLv2, run as a separate program). The tree carries COPYING,
+# LGPL-2.1 and SOURCE.txt with the source link; the exact source tarball goes
+# beside the release archives so it is published with them.
+ditto "$GIT_BUILD_DIR/git" "$APP_DIR/Contents/Resources/git"
+cp "$GIT_BUILD_DIR/git/COPYING" "$THIRD_PARTY_LICENSES_DIR/git.txt"
+rm -f "$DIST_DIR"/git-*.tar.xz
+cp "$GIT_SOURCE_TARBALL" "$DIST_DIR/"
+
 # Worker prompt templates the orchestrator daemon reads from
 # SharedSupport/services. Since RR-487 the bundle ships no Python: every
 # service is a Rust or Swift binary in Contents/MacOS.
@@ -425,6 +440,15 @@ if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --timestamp --options runtime \
         --sign "$SIGN_IDENTITY" \
         "$APP_DIR/Contents/MacOS/agent-desktop-macos-helper"
+    # Relay's Git: each of its programs is signed with the same Developer ID
+    # and hardened runtime, so it notarises with the app and Gatekeeper
+    # accepts it. Its symlinks and scripts are sealed as resources.
+    find "$APP_DIR/Contents/Resources/git" -type f -perm +111 -print | while IFS= read -r f; do
+        if file "$f" | grep -q 'Mach-O'; then
+            codesign --force --timestamp --options runtime \
+                --sign "$SIGN_IDENTITY" "$f"
+        fi
+    done
     codesign --force --timestamp --options runtime \
         --sign "$SIGN_IDENTITY" \
         "$APP_DIR/Contents/MacOS/relay-orchestrator-mcp"

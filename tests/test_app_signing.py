@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "services"))
 
 from app_signing import (  # noqa: E402
     AppSigningError,
+    BUNDLED_GIT_REQUIREMENT,
     POWER_HELPER_LABEL,
     POWER_HELPER_PLIST,
     POWER_HELPER_PROGRAM,
@@ -24,6 +25,7 @@ from app_signing import (  # noqa: E402
     RUST_HELPER_PROGRAM,
     RUST_HELPER_REQUIREMENT,
     SIGNING_TEAM,
+    check_bundled_git,
     check_power_helper,
     check_rust_helper,
     check_speech_helper,
@@ -284,6 +286,60 @@ class RustHelperPackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(AppSigningError, "not signed as relay-orchestrator"):
                     check_orchestrator_helper(app, signed=True)
             self.assertIn("=" + ORCHESTRATOR_HELPER_REQUIREMENT, run.call_args.args[0])
+
+    def test_build_bundles_signs_and_publishes_the_source_of_relays_git(self):
+        script = (ROOT / "scripts" / "build-dmg.sh").read_text()
+        build = 'GIT_BUILD_DIR="$("$SCRIPT_DIR/build-git.sh")"'
+        bundle = 'ditto "$GIT_BUILD_DIR/git" "$APP_DIR/Contents/Resources/git"'
+        sign = 'find "$APP_DIR/Contents/Resources/git" -type f -perm +111 -print'
+        self.assertLess(script.index(build), script.index(bundle))
+        self.assertLess(script.index(bundle), script.index(sign))
+        # Inside the Developer ID branch, before the outer seal.
+        self.assertLess(script.index('if [ -n "$SIGN_IDENTITY" ]; then\n    if [ ! -f "$ENTITLEMENTS" ]'),
+                        script.index(sign))
+        self.assertLess(script.index(sign), script.index('"$APP_DIR"\nelse'))
+        self.assertIn('cp "$GIT_BUILD_DIR/git/COPYING" "$THIRD_PARTY_LICENSES_DIR/git.txt"', script)
+        self.assertIn('cp "$GIT_SOURCE_TARBALL" "$DIST_DIR/"', script)
+        workflow = (ROOT / ".github" / "workflows" / "build-dmg.yml").read_text()
+        self.assertEqual(workflow.count("dist/git-*.tar.xz"), 2)
+        pins = (ROOT / "scripts" / "build-git.sh").read_text()
+        self.assertRegex(pins, r'GIT_SOURCE_SHA256="[0-9a-f]{64}"')
+        self.assertIn('[ "$ACTUAL_SHA256" != "$GIT_SOURCE_SHA256" ]', pins)
+
+    def test_bundled_git_must_ship_its_notices_run_and_be_signed_with_the_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Relay Runner.app"
+            with self.assertRaisesRegex(AppSigningError, "Git is missing"):
+                check_bundled_git(app)
+            root = app / "Contents/Resources/git"
+            (root / "bin").mkdir(parents=True)
+            git = root / "bin" / "git"
+            git.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "git version 2.56.1"\n')
+            os.chmod(git, 0o755)
+            helper = root / "libexec" / "git-core" / "git-remote-http"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b"\xcf\xfa\xed\xfe")
+            os.chmod(helper, 0o755)
+            with self.assertRaisesRegex(AppSigningError, "without COPYING, LGPL-2.1, SOURCE.txt"):
+                check_bundled_git(app)
+            for name in ("COPYING", "LGPL-2.1", "SOURCE.txt"):
+                (root / name).write_text(name)
+            check_bundled_git(app)
+            version = result(stdout="git version 2.56.1\n")
+            with mock.patch("app_signing.subprocess.run",
+                            side_effect=[version, result(stderr="not signed", code=3)]) as run:
+                with self.assertRaisesRegex(AppSigningError, "git-remote-http is not signed by"):
+                    check_bundled_git(app, signed=True)
+            self.assertIn("=" + BUNDLED_GIT_REQUIREMENT, run.call_args.args[0])
+            with mock.patch("app_signing.subprocess.run", side_effect=[
+                version, result(), result(stderr="CodeDirectory v=20500 flags=0x0(none)"),
+            ]):
+                with self.assertRaisesRegex(AppSigningError, "hardened runtime"):
+                    check_bundled_git(app, signed=True)
+            with mock.patch("app_signing.subprocess.run", side_effect=[
+                version, result(), result(stderr="CodeDirectory v=20500 flags=0x10000(runtime)"),
+            ]):
+                check_bundled_git(app, signed=True)
 
     def test_build_without_a_rust_toolchain_stops_before_building_and_names_the_install(self):
         if shutil.which("cargo", path="/usr/bin:/bin") or shutil.which("rustc", path="/usr/bin:/bin"):

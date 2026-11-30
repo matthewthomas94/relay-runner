@@ -27,6 +27,12 @@ text-processing-rs is copyright 2026 FluidInference. It is a Rust port of [NVIDI
 
 agent-desktop is copyright Vercel, Inc. Its binaries are re-signed with Relay Runner's Developer ID so the bundle notarises; the packaging script ships its verified `LICENSE` as `ThirdPartyLicenses/agent-desktop.txt`. Relay Runner exposes only the headless subset of its commands (see [Relay Desktop](docs/specs/relay-desktop.md)).
 
+| Component | Pinned release | Use | License |
+| --- | --- | --- | --- |
+| [Git](https://git-scm.com) (`Contents/Resources/git`: `git`, `git-remote-http`, `git-sh-i18n--envsubst` and Git's shell helpers) | 2.56.1, built unmodified from the kernel.org source tarball verified against the SHA-256 pin in `scripts/build-git.sh` | The general-tasks repository, the board, worktrees, merges and agents' own `git`, on a Mac without Apple's command line developer tools. A Mac with its own Git at 2.31 or later uses that instead (RR-569) | GNU General Public License version 2; some parts LGPL 2.1 |
+
+Git is copyright Linus Torvalds and the Git contributors. Relay Runner runs it as a separate program and does not link it. The bundled tree carries Git's `COPYING`, `LGPL-2.1` and a `SOURCE.txt` naming the source URL, its checksum and the build flags; `ThirdPartyLicenses/git.txt` repeats `COPYING`. The exact source tarball is published with every release as `git-2.56.1.tar.xz`, and Git security fixes reach users through Relay Runner's own Sparkle updates. Its programs are signed with Relay Runner's Developer ID and the hardened runtime so the bundle notarises.
+
 ## Rust crates
 
 The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay Runner's own Rust helper, speech service and orchestrator daemon, in `Contents/MacOS`. The block below is generated from `rust/Cargo.lock` by `scripts/rust-licenses`, which also refuses any crate whose license is outside its allow list; GPL-family licenses are never on that list.
