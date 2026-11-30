@@ -216,6 +216,94 @@ final class BoardRevealTransitionTests: XCTestCase {
         XCTAssertNil(skeletonLoader(in: container), "It leaves the hierarchy so its shimmer stops")
     }
 
+    /// RR-566: the surface opens and stays open on its loader when the board
+    /// never answers; it never waits on the load.
+    func testRevealOpensFullyWhileTheBoardNeverLoads() throws {
+        let (panel, container) = makeRevealPanel(startsLoading: true)
+        defer { panel.orderOut(nil) }
+
+        let expanded = expectation(description: "Surface expanded")
+        let completed = expectation(description: "Reveal completed")
+        container.animateReveal(
+            firstMotion: {},
+            surfaceExpanded: { expanded.fulfill() },
+            completion: { completed.fulfill() }
+        )
+        wait(for: [expanded, completed], timeout: BoardRevealTransitionTiming.revealDeadline + 2)
+
+        XCTAssertTrue(container.isRevealExpanded)
+        XCTAssertNotNil(skeletonLoader(in: container), "The loading board shows its loader")
+    }
+
+    /// RR-566: should the surface animation not finish, the deadline sets the
+    /// surface fully open, once, so the reveal can never stop halfway.
+    func testRevealDeadlineOpensTheSurfaceWhenItsAnimationHasNotFinished() throws {
+        let (panel, container) = makeRevealPanel(startsLoading: true)
+        defer { panel.orderOut(nil) }
+        var expansions = 0
+        let started = CACurrentMediaTime()
+        var expandedAfter: CFTimeInterval?
+
+        container.animateReveal(
+            firstMotion: {},
+            surfaceExpanded: {
+                expansions += 1
+                expandedAfter = expandedAfter ?? CACurrentMediaTime() - started
+            },
+            deadline: 0.05,
+            completion: {}
+        )
+        waitForAnimations(0.15)
+        XCTAssertEqual(expansions, 1, "The deadline opened the surface")
+        XCTAssertTrue(container.isRevealExpanded)
+        if !RelayLayerMotion.reduceMotion {
+            XCTAssertLessThan(try XCTUnwrap(expandedAfter), BoardRevealTransitionTiming.expandToFullWidthDuration)
+        }
+
+        // The animation that finishes later does not expand it again.
+        waitForAnimations(BoardRevealTransitionTiming.revealDeadline + 0.25)
+        XCTAssertEqual(expansions, 1)
+    }
+
+    /// RR-566: a close from any point of the reveal retires its deadline, so
+    /// the surface never springs open again while it closes.
+    func testDismissDuringTheRevealRetiresItsDeadline() {
+        let (panel, container) = makeRevealPanel(startsLoading: true)
+        defer { panel.orderOut(nil) }
+        var expansions = 0
+
+        container.animateReveal(
+            firstMotion: {},
+            surfaceExpanded: { expansions += 1 },
+            deadline: 0.1,
+            completion: {}
+        )
+        let dismissed = expectation(description: "Dismissed mid-reveal")
+        container.animateDismiss { dismissed.fulfill() }
+        wait(for: [dismissed], timeout: BoardRevealTransitionTiming.dismissAnimationDuration + 2)
+        waitForAnimations(0.3)
+
+        XCTAssertEqual(expansions, RelayLayerMotion.reduceMotion ? 1 : 0)
+        XCTAssertTrue(container.isPreparedForOpening || RelayLayerMotion.reduceMotion,
+                      "Closed back to the notch, ready to open again")
+    }
+
+    private func makeRevealPanel(startsLoading: Bool) -> (BoardOverlayPanel, BoardRevealContainerView) {
+        let frame = CGRect(x: 0, y: 0, width: 1_200, height: 700)
+        let panel = BoardOverlayPanel()
+        panel.setFrame(frame, display: false)
+        let container = BoardRevealContainerView(
+            frame: CGRect(origin: .zero, size: frame.size),
+            contentView: NSView(frame: CGRect(origin: .zero, size: frame.size)),
+            displayGeometry: NotchStatusDisplayGeometry(screenFrame: frame),
+            startsLoading: startsLoading
+        )
+        panel.contentView = container
+        panel.orderFrontRegardless()
+        container.layoutSubtreeIfNeeded()
+        return (panel, container)
+    }
+
     private func skeletonLoader(in view: NSView) -> SkeletonLoaderView? {
         for subview in view.subviews {
             if let loader = subview as? SkeletonLoaderView { return loader }

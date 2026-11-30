@@ -242,6 +242,8 @@ struct ProgramBoardOverlayView: View {
     let onWorkspaceTabChange: (WorkspaceTab) -> Void
     let onRefresh: () -> Void
     var onCreateDiagnostics: () -> Void = {}
+    /// RR-566: opens setup at its first unfinished step.
+    var onFinishSetup: (() -> Void)? = nil
     var onHistoryStart: () -> Void = {}
     var onSelectHistoryProject: (String) -> Void = { _ in }
     var onHistoryClose: () -> Void = {}
@@ -644,7 +646,8 @@ struct ProgramBoardOverlayView: View {
                                 action: .resolve(hasActiveSession: model.hasActiveSession,
                                                  end: onEndSession, start: onStartSession)
                             ),
-                            onDrop: onDrop
+                            onDrop: onDrop,
+                            onFinishSetup: onFinishSetup
                         )
                         .padding(.top, contentPresentation.workspaceTopPadding)
 
@@ -1328,14 +1331,18 @@ enum ProgramBoardContentPresentation: Equatable {
     }
 
     /// RR-569: with no usable Git yet the board says it is still setting up,
-    /// whatever it last loaded.
+    /// whatever it last loaded, until RR-566's failure names the missing
+    /// developer tools.
     static func resolve(
         hasSnapshot: Bool,
         hasRegisteredProjects: Bool,
         reloadState: ProgramBoardReloadState,
         gitReady: Bool = true
     ) -> ProgramBoardContentPresentation {
-        guard gitReady else { return .settingUp }
+        guard gitReady else {
+            if case .failed = reloadState { return .loadFailure }
+            return .settingUp
+        }
         guard hasSnapshot else {
             if case .failed = reloadState { return .loadFailure }
             return .settingUp
@@ -1355,6 +1362,7 @@ private struct ProgramBoardContent: View {
     var onNoteOpen: (ProgramBoardNoteItem) -> Void = { _ in }
     var sessionControl: ProgramSessionControl? = nil
     let onDrop: (_ item: ProgramStatusItem, _ sourceLane: ProgramBoardLane, _ targetLane: ProgramBoardLane) -> Void
+    var onFinishSetup: (() -> Void)? = nil
 
     var body: some View {
         switch ProgramBoardContentPresentation.resolve(
@@ -1423,6 +1431,12 @@ private struct ProgramBoardContent: View {
                 theme: model.theme,
                 onRefresh: onRefresh,
                 onDismiss: onDismiss,
+                // RR-566: unfinished setup links to the step that fixes it.
+                primaryActionTitle: model.setupBlocked && onFinishSetup != nil
+                    ? WorkspaceSetupBlocker.finishSetupTitle : nil,
+                primaryAction: onFinishSetup,
+                primaryActionIcon: .settings,
+                primaryActionHelp: "Open setup at the step that isn't finished",
                 diagnosticsPreview: model.supportBundlePreview,
                 isDiagnosticsExporting: model.isDiagnosticsExporting,
                 onCreateDiagnostics: onCreateDiagnostics
@@ -4504,6 +4518,8 @@ private struct ProgramStatePanel: View {
     let onDismiss: () -> Void
     var primaryActionTitle: String? = nil
     var primaryAction: (() -> Void)? = nil
+    var primaryActionIcon: LucideIcon = .folderPlus
+    var primaryActionHelp = "Add existing repository"
     var secondaryActionTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var diagnosticsPreview: RelaySupportBundlePreview? = nil
@@ -4541,9 +4557,9 @@ private struct ProgramStatePanel: View {
                     HStack(spacing: 8) {
                         ProgramWorkspaceActionButton(
                             title: primaryActionTitle,
-                            icon: .folderPlus,
+                            icon: primaryActionIcon,
                             accessibilityLabel: primaryActionTitle,
-                            help: "Add existing repository",
+                            help: primaryActionHelp,
                             action: primaryAction
                         )
                         if let secondaryActionTitle, let secondaryAction {

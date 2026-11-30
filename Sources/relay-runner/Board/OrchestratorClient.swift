@@ -1280,18 +1280,26 @@ enum OrchestratorClient {
         }.value
     }
 
+    /// RR-566: the launcher mode the Workspace runs when the daemon's
+    /// LaunchAgent has gone. It reinstalls only that service, with no
+    /// downloads or provider setup; first-run setup stays with onboarding.
+    static let launchAgentRepairArguments = ["--install-service"]
+
+    static let serviceStartFailureMessage =
+        "Relay's task board couldn't start because its background service couldn't be started."
+
     private static func ensureOrchestratorDaemonInstalled() async -> OrchestratorDaemonEnsureResult {
         guard !orchestratorLaunchAgentInstalled() else { return .ready }
 
         return await Task.detached {
             let script = relayOrchestratorScript()
             guard FileManager.default.isExecutableFile(atPath: script.path) else {
-                return .failed("Relay Runner could not find the bundled relay-orchestrator launcher.")
+                return .failed(serviceStartFailureMessage)
             }
 
             let proc = Process()
             proc.executableURL = script
-            proc.arguments = ["--install"]
+            proc.arguments = launchAgentRepairArguments
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
@@ -1299,13 +1307,12 @@ enum OrchestratorClient {
                 try proc.run()
                 proc.waitUntilExit()
             } catch {
-                return .failed("Relay Runner could not install the orchestrator: \(error.localizedDescription)")
+                return .failed(serviceStartFailureMessage)
             }
 
-            guard proc.terminationStatus == 0 else {
-                return .failed(
-                    "relay-orchestrator --install failed with exit code \(proc.terminationStatus)."
-                )
+            // 75: installed, with the restart deferred for running workers.
+            guard proc.terminationStatus == 0 || proc.terminationStatus == 75 else {
+                return .failed(serviceStartFailureMessage)
             }
             return .ready
         }.value
