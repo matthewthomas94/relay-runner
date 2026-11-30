@@ -2116,37 +2116,15 @@ if ! $SETUP_ONLY && ! $JOIN_RUNNING_BRIDGE && { [ -S "$BRIDGE_SOCK" ] || pgrep -
     cleanup_bridge_runtime_files
 fi
 
-# -- Ensure the speech-model files and the retired Python runtime --
+# -- Check the speech-model files and remove the retired Python runtime --
 # The voice bridge needs the Kokoro speech-model files (~350 MB) on disk.
-# Setup pre-downloads them, so a successful onboarding means the first
-# session speaks immediately, fully offline, instead of failing on a flaky
-# network the first time relay-speech needs the model.
-# Match where relay-speech (kokoro.rs) looks for the model.
+# RR-570: Relay Runner downloads them itself during setup (resumable, through
+# the system proxy, size- and checksum-verified, with byte progress), so this
+# script only checks they are there. Match where relay-speech (kokoro.rs)
+# looks for the model.
 KOKORO_DIR="$HOME/.local/share/kokoro"
 KOKORO_MODEL_FILE="$KOKORO_DIR/kokoro-v1.0.onnx"
 KOKORO_VOICES_FILE="$KOKORO_DIR/voices-v1.0.bin"
-# Where relay-speech (kokoro.rs) and, before RR-481, huggingface_hub download from.
-KOKORO_DOWNLOAD_BASE="https://huggingface.co/fastrtc/kokoro-onnx/resolve/main"
-
-# Each file is written beside its final name and renamed into place, so a
-# broken download never looks complete.
-download_kokoro_models() {
-    mkdir -p "$KOKORO_DIR" || return 1
-    local name partial
-    for name in kokoro-v1.0.onnx voices-v1.0.bin; do
-        [ -f "$KOKORO_DIR/$name" ] && continue
-        partial="$KOKORO_DIR/$name.download"
-        echo "[Relay Runner] Downloading $name to $KOKORO_DIR" >&2
-        if ! curl --fail --location --silent --show-error --retry 3 \
-                --output "$partial" "$KOKORO_DOWNLOAD_BASE/$name"; then
-            rm -f -- "$partial"
-            echo "[Relay Runner] Speech model download failed: $name" >&2
-            return 1
-        fi
-        mv -f -- "$partial" "$KOKORO_DIR/$name" || return 1
-    done
-    echo "[Relay Runner] Speech model files present." >&2
-}
 
 # RR-487: releases before it created a Python venv in
 # $USER_DATA_DIR/services/.venv and could download a Python interpreter into
@@ -2242,9 +2220,13 @@ if [ -f "$HOME/.claude/skills/relay-dispatch/SKILL.md" ] \
     available_agents_have_mcp relay-orchestrator relay-orchestrator-mcp && ORCH_OK=true
 fi
 
+if ! $KOKORO_MODELS_OK; then
+    echo "[Relay Runner] The voice model isn't downloaded yet. Relay Runner downloads it during setup: open Relay Runner and choose Finish setup." >&2
+fi
+
 # Every MCP flag gates the block: an existing install whose Relay Actions entry
 # is healthy still needs any later server (Vision, Desktop, App) registered.
-if ! $KOKORO_MODELS_OK || ! $AGENT_CLI_OK || ! $RELAY_SKILLS_OK || ! $RELAY_MCP_OK \
+if ! $AGENT_CLI_OK || ! $RELAY_SKILLS_OK || ! $RELAY_MCP_OK \
    || ! $RELAY_VISION_MCP_OK || ! $RELAY_DESKTOP_MCP_OK || ! $RELAY_APP_MCP_OK || ! $ORCH_OK; then
     echo ''
     echo '╔══════════════════════════════════════════╗'
@@ -2252,24 +2234,6 @@ if ! $KOKORO_MODELS_OK || ! $AGENT_CLI_OK || ! $RELAY_SKILLS_OK || ! $RELAY_MCP_
     echo '║  Installing voice and agent tools...     ║'
     echo '╚══════════════════════════════════════════╝'
     echo ''
-
-    if ! $KOKORO_MODELS_OK; then
-        # Pre-download the Kokoro speech model + voices (~350 MB) so the
-        # first session works immediately. The speech service can download
-        # the model itself, but a pre-downloaded model means the user never
-        # sees speech silently fail or hang on first use because of a bad
-        # network moment. RR-481: plain HTTPS from the repository
-        # huggingface_hub fetched from, into the same folder, so setup no
-        # longer needs huggingface_hub.
-        emit_progress 10 "Downloading speech model (~350 MB, may take 1–2 minutes)..."
-        if ! download_kokoro_models
-        then
-            echo ''
-            echo "[Relay Runner] Failed to download speech model files."
-            echo "[Relay Runner] Check internet connectivity and retry."
-            exit 1
-        fi
-    fi
 
     if ! $AGENT_CLI_OK; then
         # Install Claude Code when Claude is the selected provider, or as a

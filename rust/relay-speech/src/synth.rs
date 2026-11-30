@@ -70,17 +70,14 @@ pub struct KokoroSynth {
 }
 
 impl KokoroSynth {
-    /// Find the model, downloading it when `download` allows, and load it.
-    pub fn load(download: bool) -> Self {
-        let paths = kokoro::find_model().or_else(|| {
-            if download {
-                kokoro::download_model()
-            } else {
-                None
-            }
-        });
-        let Some((model, voices)) = paths else {
-            eprintln!("[relay_speech] Warning: could not find or download Kokoro model");
+    /// Find the model and load it. RR-570: Relay Runner downloads the model
+    /// during setup (resumable, proxy-aware and checksum-verified), so the
+    /// speech service never fetches it itself.
+    pub fn load() -> Self {
+        let Some((model, voices)) = kokoro::find_model() else {
+            eprintln!(
+                "[relay_speech] Warning: Kokoro model not found; open Relay Runner to finish setup"
+            );
             return Self { kokoro: None };
         };
         match Kokoro::load(&model, &voices) {

@@ -37,9 +37,11 @@ class FirstRunStartupTests(unittest.TestCase):
         self.assertIn("relayOrchestratorScriptPath", source)
         self.assertIn("orchestratorReady", source)
 
-    def test_fresh_setup_downloads_the_speech_model_without_python(self):
-        """RR-487: first-run setup needs no Python: it downloads the Kokoro
-        model with curl and creates no venv."""
+    def test_fresh_setup_leaves_the_speech_model_download_to_the_app(self):
+        """RR-570: Relay Runner downloads the Kokoro model itself (resumable,
+        proxy-aware, checksum-verified), so relay-bridge setup fetches nothing
+        with curl, still succeeds without the model, and says where it comes
+        from. RR-487: and it creates no venv."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             scripts, fake_bin, home = (root / name for name in ("scripts", "bin", "home"))
@@ -47,18 +49,8 @@ class FirstRunStartupTests(unittest.TestCase):
                 directory.mkdir()
             launcher = self.bridge_launcher(scripts)
             self.mark_ready(home, include_models=False)
-            self.write_executable(
-                fake_bin / "curl",
-                """#!/bin/bash
-output=""
-while [ $# -gt 0 ]; do
-  case "$1" in --output) output="$2"; shift ;; https://*) echo "$1" >> "$FAKE_CURL_LOG" ;; esac
-  shift
-done
-echo model > "$output"
-""",
-            )
             curl_log = root / "curl.log"
+            self.write_executable(fake_bin / "curl", '#!/bin/bash\necho "$*" >> "$FAKE_CURL_LOG"\nexit 1\n')
             env = {
                 **os.environ,
                 "HOME": str(home),
@@ -72,19 +64,18 @@ echo model > "$output"
 
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Setup ready (--setup-only)", result.stdout)
-            self.assertEqual(
-                curl_log.read_text().splitlines(),
-                [
-                    "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/kokoro-v1.0.onnx",
-                    "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/voices-v1.0.bin",
-                ],
-            )
-            kokoro = home / ".local/share/kokoro"
-            self.assertEqual(
-                sorted(path.name for path in kokoro.iterdir()), ["kokoro-v1.0.onnx", "voices-v1.0.bin"]
-            )
+            self.assertFalse(curl_log.exists(), curl_log.read_text() if curl_log.exists() else "")
+            self.assertIn("Relay Runner downloads it during setup", result.stderr)
+            self.assertFalse((home / ".local/share/kokoro").exists())
             self.assertFalse((home / "Library/Application Support/relay-runner/services").exists())
             self.assertNotIn("pip", result.stdout + result.stderr)
+
+    def test_relay_bridge_has_no_model_download(self):
+        source = (ROOT / "scripts" / "relay-bridge").read_text()
+        self.assertNotIn("huggingface.co", source)
+        self.assertNotIn("download_kokoro_models", source)
+        speech = (ROOT / "rust" / "relay-speech" / "src" / "kokoro.rs").read_text()
+        self.assertNotIn("curl", speech)
 
     def test_upgrade_removes_only_the_retired_python_runtime(self):
         """RR-487: an install upgraded from a Python release loses its venv

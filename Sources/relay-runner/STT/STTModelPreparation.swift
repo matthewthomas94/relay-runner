@@ -125,7 +125,10 @@ actor STTModelPreparation {
             observer = fanout.add(progress)
             let environment = environment
             let task = Task {
-                try await Self.prepareAssets(model, environment: environment, progress: fanout.emit)
+                try await Self.prepareAssets(model, environment: environment) { phase in
+                    Self.recordDownload(model, phase)
+                    fanout.emit(phase)
+                }
             }
             entry = InFlight(task: task, fanout: fanout)
             inFlight[model] = entry
@@ -374,6 +377,22 @@ extension STTModelPreparation.Environment {
             }
         }
     )
+}
+
+extension STTModelPreparation {
+    private static let downloadLock = NSLock()
+    nonisolated(unsafe) private static var downloadFractions: [STTModel: Double] = [:]
+
+    /// RR-570: the last byte fraction FluidAudio reported for `model`, for
+    /// setup's progress bar. Nil before any download.
+    static func downloadFraction(for model: STTModel) -> Double? {
+        downloadLock.withLock { downloadFractions[model] }
+    }
+
+    fileprivate static func recordDownload(_ model: STTModel, _ phase: STTPreparationPhase) {
+        guard case .downloading(_, _, let fraction) = phase else { return }
+        downloadLock.withLock { downloadFractions[model] = fraction }
+    }
 }
 
 extension STTModelPreparation {

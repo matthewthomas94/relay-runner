@@ -138,10 +138,9 @@ fn build_worker(
             Some(log),
         )
     } else {
-        // The tutorial voice never downloads the model, as in Python.
         let factory: Box<dyn FnOnce(_) -> OutputFactory> =
             Box::new(|_| Box::new(AudioQueueOutput::create));
-        (Arc::new(KokoroSynth::load(!tutorial)), factory, None)
+        (Arc::new(KokoroSynth::load()), factory, None)
     };
     let worker = TtsWorker::new(worker::Options {
         synth,

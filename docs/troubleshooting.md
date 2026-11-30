@@ -10,9 +10,9 @@
 
 ## Voice setup does not finish
 
-First setup downloads the Kokoro speech model (about 350 MB) to `~/.local/share/kokoro`, installs Relay skills and MCP registrations, and starts the orchestrator service. It needs network access for the download and can take a few minutes. Relay Runner needs no Python: every service is a binary inside the app.
+First setup downloads the Kokoro speech model (about 350 MB) to `~/.local/share/kokoro`, installs Relay skills and MCP registrations, and starts the orchestrator service. The Getting ready screen shows each download with its size and a bar. Relay Runner downloads through the proxy set in System Settings, checks free space first and says how much is needed, and verifies every file's checksum. It needs network access for the download and can take a few minutes. Relay Runner needs no Python: every service is a binary inside the app.
 
-Retry from onboarding or Relay Skills. Open Console.app and filter for “Relay Runner” for the underlying setup line. If the model download keeps failing, check that `huggingface.co` is reachable from this Mac. If setup reports that `relay-rs` or `relay-orchestrator` is missing, the app bundle is incomplete: reinstall Relay Runner.
+Retry from onboarding or Relay Skills: a download continues from where it stopped. Open Console.app and filter for “Relay Runner” for the underlying setup line. If the model download keeps failing, check that `huggingface.co` is reachable from this Mac. If setup reports that `relay-rs` or `relay-orchestrator` is missing, the app bundle is incomplete: reinstall Relay Runner.
 
 After an upgrade from a release that used Python, setup removes the old Python environment from `~/Library/Application Support/relay-runner` and keeps everything else; see [Upgrading from a release with Python services](fresh-install.md#upgrading-from-a-release-with-python-services).
 

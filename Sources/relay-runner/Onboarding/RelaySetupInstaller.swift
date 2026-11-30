@@ -90,10 +90,11 @@ struct RelaySetupProgressState {
     }
 }
 
-/// Drives first-run service bootstrap from inside the app by invoking
-/// `relay-orchestrator --install` and streaming its output. That launcher
-/// delegates the speech model and skills to relay-bridge, then installs and health-checks
-/// the launchd daemon and provider tools before reporting success.
+/// Drives first-run service bootstrap from inside the app: it downloads the
+/// voice model itself (RR-570), then invokes `relay-orchestrator --install`
+/// and streams its output. That launcher delegates skills to relay-bridge,
+/// then installs and health-checks the launchd daemon and provider tools
+/// before reporting success.
 @Observable
 final class RelaySetupInstaller {
 
@@ -131,6 +132,15 @@ final class RelaySetupInstaller {
     @ObservationIgnored
     private var setupRetryAttempt = 0
 
+    /// RR-570: the app downloads the voice model itself before the setup
+    /// script runs; relay-bridge no longer fetches it.
+    @ObservationIgnored
+    private let voiceModel: VoiceModelDownload
+
+    init(voiceModel: VoiceModelDownload = .shared) {
+        self.voiceModel = voiceModel
+    }
+
     /// True when every runtime dependency a session needs is on disk:
     /// the Kokoro speech-model files, an agent CLI, the orchestrator,
     /// AND the relay voice command/skill files. relay-bridge
@@ -164,10 +174,8 @@ final class RelaySetupInstaller {
     }
 
     private static var commonRuntimeInstalled: Bool {
-        let fm = FileManager.default
-        return fm.fileExists(atPath: kokoroModelPath)
-            && fm.fileExists(atPath: kokoroVoicesPath)
-            && RelaySkillFiles.allInstalled(fileManager: fm)
+        KokoroVoiceModel.isInstalled()
+            && RelaySkillFiles.allInstalled(fileManager: FileManager.default)
             && orchestratorReady
     }
 
@@ -175,16 +183,6 @@ final class RelaySetupInstaller {
         cliInstalled(for: .codex) || cliInstalled(for: .claude)
     }
 
-    /// Match where relay-speech looks for the Kokoro model and what
-    /// relay-bridge writes into during the install.
-    static var kokoroModelPath: String {
-        (NSHomeDirectory() as NSString)
-            .appendingPathComponent(".local/share/kokoro/kokoro-v1.0.onnx")
-    }
-    static var kokoroVoicesPath: String {
-        (NSHomeDirectory() as NSString)
-            .appendingPathComponent(".local/share/kokoro/voices-v1.0.bin")
-    }
     static let codexCLIPaths = [
         "/Applications/ChatGPT.app/Contents/Resources/codex",
         "/Applications/Codex.app/Contents/Resources/codex",
@@ -304,6 +302,65 @@ final class RelaySetupInstaller {
             setupRetryAttempt = 0
             return
         }
+        downloadVoiceModel(incidentID: incidentID, retryAttempt: retryAttempt, correlationID: correlationID,
+                           provider: provider) { [weak self] in
+            self?.runInstallScript(for: provider, incidentID: incidentID, retryAttempt: retryAttempt,
+                                   correlationID: correlationID)
+        }
+    }
+
+    /// Fetches the voice model in the app, with byte progress, then continues.
+    /// A failure stops setup with the downloader's reason; Retry resumes it.
+    private func downloadVoiceModel(
+        incidentID: String,
+        retryAttempt: Int,
+        correlationID: String,
+        provider: GeneralConfig.AgentProvider?,
+        then next: @escaping () -> Void
+    ) {
+        guard !voiceModel.isInstalled else {
+            next()
+            return
+        }
+        status = .running(message: "Downloading the voice model\u{2026}", progress: nil)
+        voiceModel.ensure { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                next()
+            case .failure(let error):
+                self.status = .failed(message: "\(error.localizedDescription) Incident \(incidentID).")
+                RelayDiagnostics.shared.record(
+                    process: "setup",
+                    phase: "voice_model_download",
+                    outcome: "failed",
+                    incidentID: incidentID,
+                    retryAttempt: retryAttempt,
+                    correlationID: correlationID,
+                    provider: provider?.rawValue,
+                    summary: "voice model download failed",
+                    attributes: ["error_code": Self.downloadErrorCode(error)]
+                )
+            }
+        }
+    }
+
+    static func downloadErrorCode(_ error: Error) -> String {
+        switch error as? RelayDownloadError {
+        case .insufficientDisk: return "insufficient_disk"
+        case .checksumMismatch: return "checksum_mismatch"
+        case .server: return "server_refused"
+        case .network: return "network"
+        case nil: return error is CancellationError ? "cancelled" : "download_failed"
+        }
+    }
+
+    private func runInstallScript(
+        for provider: GeneralConfig.AgentProvider?,
+        incidentID: String,
+        retryAttempt: Int,
+        correlationID: String
+    ) {
         guard let scriptPath = relayOrchestratorScriptPath() else {
             status = .failed(message: "Couldn't locate relay-orchestrator in the app bundle. Incident \(incidentID).")
             RelayDiagnostics.shared.record(

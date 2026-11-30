@@ -130,6 +130,9 @@ final class OnboardingController {
     /// Identifies the runtime step being shown, so a readiness check that
     /// answers after the step has moved on does nothing.
     private var runtimeStepToken: UUID?
+    /// RR-570: items listed on the runtime step's download list, so a
+    /// finished one keeps its full bar until the step moves on.
+    private var shownDownloadIDs: Set<SetupItemID> = []
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
     private var tutorialRecordingTimer: Timer?
     private var tutorialKeyMonitorTimer: Timer?
@@ -946,6 +949,7 @@ final class OnboardingController {
             parentPermissionsReviewed: true
         )
         runtimeStepToken = UUID()
+        shownDownloadIDs = []
         setupInstaller.install(for: state.provider)
         presentRuntimeStatus(provider: state.provider, status: setupInstaller.status)
         startRuntimePolling(provider: state.provider)
@@ -954,8 +958,10 @@ final class OnboardingController {
     private func presentRuntimeStatus(provider: GeneralConfig.AgentProvider, status: RelaySetupInstaller.Status) {
         let failed: Bool
         if case .failed = status { failed = true } else { failed = false }
+        let downloads = SetupDownloadOverview.make(setupReadiness(), shown: shownDownloadIDs)
+        shownDownloadIDs.formUnion(downloads.rows.map(\.id))
         introController?.presentRuntimePrompt(
-            OnboardingRuntimePromptPresentation(provider: provider, status: status),
+            OnboardingRuntimePromptPresentation(provider: provider, status: status, downloads: downloads),
             retryAction: { [weak self] in self?.retryIntroRuntimePreparation() },
             finishLaterAction: failed ? { [weak self] in self?.finishLater() } : nil
         )
