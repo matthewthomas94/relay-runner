@@ -56,8 +56,11 @@ final class OnboardingSessionControlsTutorialAnimationTests: XCTestCase {
             OnboardingTutorialKeycapKind.option.assetName(),
             "OnboardingTutorialOptionKey"
         )
-        XCTAssertEqual(OnboardingTutorialKeycapKind.control.width, 120)
-        XCTAssertEqual(OnboardingTutorialKeycapKind.control.height, 114)
+        XCTAssertEqual(OnboardingTutorialKeycapKind.control.width, 76)
+        XCTAssertEqual(OnboardingTutorialKeycapKind.shift.width, 150)
+        for kind in [OnboardingTutorialKeycapKind.capsLock, .option, .control, .shift] {
+            XCTAssertEqual(kind.height, 72)
+        }
     }
 
     func testCapsLockAnimationUsesLongerCadenceAndTogglesLightAfterPress() {

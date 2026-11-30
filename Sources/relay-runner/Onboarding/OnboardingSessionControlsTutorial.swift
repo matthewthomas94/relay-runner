@@ -348,26 +348,20 @@ enum OnboardingTutorialKeycapKind {
         }
     }
 
+    /// Every key is one height; the width follows each key's own proportions.
     var width: CGFloat {
         switch self {
-        case .control:
-            return 120
-        case .capsLock, .option, .shift:
-            return 120
+        case .control, .option:
+            return 76
+        case .capsLock:
+            return 106
+        case .shift:
+            return 150
         }
     }
 
     var height: CGFloat {
-        switch self {
-        case .capsLock:
-            return 82
-        case .option:
-            return 114
-        case .control:
-            return 114
-        case .shift:
-            return 51
-        }
+        72
     }
 
     var accessibilityLabel: String {
