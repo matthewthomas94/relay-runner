@@ -282,13 +282,8 @@ final class BoardOverlayPanel: NSWindow {
         minSize = WorkspaceWindowPlacement.minimumSize
     }
 
-    /// Posted when a detached window's title bar changes, so the tab row can
-    /// take the window's own buttons into its slot.
-    static let windowButtonsDidChange = Notification.Name("BoardOverlayPanel.windowButtonsDidChange")
-
     private func hideTitlebar() {
         titlebarContainer?.isHidden = true
-        NotificationCenter.default.post(name: Self.windowButtonsDidChange, object: self)
     }
 
     /// The title bar AppKit lays the window buttons out in. Found through a

@@ -4093,23 +4093,54 @@ final class EmbeddedTerminalHostNSView: NSView {
         installedView = terminalView
         guard let terminalView else { return }
 
-        terminalView.translatesAutoresizingMaskIntoConstraints = false
+        terminalView.translatesAutoresizingMaskIntoConstraints = true
         addSubview(terminalView)
         terminalView.wantsLayer = true
         terminalView.layer?.cornerRadius = Self.terminalCornerRadius
         terminalView.layer?.cornerCurve = .continuous
         terminalView.layer?.masksToBounds = true
-        let inset = Self.terminalInset
-        NSLayoutConstraint.activate([
-            terminalView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset.left),
-            terminalView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset.right),
-            terminalView.topAnchor.constraint(equalTo: topAnchor, constant: inset.top),
-            terminalView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset.bottom),
-        ])
+        needsLayout = true
         DispatchQueue.main.async { [weak self, weak terminalView] in
             guard let self, let terminalView, self.window?.isKeyWindow == true else { return }
             self.window?.makeFirstResponder(terminalView)
         }
+    }
+
+    override func layout() {
+        super.layout()
+        guard let installedView else { return }
+        let cell = (installedView as? TerminalView).flatMap(Self.cellSize(of:))
+        installedView.frame = Self.terminalFrame(in: bounds, cellSize: cell)
+    }
+
+    /// The grid inside the inset, trimmed to whole cells and centred across,
+    /// so its rounded corners fall on the text rather than on the sliver of
+    /// background a partial column or row would leave.
+    static func terminalFrame(in bounds: CGRect, cellSize: CGSize?) -> CGRect {
+        let inset = terminalInset
+        let available = CGRect(
+            x: bounds.minX + inset.left,
+            y: bounds.minY + inset.bottom,
+            width: max(0, bounds.width - inset.left - inset.right),
+            height: max(0, bounds.height - inset.top - inset.bottom)
+        )
+        guard let cellSize, cellSize.width > 0, cellSize.height > 0 else { return available }
+        let width = max(cellSize.width, (available.width / cellSize.width).rounded(.down) * cellSize.width)
+        let height = max(cellSize.height, (available.height / cellSize.height).rounded(.down) * cellSize.height)
+        // Unflipped: keep the grid against the top inset.
+        return CGRect(
+            x: available.minX + max(0, available.width - width) / 2,
+            y: available.maxY - height,
+            width: width,
+            height: height
+        )
+    }
+
+    private static func cellSize(of terminalView: TerminalView) -> CGSize? {
+        let terminal = terminalView.getTerminal()
+        guard terminal.cols > 0, terminal.rows > 0 else { return nil }
+        let optimal = terminalView.getOptimalFrameSize()
+        return CGSize(width: optimal.width / CGFloat(terminal.cols), height: optimal.height / CGFloat(terminal.rows))
     }
 
     func detach() {

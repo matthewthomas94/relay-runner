@@ -144,11 +144,7 @@ struct WorkspaceMenuBarStrip: View {
         HStack(alignment: .center, spacing: 4) {
             if workspace.isDetached {
                 WorkspaceWindowControls()
-                    .frame(
-                        width: WorkspaceWindowControlsView.metrics.size.width,
-                        height: WorkspaceWindowControlsView.metrics.size.height
-                    )
-                    .padding(.trailing, WorkspaceWindowControlsView.metrics.trailingGap)
+                    .padding(.trailing, WorkspaceWindowControls.metrics.trailingGap)
                     .transition(.relayElement)
             }
             HStack(spacing: GraphicalTheme.spaceXXS) {
@@ -182,7 +178,7 @@ struct WorkspaceMenuBarStrip: View {
         .frame(height: BoardSurfaceLayout.navigationHeight)
         // The window buttons sit as far from the left edge as from the top.
         .padding(.leading, workspace.isDetached
-            ? WorkspaceWindowControlsView.metrics.leadingPadding
+            ? WorkspaceWindowControls.metrics.leadingPadding
             : Self.dockedLeadingInset)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.availableTabs)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
@@ -194,29 +190,41 @@ struct WorkspaceMenuBarStrip: View {
 }
 
 /// RR-564: the red, yellow and green buttons of the detached Workspace,
-/// leading its tab row. They are the window's own buttons, moved out of its
-/// hidden title bar, so close, minimise and full screen behave as in any
-/// Mac window.
-struct WorkspaceWindowControls: NSViewRepresentable {
-    func makeNSView(context: Context) -> WorkspaceWindowControlsView {
-        WorkspaceWindowControlsView()
+/// leading its tab row. Drawn here rather than borrowed from the hidden title
+/// bar, so hover answers at once and they blur in and out of the notch with
+/// the rest of the strip. They close, minimise and enter full screen like any
+/// Mac window's buttons.
+struct WorkspaceWindowControls: View {
+    @State private var window = WorkspaceWindowReference()
+    @State private var isHovering = false
+
+    var body: some View {
+        let metrics = Self.metrics
+        HStack(spacing: max(0, metrics.pitch - metrics.buttonSize.width)) {
+            WorkspaceWindowLight(kind: .close, size: metrics.buttonSize, showsGlyph: isHovering) {
+                window.window?.performClose(nil)
+            }
+            WorkspaceWindowLight(kind: .minimize, size: metrics.buttonSize, showsGlyph: isHovering) {
+                window.window?.miniaturize(nil)
+            }
+            WorkspaceWindowLight(kind: .fullScreen, size: metrics.buttonSize, showsGlyph: isHovering) {
+                window.window?.toggleFullScreen(nil)
+            }
+        }
+        .onHover { isHovering = $0 }
+        .padding(.leading, metrics.buttonInset.x)
+        .padding(.top, metrics.buttonInset.y)
+        .frame(width: metrics.size.width, height: metrics.size.height, alignment: .topLeading)
+        .background(WorkspaceWindowReader(reference: window))
     }
 
-    func updateNSView(_ nsView: WorkspaceWindowControlsView, context: Context) {
-        nsView.adoptWindowButtons()
-    }
-}
-
-final class WorkspaceWindowControlsView: NSView {
-    /// A real title bar's button area. AppKit keeps laying its window
-    /// buttons out at their title-bar offsets inside whatever view holds
-    /// them, so this view takes the title bar's leading size and the tab row
-    /// centres it, which centres the buttons with the tabs.
+    /// A real title bar's button area, read from a titled window so the
+    /// buttons keep the system's size and spacing on every macOS release.
     struct Metrics {
         let size: CGSize
         let buttonSize: CGSize
         let pitch: CGFloat
-        /// The close button's offset from this view's left and top edges.
+        /// The close button's offset from the area's left and top edges.
         var buttonInset = CGPoint(x: 9, y: 9)
         /// The strip's leading padding that puts the buttons as far from the
         /// window's left edge as they are from its top edge.
@@ -230,8 +238,6 @@ final class WorkspaceWindowControlsView: NSView {
         var trailingGap: CGFloat { max(0, pitch - buttonSize.width) + 4 }
     }
 
-    /// Read from a real titled window, so the buttons keep the system's
-    /// size and spacing on every macOS release.
     static let metrics: Metrics = {
         let mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: mask, backing: .buffered, defer: true)
@@ -248,103 +254,100 @@ final class WorkspaceWindowControlsView: NSView {
             buttonInset: CGPoint(x: close.frame.minX, y: titlebarHeight - close.frame.maxY)
         )
     }()
+}
 
-    private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-    private var trackingArea: NSTrackingArea?
-    private var mouseInside = false
-    private var observer: NSObjectProtocol?
+private struct WorkspaceWindowLight: View {
+    enum Kind {
+        case close, minimize, fullScreen
 
-    init() {
-        super.init(frame: NSRect(origin: .zero, size: Self.metrics.size))
+        var fill: Color {
+            switch self {
+            case .close: Color(red: 1, green: 0.373, blue: 0.341)
+            case .minimize: Color(red: 0.996, green: 0.737, blue: 0.180)
+            case .fullScreen: Color(red: 0.157, green: 0.784, blue: 0.251)
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .close: "xmark"
+            case .minimize: "minus"
+            case .fullScreen: "arrow.up.left.and.arrow.down.right"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .close: "Close"
+            case .minimize: "Minimise"
+            case .fullScreen: "Enter Full Screen"
+            }
+        }
     }
 
-    required init?(coder: NSCoder) {
-        nil
+    let kind: Kind
+    let size: CGSize
+    let showsGlyph: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: size.width * (kind == .fullScreen ? 0.42 : 0.55), weight: .bold))
+                .foregroundStyle(Color.black.opacity(0.55))
+                .opacity(showsGlyph ? 1 : 0)
+                .frame(width: size.width, height: size.height)
+        }
+        .buttonStyle(WorkspaceWindowLightStyle(fill: kind.fill))
+        .accessibilityLabel(kind.label)
+    }
+}
+
+private struct WorkspaceWindowLightStyle: ButtonStyle {
+    let fill: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(fill))
+            .overlay(Circle().fill(Color.black.opacity(configuration.isPressed ? 0.2 : 0)))
+            .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+            .contentShape(Circle())
+    }
+}
+
+/// Holds the window the controls act on.
+private final class WorkspaceWindowReference {
+    weak var window: NSWindow?
+}
+
+private struct WorkspaceWindowReader: NSViewRepresentable {
+    let reference: WorkspaceWindowReference
+
+    func makeNSView(context: Context) -> WorkspaceWindowReaderView {
+        WorkspaceWindowReaderView(reference: reference)
     }
 
-    deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+    func updateNSView(_ nsView: WorkspaceWindowReaderView, context: Context) {
+        reference.window = nsView.window
+    }
+}
+
+private final class WorkspaceWindowReaderView: NSView {
+    let reference: WorkspaceWindowReference
+
+    init(reference: WorkspaceWindowReference) {
+        self.reference = reference
+        super.init(frame: .zero)
     }
 
-    override var intrinsicContentSize: NSSize {
-        Self.metrics.size
-    }
+    required init?(coder: NSCoder) { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
-        guard let window else { return }
-        observer = NotificationCenter.default.addObserver(
-            forName: BoardOverlayPanel.windowButtonsDidChange,
-            object: window,
-            queue: .main
-        ) { [weak self] _ in
-            self?.adoptWindowButtons()
-        }
-        adoptWindowButtons()
+        reference.window = window
     }
 
-    /// Moves the window's buttons here, once its title bar has them.
-    func adoptWindowButtons() {
-        guard let window, window.styleMask.contains(.titled) else { return }
-        for type in Self.buttonTypes {
-            guard let button = window.standardWindowButton(type) else { continue }
-            if button.superview !== self {
-                button.removeFromSuperview()
-                addSubview(button)
-            }
-            button.isHidden = false
-            button.alphaValue = 1
-            if type == .closeButton {
-                // The Workspace decides how a close hides it.
-                button.target = window
-                button.action = #selector(NSWindow.performClose(_:))
-            }
-        }
-        // Buttons from an earlier detach that AppKit has since replaced.
-        for case let button as NSButton in subviews
-        where !Self.buttonTypes.contains(where: { window.standardWindowButton($0) === button }) {
-            button.removeFromSuperview()
-        }
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        setMouseInside(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        setMouseInside(false)
-    }
-
-    /// AppKit asks a window button's superview whether the pointer is over
-    /// the group, to draw the close, minimise and zoom symbols together.
-    @objc func _mouseInGroup(_ button: NSButton) -> Bool {
-        mouseInside
-    }
-
-    private func setMouseInside(_ inside: Bool) {
-        guard mouseInside != inside else { return }
-        mouseInside = inside
-        subviews.forEach { $0.needsDisplay = true }
-    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// RR-564: the detached Workspace's top bar moves the window when dragged,

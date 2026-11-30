@@ -5,6 +5,25 @@ import XCTest
 @testable import relay_runner
 
 final class EmbeddedTerminalSessionTests: XCTestCase {
+    func testTerminalFrameTrimsToWholeCellsSoItsCornersFollowTheText() {
+        let bounds = CGRect(x: 0, y: 0, width: 500, height: 300)
+        let inset = EmbeddedTerminalHostNSView.terminalInset
+        let cell = CGSize(width: 7.5, height: 16)
+        let frame = EmbeddedTerminalHostNSView.terminalFrame(in: bounds, cellSize: cell)
+
+        let available = CGSize(width: 500 - inset.left - inset.right, height: 300 - inset.top - inset.bottom)
+        XCTAssertEqual(frame.width, (available.width / cell.width).rounded(.down) * cell.width, accuracy: 0.001)
+        XCTAssertEqual(frame.height, (available.height / cell.height).rounded(.down) * cell.height, accuracy: 0.001)
+        // Centred across, held against the top inset (unflipped view).
+        XCTAssertEqual(frame.minX - inset.left, bounds.maxX - inset.right - frame.maxX, accuracy: 0.001)
+        XCTAssertEqual(frame.maxY, bounds.maxY - inset.top, accuracy: 0.001)
+
+        XCTAssertEqual(
+            EmbeddedTerminalHostNSView.terminalFrame(in: bounds, cellSize: nil),
+            CGRect(x: inset.left, y: inset.bottom, width: available.width, height: available.height)
+        )
+    }
+
     func testBlockedNoticeIsOwnedByCurrentProcessAndRecoveryWaitsForExit() throws {
         let first = FakeEmbeddedTerminalProcess()
         let second = FakeEmbeddedTerminalProcess()
