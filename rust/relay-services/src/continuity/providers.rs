@@ -38,9 +38,12 @@ pub const CLAUDE_DEFAULT_EFFORT: &str = "default";
 /// `resolve_codex_family_from_cli(..., timeout=10.0)`.
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 
-const CODEX_CLI_CANDIDATES: [&str; 2] = [
+/// RR-572: after the desktop apps, the standalone CLI that Relay Runner's
+/// setup installs into its own bin.
+const CODEX_CLI_CANDIDATES: [&str; 3] = [
     "/Applications/ChatGPT.app/Contents/Resources/codex",
     "/Applications/Codex.app/Contents/Resources/codex",
+    "~/Library/Application Support/relay-runner/harnesses/codex/bin/codex",
 ];
 const CLAUDE_CLI_CANDIDATES: [&str; 3] = [
     "~/.local/bin/claude",

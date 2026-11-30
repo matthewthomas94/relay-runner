@@ -1063,12 +1063,14 @@ final class ProcessManagerLaunchTests: XCTestCase {
 
     func testOnboardingUsesTheSameCurrentThenLegacyCodexBundleOrder() {
         XCTAssertEqual(
-            RelaySetupInstaller.codexCLIPaths,
+            Array(RelaySetupInstaller.codexCLIPaths.prefix(2)),
             [
                 "/Applications/ChatGPT.app/Contents/Resources/codex",
                 "/Applications/Codex.app/Contents/Resources/codex",
             ]
         )
+        // RR-572: a standalone CLI counts too, Relay's own bin first.
+        XCTAssertEqual(RelaySetupInstaller.codexCLIPaths, CodexCLI.candidatePaths())
     }
 
     func testProviderTurnStoreIsProviderNeutral() throws {

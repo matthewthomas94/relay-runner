@@ -286,6 +286,9 @@ find_codex_bin() {
         echo "/Applications/ChatGPT.app/Contents/Resources/codex"
     elif [ -x "/Applications/Codex.app/Contents/Resources/codex" ]; then
         echo "/Applications/Codex.app/Contents/Resources/codex"
+    elif [ -x "$HOME/Library/Application Support/relay-runner/harnesses/codex/bin/codex" ]; then
+        # RR-572: the standalone Codex CLI that setup installs into Relay's bin.
+        echo "$HOME/Library/Application Support/relay-runner/harnesses/codex/bin/codex"
     elif command -v codex >/dev/null 2>&1; then
         command -v codex
     else

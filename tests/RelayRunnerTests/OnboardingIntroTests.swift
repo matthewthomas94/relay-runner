@@ -2607,7 +2607,7 @@ final class OnboardingIntroTests: XCTestCase {
             XCTAssertEqual(preparing, "Preparing \(provider.displayName) /")
             XCTAssertEqual(ready, "\(provider.displayName) is ready /")
             XCTAssertEqual(failed, "\(provider.displayName) setup needs attention /")
-            XCTAssertEqual(login, "Sign in to \(provider.displayName) /")
+            XCTAssertEqual(login, provider == .codex ? "Sign in with ChatGPT /" : "Sign in to Claude /")
         }
     }
 
@@ -3777,12 +3777,12 @@ final class OnboardingIntroTests: XCTestCase {
     }
 
     func testSignInStepShowsOnlyItsSubtitleUntilAnAttemptFails() throws {
-        for (provider, plan) in [(GeneralConfig.AgentProvider.claude, "Claude"), (.codex, "ChatGPT")] {
+        for (provider, subtitle) in [
+            (GeneralConfig.AgentProvider.claude, "Your browser opens; pick the account with your Pro or Max plan."),
+            (.codex, "Your browser opens to sign in with your ChatGPT subscription."),
+        ] {
             let first = OnboardingAgentLoginPromptPresentation(provider: provider, signedIn: false, message: "Gate detail.")
-            XCTAssertEqual(
-                OnboardingIntroAgentLoginPromptView.subtitle(for: first),
-                "Your browser opens to sign in with your \(plan) subscription."
-            )
+            XCTAssertEqual(OnboardingIntroAgentLoginPromptView.subtitle(for: first), subtitle)
             let failed = OnboardingAgentLoginPromptPresentation(
                 provider: provider,
                 signedIn: false,

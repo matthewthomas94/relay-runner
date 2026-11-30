@@ -1788,6 +1788,9 @@ find_codex_bin() {
         echo "/Applications/ChatGPT.app/Contents/Resources/codex"
     elif [ -x "/Applications/Codex.app/Contents/Resources/codex" ]; then
         echo "/Applications/Codex.app/Contents/Resources/codex"
+    elif [ -x "$HOME/Library/Application Support/relay-runner/harnesses/codex/bin/codex" ]; then
+        # RR-572: the standalone Codex CLI that setup installs into Relay's bin.
+        echo "$HOME/Library/Application Support/relay-runner/harnesses/codex/bin/codex"
     elif command -v codex >/dev/null 2>&1; then
         command -v codex
     else
@@ -2229,19 +2232,21 @@ KOKORO_MODELS_OK=false
 CLAUDE_BIN="$(find_claude_bin)"
 CODEX_BIN="$(find_codex_bin)"
 # Supported voice sessions need an agent CLI: Start Session launches one, and
-# manual relay-bridge use runs inside one. Codex ships with the desktop app;
-# Claude usually lives at ~/.local/bin/claude.
+# manual relay-bridge use runs inside one. RR-572: Relay Runner installs the
+# selected provider's CLI itself during setup (Claude Code through its native
+# installer, the standalone Codex CLI into Relay's bin), so this script only
+# checks for it and never installs one, least of all Claude for a Codex user.
 CLAUDE_CLI_OK=false
 [ -n "$CLAUDE_BIN" ] && CLAUDE_CLI_OK=true
 CODEX_CLI_OK=false
 [ -n "$CODEX_BIN" ] && CODEX_CLI_OK=true
 AGENT_CLI_OK=false
-if [ "${RELAY_RUNNER_PROVIDER:-}" = claude ]; then
-    # Setup for Claude needs Claude itself; an installed Codex doesn't count.
-    AGENT_CLI_OK=$CLAUDE_CLI_OK
-else
-    { $CLAUDE_CLI_OK || $CODEX_CLI_OK; } && AGENT_CLI_OK=true
-fi
+case "${RELAY_RUNNER_PROVIDER:-}" in
+    # Setup for one provider needs that provider; the other doesn't count.
+    claude) AGENT_CLI_OK=$CLAUDE_CLI_OK ;;
+    codex) AGENT_CLI_OK=$CODEX_CLI_OK ;;
+    *) { $CLAUDE_CLI_OK || $CODEX_CLI_OK; } && AGENT_CLI_OK=true ;;
+esac
 # Relay voice skills live under ~/.claude/skills for Claude
 # Code and ~/.codex/skills for Codex. They're how the user invokes a
 # voice loop from inside an existing agent session — without them, voice
@@ -2308,42 +2313,16 @@ if ! $AGENT_CLI_OK || ! $RELAY_SKILLS_OK || ! $RELAY_MCP_OK \
     echo ''
 
     if ! $AGENT_CLI_OK; then
-        # Install Claude Code when Claude is the selected provider, or as a
-        # fallback agent when neither Codex nor Claude is present. Codex ships
-        # with the desktop app and is not installed by this script.
-        if [ "${RELAY_RUNNER_PROVIDER:-}" = claude ]; then
-            emit_progress 95 "Installing Claude Code CLI..."
-            echo "[Relay Runner] Claude Code CLI not found. Installing it from claude.ai/install.sh..."
-        else
-            emit_progress 95 "Installing fallback Claude Code CLI..."
-            echo "[Relay Runner] No Codex or Claude CLI found. Installing Claude Code CLI from claude.ai/install.sh..."
-        fi
-        # RR-571: tell a failed download of the installer apart from the
-        # installer itself failing.
-        set +e
-        curl -fsSL https://claude.ai/install.sh | bash
-        CLAUDE_INSTALL_STATUS=("${PIPESTATUS[@]}")
-        set -e
-        if [ "${CLAUDE_INSTALL_STATUS[0]}" -ne 0 ] || [ "${CLAUDE_INSTALL_STATUS[1]}" -ne 0 ]; then
-            echo ''
-            echo "[Relay Runner] Claude Code CLI install failed."
-            echo "[Relay Runner] Check internet connectivity and retry, or install manually:"
-            echo "    curl -fsSL https://claude.ai/install.sh | bash"
-            if [ "${CLAUDE_INSTALL_STATUS[0]}" -ne 0 ]; then
-                setup_error provider-cli "$(download_failure_reason "${CLAUDE_INSTALL_STATUS[0]}" "" "$HOME")"
-            else
-                setup_error provider-cli installer_failed
-            fi
-            exit 1
-        fi
-        if [ ! -x "$HOME/.local/bin/claude" ]; then
-            echo "[Relay Runner] Claude Code installer ran but $HOME/.local/bin/claude is not executable."
-            setup_error provider-cli installer_failed
-            exit 1
-        fi
-        CLAUDE_CLI_OK=true
-        CLAUDE_BIN="$HOME/.local/bin/claude"
-        AGENT_CLI_OK=true
+        case "${RELAY_RUNNER_PROVIDER:-}" in
+            claude) agent_name="Claude Code" ;;
+            codex) agent_name="The Codex CLI" ;;
+            *) agent_name="A coding agent" ;;
+        esac
+        echo "[Relay Runner] $agent_name isn't installed. Relay Runner installs the agent you choose during setup: open Relay Runner and choose Finish setup." >&2
+        # RR-571: name the item, as the app does for an agent still missing
+        # after setup; Try again runs the app's install of it again.
+        setup_error provider-cli installer_failed
+        exit 1
     fi
 
     if ! $RELAY_SKILLS_OK; then

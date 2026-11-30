@@ -137,8 +137,11 @@ enum SetupReadinessItems {
 
     // MARK: - Provider
 
-    static func providerCLI(provider: @escaping () -> GeneralConfig.AgentProvider) -> SetupItem {
-        SetupItem(id: .providerCLI, title: "Coding agent", order: 40, resumeStep: .voiceSetup, makeProbe: {
+    static func providerCLI(
+        provider: @escaping () -> GeneralConfig.AgentProvider,
+        install: ProviderCLIInstall = .shared
+    ) -> SetupItem {
+        var item = SetupItem(id: .providerCLI, title: "Coding agent", order: 40, resumeStep: .voiceSetup, makeProbe: {
             let provider = provider()
             return {
                 guard RelaySetupInstaller.cliInstalled(for: provider) else {
@@ -149,6 +152,30 @@ enum SetupReadinessItems {
                     : .missing("Relay's \(provider.displayName) tools aren't installed yet.")
             }
         })
+        // RR-572: setup installs the chosen provider's CLI; the item shows
+        // that install, and Claude Code's download bytes.
+        item.current = { probed in providerCLIState(probed: probed, provider: provider(), install: install.state) }
+        item.download = { install.download }
+        return item
+    }
+
+    static func providerCLIState(
+        probed: SetupItemState,
+        provider: GeneralConfig.AgentProvider,
+        install: ProviderCLIInstall.State
+    ) -> SetupItemState {
+        switch install {
+        case .idle, .finished:
+            return probed
+        case .working(let installing, let message):
+            return installing == provider && !probed.isReady ? .installing(message) : probed
+        case .downloading(let received, let total):
+            return probed.isReady || provider != .claude
+                ? probed
+                : .installing("\(RelayDownloadError.size(received)) of \(RelayDownloadError.size(total))")
+        case .failed(let failed, let message):
+            return failed == provider && !probed.isReady ? .failed(message) : probed
+        }
     }
 
     static func providerSignIn(
