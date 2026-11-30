@@ -1283,7 +1283,15 @@ mod tests {
         harness.event();
         let session = harness.server.session("D1").unwrap();
         assert_eq!(
-            session.speech("final", "orchestrator", "one", Some(3), Some("phone"), None, None),
+            session.speech(
+                "final",
+                "orchestrator",
+                "one",
+                Some(3),
+                Some("phone"),
+                None,
+                None
+            ),
             Ok(1)
         );
         device.line();
@@ -1333,7 +1341,12 @@ mod tests {
         harness.event();
         // Past the first disconnect's grace period: nothing is detached and
         // no stop is sent.
-        assert!(harness.events.recv_timeout(Duration::from_millis(600)).is_err());
+        assert!(
+            harness
+                .events
+                .recv_timeout(Duration::from_millis(600))
+                .is_err()
+        );
         let session = harness.server.session("D1").unwrap();
         assert_eq!(session.speech_control("stop", "superseded", None), Ok(1));
     }
