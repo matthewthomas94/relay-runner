@@ -162,7 +162,8 @@ record_support_event() {
     local app_session correlation provider_json incident_json retry_json raw_id redaction_count=0
     local attributes_json='{}' summary_json='null'
     case "$process:$phase:$outcome" in
-        shell:setup:started|shell:setup:ready|shell:setup:failed) ;;
+        shell:setup:failed) [ -z "${SUPPORT_SETUP_ATTRIBUTES:-}" ] || attributes_json="$SUPPORT_SETUP_ATTRIBUTES" ;;
+        shell:setup:started|shell:setup:ready) ;;
         shell:orchestrator_preflight:failed)
             attributes_json='{"error_code":"daemon_binary_missing"}'
             summary_json='"orchestrator daemon binary is missing"'
@@ -203,6 +204,33 @@ record_support_event() {
     release_support_journal_lock "$directory"
 }
 
+# RR-571: a setup step that stops names its item and the cause on one line,
+# `RELAY_ERROR:<item>:<reason>`, which the app turns into plain-language
+# copy, and records both in the support journal. Items and reasons are the
+# fixed identifiers in Sources/relay-runner/Onboarding/SetupFailure.swift.
+setup_error() {
+    local item="$1" reason="$2"
+    [[ "$item" =~ ^[a-z-]{1,32}$ ]] || item=setup
+    [[ "$reason" =~ ^[a-z_]{1,32}$ ]] || reason=unknown
+    echo "RELAY_ERROR:$item:$reason" >&2
+    SUPPORT_SETUP_ATTRIBUTES="{\"error_code\":\"$reason\",\"setup_item\":\"$item\"}" \
+        record_support_event shell setup failed
+}
+
+# Why writing into a folder failed: a full disk, or macOS refusing the write.
+write_failure_reason() {
+    local directory="$1" available
+    while [ ! -d "$directory" ] && [ "$directory" != / ]; do
+        directory="$(dirname "$directory")"
+    done
+    available="$(df -Pk "$directory" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    if [[ "$available" =~ ^[0-9]+$ ]] && [ "$available" -lt 65536 ]; then
+        echo disk_full
+    else
+        echo permission_denied
+    fi
+}
+
 ensure_support_correlation() {
     if [ -z "${RELAY_CORRELATION_ID:-}" ]; then
         RELAY_CORRELATION_ID="orchestrator-$(date +%s)-$$"
@@ -232,6 +260,7 @@ daemon_preflight() {
     daemon_binary >/dev/null && return 0
     echo "[relay-orchestrator] the relay-orchestrator daemon binary is missing from Relay Runner.app." >&2
     echo "[relay-orchestrator] Setup stopped before launch; reinstall Relay Runner, then retry." >&2
+    echo "RELAY_ERROR:orchestrator:component_missing" >&2
     record_support_event shell orchestrator_preflight failed
     return 1
 }
@@ -305,8 +334,8 @@ unregister_mcp() {
 }
 
 write_plist() {
-    mkdir -p "$(dirname "$PLIST_PATH")"
-    cat > "$PLIST_PATH" <<PLIST_EOF
+    mkdir -p "$(dirname "$PLIST_PATH")" 2>/dev/null || return 1
+    cat > "$PLIST_PATH" 2>/dev/null <<PLIST_EOF || return 1
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -541,12 +570,24 @@ cmd_install() {
         record_support_event shell setup failed
         return 1
     fi
+    # RR-571: each step below checks what is already in place and leaves
+    # it alone, so a retry carries on from the step that stopped.
     emit_progress 85 "Installing Relay skills..."
-    install_skills refresh
+    if ! install_skills refresh; then
+        setup_error relay-tools "$(write_failure_reason "$HOME")"
+        return 1
+    fi
     emit_progress 88 "Registering provider tools..."
-    register_mcp
+    if ! register_mcp; then
+        setup_error relay-tools installer_failed
+        return 1
+    fi
     emit_progress 92 "Installing background service..."
-    write_plist
+    if ! write_plist; then
+        echo "[relay-orchestrator] could not write the launchd plist." >&2
+        setup_error orchestrator "$(write_failure_reason "$(dirname "$PLIST_PATH")")"
+        return 1
+    fi
     emit_progress 95 "Starting and checking background service..."
     set +e
     launchctl_restart_if_idle
@@ -555,7 +596,7 @@ cmd_install() {
     if [ "$restart_rc" -eq 75 ]; then
         echo "[relay-orchestrator] install complete; daemon restart deferred until active workers finish."
     elif [ "$restart_rc" -ne 0 ]; then
-        record_support_event shell setup failed
+        setup_error orchestrator service_not_started
         return "$restart_rc"
     fi
     emit_progress 98 "Finalizing setup..."

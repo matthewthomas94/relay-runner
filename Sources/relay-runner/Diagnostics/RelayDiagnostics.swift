@@ -129,7 +129,7 @@ final class RelayDiagnostics: @unchecked Sendable {
     static let allowedProcesses = Set(["app", "setup", "shell", "orchestrator", "provider"])
     static let allowedProviders = Set(["codex", "claude"])
     static let allowedAttributeKeys = Set([
-        "build", "error_code", "exit_code", "launch_mode", "payload_count", "transport", "version",
+        "build", "error_code", "exit_code", "launch_mode", "payload_count", "setup_item", "transport", "version",
     ])
 
     static func makeIncidentID() -> String {

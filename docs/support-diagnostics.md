@@ -10,7 +10,7 @@ Version 1 JSONL events contain only:
 - app-session, incident, retry-attempt, and correlation identifiers;
 - an optional `codex` or `claude` provider label;
 - an optional bounded, redacted summary; and
-- allowlisted build, version, exit/error code, launch-mode, payload-count, and transport attributes.
+- allowlisted build, version, exit/error code, launch-mode, payload-count, setup-item, and transport attributes.
 
 Swift, shell, and Rust writers share the same field names. Provider-specific commands, authentication, flags, models, and output are never journal fields; Codex and Claude differ only by the allowlisted provider label.
 
@@ -21,6 +21,8 @@ The journal is stored under `~/Library/Application Support/relay-runner/support-
 ## Redaction and bundles
 
 Before writing, bounded summaries and attributes redact home, volume, and temporary paths; bearer values; credential-like assignments; and common token prefixes. Unknown processes, providers, attributes, phases, and outcomes are rejected.
+
+A setup step that stops reports `RELAY_ERROR:<item>:<reason>` on its output (shell) or a typed `SetupFailure` (app). Onboarding shows plain-language copy naming the item, the cause and what to do, with the incident ID, and the journal records the item as `setup_item`, the reason as `error_code` and the attempt as `retry_attempt`. Items and reasons are fixed identifiers (`Sources/relay-runner/Onboarding/SetupFailure.swift`); anything else is reported as a generic setup failure. Retry continues the same incident, and each step skips what is already in place, so setup picks up at the item that stopped; the app's voice model download (RR-570) continues its partial file and reports its cause (`no_network`, `proxy_blocked`, `server_unavailable`, `disk_full`, `checksum_mismatch` or `permission_denied`) under the `voice-model` item. An item the readiness check still finds unready after setup ran (for example Git) is reported the same way, in the same incident.
 
 A Workspace load failure displays its stable incident ID. Retry keeps that incident ID and increments `retry_attempt`. The failure surface previews event/file/redaction counts and can create a ZIP using the Swift app plus macOS `ditto`; Python, the orchestrator, the provider, and network access are not required.
 

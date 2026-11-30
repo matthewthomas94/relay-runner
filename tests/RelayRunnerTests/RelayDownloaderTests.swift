@@ -228,6 +228,98 @@ final class RelayDownloaderTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 1)
     }
 
+    // MARK: - RR-571: the cause setup reports
+
+    private func setupFailure(_ downloader: RelayDownloader, _ files: [RelayDownloadFile]? = nil) async -> SetupFailure? {
+        do {
+            try await downloader.download(files ?? [file])
+            return nil
+        } catch {
+            return SetupFailure(voiceModelDownload: error)
+        }
+    }
+
+    func testEachDownloadFailureNamesTheVoiceModelAndItsCause() async throws {
+        server.plan = [.status(407)]
+        let proxy = await setupFailure(downloader())
+        XCTAssertEqual(proxy, SetupFailure(item: .voiceModel, reason: .proxyBlocked))
+
+        server.plan = Array(repeating: .status(503), count: 8)
+        let server503 = await setupFailure(downloader())
+        XCTAssertEqual(server503, SetupFailure(item: .voiceModel, reason: .serverUnavailable))
+
+        server.plan = [.corrupt, .corrupt]
+        let damaged = await setupFailure(downloader())
+        XCTAssertEqual(damaged, SetupFailure(item: .voiceModel, reason: .checksumMismatch))
+
+        let full = await setupFailure(downloader(capacity: 1_000))
+        XCTAssertEqual(full, SetupFailure(item: .voiceModel, reason: .diskFull))
+
+        server.stop()
+        let offline = await setupFailure(downloader())
+        XCTAssertEqual(offline, SetupFailure(item: .voiceModel, reason: .noNetwork))
+    }
+
+    func testUnwritableFolderIsAPermissionFailureWithoutAnyRequest() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let nested = RelayDownloadFile(
+            name: file.name, url: file.url,
+            destination: directory.appendingPathComponent("kokoro/model.bin"),
+            size: file.size, sha256: file.sha256
+        )
+
+        let missingFolder = await setupFailure(downloader(), [nested])
+        let readOnlyFolder = await setupFailure(downloader())
+
+        XCTAssertEqual(missingFolder, SetupFailure(item: .voiceModel, reason: .permissionDenied))
+        XCTAssertEqual(readOnlyFolder, SetupFailure(item: .voiceModel, reason: .permissionDenied))
+        XCTAssertTrue(server.requests.isEmpty, "a folder that can't be written isn't retried as a network failure")
+    }
+
+    func testUnderlyingErrorsMapToTheirCause() {
+        let cases: [(Error, SetupFailureReason)] = [
+            (URLError(.notConnectedToInternet), .noNetwork),
+            (URLError(.timedOut), .noNetwork),
+            (URLError(.cannotFindHost), .noNetwork),
+            (URLError(.serverCertificateUntrusted), .proxyBlocked),
+            (URLError(.secureConnectionFailed), .proxyBlocked),
+            (NSError(domain: kCFErrorDomainCFNetwork as String, code: 310), .proxyBlocked),
+            (NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown, userInfo: [
+                NSUnderlyingErrorKey: NSError(domain: kCFErrorDomainCFNetwork as String, code: 306),
+            ]), .proxyBlocked),
+            (URLError(.badServerResponse), .serverUnavailable),
+            (POSIXError(.ENOSPC), .diskFull),
+            (CocoaError(.fileWriteOutOfSpace), .diskFull),
+            (POSIXError(.EACCES), .permissionDenied),
+            (CocoaError(.fileWriteNoPermission), .permissionDenied),
+            (RelayDownloadError.server("model.bin", status: 403), .proxyBlocked),
+            (RelayDownloadError.server("model.bin", status: 404), .serverUnavailable),
+            (RelayDownloadError.network("model.bin", detail: "x"), .noNetwork),
+            (RelayDownloadError.network("model.bin", detail: "x", reason: .diskFull), .diskFull),
+            (CancellationError(), .unknown),
+        ]
+        for (error, reason) in cases {
+            XCTAssertEqual(SetupFailureReason(downloadError: error), reason, "\(error)")
+        }
+    }
+
+    func testDiskFullMessageStatesTheSizesAndTheIncident() {
+        let error = RelayDownloadError.insufficientDisk(needed: 353_746_785, available: 12_000_000)
+        let message = RelaySetupInstaller.failureMessage(
+            SetupFailure(voiceModelDownload: error),
+            provider: .claude,
+            incidentID: "inc-0123456789ab",
+            detail: SetupFailure.downloadDetail(error)
+        )
+        XCTAssertTrue(message.hasPrefix("The voice download stopped: this Mac is out of disk space. It needs "), message)
+        XCTAssertTrue(message.contains(RelayDownloadError.size(353_746_785)), message)
+        XCTAssertTrue(message.contains(RelayDownloadError.size(12_000_000)), message)
+        XCTAssertTrue(message.hasSuffix("Try again picks up where it left off. Incident inc-0123456789ab."), message)
+        XCTAssertNil(SetupFailure.downloadDetail(URLError(.timedOut)))
+    }
+
     // MARK: - Voice model and the Getting ready list
 
     func testKokoroFilesArePinnedToOneRevisionWithChecksums() {

@@ -42,6 +42,11 @@ struct SetupItemID: RawRepresentable, Hashable {
     static let providerCLI = SetupItemID(rawValue: "provider-cli")
     static let providerSignIn = SetupItemID(rawValue: "provider-sign-in")
     static let orchestrator = SetupItemID(rawValue: "orchestrator")
+    /// RR-571: Relay's skills and MCP registrations, which a setup failure
+    /// can name; not a readiness item of its own.
+    static let relayTools = SetupItemID(rawValue: "relay-tools")
+    /// RR-571: a setup failure that names no single item.
+    static let setup = SetupItemID(rawValue: "setup")
 }
 
 /// RR-570: what an item fetches during setup: its real size and the bytes
@@ -147,14 +152,19 @@ enum SetupGate {
     static func runtimeStep(_ snapshot: SetupReadinessSnapshot) -> RuntimeStep {
         let blocking = snapshot.unfinished(at: .voiceSetup)
         guard let first = blocking.first else { return .advance }
-        if let stuck = blocking.first(where: {
-            if case .failed = $0.state { return true }
-            if case .missing = $0.state { return true }
-            return false
-        }) {
+        if let stuck = runtimeBlocker(snapshot) {
             return .failed(message(for: stuck))
         }
         return .waiting(message(for: first))
+    }
+
+    /// RR-571: the item that fails the runtime step, when one does.
+    static func runtimeBlocker(_ snapshot: SetupReadinessSnapshot) -> SetupReadinessSnapshot.Entry? {
+        snapshot.unfinished(at: .voiceSetup).first(where: {
+            if case .failed = $0.state { return true }
+            if case .missing = $0.state { return true }
+            return false
+        })
     }
 
     static func message(for entry: SetupReadinessSnapshot.Entry) -> String {

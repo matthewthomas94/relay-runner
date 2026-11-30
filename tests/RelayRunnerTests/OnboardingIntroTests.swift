@@ -3119,7 +3119,10 @@ final class OnboardingIntroTests: XCTestCase {
 
             XCTAssertEqual(intro.loginPrompts.last?.provider, provider)
             XCTAssertEqual(intro.loginPrompts.last?.retry, true)
-            XCTAssertEqual(intro.loginPrompts.last?.message, "\(provider.displayName) sign-in was canceled.")
+            XCTAssertEqual(
+                intro.loginPrompts.last?.message,
+                "\(provider.displayName) sign-in stopped: it was cancelled. Try again opens sign-in when you're ready."
+            )
 
             // Cancelling after the login has already ended does nothing.
             intro.performLoginTerminalCancel()
@@ -3706,8 +3709,13 @@ final class OnboardingIntroTests: XCTestCase {
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
 
-        XCTAssertEqual(intro.runtimePrompts.last?.status,
-                       .failed(message: "Git is still missing. \(SetupReadinessItems.gitMissingDetail)"))
+        // RR-571: the step names the item, what to do and the incident.
+        guard case .failed(let message)? = intro.runtimePrompts.last?.status else {
+            return XCTFail("A missing Git must fail the runtime step")
+        }
+        XCTAssertTrue(message.hasPrefix(
+            "Git is still missing. \(SetupReadinessItems.gitMissingDetail) Reinstall Relay Runner, which brings its own Git, then try again. Incident inc-"
+        ), message)
         XCTAssertTrue(intro.loginPrompts.isEmpty)
         var dismissed = 0
         intro.onDismiss = { dismissed += 1 }
