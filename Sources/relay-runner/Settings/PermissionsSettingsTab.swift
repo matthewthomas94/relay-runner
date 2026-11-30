@@ -323,7 +323,12 @@ struct PermissionsSettingsTab: View {
 
     private func refresh() {
         refreshTrigger = UUID()
-        servicesPresent = Self.servicesInstalled()
+        // RR-565: the install check runs `launchctl` and a health request, so
+        // it stays off the main thread.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let installed = Self.servicesInstalled()
+            DispatchQueue.main.async { servicesPresent = installed }
+        }
         bridgeAlive = appState.processManager.bridgeAlive()
     }
 

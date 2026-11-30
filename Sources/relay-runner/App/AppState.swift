@@ -333,6 +333,16 @@ final class AppState {
             shouldDeferPermissionAdvance: { [weak self] kind in
                 self?.permissionSetupCoordinator.shouldDeferAutoAdvance(for: kind) ?? false
             },
+            // RR-565: the last probe, so resuming never blocks the main thread.
+            runtimeAlreadyInstalled: { [weak self] _ in
+                self?.setupReadiness.snapshot.unfinished(at: .voiceSetup).isEmpty ?? false
+            },
+            refreshSetupReadiness: { [weak self] completion in
+                self?.refreshSetupReadiness(completion: completion)
+            },
+            setupReadiness: { [weak self] in
+                self?.setupReadiness.snapshot ?? .ready
+            },
             refreshAgentReadiness: { [weak self] provider, completion in
                 let workingDirectory = WorkspaceFolder.url(
                     from: self?.config.general.working_directory ?? ""
@@ -375,6 +385,8 @@ final class AppState {
             }
         )
     }()
+    /// RR-565: the one setup readiness model every surface reads.
+    let setupReadiness = SetupReadinessModel()
     @ObservationIgnored private let permissionNotifier = PermissionNotifier()
     @ObservationIgnored private let permissionRelaunchGuard = PermissionRelaunchGuard()
     @ObservationIgnored private lazy var permissionSetupCoordinator = PermissionSetupCoordinator(
@@ -424,7 +436,8 @@ final class AppState {
     /// RR-534: the session control the phone's commands reach, for agents the bridge asks to start.
     @ObservationIgnored private var remoteSessionControl: RelaySessionControl?
     /// RR-563: a started session's greeting held until the phone reattaches.
-    @ObservationIgnored private var heldRemoteGreeting: (contextID: String, key: String)?
+    /// RR-565: greetings held until their provider passes its launch gate.
+    @ObservationIgnored private var startupGreetings = StartupGreetingGate()
     /// RR-534: the agent started for a phone message and the context focused before it.
     @ObservationIgnored private var remoteStartFocusRestore: (agent: SessionAgent, contextID: String)?
     private var sttPollTimer: Timer?
@@ -626,6 +639,8 @@ final class AppState {
         guard onboardingNotchOverrideActive != active else { return }
         onboardingNotchOverrideActive = active
         syncNotchStatusSurface()
+        // Setup closing, finished or not: Finish setup follows a fresh probe.
+        if !active { refreshSetupReadiness() }
     }
 
     private func setFirstRunExperienceActive(_ active: Bool) {
@@ -810,6 +825,17 @@ final class AppState {
             return
         }
 
+        // RR-565: until setup is finished the resting notch says so, and a
+        // click on it reopens setup.
+        if !hasActiveSession, let label = finishSetupLabel {
+            notchStatusController.setPresentation(
+                status: .notWorking,
+                activityLabels: [label],
+                workingProgressLabel: nil
+            )
+            return
+        }
+
         let boardIsLoading = programBoardLoadingState != .idle
         let boardContentLoading = programBoardLoadingState == .loadingContent
         guard hasActiveSession || boardIsLoading || stateMachine.storyboardDemoEnabled else {
@@ -885,6 +911,44 @@ final class AppState {
                 switchNotice: switchNotice
             ).pinsLabel
         )
+    }
+
+    static let finishSetupSessionMessage = "Finish setup to start a session."
+
+    /// RR-565: probes every required setup item off the main thread; the menu
+    /// bar and notch follow the result.
+    func refreshSetupReadiness(completion: ((SetupReadinessSnapshot) -> Void)? = nil) {
+        setupReadiness.refresh { [weak self] snapshot in
+            self?.syncNotchActivitySurface()
+            completion?(snapshot)
+        }
+    }
+
+    /// RR-565: the menu bar's and notch's Finish setup. Probes again, then
+    /// reopens setup at the first unfinished item.
+    func finishSetup() {
+        refreshSetupReadiness { [weak self] snapshot in
+            guard let self else { return }
+            guard let item = snapshot.firstUnfinished else {
+                // Ready after all: nothing to finish unless onboarding itself was left open.
+                if OnboardingController.sharedOnboardingInProgress() { self.onboarding.resumeSetup() }
+                return
+            }
+            self.openSetup(at: item.resumeStep)
+        }
+    }
+
+    private func openSetup(at step: OnboardingStepID) {
+        programBoardOverlay.hide()
+        onboarding.resumeSetup(at: step)
+    }
+
+    /// The menu bar and notch show Finish setup while a required item is
+    /// unfinished or first-run setup was left with Finish later.
+    var finishSetupLabel: String? {
+        if isFirstRunExperienceActive || onboardingNotchOverrideActive { return nil }
+        if let label = SetupGate.finishSetupLabel(for: setupReadiness.snapshot) { return label }
+        return OnboardingController.sharedOnboardingInProgress() ? SetupGate.finishSetupLabel : nil
     }
 
     static func setupNotchPresentation(onboardingActive: Bool,
@@ -1034,8 +1098,20 @@ final class AppState {
             }
         )
         notchStatusController.setGlyphClickHandler { [weak self] in
-            self?.toggleBoard()
+            guard let self else { return }
+            if !self.hasActiveSession, self.finishSetupLabel != nil {
+                self.finishSetup()
+            } else {
+                self.toggleBoard()
+            }
         }
+        SetupReadinessItems.registerDefaults(
+            in: setupReadiness,
+            provider: { [weak self] in self?.config.general.provider ?? .codex },
+            workingDirectory: { [weak self] in self?.config.general.working_directory ?? "" },
+            speechModel: { [weak self] in self?.config.stt.model ?? "" },
+            speechReadiness: { [weak self] in self?.setupRuntimeReadiness ?? .notStarted }
+        )
         NotchHoverDescriptor.presenter = { [weak self] descriptor in
             self?.notchStatusController.setHoverDescriptor(descriptor)
         }
@@ -1145,6 +1221,7 @@ final class AppState {
             } else {
                 self.statusText = launchPlan.statusText ?? self.statusText
             }
+            self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
             FourFingerTapMonitor.shared.onTap = { [weak self] in self?.toggleSessionWheel() }
             FourFingerTapMonitor.shared.start()
@@ -1206,6 +1283,8 @@ final class AppState {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.serviceLifecycleMessage = message
+                // RR-565: the launch probe may have caught the daemon mid-restart.
+                self.refreshSetupReadiness()
                 switch result {
                 case .restarted:
                     NSLog("[RelayRunner] Bundled orchestrator daemon refreshed after app launch.")
@@ -2282,6 +2361,8 @@ final class AppState {
     }
 
     private func embeddedTerminalDidExit(contextID: String, exitCode: Int32?) {
+        // RR-565: a provider that stopped before it was ready never greets.
+        startupGreetings.drop(contextID: contextID)
         // RR-394: an exit marks only its own context. The shared voice state
         // resets only when the bridge's session exits and none remain live.
         let exitedContext = assistantSessionStore.document.bindings[contextID]?.context
@@ -2939,9 +3020,39 @@ final class AppState {
         suppressesStartupGreeting: Bool = false,
         recoveryGeneration: String? = nil,
         preservesVoiceBridge: Bool = false,
+        setupRechecked: Bool = false,
         bypassesNoteTransition: Bool = false,
         agent: SessionAgent
     ) -> Bool {
+        // RR-565: a session starts only once every required setup item is
+        // ready; otherwise setup opens at the first unfinished one and the
+        // bridge never starts. A recovery relaunch of a running session is
+        // not a new start.
+        if !preservesVoiceBridge, recoveryGeneration == nil {
+            switch SetupGate.sessionStart(setupReadiness.snapshot, rechecked: setupRechecked) {
+            case .start:
+                break
+            case .recheck:
+                refreshSetupReadiness { [weak self] _ in
+                    _ = self?.newSession(
+                        workingDirectory: workingDirectory,
+                        destination: destination,
+                        allowDuringFirstRun: allowDuringFirstRun,
+                        showsWorkspaceOnLaunch: showsWorkspaceOnLaunch,
+                        suppressesStartupGreeting: suppressesStartupGreeting,
+                        setupRechecked: true,
+                        bypassesNoteTransition: bypassesNoteTransition,
+                        agent: agent
+                    )
+                }
+                return true
+            case .openSetup(let item, let step):
+                NSLog("[AppState] Start Session opens setup at item=\(item.rawValue)")
+                contextSwitchMessage = Self.finishSetupSessionMessage
+                openSetup(at: step)
+                return false
+            }
+        }
         if !bypassesNoteTransition, meetingNoteSnapshot.phase.ownsForeground {
             return transitionFromNoteToSession(
                 workingDirectory: workingDirectory,
@@ -3054,13 +3165,6 @@ final class AppState {
             destination: destination
         )
         let launchConfig = request.config
-        // Mark first-session-run before we do anything else — the
-        // onboarding controller uses this flag to decide whether to
-        // re-show the All Set screen on next launch. Marking on
-        // attempt is fine: if the launch fails the user still
-        // initiated a session, and the kill-bridge step below cleans
-        // up so they can retry without onboarding nagging them again.
-        onboarding.markSessionRun()
         // A confirmed-dead provider can be replaced without interrupting the
         // detached bridge that still owns the active voice session. Otherwise
         // the shared bridge is torn down only when no other session uses it.
@@ -3144,13 +3248,18 @@ final class AppState {
                     phoneInRemoteMode: request.destination == .embedded
                         && sessionControlServer?.phoneInRemoteMode == true
                 )
+                let greetingWaitsForProvider = StartupGreetingGate.waitsForProvider(
+                    route: greetingRoute,
+                    startsVoiceBridge: !preservesVoiceBridge,
+                    embedded: request.destination == .embedded
+                )
                 let nativeResumeID = assistantSessionStore.launchResumeID(
                     for: context, provider: launchConfig.general.provider.rawValue, model: launchConfig.general.model)
                 let prepared = try processManager.prepareNewSession(
                     config: launchConfig,
                     voiceDelivery: voiceDelivery,
                     suppressStartupGreeting: suppressesStartupGreeting,
-                    holdStartupGreeting: greetingRoute == .afterRemoteDevice,
+                    holdStartupGreeting: greetingRoute == .afterRemoteDevice || greetingWaitsForProvider,
                     sessionEventPath: session.diagnosticEventPath,
                     projectScopeToken: projectScopeToken,
                     recoveryGeneration: recoveryGeneration,
@@ -3206,19 +3315,26 @@ final class AppState {
                 }
                 voiceContextID = context.id
                 syncVoiceFocus(force: joinsVoiceBridge)
-                // The bridge greets only the session that starts it; one that
-                // joins it asks for its own greeting, in its agent's voice.
-                if greetingRoute == .joinedBridge,
-                   let key = sessionRegistry.spool(for: context.id)?.key {
-                    _ = SocketClient.bridgeSend("__GREET__:" + key)
+                // RR-565: the session-run flag records a launch that started.
+                onboarding.markSessionRun()
+                // RR-565: the greeting waits for the provider to pass its
+                // launch gate, so a launch that stops there never greets. A
+                // session that joins the bridge asks for its own greeting, in
+                // its agent's voice. RR-563: the phone reattaches to a new
+                // bridge only after it starts, so with a phone in Remote mode
+                // the greeting also waits for it.
+                if greetingWaitsForProvider, let key = sessionRegistry.spool(for: context.id)?.key {
+                    startupGreetings.hold(
+                        contextID: context.id,
+                        key: key,
+                        waitsForRemoteDevice: greetingRoute == .afterRemoteDevice
+                    )
+                } else {
+                    startupGreetings.drop(contextID: context.id)
                 }
-                // RR-563: the phone reattaches to the new bridge only after it
-                // starts, so the greeting waits for it instead of playing here.
-                heldRemoteGreeting = greetingRoute == .afterRemoteDevice
-                    ? sessionRegistry.spool(for: context.id)?.key.map { (context.id, $0) }
-                    : nil
             } catch {
                 guard pendingSessionLaunchID == launchID else { return }
+                startupGreetings.drop(contextID: context.id)
                 saveAssistantSession(lifecycle: .interrupted, context: context)
                 pendingContinuityProviderReady = nil
                 if !preservesVoiceBridge {
@@ -4685,12 +4801,18 @@ final class AppState {
 
     /// RR-563: the phone's first mode report from the new bridge settles the
     /// held greeting: on, the bridge now routes it to the phone; off, it plays
-    /// on the Mac as it would have.
+    /// on the Mac as it would have. RR-565: it plays only once the provider
+    /// has passed its launch gate too.
     private func sendHeldRemoteGreeting(after event: RemoteDeviceEvent) {
-        guard event.kind == .active || event.kind == .inactive, let held = heldRemoteGreeting else { return }
-        heldRemoteGreeting = nil
-        guard sessionRegistry.spool(for: held.contextID)?.key == held.key else { return }
-        _ = SocketClient.bridgeSend("__GREET__:" + held.key)
+        guard event.kind == .active || event.kind == .inactive else { return }
+        for released in startupGreetings.remoteDeviceSettled() {
+            sendStartupGreeting(contextID: released.contextID, key: released.key)
+        }
+    }
+
+    private func sendStartupGreeting(contextID: String, key: String) {
+        guard sessionRegistry.spool(for: contextID)?.key == key else { return }
+        _ = SocketClient.bridgeSend("__GREET__:" + key)
     }
 
     /// A reconnect after the session's bridge was seen is not a new session;
@@ -5476,6 +5598,9 @@ final class AppState {
 
     private func embeddedTerminalDidBecomeReady(contextID: String) {
         resumingContextIDs.remove(contextID)
+        if let key = startupGreetings.providerReady(contextID: contextID) {
+            sendStartupGreeting(contextID: contextID, key: key)
+        }
         // RR-534: the phone sees the agent ready, then the bridge learns it
         // may deliver a message held for it.
         noteRemoteAgentReady(contextID: contextID)

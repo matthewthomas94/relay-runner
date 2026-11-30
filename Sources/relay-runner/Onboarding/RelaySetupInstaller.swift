@@ -177,11 +177,11 @@ final class RelaySetupInstaller {
 
     /// Match where relay-speech looks for the Kokoro model and what
     /// relay-bridge writes into during the install.
-    private static var kokoroModelPath: String {
+    static var kokoroModelPath: String {
         (NSHomeDirectory() as NSString)
             .appendingPathComponent(".local/share/kokoro/kokoro-v1.0.onnx")
     }
-    private static var kokoroVoicesPath: String {
+    static var kokoroVoicesPath: String {
         (NSHomeDirectory() as NSString)
             .appendingPathComponent(".local/share/kokoro/voices-v1.0.bin")
     }
@@ -189,7 +189,9 @@ final class RelaySetupInstaller {
         "/Applications/ChatGPT.app/Contents/Resources/codex",
         "/Applications/Codex.app/Contents/Resources/codex",
     ]
-    private static var orchestratorReady: Bool {
+    /// Blocking: runs `launchctl print` and a health request. Call off the
+    /// main thread.
+    static var orchestratorReady: Bool {
         let fm = FileManager.default
         let plist = (NSHomeDirectory() as NSString)
             .appendingPathComponent("Library/LaunchAgents/com.relay.orchestrator.plist")
@@ -237,9 +239,34 @@ final class RelaySetupInstaller {
     /// and forward across the step.
     func install(for provider: GeneralConfig.AgentProvider? = nil) {
         if case .running = status { return }
-        if case .succeeded = status {
-            guard let provider, !Self.alreadyInstalled(for: provider) else { return }
-            status = .idle
+        let previous = status
+        // RR-565: the check runs `launchctl`, a health request and a shell
+        // lookup, so it stays off the main thread.
+        status = .running(message: "Checking setup\u{2026}", progress: nil)
+        Self.checkInstalled(provider) { [weak self] alreadyReady in
+            self?.install(for: provider, alreadyReady: alreadyReady, previous: previous)
+        }
+    }
+
+    /// Answers on the main thread.
+    private static func checkInstalled(
+        _ provider: GeneralConfig.AgentProvider?,
+        completion: @escaping (Bool) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ready = provider.map { alreadyInstalled(for: $0) } ?? alreadyInstalled
+            DispatchQueue.main.async { completion(ready) }
+        }
+    }
+
+    private func install(
+        for provider: GeneralConfig.AgentProvider?,
+        alreadyReady: Bool,
+        previous: Status
+    ) {
+        if case .succeeded = previous, provider == nil || alreadyReady {
+            status = .succeeded
+            return
         }
         // Setup is already healthy — short-circuit to succeeded so the
         // onboarding step's `onChange(of: status)` handler fires the
@@ -262,7 +289,6 @@ final class RelaySetupInstaller {
             correlationID: correlationID,
             provider: provider?.rawValue
         )
-        let alreadyReady = provider.map { Self.alreadyInstalled(for: $0) } ?? Self.alreadyInstalled
         if alreadyReady {
             status = .succeeded
             RelayDiagnostics.shared.record(
@@ -325,13 +351,14 @@ final class RelaySetupInstaller {
         }
 
         proc.terminationHandler = { [weak self] proc in
+            // The provider check is blocking, so it runs here, off the main thread.
+            let providerReady = provider.map { Self.alreadyInstalled(for: $0) } ?? true
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.outputPipe?.fileHandleForReading.readabilityHandler = nil
                 self.outputPipe = nil
                 self.process = nil
                 self.consume(data: Data(), flush: true)
-                let providerReady = provider.map { Self.alreadyInstalled(for: $0) } ?? true
                 self.status = Self.terminalStatus(
                     terminationStatus: proc.terminationStatus,
                     provider: provider,

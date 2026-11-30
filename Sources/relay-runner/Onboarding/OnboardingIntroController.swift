@@ -80,6 +80,10 @@ protocol OnboardingIntroPresenting: AnyObject {
                                   claudeAction: @escaping () -> Void)
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void)
+    /// RR-565: a failed runtime step also offers Finish later.
+    func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
+                              retryAction: @escaping () -> Void,
+                              finishLaterAction: (() -> Void)?)
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
                                  fullyRendered: @escaping () -> Void,
                                  signInAction: @escaping () -> Void)
@@ -106,6 +110,13 @@ protocol OnboardingIntroPresenting: AnyObject {
 }
 
 extension OnboardingIntroPresenting {
+    /// Presenters without a Finish later button ignore it.
+    func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
+                              retryAction: @escaping () -> Void,
+                              finishLaterAction: (() -> Void)?) {
+        presentRuntimePrompt(presentation, retryAction: retryAction)
+    }
+
     /// Presenters without a Skip button ignore it.
     func presentPermissionPrompt(_ presentation: OnboardingPermissionPromptPresentation,
                                  action: @escaping () -> Void,
@@ -807,6 +818,12 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
 
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void) {
+        presentRuntimePrompt(presentation, retryAction: retryAction, finishLaterAction: nil)
+    }
+
+    func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
+                              retryAction: @escaping () -> Void,
+                              finishLaterAction: (() -> Void)?) {
         timelineTimer?.invalidate()
         timelineTimer = nil
         removeSkipMonitors()
@@ -816,7 +833,8 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         surface.rootView.showRuntimePrompt(
             presentation,
             transitionFrom: lastPromptText,
-            retryAction: retryAction
+            retryAction: retryAction,
+            finishLaterAction: finishLaterAction
         )
         lastPromptText = prompt
 
@@ -1182,12 +1200,14 @@ final class OnboardingIntroRootView: NSView {
 
     func showRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                            transitionFrom: String,
-                           retryAction: @escaping () -> Void) {
+                           retryAction: @escaping () -> Void,
+                           finishLaterAction: (() -> Void)? = nil) {
         setSkipAction(nil)
         let model: OnboardingIntroRuntimeSurfaceModel
         if let runtimeModel {
             model = runtimeModel
             model.retryAction = retryAction
+            model.finishLaterAction = finishLaterAction
             if model.presentation != presentation {
                 withAnimation(OnboardingFlowMotion.contentAnimation(reduceMotion: reduceMotion)) {
                     model.presentation = presentation
@@ -1198,6 +1218,7 @@ final class OnboardingIntroRootView: NSView {
                 presentation: presentation,
                 retryAction: retryAction
             )
+            model.finishLaterAction = finishLaterAction
             runtimeModel = model
         }
         showPrompt(
@@ -1223,7 +1244,7 @@ final class OnboardingIntroRootView: NSView {
                 OnboardingIntroAgentLoginPromptView(
                     presentation: presentation,
                     signInAction: signInAction,
-                    signInLaterAction: continueWithoutSignInAction
+                    finishLaterAction: continueWithoutSignInAction
                 )
             ),
             completion: fullyRendered
@@ -1812,6 +1833,7 @@ private final class OnboardingIntroHostedSurfaceView: NSView {
 private final class OnboardingIntroRuntimeSurfaceModel {
     var presentation: OnboardingRuntimePromptPresentation
     @ObservationIgnored var retryAction: () -> Void
+    @ObservationIgnored var finishLaterAction: (() -> Void)?
 
     init(presentation: OnboardingRuntimePromptPresentation,
          retryAction: @escaping () -> Void) {
@@ -1954,11 +1976,16 @@ private struct OnboardingIntroRuntimePromptView: View {
                 runtimeStatus
 
                 if showsRetry {
-                    OnboardingIntroWhiteActionButton(
-                        title: "Retry",
-                        accessibilityLabel: "Retry \(presentation.provider.displayName) setup",
-                        action: model.retryAction
-                    )
+                    VStack(spacing: 24) {
+                        OnboardingIntroWhiteActionButton(
+                            title: "Retry",
+                            accessibilityLabel: "Retry \(presentation.provider.displayName) setup",
+                            action: model.retryAction
+                        )
+                        if let finishLater = model.finishLaterAction {
+                            OnboardingFinishLaterButton(action: finishLater)
+                        }
+                    }
                     .transition(.relayElement)
                 }
             }
@@ -2011,11 +2038,28 @@ private struct OnboardingIntroRuntimePromptView: View {
     }
 }
 
+/// RR-565: closes setup unfinished. The menu bar and notch show Finish
+/// setup until every required item is ready.
+struct OnboardingFinishLaterButton: View {
+    static let title = "Finish later"
+    let action: () -> Void
+
+    var body: some View {
+        Button(Self.title, action: action)
+            .buttonStyle(.graphicalPress)
+            .font(AppTypography.font(.body))
+            .foregroundStyle(.white.opacity(0.72))
+            .notchHint("Finish setup later")
+            .accessibilityHint(
+                "Closes setup for now. Sessions start once setup is finished; choose Finish setup in the menu bar to continue."
+            )
+    }
+}
+
 struct OnboardingIntroAgentLoginPromptView: View {
-    static let signInLaterTitle = "Sign in later"
     let presentation: OnboardingAgentLoginPromptPresentation
     let signInAction: () -> Void
-    var signInLaterAction: (() -> Void)? = nil
+    var finishLaterAction: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// RR-514: the step's one line under the title. A failed attempt puts its
@@ -2065,15 +2109,8 @@ struct OnboardingIntroAgentLoginPromptView: View {
                                     : "Sign in to \(presentation.provider.displayName)",
                                 action: signInAction
                             )
-                            if let signInLaterAction {
-                                Button(Self.signInLaterTitle, action: signInLaterAction)
-                                    .buttonStyle(.graphicalPress)
-                                    .font(AppTypography.font(.body))
-                                    .foregroundStyle(.white.opacity(0.72))
-                                    .notchHint("Skip sign-in")
-                                    .accessibilityHint(
-                                        "Finishes setup now. \(presentation.provider.displayName) sessions need you to sign in first."
-                                    )
+                            if let finishLaterAction {
+                                OnboardingFinishLaterButton(action: finishLaterAction)
                             }
                         }
                         .transition(.relayReplacing(.element))

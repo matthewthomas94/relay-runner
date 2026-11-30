@@ -7,6 +7,12 @@ struct MenuBarView: View {
         // Setup progress / error — shown while STT is still warming up, or
         // when it failed to start. Presented as plain items (not buttons) so
         // the user can see the raw status without it feeling nag-like.
+        // RR-565: until every required item is ready, this reopens setup at
+        // the first unfinished one.
+        if let finishSetup = appState.finishSetupLabel {
+            Button(finishSetup) { appState.finishSetup() }
+            Divider()
+        }
         let setupReadiness = appState.setupRuntimeReadiness
         if case .preparing(let status) = setupReadiness {
             Text("Setup: \(status)")
