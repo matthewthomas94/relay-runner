@@ -99,10 +99,10 @@ final class AppTests: XCTestCase {
         XCTAssertFalse(make().backgroundPlayback)
     }
 
-    /// RR-568: replies keep the configuration they started in, and one that
-    /// starts while Background playback holds the session ducks under `playback`.
+    /// RR-579: every reply plays under the spoken hold, in the app or away
+    /// from it, except one that started while recording, which keeps that.
     @MainActor
-    func testAReplyAwayFromTheAppPlaysUnderTheSpokenHold() {
+    func testRepliesPlayUnderTheSpokenHold() {
         typealias Session = AudioSessionController
         let speaking: Set<KeepAliveReason> = [.backgroundPlayback]
         let notifying: Set<KeepAliveReason> = [.replyNotifications]
@@ -111,15 +111,40 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking, current: .silent), .spoken)
         XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking.union(notifying),
                                     current: .silent), .spoken)
-        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: notifying, current: .silent), .voice)
-        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: nil), .voice,
-                       "in the app a reply plays as before")
-        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking, current: .voice), .voice,
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: notifying, current: .silent), .spoken)
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: nil), .spoken,
+                       "in the app a reply pauses other audio too")
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking, current: .spoken), .spoken,
                        "a reply playing when the app leaves keeps its configuration")
         XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: .spoken), .spoken,
                        "and so does one playing when the app comes back")
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: .voice), .voice,
+                       "a reply that started while recording does not switch when the user lets go")
         XCTAssertEqual(Session.hold(recording: true, playing: true, reasons: speaking, current: .spoken), .voice)
         XCTAssertEqual(Session.hold(recording: false, playing: false, reasons: speaking, current: .spoken), .silent)
+        XCTAssertNil(Session.hold(recording: false, playing: false, reasons: [], current: .spoken))
+    }
+
+    /// RR-579: a reply interrupts other audio (falling back to ducking), the
+    /// keep-alive hold mixes with it, and talking ducks it as before.
+    @MainActor
+    func testEachHoldChoosesItsSessionOptions() {
+        typealias Session = AudioSessionController
+        let spoken = Session.configurations(for: .spoken)
+        XCTAssertEqual(spoken.first?.category, .playback)
+        XCTAssertEqual(spoken.first?.mode, .spokenAudio)
+        XCTAssertEqual(spoken.first?.options, [], "neither mixes nor ducks, so other audio pauses")
+        XCTAssertEqual(spoken.dropFirst().map(\.options), [[.duckOthers]],
+                       "if iOS refuses to interrupt, the reply ducks instead")
+        XCTAssertTrue(spoken.allSatisfy { $0.category == .playback && $0.mode == .spokenAudio })
+
+        let silent = Session.configurations(for: .silent)
+        XCTAssertEqual(silent, [Session.Configuration(category: .playback, mode: .default, options: [.mixWithOthers])],
+                       "the keep-alive hold never interrupts the user's media")
+
+        let voice = Session.configurations(for: .voice)
+        XCTAssertEqual(voice, [Session.Configuration(category: .playAndRecord, mode: .default,
+                                                     options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])])
     }
 
     @MainActor
