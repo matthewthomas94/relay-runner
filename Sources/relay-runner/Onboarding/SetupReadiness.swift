@@ -44,6 +44,17 @@ struct SetupItemID: RawRepresentable, Hashable {
     static let orchestrator = SetupItemID(rawValue: "orchestrator")
 }
 
+/// RR-570: what an item fetches during setup: its real size and the bytes
+/// on disk so far.
+struct SetupItemDownload: Equatable {
+    let receivedBytes: Int64
+    let totalBytes: Int64
+
+    var fraction: Double {
+        totalBytes > 0 ? min(1, max(0, Double(receivedBytes) / Double(totalBytes))) : 0
+    }
+}
+
 /// One required item.
 struct SetupItem {
     let id: SetupItemID
@@ -58,6 +69,8 @@ struct SetupItem {
     /// Main thread: refines the last probe result with cheap live state, such
     /// as a download in progress or a load that failed.
     var current: (_ probed: SetupItemState) -> SetupItemState = { $0 }
+    /// Main thread, cheap: the item's download, when it fetches one.
+    var download: () -> SetupItemDownload? = { nil }
 }
 
 struct SetupReadinessSnapshot: Equatable {
@@ -66,6 +79,7 @@ struct SetupReadinessSnapshot: Equatable {
         let title: String
         let resumeStep: OnboardingStepID
         let state: SetupItemState
+        var download: SetupItemDownload? = nil
     }
 
     /// In setup order.
@@ -168,6 +182,54 @@ enum SetupGate {
     }
 }
 
+/// RR-570: the "Getting ready" list. Every item that fetches something gets
+/// a row with its bar, and the headline total comes from the items' real
+/// sizes rather than a fixed number.
+struct SetupDownloadOverview: Equatable {
+    struct Row: Equatable {
+        let id: SetupItemID
+        let title: String
+        let receivedBytes: Int64
+        let totalBytes: Int64
+        let done: Bool
+
+        var fraction: Double {
+            done ? 1 : SetupItemDownload(receivedBytes: receivedBytes, totalBytes: totalBytes).fraction
+        }
+    }
+
+    let rows: [Row]
+
+    var isEmpty: Bool { rows.isEmpty }
+
+    var totalBytes: Int64 { rows.reduce(0) { $0 + $1.totalBytes } }
+
+    var title: String { "Getting ready, about \(Self.gigabytes(totalBytes))" }
+
+    /// Items that still need their download, plus those in `shown` (listed
+    /// earlier in the same step), so a finished item keeps its full bar.
+    /// Items not checked yet are left out until their probe answers.
+    static func make(_ snapshot: SetupReadinessSnapshot, shown: Set<SetupItemID> = []) -> SetupDownloadOverview {
+        SetupDownloadOverview(rows: snapshot.entries.compactMap { entry in
+            guard let download = entry.download, !entry.state.isUnknown,
+                  !entry.state.isReady || shown.contains(entry.id) else { return nil }
+            let done = entry.state.isReady
+            return Row(
+                id: entry.id,
+                title: entry.title,
+                receivedBytes: done ? download.totalBytes : download.receivedBytes,
+                totalBytes: download.totalBytes,
+                done: done
+            )
+        })
+    }
+
+    /// Decimal gigabytes, as Finder counts them, to one place.
+    static func gigabytes(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", max(0.1, Double(bytes) / 1_000_000_000))
+    }
+}
+
 /// Holds the registered items and their last probe results. Use from the
 /// main thread; probes run on `runProbes`, off it.
 @Observable
@@ -205,7 +267,8 @@ final class SetupReadinessModel {
                 id: item.id,
                 title: item.title,
                 resumeStep: item.resumeStep,
-                state: item.current(probed[item.id] ?? .unknown)
+                state: item.current(probed[item.id] ?? .unknown),
+                download: item.download()
             )
         })
     }

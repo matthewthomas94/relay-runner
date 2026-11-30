@@ -162,6 +162,8 @@ extension OnboardingIntroPresenting {
 struct OnboardingRuntimePromptPresentation: Equatable {
     let provider: GeneralConfig.AgentProvider
     let status: RelaySetupInstaller.Status
+    /// RR-570: what setup is downloading, one bar per item.
+    var downloads = SetupDownloadOverview(rows: [])
 }
 
 struct OnboardingAgentLoginPromptPresentation: Equatable {
@@ -1973,6 +1975,10 @@ private struct OnboardingIntroRuntimePromptView: View {
     var body: some View {
         OnboardingIntroPromptContentLayout {
             VStack(spacing: 24) {
+                if showsDownloads {
+                    OnboardingSetupDownloadsView(overview: presentation.downloads, reduceMotion: reduceMotion)
+                        .transition(.relayElement)
+                }
                 runtimeStatus
 
                 if showsRetry {
@@ -2035,6 +2041,53 @@ private struct OnboardingIntroRuntimePromptView: View {
     private var showsRetry: Bool {
         if case .failed = presentation.status { return true }
         return false
+    }
+
+    private var showsDownloads: Bool {
+        guard !presentation.downloads.isEmpty else { return false }
+        if case .running = presentation.status { return true }
+        return false
+    }
+}
+
+/// RR-570: "Getting ready, about N GB" with a bar for each item setup
+/// downloads.
+struct OnboardingSetupDownloadsView: View {
+    let overview: SetupDownloadOverview
+    let reduceMotion: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(overview.title)
+                .font(AppTypography.font(.body))
+                .foregroundStyle(.white.opacity(0.82))
+                .frame(maxWidth: .infinity, alignment: .center)
+            ForEach(overview.rows, id: \.id) { row in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Text(row.title)
+                        Spacer(minLength: 12)
+                        Text(Self.detail(for: row))
+                            .monospacedDigit()
+                    }
+                    .font(AppTypography.font(.caption))
+                    .foregroundStyle(.white.opacity(0.72))
+                    ProgressView(value: row.fraction, total: 1.0)
+                        .progressViewStyle(.graphical)
+                        .animation(reduceMotion ? nil : OnboardingFlowMotion.contentAnimation, value: row.fraction)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.title)
+                .accessibilityValue(Self.detail(for: row))
+            }
+        }
+        .frame(maxWidth: 360)
+    }
+
+    static func detail(for row: SetupDownloadOverview.Row) -> String {
+        row.done
+            ? "Done"
+            : "\(RelayDownloadError.size(row.receivedBytes)) of \(RelayDownloadError.size(row.totalBytes))"
     }
 }
 

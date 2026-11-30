@@ -65,17 +65,30 @@ enum SetupReadinessItems {
 
     // MARK: - Voice model
 
-    static func voiceModel() -> SetupItem {
-        SetupItem(id: .voiceModel, title: "Voice model", order: 20, resumeStep: .voiceSetup, makeProbe: {
-            let model = RelaySetupInstaller.kokoroModelPath
-            let voices = RelaySetupInstaller.kokoroVoicesPath
-            return {
-                let fileManager = FileManager.default
-                return fileManager.fileExists(atPath: model) && fileManager.fileExists(atPath: voices)
-                    ? .ready
-                    : .missing(nil)
-            }
+    /// RR-570: Relay Runner downloads the voice model itself; the item shows
+    /// that download's bytes, and a failed download blocks with its reason.
+    static func voiceModel(download: VoiceModelDownload = .shared) -> SetupItem {
+        var item = SetupItem(id: .voiceModel, title: "Voice model", order: 20, resumeStep: .voiceSetup, makeProbe: {
+            let directory = KokoroVoiceModel.directory
+            return { KokoroVoiceModel.isInstalled(in: directory) ? .ready : .missing(nil) }
         })
+        item.current = { probed in voiceModelState(probed: probed, download: download.state, totalBytes: download.totalBytes) }
+        item.download = { SetupItemDownload(receivedBytes: download.receivedBytes, totalBytes: download.totalBytes) }
+        return item
+    }
+
+    static func voiceModelState(
+        probed: SetupItemState,
+        download: VoiceModelDownload.State,
+        totalBytes: Int64
+    ) -> SetupItemState {
+        switch download {
+        case .idle: return probed
+        case .finished: return .ready
+        case .downloading(let received):
+            return .installing("\(RelayDownloadError.size(received)) of \(RelayDownloadError.size(totalBytes))")
+        case .failed(let message): return probed.isReady ? probed : .failed(message)
+        }
     }
 
     // MARK: - Speech recognition
@@ -101,6 +114,13 @@ enum SetupReadinessItems {
             }
         })
         item.current = { probed in speechState(probed: probed, readiness: readiness()) }
+        // RR-570: only Phonon has a pinned manifest, so only its size is known.
+        item.download = {
+            guard let resolved = try? STTModel.resolve(model()), resolved == .phonon2 else { return nil }
+            let total = PhononManifest.totalBytes(PhononManifest.files)
+            let fraction = STTModelPreparation.downloadFraction(for: resolved) ?? 0
+            return SetupItemDownload(receivedBytes: Int64(Double(total) * fraction), totalBytes: total)
+        }
         return item
     }
 

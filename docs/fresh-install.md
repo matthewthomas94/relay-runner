@@ -103,11 +103,15 @@ Tools, macOS offers to install them the first time `git` runs.
 | `relay-speech` | Speech: the voice bridge and the onboarding tutorial voice start it (RR-481) |
 | `relay-orchestrator` | The orchestrator daemon, run by the `com.relay.orchestrator` LaunchAgent (RR-500) |
 
-First-run setup (onboarding, Start Session, or
-`scripts/relay-bridge --setup-only`) downloads the two Kokoro model files to
-`~/.local/share/kokoro` over plain HTTPS with `curl`, installs the Relay skills
-and MCP registrations, and installs the orchestrator LaunchAgent. It creates no
-virtual environment and installs no packages. `scripts/build-dmg.sh` refuses to
+First-run setup in the app (onboarding, or Start Session's Finish setup)
+downloads the two Kokoro model files to `~/.local/share/kokoro` itself (RR-570):
+pinned to one Hugging Face revision, through the proxy set in System Settings,
+resuming from where a dropped download stopped, after a free-space check, and
+renamed into place only once each file matches its SHA-256. It then runs
+`scripts/relay-orchestrator --install`, which installs the Relay skills and MCP
+registrations and the orchestrator LaunchAgent; `scripts/relay-bridge
+--setup-only` downloads nothing. Setup creates no virtual environment and
+installs no packages. `scripts/build-dmg.sh` refuses to
 package a bundle that contains a `.py` file.
 
 The one-release rollback switches `RELAY_HOOK_RUNTIME`, `RELAY_SPEECH_RUNTIME`,

@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc;
 
@@ -23,8 +22,6 @@ use crate::{trim, vocab, voices};
 pub const MODEL_FILE: &str = "kokoro-v1.0.onnx";
 pub const VOICES_FILE: &str = "voices-v1.0.bin";
 pub const SAMPLE_RATE: u32 = 24_000;
-/// `hf_hub_download(repo_id="fastrtc/kokoro-onnx", filename=...)`.
-const DOWNLOAD_BASE: &str = "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main";
 /// The model's context is 512 tokens, two of which pad the batch.
 const MAX_PHONEMES: usize = 510;
 
@@ -48,49 +45,6 @@ pub fn find_model() -> Option<(PathBuf, PathBuf)> {
         let (model, voices) = (dir.join(MODEL_FILE), dir.join(VOICES_FILE));
         (model.is_file() && voices.is_file()).then_some((model, voices))
     })
-}
-
-/// Download the two model files into `~/.local/share/kokoro`, as the Python
-/// worker did with huggingface_hub. Each file is written beside its final
-/// name and renamed into place, so a broken download never looks complete.
-pub fn download_model() -> Option<(PathBuf, PathBuf)> {
-    let dir = download_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
-        eprintln!("[relay_speech] Failed to create {}", dir.display());
-        return None;
-    }
-    eprintln!("[relay_speech] Downloading Kokoro model...");
-    for name in [MODEL_FILE, VOICES_FILE] {
-        let target = dir.join(name);
-        if target.is_file() {
-            continue;
-        }
-        let partial = dir.join(format!("{name}.download"));
-        let status = Command::new("/usr/bin/curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--retry",
-                "3",
-                "--output",
-            ])
-            .arg(&partial)
-            .arg(format!("{DOWNLOAD_BASE}/{name}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status();
-        if !status.is_ok_and(|status| status.success())
-            || std::fs::rename(&partial, &target).is_err()
-        {
-            let _ = std::fs::remove_file(&partial);
-            eprintln!("[relay_speech] Failed to download {name}");
-            return None;
-        }
-    }
-    eprintln!("[relay_speech] Model downloaded: {}", dir.display());
-    find_model()
 }
 
 type Reply = mpsc::Sender<Result<Vec<f32>, String>>;
