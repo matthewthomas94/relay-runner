@@ -178,7 +178,7 @@ fn serve(args: &[String]) -> ExitCode {
         option(&parsed, "socket")
             .map(str::to_string)
             .or_else(|| environment("RELAY_SPEECH_SERVICE_SOCK"))
-            .unwrap_or_else(|| service::default_socket().into()),
+            .unwrap_or_else(service::default_socket),
     );
     let parent = parent_pid();
     for signal in [libc::SIGTERM, libc::SIGINT] {
