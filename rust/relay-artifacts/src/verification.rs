@@ -487,7 +487,10 @@ pub struct SourceVerificationHarness {
 impl Default for SourceVerificationHarness {
     fn default() -> Self {
         Self {
-            git_binary: "git".to_string(),
+            // The Git Relay resolves (RR-569); empty when there is none.
+            git_binary: crate::git::resolved()
+                .map(|git| git.path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             source_root: PathBuf::from(paths::resolve(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../.."
@@ -1087,6 +1090,9 @@ impl SourceVerificationHarness {
     /// `_git(repo, *arguments, allowed=...)`: the caller's environment with
     /// the C locale; stripped stdout.
     fn git(&self, repo: Option<&Path>, arguments: &[&str], allowed: &[i32]) -> Result<String> {
+        if self.git_binary.is_empty() {
+            return Err(Error::new(ErrorKind::Io, crate::git::UNAVAILABLE));
+        }
         let mut command = Command::new(&self.git_binary);
         if let Some(repo) = repo {
             command.arg("-C").arg(repo);

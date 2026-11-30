@@ -471,7 +471,8 @@ fn write_json_atomic(path: &str, value: &Value) -> io::Result<()> {
 /// `.orchestrator/` tree, hashed.
 fn repository_snapshot(repo: &str, project_id: &Value) -> Outcome<Dict> {
     let git = |arguments: &[&str], allowed: &[i32]| -> Outcome<Vec<u8>> {
-        let output = Command::new("git")
+        let output = relay_artifacts::git::command()
+            .map_err(io_at(Path::new("git")))?
             .arg("-C")
             .arg(repo)
             .args(arguments)

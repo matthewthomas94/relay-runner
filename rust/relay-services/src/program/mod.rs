@@ -25,7 +25,7 @@ pub mod ingest;
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use relay_intents::json::{self, Dict, Value};
 use relay_store::graphify::{Graph, GraphifyStore};
@@ -168,18 +168,20 @@ impl GitOutput {
 /// Runs git; a process that cannot start reports status -1, as a failed
 /// `subprocess.run` would be treated by every caller here.
 pub(crate) fn git(repo: &Path, arguments: &[&str], input: Option<&[u8]>) -> GitOutput {
-    let child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(arguments)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+    let child = relay_artifacts::git::command().and_then(|mut command| {
+        command
+            .arg("-C")
+            .arg(repo)
+            .args(arguments)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    });
     let Ok(mut child) = child else {
         return GitOutput {
             status: -1,

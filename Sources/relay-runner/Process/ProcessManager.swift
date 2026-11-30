@@ -1609,6 +1609,9 @@ final class ProcessManager {
         # this session. On fresh installs the relay-bridge install may have
         # dropped a binary moments ago and the shell profile may not know yet.
         export PATH="$HOME/.local/bin:$PATH"
+        # RR-569: agents, the bridge and the provider run git by name; they get
+        # the Git Relay resolved, never Apple's launcher.
+        \(RelayGit.sessionEnvironment(RelayGit.current()))
         export RELAY_RUNNER_PROVIDER=\(Self.shellQuoted(target.providerMetadataValue))
         \(Self.projectScopeEnvironment(projectScopeToken))
         \(generalAccess.tokensEnvironmentValue.map { "export RELAY_PROJECT_SCOPE_TOKENS=\(Self.shellQuoted($0))" } ?? "unset RELAY_PROJECT_SCOPE_TOKENS")

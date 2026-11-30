@@ -30,7 +30,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use relay_intents::json::{self, Dict, Value, py_eq, py_eq_optional};
@@ -2904,7 +2904,7 @@ fn walk_writable(directory: &Path) {
 /// `_git_text`: `git -C <repo> <arguments>` in the caller's environment;
 /// stripped stdout, or an `ArtifactValidationError` naming Git's message.
 fn git_text(repo: &Path, arguments: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    let output = crate::git::command()?
         .arg("-C")
         .arg(repo)
         .args(arguments)
@@ -2922,7 +2922,7 @@ fn git_text(repo: &Path, arguments: &[&str]) -> Result<String> {
 }
 
 fn git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::new("git")
+    let status = crate::git::command()?
         .arg("-C")
         .arg(repo)
         .args(["merge-base", "--is-ancestor", ancestor, descendant])

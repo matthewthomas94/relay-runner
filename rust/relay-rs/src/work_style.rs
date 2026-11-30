@@ -11,7 +11,7 @@
 //! where it comes from.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use relay_services::command_actions::{
     AGENT_ENVIRONMENT, WORK_STYLES, agent_name, current_session_agent,
@@ -64,11 +64,13 @@ fn project_root(path: Option<&str>) -> String {
     let start = relay_artifacts::paths::expanduser(path.unwrap_or("."))
         .map(|expanded| relay_artifacts::paths::resolve(&expanded))
         .unwrap_or_else(|_| relay_artifacts::paths::resolve(path.unwrap_or(".")));
-    let output = Command::new("git")
-        .args(["-C", &start, "rev-parse", "--show-toplevel"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .output();
+    let output = relay_artifacts::git::command().and_then(|mut command| {
+        command
+            .args(["-C", &start, "rev-parse", "--show-toplevel"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+    });
     match output {
         Ok(output) if output.status.success() => {
             let top = String::from_utf8_lossy(&output.stdout);

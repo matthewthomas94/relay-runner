@@ -17,6 +17,8 @@ Use a Python 3.10–3.13 interpreter for the Python tests and build tooling. The
 
 The black-box contract suites in `tests/contract/` run the Rust binaries a `cargo build` leaves in `rust/target/debug` (`relay-rs`, `relay-speech`, `relay-orchestrator`). `RELAY_RUST_BIN_DIR` names another folder, such as an installed app's `Contents/MacOS`; a case whose binary is missing skips with a note. `RELAY_HOOK_CMD`, `RELAY_REPLY_CMD`, `RELAY_VOICE_BRIDGE_CMD`, `RELAY_SPEECH_SERVICE_CMD`, `RELAY_ORCHESTRATOR_CMD` and `RELAY_ARTIFACT_MIGRATION_CMD` still replace one command each.
 
+`tests/contract/test_orchestrator_contract_base_mac_git.py` runs the daemon as if on a Mac without Apple's command line developer tools: the `git` on its PATH stands in for Apple's launcher and records every call, `RELAY_GIT_SEARCH_PATH` and `RELAY_XCODE_SELECT` hide the developer tools from the Git resolver, and `RELAY_BUNDLED_GIT` names Relay's own Git. It needs that Git built once with `scripts/build-git.sh` (cached in `.build/git/`), or a build named by `RELAY_TEST_GIT`, and skips without one.
+
 Run one Python file while iterating with:
 
 ```bash

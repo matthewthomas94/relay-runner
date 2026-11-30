@@ -53,6 +53,19 @@ SPEECH_HELPER_REQUIREMENT = developer_id_requirement(SPEECH_HELPER_EXECUTABLE)
 ORCHESTRATOR_HELPER_EXECUTABLE = "relay-orchestrator"
 ORCHESTRATOR_HELPER_PROGRAM = f"Contents/MacOS/{ORCHESTRATOR_HELPER_EXECUTABLE}"
 ORCHESTRATOR_HELPER_REQUIREMENT = developer_id_requirement(ORCHESTRATOR_HELPER_EXECUTABLE)
+# Relay's own Git (RR-569), for Macs without Apple's command line developer
+# tools. It is GPLv2, so its licence and source note ship with it. codesign
+# names each program after its file, so only the team is required.
+BUNDLED_GIT_ROOT = "Contents/Resources/git"
+BUNDLED_GIT_PROGRAM = f"{BUNDLED_GIT_ROOT}/bin/git"
+BUNDLED_GIT_NOTICES = ("COPYING", "LGPL-2.1", "SOURCE.txt")
+BUNDLED_GIT_REQUIREMENT = (
+    'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] '
+    'and certificate leaf[field.1.2.840.113635.100.6.1.13] '
+    f'and certificate leaf[subject.OU] = "{SIGNING_TEAM}"'
+)
+# codesign's flag for the hardened runtime, which notarisation requires.
+HARDENED_RUNTIME_FLAG = 0x10000
 
 
 class AppSigningError(RuntimeError):
@@ -237,6 +250,63 @@ def check_orchestrator_helper(app: Path, *, signed: bool = False) -> None:
         )
 
 
+def _mach_o_programs(root: Path) -> list[Path]:
+    programs = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            continue
+        with path.open("rb") as handle:
+            magic = handle.read(4)
+        if magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+            programs.append(path)
+    return programs
+
+
+def check_bundled_git(app: Path, *, signed: bool = False) -> None:
+    """Checks that Relay's Git is packaged with its notices and runs; when signed, that every
+    program in it carries Relay Runner's Developer ID and the hardened runtime."""
+    root = app / BUNDLED_GIT_ROOT
+    git = app / BUNDLED_GIT_PROGRAM
+    if not git.is_file() or not os.access(git, os.X_OK):
+        raise AppSigningError(f"Relay's Git is missing from {BUNDLED_GIT_PROGRAM}.")
+    missing = [name for name in BUNDLED_GIT_NOTICES if not (root / name).is_file()]
+    if missing:
+        raise AppSigningError(f"Relay's Git ships without {', '.join(missing)} in {BUNDLED_GIT_ROOT}.")
+    try:
+        version = subprocess.run(
+            [str(git), "--version"], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        )
+    except OSError as error:
+        raise AppSigningError(f"Relay's Git cannot run: {error}") from error
+    if version.returncode or not version.stdout.startswith("git version "):
+        raise AppSigningError(
+            f"Relay's Git does not run: {version.stdout.strip()} {version.stderr.strip()}".strip()
+        )
+    if not signed:
+        return
+    for program in _mach_o_programs(root):
+        relative = program.relative_to(app)
+        result = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--strict",
+             "--test-requirement", "=" + BUNDLED_GIT_REQUIREMENT, str(program)],
+            capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise AppSigningError(
+                f"{relative} is not signed by Relay Runner's Developer ID. " + result.stderr.strip()
+            )
+        details = subprocess.run(
+            ["/usr/bin/codesign", "--display", "--verbose=2", str(program)],
+            capture_output=True, text=True,
+        )
+        flags = re.search(r"flags=0x([0-9a-f]+)", details.stderr)
+        if not flags or not int(flags.group(1), 16) & HARDENED_RUNTIME_FLAG:
+            raise AppSigningError(
+                f"{relative} is not signed with the hardened runtime, so it would not notarise."
+            )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -258,12 +328,14 @@ def main() -> int:
             check_rust_helper(args.app)
             check_speech_helper(args.app)
             check_orchestrator_helper(args.app)
+            check_bundled_git(args.app)
         else:
             verify_update_identity(args.app, args.installed)
             check_power_helper(args.app, signed=True)
             check_rust_helper(args.app, signed=True)
             check_speech_helper(args.app, signed=True)
             check_orchestrator_helper(args.app, signed=True)
+            check_bundled_git(args.app, signed=True)
     except AppSigningError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

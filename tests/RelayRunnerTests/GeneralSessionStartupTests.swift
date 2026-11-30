@@ -64,6 +64,36 @@ final class GeneralSessionStartupTests: XCTestCase {
         XCTAssertTrue(try registry.projects().isEmpty)
     }
 
+    /// RR-569: until a usable Git exists the general session uses the plain
+    /// files folder and starts no Git at all.
+    func testWithoutGitTheGeneralSessionUsesTheFilesFolderAndRunsNoGit() throws {
+        let root = try temporaryDirectory()
+        let appSupport = root.appendingPathComponent("app-support", isDirectory: true)
+        var gitCalls: [[String]] = []
+        let registry = ProjectRegistryV2Service(
+            store: ProjectRegistryV2Store(appSupportRoot: appSupport),
+            validator: ProjectRegistrationValidator(relayWorktreeRoots: []),
+            accessGrants: StartupAccessGrantStore(),
+            appSupportRoot: appSupport,
+            gitRunner: { arguments, _ in
+                gitCalls.append(arguments)
+                return (1, "stub")
+            }
+        )
+        let files = root.appendingPathComponent("files", isDirectory: true)
+
+        let prepared = try AppState.prepareSessionContext(
+            workingDirectory: nil, registry: registry, filesDirectory: files, gitReady: { false }
+        )
+
+        XCTAssertTrue(prepared.context.isGeneral)
+        XCTAssertNil(prepared.projectScopeToken)
+        XCTAssertEqual(prepared.workingDirectory, files.resolvingSymlinksInPath().path)
+        XCTAssertTrue(gitCalls.isEmpty)
+        XCTAssertTrue(try registry.projects().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: registry.generalTasksDirectory.path))
+    }
+
     private func temporaryDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("relay-general-startup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

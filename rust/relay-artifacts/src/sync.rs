@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use relay_intents::json::{self, Dict, Value};
@@ -343,7 +343,7 @@ fn make_temporary_directory(prefix: &str) -> Result<PathBuf> {
 /// `git -C <repository> <arguments>` with the store's environment and any
 /// exit status.
 fn quarantine_process(repository: &Path, arguments: &[&str]) -> Result<git::Output> {
-    let output = Command::new("git")
+    let output = git::command()?
         .arg("-C")
         .arg(repository)
         .args(arguments)
@@ -1809,7 +1809,7 @@ impl<'s> ArtifactSyncEngine<'s> {
         work: impl FnOnce(&RemoteSnapshot) -> Result<T>,
     ) -> Result<T> {
         let quarantine = temporary.join("remote.git");
-        let initialized = Command::new("git")
+        let initialized = git::command()?
             .args(["init", "--bare", "--quiet"])
             .arg(&quarantine)
             .stdin(Stdio::null())

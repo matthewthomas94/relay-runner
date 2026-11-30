@@ -487,8 +487,9 @@ struct ProjectRegistry {
 
     private func runGit(_ arguments: [String], in directory: URL) throws -> (status: Int32, stdout: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git"] + arguments
+        // RR-569: the resolved Git, never Apple's launcher; nothing starts without one.
+        process.executableURL = try RelayGit.executableURL()
+        process.arguments = arguments
         process.currentDirectoryURL = directory
 
         let stdout = Pipe()

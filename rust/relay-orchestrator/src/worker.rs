@@ -689,6 +689,11 @@ fn start_process(
         .stdout(writer)
         .stderr(errors)
         .process_group(0);
+    // Agents run `git` themselves: they find the Git Relay resolved, never
+    // Apple's launcher (RR-569). A spike's prepared Git environment follows.
+    for (key, value) in relay_artifacts::git::child_environment() {
+        builder.env(key, value);
+    }
     for (key, value) in overrides {
         builder.env(key, value);
     }
@@ -1420,11 +1425,13 @@ pub fn validate_worker_outcome(
         ));
     }
     let relative = format!(".orchestrator/{ticket_id}.md");
-    let diff = Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(["diff", "--quiet", "HEAD", "--", &relative])
-        .output();
+    let diff = relay_artifacts::git::command().and_then(|mut command| {
+        command
+            .arg("-C")
+            .arg(workspace)
+            .args(["diff", "--quiet", "HEAD", "--", &relative])
+            .output()
+    });
     match diff.map(|output| output.status.code()) {
         Ok(Some(0)) => {}
         Ok(Some(1)) => reasons.push("ticket completion is not committed".to_string()),

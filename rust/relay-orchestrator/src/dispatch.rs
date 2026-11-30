@@ -4,7 +4,7 @@
 //! prompt and the worker process.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 
 use relay_artifacts::ErrorKind;
@@ -172,7 +172,7 @@ pub struct GitOutput {
 
 /// `_git(repo, *args, check=False)`.
 pub fn git(repo: &Path, arguments: &[&str]) -> Outcome<GitOutput> {
-    let output = Command::new("git")
+    let output = relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(arguments)

@@ -798,7 +798,8 @@ struct ProgramBoardOverlayView: View {
         ProgramBoardContentPresentation.resolve(
             hasSnapshot: model.snapshot != nil,
             hasRegisteredProjects: model.snapshot?.hasRegisteredProjects ?? false,
-            reloadState: model.reloadState
+            reloadState: model.reloadState,
+            gitReady: model.gitReady
         )
     }
 }
@@ -1326,11 +1327,15 @@ enum ProgramBoardContentPresentation: Equatable {
         fillsWorkspace ? 0 : BoardSurfaceLayout.columnTopPadding
     }
 
+    /// RR-569: with no usable Git yet the board says it is still setting up,
+    /// whatever it last loaded.
     static func resolve(
         hasSnapshot: Bool,
         hasRegisteredProjects: Bool,
-        reloadState: ProgramBoardReloadState
+        reloadState: ProgramBoardReloadState,
+        gitReady: Bool = true
     ) -> ProgramBoardContentPresentation {
+        guard gitReady else { return .settingUp }
         guard hasSnapshot else {
             if case .failed = reloadState { return .loadFailure }
             return .settingUp
@@ -1355,7 +1360,8 @@ private struct ProgramBoardContent: View {
         switch ProgramBoardContentPresentation.resolve(
             hasSnapshot: model.snapshot != nil,
             hasRegisteredProjects: model.snapshot?.hasRegisteredProjects ?? false,
-            reloadState: model.reloadState
+            reloadState: model.reloadState,
+            gitReady: model.gitReady
         ) {
         case .board:
             if let snapshot = model.snapshot {

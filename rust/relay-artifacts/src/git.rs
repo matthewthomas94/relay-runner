@@ -1,12 +1,24 @@
 //! Git plumbing as `ArtifactStore._git` runs it: `git -C <repo>`, the
 //! caller's environment without repository overrides, a fixed Relay Runner
 //! identity and the C locale, so both daemons write identical commits.
+//!
+//! Every Git Relay runs comes from [`command`]: the user's own Git, else
+//! Relay's, never Apple's `/usr/bin/git` launcher on a Mac without the
+//! developer tools (RR-569, `resolve`).
+
+mod resolve;
+
+pub use resolve::{
+    APPLE_GIT_LAUNCHER, BUNDLED_IN_CONTENTS, EXTRA_DIRECTORIES, Host, MINIMUM_VERSION, Resolved,
+    Source, SystemHost, UNAVAILABLE, Version, child_environment, child_environment_for, cli_main,
+    command, parse_version, path_with_entry, resolve_with, resolved,
+};
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::{Error, ErrorKind, Result};
 
@@ -68,7 +80,8 @@ pub fn run(
     input: Option<&[u8]>,
     allowed: &[i32],
 ) -> Result<Output> {
-    let mut child = Command::new("git")
+    let mut child = command()
+        .map_err(|error| Error::new(ErrorKind::Io, format!("git could not start: {error}")))?
         .arg("-C")
         .arg(repo)
         .args(arguments)
