@@ -3445,14 +3445,18 @@ final class AppState {
         processManager.stopTutorialTTS()
     }
 
+    /// RR-569: until a usable Git exists, the general session runs in the
+    /// plain files folder instead of the general-tasks repository, so nothing
+    /// runs Git before setup has it.
     static func prepareSessionContext(
         workingDirectory: String?,
         registry: ProjectRegistryV2Service?,
-        filesDirectory: URL = AssistantSessionStore.filesDirectory
+        filesDirectory: URL = AssistantSessionStore.filesDirectory,
+        gitReady: () -> Bool = { RelayGit.current() != nil }
     ) throws -> (context: AssistantSessionContext, projectScopeToken: ConfirmedProjectScopeToken?, workingDirectory: String) {
         var requestedProject = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if requestedProject.isEmpty || AssistantSessionStore.samePath(requestedProject, filesDirectory.path) {
-            if let registry {
+            if let registry, gitReady() {
                 requestedProject = try registry.ensureGeneralTasksProject().lastResolvedPath
             } else {
                 try FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true,

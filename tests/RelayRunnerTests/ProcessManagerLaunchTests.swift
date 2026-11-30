@@ -155,6 +155,33 @@ final class ProcessManagerLaunchTests: XCTestCase {
         }
     }
 
+    /// RR-569: both providers, their gates and the bridge run git by name, so
+    /// the Git Relay resolved is exported after the profile and before them.
+    func testLaunchScriptExportsRelaysGitBeforeGatesBridgeAndProviderForBothProviders() throws {
+        let git = try XCTUnwrap(RelayGit.current(), "this Mac has a Git for the test suite")
+        for target in [ProcessManager.AgentTarget.claude, .codex] {
+            var config = AppConfig()
+            config.general.provider = target == .claude ? .claude : .codex
+            let script = ProcessManager.launchScript(
+                relayBridge: "/App/Contents/SharedSupport/scripts/relay-bridge",
+                target: target,
+                agentBinary: "/usr/local/bin/agent",
+                config: config,
+                voiceDelivery: .appOwned,
+                relayRS: "/App/Contents/MacOS/relay-rs"
+            )
+            let exported = try XCTUnwrap(script.range(of: RelayGit.sessionEnvironment(git)))
+            let localBin = try XCTUnwrap(script.range(of: "export PATH=\"$HOME/.local/bin:$PATH\""))
+            let gate = try XCTUnwrap(script.range(of: target == .claude ? "claude-subscription" : "login status"))
+            let bridge = try XCTUnwrap(script.range(of: "--start-daemon"))
+            let provider = try XCTUnwrap(script.range(of: "exec '/usr/local/bin/agent'"))
+            XCTAssertLessThan(localBin.lowerBound, exported.lowerBound)
+            XCTAssertLessThan(exported.lowerBound, gate.lowerBound)
+            XCTAssertLessThan(exported.lowerBound, bridge.lowerBound)
+            XCTAssertLessThan(exported.lowerBound, provider.lowerBound)
+        }
+    }
+
     func testClaudeSubscriptionGateRefusesAnAPIKeyRouteWithoutPrintingIt() throws {
         guard let relayRS = BuiltRelayRS.path else { throw XCTSkip(BuiltRelayRS.notBuilt) }
         let temp = FileManager.default.temporaryDirectory

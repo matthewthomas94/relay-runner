@@ -1590,6 +1590,10 @@ final class ProgramBoardViewModel {
     var snapshot: ProgramDashboardSnapshot?
     var projectPaths: [String] = []
     var reloadState: ProgramBoardReloadState = .idle
+    /// RR-569: false until a usable Git exists; the board then says it is
+    /// still setting up and asks the daemon for nothing.
+    private(set) var gitReady = true
+    @ObservationIgnored var gitAvailability: () -> Bool = { RelayGit.current() != nil }
     var errorMessage: String?
     var isDiagnosticsExporting = false
     private(set) var workspaceIncidentID: String?
@@ -1760,6 +1764,8 @@ final class ProgramBoardViewModel {
 
     @discardableResult
     func reload() -> Task<Void, Never> {
+        gitReady = gitAvailability()
+        guard gitReady else { return Task {} }
         cancelReload()
         let attempt = beginWorkspaceAttempt()
         reloadInFlight = true
@@ -1790,6 +1796,8 @@ final class ProgramBoardViewModel {
     /// the daemon then skips its ready sweep of every project (RR-471).
     @discardableResult
     func refreshInBackground(sweepsReadyTickets: Bool = true) -> Task<Void, Never> {
+        gitReady = gitAvailability()
+        guard gitReady else { return Task {} }
         cancelReload()
         // A refresh of a healthy board opens no readiness incident; a failure
         // opens one and the next success closes it. The 10 s status poll

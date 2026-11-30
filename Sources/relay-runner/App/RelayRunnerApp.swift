@@ -18,6 +18,9 @@ struct RelayRunnerApp: App {
 
     init() {
         _ = _installSIGPIPEHandler
+        // RR-569: before anything starts a process, so every child inherits
+        // the one Git Relay runs and none reaches Apple's /usr/bin/git launcher.
+        RelayGit.prepareProcessEnvironment()
         let context = RelayInstallerContext.current()
         appDelegate.handlesDockReopenWithSettings = context == nil
         let updaterController = context == nil

@@ -3202,6 +3202,37 @@ final class ProgramBoardStatusTests: XCTestCase {
         )
     }
 
+    /// RR-569: with no usable Git the board says it is still setting up and
+    /// asks the daemon for nothing.
+    @MainActor
+    func testWithoutGitTheBoardIsStillSettingUpAndFetchesNothing() async {
+        XCTAssertEqual(
+            ProgramBoardContentPresentation.resolve(
+                hasSnapshot: true,
+                hasRegisteredProjects: true,
+                reloadState: .succeeded,
+                gitReady: false
+            ),
+            .settingUp
+        )
+        var fetches = 0
+        let model = ProgramBoardViewModel(fetchDashboard: { _ in
+            fetches += 1
+            return .empty()
+        })
+        model.gitAvailability = { false }
+        await model.reload().value
+        await model.refreshInBackground().value
+        XCTAssertFalse(model.gitReady)
+        XCTAssertEqual(fetches, 0)
+        XCTAssertEqual(model.reloadState, .idle)
+
+        model.gitAvailability = { true }
+        await model.reload().value
+        XCTAssertTrue(model.gitReady)
+        XCTAssertEqual(fetches, 1)
+    }
+
     func testProgramBoardContentPresentationTransitionsFromPassiveLoadingToBoard() {
         XCTAssertEqual(
             ProgramBoardContentPresentation.resolve(
