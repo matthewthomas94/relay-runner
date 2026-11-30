@@ -248,7 +248,7 @@ The full file format is documented at [docs/specs/orchestrator-tickets.md](specs
 | `~/Library/Application Support/relay-runner/workspaces/<sanitized-id>/` | Per-ticket worktree |
 | `~/Library/Application Support/relay-runner/workspaces/<sanitized-id>/.relay/run.log` | Worker stdout (full session trace) |
 | `~/Library/LaunchAgents/com.relay.orchestrator.plist` | launchd descriptor |
-| `/tmp/relay_orchestrator.port` | Port the daemon bound to |
+| `/tmp/relay_orchestrator-<uid>.port` | Port the daemon bound to |
 | `/tmp/relay_orchestrator.log` / `.err` | Daemon stdout / stderr |
 
 When registry v2 is enabled, Workspace and provider sessions use the [explicit project-scope state machine](architecture/project-scope-v2.md): Workspace may be empty and open without a bridge, while project work and Start Session require an explicitly selected available registered repository. The legacy Workspace-folder behavior above remains only as the reversible compatibility path.

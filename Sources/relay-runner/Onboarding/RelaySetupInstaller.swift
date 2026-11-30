@@ -197,7 +197,7 @@ final class RelaySetupInstaller {
             .appendingPathComponent("Library/LaunchAgents/com.relay.orchestrator.plist")
         guard fm.fileExists(atPath: plist), launchdJobLoaded else { return false }
 
-        let portFile = "/tmp/relay_orchestrator.port"
+        let portFile = RelayRuntimePath.orchestratorPortFile
         guard let rawPort = try? String(contentsOfFile: portFile, encoding: .utf8),
               let port = Int(rawPort.trimmingCharacters(in: .whitespacesAndNewlines)),
               port > 0,

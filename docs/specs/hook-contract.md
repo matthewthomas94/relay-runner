@@ -56,7 +56,7 @@ The suite sets these and no others, apart from `PATH`, `HOME` and, in one case, 
 | `RELAY_APP_SESSION_ID`, `RELAY_RECOVERY_GENERATION`, `RELAY_ACTOR_ROLE`, `RELAY_FOREGROUND_GATE_HANDLE` | both | Foreground ownership. It holds when the role is `foreground_pm` or `foreground_manual` and the other three are non-empty. |
 | `RELAY_PROVIDER_SESSION_ID` | both | The app's id for this provider launch (a UUID). |
 | `RELAY_SESSION_KEY` | both | The voice session key. The reply helper falls back to the last component of `RELAY_SESSION_SPOOL_DIR`. The hook claims this session's agent notices and checks its checkout claims. |
-| `ORCHESTRATOR_PORT_FILE`, `ORCHESTRATOR_DEFAULT_PORT` | hook | Where the orchestrator daemon listens (default `/tmp/relay_orchestrator.port`, else port 7634), for the agent-notice claim and the checkout-claim check. |
+| `ORCHESTRATOR_PORT_FILE`, `ORCHESTRATOR_DEFAULT_PORT` | hook | Where the orchestrator daemon listens (default `/tmp/relay_orchestrator-<uid>.port`, else port 7634), for the agent-notice claim and the checkout-claim check. |
 | `RELAY_SESSION_SPOOL_DIR` | reply helper | The session's spool directory. |
 | `VOICE_COMMAND_CLAIM_FILE` | both | The command this session claimed (input). |
 | `VOICE_COMMAND_STATE_FILE` | both | The newest command and its dispositions (input). |

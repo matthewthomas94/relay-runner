@@ -102,7 +102,7 @@ final class PersonalFileStorageModel: ObservableObject {
     }
 
     private func request<Response: Decodable>(_ route: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Response {
-        let portText = try? String(contentsOfFile: "/tmp/relay_orchestrator.port", encoding: .utf8)
+        let portText = try? String(contentsOfFile: RelayRuntimePath.orchestratorPortFile, encoding: .utf8)
         let port = portText.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 7634
         guard let url = URL(string: "http://127.0.0.1:\(port)/v1/personal-storage/\(route)") else {
             throw URLError(.badURL)

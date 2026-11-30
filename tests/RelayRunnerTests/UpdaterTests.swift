@@ -122,6 +122,15 @@ final class UpdaterTests: XCTestCase {
         ))
     }
 
+    func testUpdaterStartsForStandardAccountCopyInUserApplications() {
+        let user = URL(fileURLWithPath: "/Users/standard/Applications", isDirectory: true)
+        XCTAssertTrue(RelayUpdaterController.shouldStartAutomatically(
+            installerContext: nil,
+            bundleURL: user.appendingPathComponent("Relay Runner.app", isDirectory: true),
+            applicationsURLs: [URL(fileURLWithPath: "/Applications", isDirectory: true), user]
+        ))
+    }
+
     func testUpdaterDoesNotStartForInstallerContext() {
         let context = RelayInstallerContext(
             sourceBundleURL: URL(

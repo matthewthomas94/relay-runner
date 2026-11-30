@@ -50,7 +50,7 @@ final class WatchdogSessionRecoveryTests: XCTestCase {
             ] {
                 XCTAssertFalse(unconditional.contains(preserved), preserved)
             }
-            XCTAssertTrue(unconditional.contains("/tmp/voice_bridge.sock"))
+            XCTAssertTrue(unconditional.contains(RelayRuntimePath.bridgeSocket))
             XCTAssertTrue(unconditional.contains("\"$SPOOL\"/voice_cmd_ready.meta"))
             let manualOnly = try XCTUnwrap(lines.firstIndex {
                 $0.contains("if [ -z \"$RELAY_SESSION_SPOOL_DIR\" ] && [ -z \"$RELAY_PROVIDER_SESSION_ID\" ]; then")

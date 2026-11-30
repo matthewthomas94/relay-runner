@@ -15,7 +15,7 @@ struct ToggleBoardTool: MCPTool {
 
     func call(arguments: [String: Any]) async throws -> [[String: Any]] {
         guard ConfirmationClient.notifyToolFiredAndWait(toolName: name) else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
 
         switch ConfirmationClient.requestBoardToggle() {

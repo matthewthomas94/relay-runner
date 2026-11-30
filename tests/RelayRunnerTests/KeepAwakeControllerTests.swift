@@ -834,8 +834,14 @@ final class KeepAwakeControllerTests: XCTestCase {
         XCTAssertFalse(KeepAwakeState.enabling.isOn)
         XCTAssertFalse(KeepAwakeState.failed("x").isOn)
         XCTAssertFalse(KeepAwakeState.description.contains("administrator"))
-        XCTAssertEqual(GeneralSettingsTab.keepAwakeDescription(.off), KeepAwakeState.description)
+        XCTAssertEqual(GeneralSettingsTab.keepAwakeDescription(.off, isAdministrator: true), KeepAwakeState.description)
         XCTAssertTrue(GeneralSettingsTab.keepAwakeDescription(.awaitingApproval).hasSuffix(KeepAwakeState.awaitingApproval.status))
+        // A standard account hears it needs an administrator before turning it on.
+        XCTAssertTrue(GeneralSettingsTab.keepAwakeDescription(.off, isAdministrator: false)
+            .hasSuffix(KeepAwakeState.administratorNote))
+        XCTAssertTrue(KeepAwakeState.administratorNote.contains("administrator"))
+        XCTAssertFalse(GeneralSettingsTab.keepAwakeDescription(.on(ownsSleepSetting: true), isAdministrator: false)
+            .contains(KeepAwakeState.administratorNote))
     }
 
     func testPmsetParsingNeverGuessesAnUnreadableValue() {

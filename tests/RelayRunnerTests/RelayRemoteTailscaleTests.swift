@@ -40,6 +40,14 @@ final class RelayRemoteTailscaleTests: XCTestCase {
         XCTAssertEqual(p.buttons, [.install, .downloadPage, .checkAgain])
     }
 
+    func testStandardAccountIsToldTheInstallNeedsAnAdministratorBeforeStarting() {
+        let standard = TailscalePresentation.resolve(.notInstalled, isAdministrator: false)
+        XCTAssertTrue(standard.description.contains("needs an administrator"))
+        XCTAssertEqual(standard.buttons, [.install, .downloadPage, .checkAgain])
+        let admin = TailscalePresentation.resolve(.notInstalled, isAdministrator: true)
+        XCTAssertFalse(admin.description.contains("administrator"))
+    }
+
     func testInstalledButNotRunningOffersOpen() {
         let p = TailscalePresentation.resolve(.notRunning)
         XCTAssertEqual(p.title, "Tailscale isn't running")

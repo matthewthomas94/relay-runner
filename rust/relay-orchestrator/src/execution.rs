@@ -252,6 +252,8 @@ impl Daemon {
         let attempt = inputs.attempt.to_string();
         let run_id = inputs.run_id.to_string();
         let port_file = self.paths.port_file.to_string_lossy().into_owned();
+        // RR-574: name the helpers of the copy that actually runs.
+        let template = relay_artifacts::paths::localize_app_path(&template);
         Ok(render_template(
             &template,
             &[

@@ -274,7 +274,7 @@ final class RelaySessionControl {
     }
 }
 
-/// Listens on `/tmp/relay_session_control.sock` while the app runs (RR-456),
+/// Listens on `/tmp/relay_session_control-<uid>.sock` while the app runs (RR-456),
 /// owner-only like the Relay Actions and pairing sockets, and accepts only
 /// peers with this user's uid. It is the app's command surface with two kinds
 /// of client, told apart by a connection's first line:
@@ -285,8 +285,8 @@ final class RelaySessionControl {
 ///   replies from `RelayAppCommands`. A connection that began with anything
 ///   else is refused app commands, so a phone can never reach them.
 final class RelaySessionControlServer: @unchecked Sendable {
-    static let defaultSocketPath = "/tmp/relay_session_control.sock"
-    static let defaultBridgeSocketPath = "/tmp/relay_remote.sock"
+    static let defaultSocketPath = RelayRuntimePath.sessionControlSocket
+    static let defaultBridgeSocketPath = RelayRuntimePath.remoteSocket
 
     /// Confined to `queue`; Relay App's main-actor hop only carries it back there.
     private final class Client: @unchecked Sendable {

@@ -43,25 +43,25 @@ iPhone (Relay Remote app)
 Mac                                         v
   sshd (Remote Login) -> authorized_keys forced command
       -> relay-remote-shell --device <device_id>          (bundled Swift helper, stdin/stdout)
-          <-> /tmp/relay_remote.sock                       (Unix stream socket, bridge-owned)
+          <-> /tmp/relay_remote-<uid>.sock                       (Unix stream socket, bridge-owned)
               services/relay_remote.py inside voice_bridge.py
                  - utterances  -> bridge ingress queue -> command pipeline -> PM session
                  - controls    -> existing __TTS_STOP__ / __INTERRUPT__ / __CANCEL__ / __PLAY__ / __REPLAY__
                  - speech      <- SpeechCoordinator remote sink (Kokoro synthesises; the Mac speaker stays closed)
-          <-> /tmp/relay_session_control.sock              (Unix stream socket, app-owned, RR-456)
+          <-> /tmp/relay_session_control-<uid>.sock              (Unix stream socket, app-owned, RR-456)
                  - session_command -> list projects, start, stop, state
                  - workspace_command, settings_command (RR-532) -> Workspace feed, settings
   Relay Runner.app
-     - pairing UI, authorized_keys writer, /tmp/relay_remote_pair.sock
+     - pairing UI, authorized_keys writer, /tmp/relay_remote_pair-<uid>.sock
      - microphone and speaker gate while a remote device is active, status, keep-awake
-     - session control: /tmp/relay_session_control.sock while the app runs
+     - session control: /tmp/relay_session_control-<uid>.sock while the app runs
 ```
 
 | Component | Lives in | Responsibility |
 | --- | --- | --- |
 | Relay Remote iOS app | new `ios/` project in this repo plus a shared SwiftPM protocol target | Capture speech, transcribe on device, hold the SSH connection, play the Mac's reply audio or speak text frames that carry none, pair and store the device key |
 | `relay-remote-shell` | new Swift executable target, embedded and signed by `scripts/build-dmg.sh` | The forced command. Copies NDJSON between the SSH channel and the bridge socket, or the session-control socket when no bridge listens; enforces frame limits, exits when either side closes |
-| Relay Remote server | Rust module `rust/relay-rs/src/remote/` (RR-491), hosted in-process by the voice bridge (`relay-rs bridge`); it replaced `services/relay_remote.py`, removed in RR-487 | Owns `/tmp/relay_remote.sock`, device sessions, sequence numbers and the replay buffer; feeds utterances into the bridge's ingress; is the speech coordinator's remote sink |
+| Relay Remote server | Rust module `rust/relay-rs/src/remote/` (RR-491), hosted in-process by the voice bridge (`relay-rs bridge`); it replaced `services/relay_remote.py`, removed in RR-487 | Owns `/tmp/relay_remote-<uid>.sock`, device sessions, sequence numbers and the replay buffer; feeds utterances into the bridge's ingress; is the speech coordinator's remote sink |
 | Pairing and gate | `Sources/relay-runner` | Pairing flow and `~/.ssh/authorized_keys` management, Remote Login detection, suspending the Mac microphone and Kokoro output while a phone is active, status in the notch and menu bar, no-idle-sleep assertion |
 | `RelayRemoteProtocol` | SwiftPM library target (macOS 14, iOS 18) with a Rust twin | Frame schema, codec and golden test vectors shared by the helper, the iOS app and the bridge |
 
@@ -75,7 +75,7 @@ Mac                                         v
 2. The app generates a pairing id, a one-time token and an ephemeral Ed25519 keypair, and installs the ephemeral public key in `~/.ssh/authorized_keys` as `command="<shim> --pair <pairing_id>",restrict,expiry-time="<now+10 minutes, UTC>"`.
 3. The app shows a QR code containing the protocol version, reachable host candidates (Bonjour host name, LAN addresses, tailnet name if present), the SSH port, the SHA-256 fingerprints of the Mac's host keys, the pairing id, the ephemeral private seed and the token. A copy-as-text fallback exists for Universal Clipboard. The QR is shown on the Mac's own screen only and is single use.
 4. The phone scans the QR, creates its permanent device key in the Secure Enclave (P-256, exposed to SSH as `ecdsa-sha2-nistp256`), connects with the ephemeral key, verifies the host key against the pinned fingerprints, and sends a `pair` frame with the token, its public key, a device id and a display name.
-5. The helper in `--pair` mode forwards that frame to the app over `/tmp/relay_remote_pair.sock`. The app verifies the token and shows a confirmation sheet naming the device and its key fingerprint. Only after the user clicks Allow does the app append `command="<shim> --device <device_id>",restrict <public key> relay-remote:<device_id>` and remove the ephemeral line. The phone receives `paired`, discards the ephemeral key, and from then on authenticates with its own key only.
+5. The helper in `--pair` mode forwards that frame to the app over `/tmp/relay_remote_pair-<uid>.sock`. The app verifies the token and shows a confirmation sheet naming the device and its key fingerprint. Only after the user clicks Allow does the app append `command="<shim> --device <device_id>",restrict <public key> relay-remote:<device_id>` and remove the ephemeral line. The phone receives `paired`, discards the ephemeral key, and from then on authenticates with its own key only.
 6. Unpairing, on either side, removes that device's line. The app also offers an optional `from="<home CIDR>,<tailnet CIDR>"` restriction per device.
 
 The app manages only lines carrying its `relay-remote:<device_id>` comment marker, writes the file atomically (temporary file plus rename), creates `~/.ssh` with mode 700 and the file with mode 600 when missing, and refuses to proceed when the directory or file is group- or world-writable because `sshd` would reject the key under `StrictModes`. `scripts/relay-runner.entitlements` carries no App Sandbox entitlement, so the app can write under `~/.ssh` directly.
@@ -142,7 +142,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 | Phone frame | Served by | Answer |
 | --- | --- | --- |
 | `hello`, `utterance`, `control`, `remote_mode`, `ack`, `ping` | Voice bridge (`rust/relay-rs/src/remote/server.rs`) | `welcome`, `accepted`, `speech`, `speech_audio`, `speech_control`, `status`, `pong` |
-| `session_command` | App, `/tmp/relay_session_control.sock` (`RelaySessionControl.swift`) | `session_state` |
+| `session_command` | App, `/tmp/relay_session_control-<uid>.sock` (`RelaySessionControl.swift`) | `session_state` |
 | `workspace_command` (RR-532) | App, `RelayRemoteWorkspaceFeed.swift` | `workspace_state`; RR-551: `get` is answered with `workspace_ticket` |
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
 
@@ -234,9 +234,9 @@ Each returns false when no channel is up, so a request the user made earlier is 
 
 ### Session control
 
-Relay Runner listens on `/tmp/relay_session_control.sock` whenever the app runs, with or without a session (RR-456). The socket is created mode 600, every connection's uid is checked with `getpeereid`, and its phone-side client is `relay-remote-shell`, which only a paired device's forced command runs. The same socket also carries [Relay App](relay-app.md)'s `app_command` lines (RR-459); a connection whose first line is `identify`, as every helper connection's is, is refused app commands, so a phone can only reach `session_command`.
+Relay Runner listens on `/tmp/relay_session_control-<uid>.sock` whenever the app runs, with or without a session (RR-456). The socket is created mode 600, every connection's uid is checked with `getpeereid`, and its phone-side client is `relay-remote-shell`, which only a paired device's forced command runs. The same socket also carries [Relay App](relay-app.md)'s `app_command` lines (RR-459); a connection whose first line is `identify`, as every helper connection's is, is refused app commands, so a phone can only reach `session_command`.
 
-- **Routing.** `relay-remote-shell --device` connects to `/tmp/relay_remote.sock` when a session's bridge listens, as before. When it does not, the helper connects to the session-control socket instead; the app answers the helper's `identify` with `session_state` and the project list, ignores `hello` and answers `ping`. While attached to a bridge, the helper opens the session-control socket on the phone's first app command (`session_command`, and since RR-532 `workspace_command` and `settings_command`) and sends every app command there, so Stop and the running project's name work from an attached session; without the app it answers `app_unavailable`. When neither socket listens the helper writes `session_state` with `app_running: false` and exits. An SSH failure remains "Mac unreachable" on the phone. The `status` and `--pair` modes never fall back.
+- **Routing.** `relay-remote-shell --device` connects to `/tmp/relay_remote-<uid>.sock` when a session's bridge listens, as before. When it does not, the helper connects to the session-control socket instead; the app answers the helper's `identify` with `session_state` and the project list, ignores `hello` and answers `ping`. While attached to a bridge, the helper opens the session-control socket on the phone's first app command (`session_command`, and since RR-532 `workspace_command` and `settings_command`) and sends every app command there, so Stop and the running project's name work from an attached session; without the app it answers `app_unavailable`. When neither socket listens the helper writes `session_state` with `app_running: false` and exits. An SSH failure remains "Mac unreachable" on the phone. The `status` and `--pair` modes never fall back.
 - **Commands.** `list_projects` and `state` report. `start` with a registered, available `project_id` calls `AppState.newSession(workingDirectory:)` with that project's path, the path the Workspace Start button uses, without raising the Workspace; the session uses the Mac's provider, model and effort defaults and behaves exactly like one started on the Mac, including its voice-command authority. `stop` calls `AppState.endSession()`. RR-532: a `start` without `project_id` starts in the built-in general-tasks project, the project the Mac's own Start Session uses by default, and is otherwise the same as a start that names it; RR-534: while a session runs, a `start` naming an agent and no `project_id` starts that agent beside the running ones in the running project, as the Mac's "+" does; "Choose a project to start." remains only for a Mac whose registry cannot provide that project. A `start` while another project's session runs is refused with an `error` naming it; starting the running project again only reports it. RR-523: `start` carries an optional `agent` slug (`puck`, `isabella`, `george`, `sky`); a named agent not yet running in the project starts beside the running ones, and an unknown one is refused. A `start` without `agent`, from an older phone build, starts the most recently active agent, or Puck if none has run. `session_state` reports `active_agent` and `running_agents` (table order) while a session runs. `client_id` de-duplicates a retried command.
 - **States.** `none`, then `starting` from the accepted start until the bridge's Relay Remote socket answers `status` with `running`, then `ready`; `failed` with an `error` when the app refuses the start or the session ends before it is ready. The app pushes each change to connected helpers once a second. A `stop` reports `none` at once.
 - **Attach.** On a session-control channel, `ready` closes the channel and the phone reconnects at once, so the helper attaches to the new bridge and `hello` carries the Remote mode as usual. If the channel reports `ready` on arrival, the phone reconnects after its normal backoff instead. Utterances typed before the session existed stay queued and are sent after `welcome`. After each `welcome` the phone sends `session_command` `state` to learn the running project.
@@ -249,7 +249,7 @@ Relay Runner listens on `/tmp/relay_session_control.sock` whenever the app runs,
 | Command metadata | `_begin_relay_command` in `services/voice_bridge.py` records seq, id, source text, receipt time and recovery generation, and `RelayCommandMetadata` in `services/pm_frontstage.py` carries seq, id, provider and source text. Neither has an origin field. Both gain `input_source` (`mac-mic`, `relay-remote`, `manual`) and `device_id`, written through to the spool `.meta` and the state file so the PM session and the reply path can see where a command came from. Existing readers ignore unknown keys. |
 | Controls | The `__`-prefixed control map and dispatch in `voice_bridge.py` stay as they are. The remote module submits the mapped token for a `control` frame through the same queue, so a phone tap behaves exactly like the Mac hotkey. |
 | Speech egress | The bridge constructs `SpeechCoordinator` with a Kokoro `tts_executor`. The coordinator gains a remote sink: when the command's `input_source` is `relay-remote`, or when a device is the active output device for lifecycle and messenger speech, `read_out` serializes the intent (`to_worker_payload()` subset) into a `speech` frame instead of playing it through the Mac's speaker; when remote audio is available the TTS worker then synthesises it in a synthesise-only mode and the coordinator streams each sentence as `speech_audio` parts (RR-457), `stop_playback` and skip become `speech_control` frames and cancel that synthesis, and the device's `ack` feeds `record_realization`. When the device is disconnected, speech is held in the replay buffer rather than spoken on the Mac, for up to the buffer window. |
-| Mac microphone and speaker | `STTEngine.suspendForReferenceAudio()` already returns a token that silences `writeVoiceOutput` while a Settings voice preview plays. That becomes a reason-based suspension with a `remoteInput` reason. The bridge posts `remote_device` events on `/tmp/voice_state.sock`; `StateEventBus` hands them to `AppState`, which suspends the microphone while a phone is the active input and resumes it when the phone disconnects or the user takes over on the Mac. Kokoro synthesises remote-routed speech without the speech player, so no Mac audio device opens and `VoiceAudioLease` is untouched. |
+| Mac microphone and speaker | `STTEngine.suspendForReferenceAudio()` already returns a token that silences `writeVoiceOutput` while a Settings voice preview plays. That becomes a reason-based suspension with a `remoteInput` reason. The bridge posts `remote_device` events on `/tmp/voice_state-<uid>.sock`; `StateEventBus` hands them to `AppState`, which suspends the microphone while a phone is the active input and resumes it when the phone disconnects or the user takes over on the Mac. Kokoro synthesises remote-routed speech without the speech player, so no Mac audio device opens and `VoiceAudioLease` is untouched. |
 | Status | The notch and menu bar show `Remote: <device name>` while a device is active, mirroring the existing recording state surfaces. |
 | Keep-awake | While at least one device is connected the app holds a prevent-idle-system-sleep power assertion. A closed lid or a manual sleep still disconnects, and the phone says so. |
 | Reply ownership | `services/relay_reply.py` and its foreground ownership checks are unchanged. The PM session replies exactly as today; routing happens after the coordinator accepts the reply. |
@@ -295,7 +295,7 @@ Relay Runner listens on `/tmp/relay_session_control.sock` whenever the app runs,
 
 - Authentication is public-key only for Relay's keys. Each device key is bound to `command="<shim> --device <device_id>",restrict`, so even a stolen phone key yields one program, no shell, no PTY, no forwarding. Device identity comes from the `authorized_keys` line that `sshd` matched, never from anything the phone claims.
 - The host key is pinned at pairing. There is no trust-on-first-use path in the client.
-- `/tmp/relay_remote.sock`, `/tmp/relay_remote_pair.sock` and `/tmp/relay_session_control.sock` are mode 600 and the listeners verify the peer's uid with `getpeereid`; the forced command runs as the login user, so the check passes without any secret in the environment. The session-control socket starts and stops sessions only through the app's own Start and End Session paths.
+- `/tmp/relay_remote-<uid>.sock`, `/tmp/relay_remote_pair-<uid>.sock` and `/tmp/relay_session_control-<uid>.sock` are mode 600 and the listeners verify the peer's uid with `getpeereid`; the forced command runs as the login user, so the check passes without any secret in the environment. The session-control socket starts and stops sessions only through the app's own Start and End Session paths.
 - Pairing keys expire by `expiry-time=` and are removed on completion; a permanent key is installed only after a click on the Mac that shows the device's fingerprint.
 - Relay never prints key material, tokens or fingerprints into logs, run logs or tickets. The QR payload is rendered once and is not persisted.
 - Enabling Remote Login exposes `sshd` password authentication for the Mac user by default. Relay Remote does not need it. The user guide shows the one-time, administrator-run drop-in `/etc/ssh/sshd_config.d/01-relay-remote.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, notes that macOS upgrades can reset `/etc/ssh/sshd_config` but keep the drop-in directory, and recommends leaving "Allow full disk access for remote users" off. The app does not edit `/etc`.
@@ -376,7 +376,7 @@ Add a `RelayRemoteProtocol` SwiftPM library target (macOS 14, iOS 18) and a Pyth
 
 ### 4. Bridge remote session module
 
-Add `services/relay_remote.py`, owned by `voice_bridge.py`: the `/tmp/relay_remote.sock` listener with a peer-uid check, device sessions keyed by the `--device` id the helper passes, an ingress queue that wakes the existing FIFO select loop, `input_source` and `device_id` carried through `_begin_relay_command`, the spool `.meta`, the state file and `RelayCommandMetadata`, and `control` frames mapped to the existing `__` tokens. Microphone ordering is preserved and existing readers ignore the new fields.
+Add `services/relay_remote.py`, owned by `voice_bridge.py`: the `/tmp/relay_remote-<uid>.sock` listener with a peer-uid check, device sessions keyed by the `--device` id the helper passes, an ingress queue that wakes the existing FIFO select loop, `input_source` and `device_id` carried through `_begin_relay_command`, the spool `.meta`, the state file and `RelayCommandMetadata`, and `control` frames mapped to the existing `__` tokens. Microphone ordering is preserved and existing readers ignore the new fields.
 
 - Mode: `implementation`.
 - Depends on: 3.
@@ -394,7 +394,7 @@ Give `SpeechCoordinator` a per-device sink: `read_out` for remote-originated com
 
 ### 6. relay-remote-shell forced-command helper and packaging
 
-New Swift executable target: `--device <id>` mode copying NDJSON between stdin/stdout and `/tmp/relay_remote.sock`, `--pair <id>` mode for `/tmp/relay_remote_pair.sock`, an allow-listed `status` read from `SSH_ORIGINAL_COMMAND`, frame-size enforcement, a structured `error` frame when no socket is listening, and exit when either side closes. Embed and sign it in `scripts/build-dmg.sh` next to the existing SharedSupport launchers.
+New Swift executable target: `--device <id>` mode copying NDJSON between stdin/stdout and `/tmp/relay_remote-<uid>.sock`, `--pair <id>` mode for `/tmp/relay_remote_pair-<uid>.sock`, an allow-listed `status` read from `SSH_ORIGINAL_COMMAND`, frame-size enforcement, a structured `error` frame when no socket is listening, and exit when either side closes. Embed and sign it in `scripts/build-dmg.sh` next to the existing SharedSupport launchers.
 
 - Mode: `implementation`.
 - Depends on: 3.
@@ -403,7 +403,7 @@ New Swift executable target: `--device <id>` mode copying NDJSON between stdin/s
 
 ### 7. Pairing flow and authorized_keys management
 
-Settings section in the app: Remote Login detection via the SSH banner on loopback and a deep link to System Settings; QR pairing with an ephemeral Ed25519 key installed with `command="... --pair"`, `restrict` and `expiry-time=`; the `/tmp/relay_remote_pair.sock` listener; a confirmation sheet showing device name and key fingerprint; an atomic `~/.ssh/authorized_keys` writer scoped to `relay-remote:<device_id>` marker lines, creating `~/.ssh` as 700 and the file as 600 and refusing unsafe modes; unpair; the optional `from=` restriction; and the per-user shim at `~/Library/Application Support/relay-runner/bin/relay-remote-shell` rewritten at launch.
+Settings section in the app: Remote Login detection via the SSH banner on loopback and a deep link to System Settings; QR pairing with an ephemeral Ed25519 key installed with `command="... --pair"`, `restrict` and `expiry-time=`; the `/tmp/relay_remote_pair-<uid>.sock` listener; a confirmation sheet showing device name and key fingerprint; an atomic `~/.ssh/authorized_keys` writer scoped to `relay-remote:<device_id>` marker lines, creating `~/.ssh` as 700 and the file as 600 and refusing unsafe modes; unpair; the optional `from=` restriction; and the per-user shim at `~/Library/Application Support/relay-runner/bin/relay-remote-shell` rewritten at launch.
 
 - Mode: `implementation`.
 - Depends on: 6.
@@ -412,7 +412,7 @@ Settings section in the app: Remote Login detection via the SSH banner on loopba
 
 ### 8. Mac microphone gate, status and keep-awake
 
-The bridge posts `remote_device` active, inactive and disconnected events on `/tmp/voice_state.sock` as the phone's Remote mode switch changes (RR-454); `AppState` suspends the microphone through a reason-based extension of `suspendForReferenceAudio` while a phone is active and resumes on inactive, disconnect or user takeover; the notch and menu bar show `Remote: <device>` while Remote mode is active; a prevent-idle-sleep assertion is held only while Remote mode is active.
+The bridge posts `remote_device` active, inactive and disconnected events on `/tmp/voice_state-<uid>.sock` as the phone's Remote mode switch changes (RR-454); `AppState` suspends the microphone through a reason-based extension of `suspendForReferenceAudio` while a phone is active and resumes on inactive, disconnect or user takeover; the notch and menu bar show `Remote: <device>` while Remote mode is active; a prevent-idle-sleep assertion is held only while Remote mode is active.
 
 - Mode: `implementation`.
 - Depends on: 4.

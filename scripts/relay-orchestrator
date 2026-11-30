@@ -33,7 +33,8 @@ emit_progress() {
 ORCH_DIR="$USER_DATA_DIR/orchestrator"
 LOG_FILE="${RELAY_ORCHESTRATOR_LOG_FILE:-/tmp/relay_orchestrator.log}"
 ERR_FILE="${RELAY_ORCHESTRATOR_ERR_FILE:-/tmp/relay_orchestrator.err}"
-PORT_FILE="${RELAY_ORCHESTRATOR_PORT_FILE:-/tmp/relay_orchestrator.port}"
+# RR-574: per account, as the daemon names it in the shared /tmp.
+PORT_FILE="${RELAY_ORCHESTRATOR_PORT_FILE:-/tmp/relay_orchestrator-$(id -u).port}"
 HEALTH_WAIT_ATTEMPTS="${RELAY_ORCHESTRATOR_HEALTH_WAIT_ATTEMPTS:-100}"
 
 PLIST_LABEL="com.relay.orchestrator"

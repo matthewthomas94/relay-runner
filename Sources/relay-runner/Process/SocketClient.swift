@@ -5,13 +5,13 @@ enum SocketClient {
     /// Send a command to the voice bridge control socket.
     @discardableResult
     static func bridgeSend(_ command: String) -> Bool {
-        sendDatagram(command, to: "/tmp/voice_bridge.sock")
+        sendDatagram(command, to: RelayRuntimePath.bridgeSocket)
     }
 
     /// Send a command to the TTS worker control socket.
     @discardableResult
     static func ttsSend(_ command: String) -> Bool {
-        sendDatagram(command, to: "/tmp/tts_control.sock")
+        sendDatagram(command, to: RelayRuntimePath.ttsControlSocket)
     }
 
     // MARK: - Unix datagram send

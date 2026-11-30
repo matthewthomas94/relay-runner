@@ -26,7 +26,7 @@ Each case builds a sandbox under a fresh `/tmp/rbc-XXXX` folder (short, because 
 
 ### The isolation switch
 
-Before RR-483 several bridge paths were fixed under `/tmp`. They now resolve under `RELAY_BRIDGE_RUNTIME_DIR`, whose default is `/tmp`, so a session that does not set it is unchanged. This is the same switch RR-485 gave the orchestrator daemon (`RELAY_ORCHESTRATOR_RUNTIME_DIR`). `VOICE_STATE_SOCK` is also honoured by the bridge now; the speech service already read it, and the app already sets it to `/tmp/voice_state.sock`, the same path. No other behaviour changed.
+Before RR-483 several bridge paths were fixed under `/tmp`. They now resolve under `RELAY_BRIDGE_RUNTIME_DIR`, whose default is `/tmp`, so a session that does not set it is unchanged. This is the same switch RR-485 gave the orchestrator daemon (`RELAY_ORCHESTRATOR_RUNTIME_DIR`). `VOICE_STATE_SOCK` is also honoured by the bridge now; the speech service already read it, and the app already sets it to `/tmp/voice_state-<uid>.sock`, the same path. No other behaviour changed.
 
 ### The Rust bridge
 
@@ -90,13 +90,13 @@ The suite sets every variable below in each sandbox unless the Case column names
 | --- | --- | --- | --- |
 | `RELAY_BRIDGE_RUNTIME_DIR` | `/tmp` | Folder for the bridge's own files: `voice_bridge.pid`, `.cwd`, `.provider`, `.spool`, `voice_bridge_watchdog_restart`, `voice_bridge_stop_requested`, `tts_in.fifo`, `voice_command_state.json` and `relay-sessions/`. | process/test_startup_creates_the_fifos_and_sockets_at_their_configured_paths |
 | `VOICE_FIFO` | `/tmp/voice_in.fifo` | The voice input FIFO ([FIFO tokens](#fifo-tokens)). | fifo/test_user_turn_starts_a_command_for_speech_messenger_and_mailbox |
-| `BRIDGE_CONTROL_SOCK` | `/tmp/voice_bridge.sock` | Datagram control socket ([Control socket](#control-socket)). | process/test_ping_and_unknown_commands_leave_the_bridge_running |
-| `VOICE_STATE_SOCK` | `<runtime>/voice_state.sock` | The overlay's datagram socket the bridge sends state to. | fifo/test_user_turn_starts_a_command_for_speech_messenger_and_mailbox |
-| `RELAY_REMOTE_SOCK` | `/tmp/relay_remote.sock` | Relay Remote stream socket. | remote/test_first_hello_is_welcomed_fresh |
-| `TTS_CONTROL_SOCK` | `/tmp/tts_control.sock` | Passed to the speech service. | process/test_startup_starts_the_speech_service_with_the_session_paths |
+| `BRIDGE_CONTROL_SOCK` | `/tmp/voice_bridge-<uid>.sock` | Datagram control socket ([Control socket](#control-socket)). | process/test_ping_and_unknown_commands_leave_the_bridge_running |
+| `VOICE_STATE_SOCK` | `/tmp/voice_state-<uid>.sock`, or `<runtime>/voice_state.sock` with `RELAY_BRIDGE_RUNTIME_DIR` set | The overlay's datagram socket the bridge sends state to. | fifo/test_user_turn_starts_a_command_for_speech_messenger_and_mailbox |
+| `RELAY_REMOTE_SOCK` | `/tmp/relay_remote-<uid>.sock` | Relay Remote stream socket. | remote/test_first_hello_is_welcomed_fresh |
+| `TTS_CONTROL_SOCK` | `/tmp/tts_control-<uid>.sock` | Passed to the speech service. | process/test_startup_starts_the_speech_service_with_the_session_paths |
 | `RELAY_SPEECH_SERVICE_CMD` | unset | The speech service command; unset starts `RELAY_SPEECH_BINARY`. | process/test_startup_starts_the_speech_service_with_the_session_paths |
 | `RELAY_SPEECH_BINARY` | the `relay-speech` beside `relay-rs` | The speech service started when `RELAY_SPEECH_SERVICE_CMD` is unset. | process/test_without_a_command_the_bridge_starts_relay_speech |
-| `RELAY_SPEECH_SERVICE_SOCK` | `/tmp/relay_speech_service.sock` | The speech service's socket. | process/test_startup_starts_the_speech_service_with_the_session_paths |
+| `RELAY_SPEECH_SERVICE_SOCK` | `/tmp/relay_speech_service-<uid>.sock` | The speech service's socket. | process/test_startup_starts_the_speech_service_with_the_session_paths |
 | `SPEECH_EVENT_LOG` | `/tmp/relay_speech_events.jsonl` | Passed to the speech service. | process/test_startup_starts_the_speech_service_with_the_session_paths |
 | `VOICE_INTENT_INBOX` | `/tmp/relay_intent_inbox.sqlite3` | The durable intent inbox. | commands/test_claim_then_acknowledgement_moves_the_intent_through_its_states |
 | `VOICE_PROVIDER_TURNS_FILE` | `/tmp/voice_provider_turns.json` | The v1 provider turn ledger the completion hook writes (input). | commands/test_a_provider_turn_in_the_ledger_acknowledges_a_claim |
@@ -119,7 +119,7 @@ The suite sets every variable below in each sandbox unless the Case column names
 | `VOICE_COMMAND_CLAIM_FILE` | `<spool or runtime>/voice_cmd_claimed.json` | The claim file. | commands/test_a_manual_bridge_uses_the_legacy_mailbox_paths |
 | `VOICE_MANUAL_CLAIM_ACK_FILE` | `<spool or runtime>/voice_cmd_manual_ack.json` | The claim acknowledgement. | commands/test_a_manual_bridge_uses_the_legacy_mailbox_paths |
 | `RELAY_RUNNER_PROVIDER` | config `[general] provider` | Provider the bridge reports. | process/test_startup_registers_the_orchestrator_session_and_heartbeats_it |
-| `ORCHESTRATOR_PORT_FILE` | `/tmp/relay_orchestrator.port` | Where the daemon's port is read. | process/test_startup_registers_the_orchestrator_session_and_heartbeats_it |
+| `ORCHESTRATOR_PORT_FILE` | `/tmp/relay_orchestrator-<uid>.port` | Where the daemon's port is read. | process/test_startup_registers_the_orchestrator_session_and_heartbeats_it |
 | `ORCHESTRATOR_DEFAULT_PORT` | `7634` | Port used without a port file; the suite sets `9`, which nothing answers. | process/test_bridge_runs_and_delivers_commands_without_the_daemon |
 | `ORCHESTRATOR_HEARTBEAT_SECONDS` | `10` | Heartbeat interval. | process/test_startup_registers_the_orchestrator_session_and_heartbeats_it |
 | `MESSENGER_OUTCOME_POLL_SECONDS` | `2` | Outcome poll interval. | replies/test_daemon_outcomes_are_spoken_and_marked_delivered |

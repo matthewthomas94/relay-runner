@@ -4,7 +4,7 @@ import Foundation
 //
 // The MCP helper remains the provider-facing protocol adapter for Codex and
 // Claude. Permission-gated CGEvent posting is hosted by the running Relay
-// Runner app process over /tmp/relay_actions.sock so Accessibility attribution
+// Runner app process over /tmp/relay_actions-<uid>.sock so Accessibility attribution
 // belongs to Relay Runner, not the agent host.
 
 // MARK: - Click

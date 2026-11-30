@@ -64,7 +64,8 @@ enum HostedToolOutcome {
 }
 
 enum ConfirmationClient {
-    static let socketPath = "/tmp/relay_actions.sock"
+    /// Per account (RR-574), matching the app's `RelayRuntimePath.actionsSocket`.
+    static let socketPath = "/tmp/relay_actions-\(getuid()).sock"
     private static let maxReplyBytes = 32 * 1024 * 1024
 
     static func notifyToolFired(toolName: String) {

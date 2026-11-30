@@ -5,6 +5,7 @@ import argparse
 import functools
 import json
 import mimetypes
+import os
 import socket
 import subprocess
 import sys
@@ -49,7 +50,7 @@ e.addEventListener('ended',()=>{e.style.display='none';loop.style.display='';loo
 def event(source, state, **fields):
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
         client.sendto(json.dumps(dict(source=source, state=state, **fields)).encode(),
-                      '/tmp/voice_state.sock')
+                      f'/tmp/voice_state-{os.getuid()}.sock')
 
 
 def probe():
@@ -182,7 +183,7 @@ def view_screen():
 
 
 def run(lead_in):
-    if Path('/tmp/voice_bridge.sock').exists():
+    if Path(f'/tmp/voice_bridge-{os.getuid()}.sock').exists():
         raise RuntimeError('Stop the active voice session before scripted playback.')
     probe()
     if not json.loads(request('/__demo/state'))['ready']:
@@ -198,7 +199,7 @@ def run(lead_in):
     request('/__demo/reset', 'POST')
     # Binding without unlinking preserves any other playback owner's socket.
     control = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    control.bind('/tmp/tts_control.sock')
+    control.bind(f'/tmp/tts_control-{os.getuid()}.sock')
     control.settimeout(.1)
     cancelled = threading.Event()
     finished = threading.Event()
@@ -270,7 +271,7 @@ def run(lead_in):
         finished.set()
         listener.join()
         control.close()
-        Path('/tmp/tts_control.sock').unlink(missing_ok=True)
+        Path(f'/tmp/tts_control-{os.getuid()}.sock').unlink(missing_ok=True)
         event('storyboard_demo', 'idle')
 
 

@@ -16,7 +16,7 @@ final class ProcessManager {
     private var bridgeProcess: Process?
     private var tutorialTTSProcess: Process?
     private var tutorialTTSInput: Pipe?
-    private static let bridgeSocketPath = "/tmp/voice_bridge.sock"
+    private static let bridgeSocketPath = RelayRuntimePath.bridgeSocket
     /// RR-394: bridge health reads follow the session spool the running
     /// bridge publishes into (legacy /tmp for manual sessions).
     private static var bridgeSpool: VoiceSessionSpool { VoiceSessionSpool.bridgeTarget() }
@@ -33,7 +33,7 @@ final class ProcessManager {
     /// RR-403: written by the running bridge with its own PID.
     static let bridgePIDPath = "/tmp/voice_bridge.pid"
     private static let bridgeProviderPath = "/tmp/voice_bridge.provider"
-    private static let tutorialTTSControlPath = "/tmp/relay_tutorial_tts_control.sock"
+    private static let tutorialTTSControlPath = RelayRuntimePath.tutorialTTSControlSocket
     private static let bridgeLaunchdLabel = "com.relay.voicebridge"
     static let pendingVoiceCommandTimeout: TimeInterval = 10
     private static let staleHeartbeatTimeout: TimeInterval = 30
@@ -56,7 +56,7 @@ final class ProcessManager {
         VoiceSessionSpool.legacy.manualSubmission,
         VoiceSessionSpool.legacy.deliveryEvents,
         "/tmp/tts_in.fifo",
-        "/tmp/tts_control.sock",
+        RelayRuntimePath.ttsControlSocket,
         heartbeatPath,
         "/tmp/voice_bridge_heartbeat.pid",
         bridgePIDPath,
@@ -902,7 +902,7 @@ final class ProcessManager {
         fi
         \(strayBridgeStopScript())
         [ "$RELAY_PRESERVE_CONTEXT_AUTHORIZATION" = "1" ] || rm -f /tmp/voice_command_authorizations.json
-        rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock "$SPOOL"/voice_cmd_ready "$SPOOL"/voice_cmd_ready.meta "$SPOOL"/voice_provider_session_id /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid \(bridgePIDPath) /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/voice_bridge.spool /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+        rm -f /tmp/voice_in.fifo \(bridgeSocketPath) "$SPOOL"/voice_cmd_ready "$SPOOL"/voice_cmd_ready.meta "$SPOOL"/voice_provider_session_id /tmp/tts_in.fifo \(RelayRuntimePath.ttsControlSocket) /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid \(bridgePIDPath) /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/voice_bridge.spool /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
         # RR-447: an app-owned provider outlives this bridge. Its claim, command
         # state, provider turns and terminal evidence bind a prompt it may be
         # submitting right now, so only a manual /tmp session clears them.
@@ -923,7 +923,7 @@ final class ProcessManager {
             echo "[relay-runner] app watchdog launchctl job submission failed exit_status=$submit_status provider=${RELAY_PROVIDER:-none}" >> "$VOICE_BRIDGE_LOG"
         fi
         for _ in $(seq 1 60); do
-            if [ -S /tmp/voice_bridge.sock ]; then
+            if [ -S \(bridgeSocketPath) ]; then
                 echo "[relay-runner] app watchdog launchctl produced socket provider=${RELAY_PROVIDER:-none}" >> "$VOICE_BRIDGE_LOG"
                 restore_replayed_command
                 exit 0
@@ -931,7 +931,7 @@ final class ProcessManager {
             launchctl print "gui/$(id -u)/com.relay.voicebridge" >/dev/null 2>&1 || break
             sleep 0.5
         done
-        if [ -S /tmp/voice_bridge.sock ]; then
+        if [ -S \(bridgeSocketPath) ]; then
             restore_replayed_command
             exit 0
         fi
@@ -945,7 +945,7 @@ final class ProcessManager {
         fallback_pid=$!
         echo "[relay-runner] app watchdog direct fallback launched pid=$fallback_pid provider=${RELAY_PROVIDER:-none}" >> "$VOICE_BRIDGE_LOG"
         for _ in $(seq 1 60); do
-            if [ -S /tmp/voice_bridge.sock ]; then
+            if [ -S \(bridgeSocketPath) ]; then
                 echo "[relay-runner] app watchdog direct fallback produced socket provider=${RELAY_PROVIDER:-none}" >> "$VOICE_BRIDGE_LOG"
                 restore_replayed_command
                 exit 0
@@ -1448,7 +1448,7 @@ final class ProcessManager {
         }
 
         // Pre-create the legacy voice_in fifo for any old-path consumers;
-        // the new --relay daemon manages /tmp/voice_bridge.sock,
+        // the new --relay daemon manages the bridge socket,
         // /tmp/voice_cmd_ready, /tmp/tts_in.fifo, and the heartbeat itself.
         ensureFifo()
 

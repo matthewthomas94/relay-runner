@@ -1248,7 +1248,7 @@ struct GetRelayInstructionsTool: MCPTool {
     }
 
     func call(arguments: [String: Any]) async throws -> [[String: Any]] {
-        [["type": "text", "text": Instructions.claudeFull]]
+        [["type": "text", "text": InstalledApp.localize(Instructions.claudeFull)]]
     }
 }
 

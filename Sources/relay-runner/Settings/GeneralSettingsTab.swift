@@ -178,8 +178,11 @@ struct GeneralSettingsTab: View {
         .task(id: config.provider) { await refreshProviderReadiness() }
     }
 
-    static func keepAwakeDescription(_ state: KeepAwakeState) -> String {
-        state == .off ? KeepAwakeState.description : "\(KeepAwakeState.description) \(state.status)"
+    static func keepAwakeDescription(_ state: KeepAwakeState,
+                                     isAdministrator: Bool = MacAccount.isAdministrator) -> String {
+        var description = KeepAwakeState.description
+        if !isAdministrator && !state.isOn { description += " \(KeepAwakeState.administratorNote)" }
+        return state == .off ? description : "\(description) \(state.status)"
     }
 
     @ViewBuilder

@@ -121,12 +121,12 @@ struct SpikeFollowupDraft: Decodable, Equatable {
 /// target's HTTPClient — they live in separate Swift modules and can't share
 /// code without restructuring the package.
 ///
-/// The daemon writes its bound port to `/tmp/relay_orchestrator.port` at startup.
+/// The daemon writes its bound port to `/tmp/relay_orchestrator-<uid>.port` at startup.
 /// We re-read on every request so a daemon restart on a different port doesn't
 /// strand us. Failures are logged via NSLog; the board never blocks on them.
 enum OrchestratorClient {
 
-    private static let portFile = "/tmp/relay_orchestrator.port"
+    private static let portFile = RelayRuntimePath.orchestratorPortFile
     private static let defaultPort = 7634
     private static let artifactReadTimeout: TimeInterval = 120
     private static let artifactMutationTimeout: TimeInterval = 600

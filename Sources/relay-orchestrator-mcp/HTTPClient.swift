@@ -2,7 +2,7 @@ import Foundation
 
 // HTTP client for talking to the orchestrator daemon (relay-orchestrator).
 //
-// Port discovery: the daemon writes its bound port to /tmp/relay_orchestrator.port
+// Port discovery: the daemon writes its bound port to /tmp/relay_orchestrator-<uid>.port
 // at startup, and clears the file on clean shutdown. We re-read the file on each
 // request so a daemon restart on a different port doesn't strand us.
 
@@ -26,7 +26,8 @@ extension DaemonError {
 }
 
 struct DaemonClient {
-    static let portFile = "/tmp/relay_orchestrator.port"
+    /// Per account (RR-574): another account's daemon is never read.
+    static let portFile = "/tmp/relay_orchestrator-\(getuid()).port"
     static let defaultPort = 7634
     static let timeout: TimeInterval = 10
 

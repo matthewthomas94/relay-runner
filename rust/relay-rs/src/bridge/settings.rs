@@ -5,6 +5,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use relay_artifacts::paths::{per_user_name, per_user_tmp};
+
 use crate::json::py_strip;
 use crate::support::{env_optional, env_or, env_text};
 
@@ -134,13 +136,20 @@ pub fn normpath(path: &str) -> String {
 
 impl Settings {
     fn from_environment() -> Self {
-        let runtime_dir = {
-            let configured = env_text("RELAY_BRIDGE_RUNTIME_DIR");
-            if configured.is_empty() {
-                "/tmp".to_string()
+        let configured_runtime_dir = env_text("RELAY_BRIDGE_RUNTIME_DIR");
+        // RR-574: in the shared /tmp the sockets carry the account's uid; an
+        // explicit runtime folder is already private.
+        let runtime_socket = |name: &str| {
+            if configured_runtime_dir.is_empty() {
+                per_user_name(name)
             } else {
-                configured
+                name.to_string()
             }
+        };
+        let runtime_dir = if configured_runtime_dir.is_empty() {
+            "/tmp".to_string()
+        } else {
+            configured_runtime_dir.clone()
         };
         let spool_dir = env_text("RELAY_SESSION_SPOOL_DIR");
         // `_session_spool_path`: an explicit override wins, then the spool,
@@ -174,12 +183,12 @@ impl Settings {
         };
         let voice_state_sock = match env_optional("VOICE_STATE_SOCK") {
             Some(value) if !value.is_empty() => value,
-            _ => join(&runtime_dir, "voice_state.sock"),
+            _ => join(&runtime_dir, &runtime_socket("voice_state.sock")),
         };
         let speech_service_sock = {
             let configured = env_text("RELAY_SPEECH_SERVICE_SOCK");
             if configured.is_empty() {
-                "/tmp/relay_speech_service.sock".to_string()
+                per_user_tmp("relay_speech_service.sock")
             } else {
                 configured
             }
@@ -187,12 +196,12 @@ impl Settings {
         let home = env_or("HOME", "");
         Self {
             voice_fifo: env_or("VOICE_FIFO", "/tmp/voice_in.fifo"),
-            control_sock: env_or("BRIDGE_CONTROL_SOCK", "/tmp/voice_bridge.sock"),
-            remote_sock: env_or("RELAY_REMOTE_SOCK", "/tmp/relay_remote.sock"),
+            control_sock: env_or("BRIDGE_CONTROL_SOCK", &per_user_tmp("voice_bridge.sock")),
+            remote_sock: env_or("RELAY_REMOTE_SOCK", &per_user_tmp("relay_remote.sock")),
             voice_state_sock,
             orchestrator_port_file: env_or(
                 "ORCHESTRATOR_PORT_FILE",
-                "/tmp/relay_orchestrator.port",
+                &per_user_tmp("relay_orchestrator.port"),
             ),
             orchestrator_default_port: env_optional("ORCHESTRATOR_DEFAULT_PORT")
                 .and_then(|value| py_strip(&value).parse().ok())
@@ -241,7 +250,7 @@ impl Settings {
             intent_inbox: env_or("VOICE_INTENT_INBOX", "/tmp/relay_intent_inbox.sqlite3"),
             speech_event_log: env_or("SPEECH_EVENT_LOG", "/tmp/relay_speech_events.jsonl"),
             speech_service_sock,
-            tts_control_sock: env_or("TTS_CONTROL_SOCK", "/tmp/tts_control.sock"),
+            tts_control_sock: env_or("TTS_CONTROL_SOCK", &per_user_tmp("tts_control.sock")),
             tts_in_fifo: join(&runtime_dir, "tts_in.fifo"),
             bridge_cwd_file: join(&runtime_dir, "voice_bridge.cwd"),
             bridge_provider_file: join(&runtime_dir, "voice_bridge.provider"),

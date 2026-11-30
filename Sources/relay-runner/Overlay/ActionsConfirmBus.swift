@@ -1,6 +1,6 @@
 import Foundation
 
-/// Listens on `/tmp/relay_actions.sock` for messages from the RelayActionsMCP
+/// Listens on `/tmp/relay_actions-<uid>.sock` for messages from the RelayActionsMCP
 /// helper binary. Message types:
 ///
 /// 1. `{"type":"tool_fired","tool":"<name>"}` — fire-and-forget notification
@@ -44,7 +44,7 @@ import Foundation
 /// the bus is started.
 actor ActionsConfirmBus {
 
-    static let socketPath = "/tmp/relay_actions.sock"
+    static let socketPath = RelayRuntimePath.actionsSocket
     private static let decaySeconds: UInt64 = 10
     private static let confirmationTimeoutSeconds: UInt64 = 30
 

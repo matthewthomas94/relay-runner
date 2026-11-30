@@ -38,7 +38,7 @@ Relay Actions remains the path for double-click, hover, drag and coordinate inpu
 
 ## Permission and process boundary
 
-The MCP executable forwards each argv through the local `/tmp/relay_actions.sock` listener to Relay Runner.app, which validates it and runs the bundled `agent-desktop` binary as its own child process. macOS therefore attributes the CLI's Accessibility check to **Relay Runner**, not to Codex, Claude, Terminal, or an editor, and the one Accessibility grant that already hosts Relay Actions covers Relay Desktop. Nothing in Relay Desktop needs Screen Recording.
+The MCP executable forwards each argv through the local `/tmp/relay_actions-<uid>.sock` listener to Relay Runner.app, which validates it and runs the bundled `agent-desktop` binary as its own child process. macOS therefore attributes the CLI's Accessibility check to **Relay Runner**, not to Codex, Claude, Terminal, or an editor, and the one Accessibility grant that already hosts Relay Actions covers Relay Desktop. Nothing in Relay Desktop needs Screen Recording.
 
 If Accessibility is absent, Relay Runner requests the grant and returns the same recovery instructions as Relay Actions. The app stops a command that outlives its timeout (60 s by default, extended for explicit waits, at most 180 s) and reports that a wait or action may already have been delivered. Output above 16 MB is refused with advice to narrow the snapshot.
 

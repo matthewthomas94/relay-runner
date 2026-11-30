@@ -41,7 +41,7 @@ struct ActivateProjectTool: MCPTool {
         let provider = arguments["provider"] as? String
 
         guard notify() else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
 
         switch activate(project, provider, try continuationText(arguments)) {
@@ -70,7 +70,7 @@ struct ActivateGeneralTool: MCPTool {
     func call(arguments: [String: Any]) async throws -> [[String: Any]] {
         guard Set(arguments.keys).isSubset(of: ["continuation"]) else { throw MCPToolError(message: "activate_general accepts only optional continuation text.") }
         guard notify() else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
         switch activate(try continuationText(arguments)) {
         case .selected(let message): return [["type": "text", "text": message]]
@@ -117,7 +117,7 @@ struct ProjectScopeTokenTool: MCPTool {
             throw MCPToolError(message: "project_scope_token requires a non-empty registered project path or name.")
         }
         guard notify() else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
         switch request(project) {
         case .issued(let projectID, let displayName, let repoPath, let token):
@@ -163,7 +163,7 @@ struct FindProjectTool: MCPTool {
             throw MCPToolError(message: "find_project requires the spoken project name.")
         }
         guard notify() else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
         switch lookup(name) {
         case .ok(let body):
@@ -219,7 +219,7 @@ struct RegisterProjectTool: MCPTool {
             throw MCPToolError(message: "name must be a string.")
         }
         guard notify() else {
-            throw MCPToolError(message: "Relay Runner menu-bar app is not running or /tmp/relay_actions.sock is unavailable.")
+            throw MCPToolError(message: "Relay Runner menu-bar app is not running or its Relay Actions socket is unavailable.")
         }
         switch register(kind, projectName, answer) {
         case .ok(let body):

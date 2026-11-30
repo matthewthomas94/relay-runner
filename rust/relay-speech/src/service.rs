@@ -26,7 +26,10 @@ use crate::support::{Json, opt_int, opt_text};
 
 pub const PROTOCOL_VERSION: i64 = 1;
 pub const SERVICE_NAME: &str = "relay-speech-rust";
-pub const DEFAULT_SOCKET: &str = "/tmp/relay_speech_service.sock";
+/// The account's `/tmp/relay_speech_service-<uid>.sock` (RR-574).
+pub fn default_socket() -> String {
+    crate::support::per_user_tmp("relay_speech_service.sock")
+}
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 const STATE_POLL: Duration = Duration::from_millis(200);
 const CALL_POLL: Duration = Duration::from_millis(250);

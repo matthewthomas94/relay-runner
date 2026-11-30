@@ -9,7 +9,7 @@ import Foundation
 /// concurrent sessions never claim each other's command.
 ///
 /// Shared, process-wide surfaces stay in /tmp: `voice_in.fifo`,
-/// `voice_bridge.sock`, `tts_in.fifo`, `tts_control.sock`, `voice_state.sock`,
+/// `voice_bridge-<uid>.sock`, `tts_in.fifo`, `tts_control-<uid>.sock`, `voice_state-<uid>.sock`,
 /// the provider-turn projection, the heartbeat, and the daemon. The command
 /// authorization ledger also stays shared: each record carries its session
 /// key, and the daemon resolves a keyed mutation against that session's spool

@@ -12,7 +12,7 @@ struct RelayRemoteEnvironment: Sendable {
     var userName: String
     var log: @Sendable (String) -> Void
 
-    static let defaultPairSocketPath = "/tmp/relay_remote_pair.sock"
+    static let defaultPairSocketPath = RelayRuntimePath.remotePairSocket
 
     static var live: RelayRemoteEnvironment {
         RelayRemoteEnvironment(

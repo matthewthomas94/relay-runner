@@ -285,7 +285,10 @@ impl StateSocket {
         }
         let path = std::env::var_os("VOICE_STATE_SOCK")
             .filter(|path| !path.is_empty())
-            .map_or_else(|| PathBuf::from("/tmp/voice_state.sock"), PathBuf::from);
+            .map_or_else(
+                || PathBuf::from(per_user_tmp("voice_state.sock")),
+                PathBuf::from,
+            );
         Self { path, tutorial }
     }
 
@@ -350,5 +353,16 @@ mod tests {
         drop(first);
         assert!(AudioLease::acquire_in(&root, &|| false, Duration::ZERO).is_ok());
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// RR-574: a fixed socket in `/tmp` named for this account
+/// (`/tmp/voice_state-501.sock`), as the app and the bridge name it.
+pub fn per_user_tmp(name: &str) -> String {
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    match name.rsplit_once('.') {
+        Some((stem, extension)) => format!("/tmp/{stem}-{uid}.{extension}"),
+        None => format!("/tmp/{name}-{uid}"),
     }
 }

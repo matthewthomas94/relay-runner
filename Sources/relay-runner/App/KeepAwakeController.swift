@@ -25,6 +25,9 @@ enum KeepAwakeState: Equatable {
     case restoreNeeded(String)
 
     static let label = "Keep Awake"
+    /// Shown up front on a standard account: allowing the power helper, a launchd
+    /// daemon, takes an administrator's name and password.
+    static let administratorNote = "On this account, allowing the power helper needs an administrator's name and password once."
     static let description = "Keep your Mac and its display awake, even with the lid closed, until you turn this off or quit Relay Runner. The built-in display goes dark while the lid is closed. The first time, macOS asks you to allow Relay Runner's power helper."
 
     var isOn: Bool {

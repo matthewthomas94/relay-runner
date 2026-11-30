@@ -123,7 +123,7 @@ final class MCPServer {
                 "protocolVersion": protocolVersion,
                 "capabilities": ["tools": [String: Any]()],
                 "serverInfo": ["name": serverName, "version": serverVersion],
-                "instructions": clientIsClaudeCode ? Instructions.claudeCompact : Instructions.payload,
+                "instructions": InstalledApp.localize(clientIsClaudeCode ? Instructions.claudeCompact : Instructions.payload),
             ]
 
         case "notifications/initialized", "notifications/cancelled":

@@ -54,7 +54,7 @@ final class RelayInstallerModel {
     var phase: Phase = .preparing
     var progress = 0.0
     var statusText = "Preparing Relay Runner..."
-    var detailText = "Relay Runner will be installed in Applications."
+    var detailText = "Relay Runner will be installed on this Mac."
     var errorText: String?
 
     private var started = false
@@ -65,7 +65,7 @@ final class RelayInstallerModel {
         let startedAt = Date()
         phase = .installing
         statusText = "Installing Relay Runner..."
-        detailText = "Copying Relay Runner to Applications."
+        detailText = "Copying Relay Runner to \(context.applicationsDisplayName)."
 
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
