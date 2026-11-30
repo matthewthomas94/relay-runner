@@ -125,6 +125,7 @@ final class ReplyNotifier {
     @discardableResult
     func sessionStateChanged(_ state: RemoteSession.State) -> Bool {
         guard !isForeground, isKeepingAlive, loss.observe(state) else { return false }
+        LifecycleLog.note("background: connection lost, releasing the hold")
         if authorized {
             center.post(LocalNotification(id: Self.lostConnectionID, title: "Relay Remote", body: Self.lostConnectionText,
                                           threadID: nil, agent: nil))
@@ -189,17 +190,26 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     }
     @MainActor private var pendingAgent: String?
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
-        async -> UNNotificationPresentationOptions {
+    // RR-578: the completion-handler forms, with each handler called on the
+    // main thread. The `async` forms returned on a background thread, where
+    // UIKit's snapshot after a tap asserted and the app crashed (SIGABRT).
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         // Nothing is posted in the foreground; the chat already shows the reply.
-        []
+        DispatchQueue.main.async { completionHandler([]) }
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let agent = response.notification.request.content.userInfo[ReplyNotifier.agentKey] as? String
-        else { return }
-        await MainActor.run { open(agent) }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let agent = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            ? response.notification.request.content.userInfo[ReplyNotifier.agentKey] as? String : nil
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if let agent { self.open(agent) }
+            }
+            completionHandler()
+        }
     }
 
     /// Opens `agent`'s chat now, or once `openAgent` is set.

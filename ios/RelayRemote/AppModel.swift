@@ -324,6 +324,7 @@ final class AppModel {
         switch phase {
         case .active:
             isForeground = true
+            LifecycleLog.note("foreground")
             phonon.setBackground(false)
             if voice != nil { startPhononIfChosen() }
             if isVoiceSurfaceShown { speechLikely() }
@@ -345,12 +346,16 @@ final class AppModel {
             // channel open, as RR-568's Background playback does. Otherwise a
             // reply still playing, or an utterance still recording, keeps it
             // open and `audioBecameIdle` closes it afterwards.
-            let keptAlive = notifier.enteredBackground(
-                sessionUsable: isSessionUsable,
-                backgroundPlayback: backgroundPlayback && remoteMode && playbackMode == .autoPlay)
+            let speaks = backgroundPlayback && remoteMode && playbackMode == .autoPlay
+            let keptAlive = notifier.enteredBackground(sessionUsable: isSessionUsable, backgroundPlayback: speaks)
+            LifecycleLog.note("background: playback \(speaks) speaking \(notifier.isSpeakingReplies) "
+                              + "notifying \(notifier.isNotifying) audio \(voice?.isAudioActive == true)")
             // Auto-play waits away from the app, unless replies are spoken there.
             if !notifier.isSpeakingReplies { voice?.pauseAutoPlay() }
-            if !keptAlive, voice?.isAudioActive != true { session?.stop() }
+            if !keptAlive, voice?.isAudioActive != true {
+                LifecycleLog.note("background: closing the channel")
+                session?.stop()
+            }
         default:
             break
         }
@@ -417,6 +422,7 @@ final class AppModel {
 
     private func audioBecameIdle() {
         guard !isForeground, !notifier.isKeepingAlive else { return }
+        LifecycleLog.note("audio idle in the background: closing the channel")
         saveResumePoint()
         session?.stop()
     }
