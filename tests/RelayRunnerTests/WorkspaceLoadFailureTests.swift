@@ -8,19 +8,16 @@ import XCTest
 @MainActor
 final class WorkspaceLoadFailureTests: XCTestCase {
     private var diagnosticsRoot: URL!
-    private var frameDefaultsSuite: String!
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         diagnosticsRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("rr-566-\(UUID().uuidString)")
-        frameDefaultsSuite = "RR-566-\(UUID().uuidString)"
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: diagnosticsRoot)
-        UserDefaults(suiteName: frameDefaultsSuite)?.removePersistentDomain(forName: frameDefaultsSuite)
         super.tearDown()
     }
 
@@ -193,12 +190,10 @@ final class WorkspaceLoadFailureTests: XCTestCase {
         route: ProjectResolver.BoardRoute,
         generalContext: Bool = false
     ) -> ProgramBoardOverlayController {
-        let defaults = UserDefaults(suiteName: frameDefaultsSuite)!
         let controller = ProgramBoardOverlayController(
             boardRouteResolver: { route },
             diagnostics: RelayDiagnostics(directory: diagnosticsRoot),
-            model: model,
-            windowFrameStore: WorkspaceWindowFrameStore(defaults: defaults)
+            model: model
         )
         controller.setGeneralContextProvider { generalContext }
         controller.setProjectScopeProvider { [self] in [project.repoPath.path] }

@@ -70,10 +70,13 @@ final class BoardRevealTransitionTests: XCTestCase {
 
     func testWorkspaceFirstMotionBudgetIsSeparateFromRevealDuration() {
         XCTAssertEqual(BoardRevealTransitionTiming.firstMotionBudget, 0.10)
-        XCTAssertEqual(BoardRevealTransitionTiming.expandToFullWidthDuration, 0.24 * RelayMotion.durationScale)
-        XCTAssertEqual(BoardRevealTransitionTiming.expandDuration, 0.34 * RelayMotion.durationScale)
         XCTAssertEqual(BoardRevealTransitionTiming.contentRevealDuration, 0.38 * RelayMotion.durationScale)
-        XCTAssertEqual(BoardRevealTransitionTiming.revealAnimationDuration, 0.96 * RelayMotion.durationScale, accuracy: 0.001)
+        XCTAssertEqual(
+            BoardRevealTransitionTiming.revealAnimationDuration,
+            WorkspaceMotion.openWiden.duration + WorkspaceMotion.openDrop.duration
+                + BoardRevealTransitionTiming.contentRevealDuration,
+            accuracy: 0.001
+        )
         XCTAssertGreaterThan(BoardRevealTransitionTiming.revealAnimationDuration, 0.30)
     }
 
@@ -257,7 +260,7 @@ final class BoardRevealTransitionTests: XCTestCase {
         XCTAssertEqual(expansions, 1, "The deadline opened the surface")
         XCTAssertTrue(container.isRevealExpanded)
         if !RelayLayerMotion.reduceMotion {
-            XCTAssertLessThan(try XCTUnwrap(expandedAfter), BoardRevealTransitionTiming.expandToFullWidthDuration)
+            XCTAssertLessThan(try XCTUnwrap(expandedAfter), WorkspaceMotion.openWiden.duration)
         }
 
         // The animation that finishes later does not expand it again.
@@ -315,9 +318,12 @@ final class BoardRevealTransitionTests: XCTestCase {
     func testWorkspaceFirstMotionBudgetIsSeparateFromDismissDuration() {
         XCTAssertEqual(BoardRevealTransitionTiming.firstMotionBudget, 0.10)
         XCTAssertEqual(BoardRevealTransitionTiming.contentHideDuration, 0.22 * RelayMotion.durationScale)
-        XCTAssertEqual(BoardRevealTransitionTiming.dismissToFullWidthDuration, 0.24 * RelayMotion.durationScale)
-        XCTAssertEqual(BoardRevealTransitionTiming.compactDuration, 0.22 * RelayMotion.durationScale)
-        XCTAssertEqual(BoardRevealTransitionTiming.dismissAnimationDuration, 0.68 * RelayMotion.durationScale, accuracy: 0.001)
+        XCTAssertEqual(
+            BoardRevealTransitionTiming.dismissAnimationDuration,
+            max(BoardRevealTransitionTiming.contentHideDuration, WorkspaceMotion.closeLift.duration)
+                + WorkspaceMotion.closeNarrow.duration,
+            accuracy: 0.001
+        )
         XCTAssertGreaterThan(BoardRevealTransitionTiming.dismissAnimationDuration, 0.25)
     }
 

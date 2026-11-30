@@ -1139,6 +1139,7 @@ final class AppState {
             case .history: self.programBoardOverlay.showHistory()
             }
         }
+        sessionWheel.closeWorkspace = { [weak self] in self?.programBoardOverlay.hide() }
         sessionWheel.noteAction = { [weak self] in self?.performNoteWheelAction($0) ?? false }
         sessionWheel.previewIntensity = { [weak self] value in
             guard let self else { return }

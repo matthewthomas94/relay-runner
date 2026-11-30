@@ -102,28 +102,6 @@ enum WorkspaceDockPreparation: Equatable {
     }
 }
 
-/// The detached frame the user last left the Workspace at.
-struct WorkspaceWindowFrameStore {
-    static let defaultsKey = "WorkspaceWindowFrame"
-    let defaults: UserDefaults
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    func load() -> CGRect? {
-        guard let string = defaults.string(forKey: Self.defaultsKey) else { return nil }
-        let frame = NSRectFromString(string)
-        guard frame.width > 0, frame.height > 0 else { return nil }
-        return frame
-    }
-
-    func save(_ frame: CGRect) {
-        guard frame.width > 0, frame.height > 0 else { return }
-        defaults.set(NSStringFromRect(frame), forKey: Self.defaultsKey)
-    }
-}
-
 extension NSScreen {
     var isBuiltIn: Bool {
         guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
@@ -131,4 +109,73 @@ extension NSScreen {
         }
         return CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
     }
+}
+
+/// One stage of a Workspace motion that runs as several stages on a single
+/// curve: out of the notch, across, down and out into the window when it
+/// opens; the reverse when it closes. Each stage covers a share of the
+/// curve's progress in proportion to how far it travels, so the speed
+/// carries across from one stage to the next and the stages read as one
+/// movement with no stop between them.
+struct WorkspaceMotionStage {
+    let curve: RelayMotion.Curve
+    let totalDuration: TimeInterval
+    /// The share of the curve's progress this stage covers.
+    let progressRange: ClosedRange<CGFloat>
+    /// The share of the motion's time it takes, found from `progressRange`.
+    let timeRange: ClosedRange<CGFloat>
+
+    init(curve: RelayMotion.Curve, totalDuration: TimeInterval, progress: ClosedRange<CGFloat>) {
+        self.curve = curve
+        self.totalDuration = totalDuration
+        progressRange = progress
+        timeRange = Self.time(at: progress.lowerBound, curve: curve)...Self.time(at: progress.upperBound, curve: curve)
+    }
+
+    var duration: TimeInterval {
+        totalDuration * Double(timeRange.upperBound - timeRange.lowerBound)
+    }
+
+    /// The stage's own progress, 0 to 1, at `fraction` of its duration.
+    func progress(_ fraction: CGFloat) -> CGFloat {
+        let t = min(max(fraction, 0), 1)
+        let span = progressRange.upperBound - progressRange.lowerBound
+        guard span > 0 else { return t }
+        let time = timeRange.lowerBound + (timeRange.upperBound - timeRange.lowerBound) * t
+        return min(max((curve.progress(time) - progressRange.lowerBound) / span, 0), 1)
+    }
+
+    /// The time at which `curve` reaches `progress`.
+    private static func time(at progress: CGFloat, curve: RelayMotion.Curve) -> CGFloat {
+        guard progress > 0 else { return 0 }
+        guard progress < 1 else { return 1 }
+        var lower: CGFloat = 0
+        var upper: CGFloat = 1
+        for _ in 0..<24 {
+            let middle = (lower + upper) / 2
+            if curve.progress(middle) < progress { lower = middle } else { upper = middle }
+        }
+        return (lower + upper) / 2
+    }
+}
+
+/// The Workspace's open and close as single motions. Opening eases out as it
+/// leaves the notch: it widens, drops and settles into the window. Closing
+/// eases in: the window rises to the notch, the surface lifts and narrows,
+/// and it speeds into the notch. The progress shares follow how far each
+/// stage travels on a laptop display: about as far across as down, and a
+/// short hop between the docked surface and the window.
+enum WorkspaceMotion {
+    static let openCurve = RelayMotion.Curve(x1: 0.33, y1: 1, x2: 0.68, y2: 1)
+    static let openDuration: TimeInterval = 0.65 * RelayMotion.durationScale
+    static let closeCurve = RelayMotion.Curve(x1: 0.32, y1: 0, x2: 0.67, y2: 0)
+    static let closeDuration: TimeInterval = 0.65 * RelayMotion.durationScale
+
+    static let openWiden = WorkspaceMotionStage(curve: openCurve, totalDuration: openDuration, progress: 0...0.45)
+    static let openDrop = WorkspaceMotionStage(curve: openCurve, totalDuration: openDuration, progress: 0.45...0.97)
+    static let openFlight = WorkspaceMotionStage(curve: openCurve, totalDuration: openDuration, progress: 0.97...1)
+
+    static let closeFlight = WorkspaceMotionStage(curve: closeCurve, totalDuration: closeDuration, progress: 0...0.03)
+    static let closeLift = WorkspaceMotionStage(curve: closeCurve, totalDuration: closeDuration, progress: 0.03...0.55)
+    static let closeNarrow = WorkspaceMotionStage(curve: closeCurve, totalDuration: closeDuration, progress: 0.55...1)
 }

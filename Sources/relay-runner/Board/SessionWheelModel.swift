@@ -514,7 +514,7 @@ final class SessionWheelModel {
     func hoverDescriptor(at point: CGPoint) -> String? {
         let geometry = SessionWheelGeometry.self
         if hypot(point.x - geometry.center.x, point.y - geometry.center.y) <= geometry.hubRadius {
-            return notice ?? "Close session wheel"
+            return notice ?? "Hide Workspace"
         }
         if let action = hoveredAgentAction { return caption(for: action) }
         if let action = hoveredNoteAction { return action.caption(for: notePhase) }

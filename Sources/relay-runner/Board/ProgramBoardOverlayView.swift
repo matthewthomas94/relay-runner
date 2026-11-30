@@ -560,10 +560,7 @@ struct ProgramBoardOverlayView: View {
                     .zIndex(1)
             }
 
-            WorkspaceMenuBarStrip(
-                workspace: workspace,
-                hasActiveSession: model.hasActiveSession
-            )
+            WorkspaceMenuBarStrip(workspace: workspace)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
             .blur(radius: backgroundBlurRadius)
             .allowsHitTesting(!dotMatrixPresentation.isVisible)
@@ -572,12 +569,10 @@ struct ProgramBoardOverlayView: View {
             HStack(spacing: 12) {
                 WorkspaceMenuBarUpdateButton(updater: workspace.updater)
                     .allowsHitTesting(!dotMatrixPresentation.isVisible)
-                WorkspaceMenuBarClock()
-                    .allowsHitTesting(false)
             }
             .frame(height: BoardSurfaceLayout.navigationHeight)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
-            .padding(.trailing, 20)
+            .padding(.trailing, BoardSurfaceLayout.horizontalPadding)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .blur(radius: backgroundBlurRadius)
             .zIndex(2)
@@ -2454,7 +2449,10 @@ final class ProgramWorkCardDragEventView: NSView, BoardOverlayScrollBoundaryProv
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        !isLeaving && bounds.contains(point) ? self : nil
+        // `point` is in the superview's coordinates, not this view's.
+        guard !isLeaving else { return nil }
+        let local = superview.map { convert(point, from: $0) } ?? point
+        return bounds.contains(local) ? self : nil
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -4420,7 +4418,7 @@ private struct ProgramTicketImageSelector: View {
             )
 
             if !existingPaths.isEmpty || !selectedURLs.isEmpty {
-                RelayFadingScrollView(.horizontal, showsIndicators: false) {
+                RelayFadingScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(existingPaths, id: \.self) { path in
                             ProgramTicketImageChip(

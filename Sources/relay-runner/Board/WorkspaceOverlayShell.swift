@@ -135,36 +135,8 @@ enum WorkspaceNavigationStyle {
     static let selectedFill = BoardDarkSurfaceStyle.cardActiveFill
 }
 
-/// The day, date and time at the strip's far end, where the menu bar's
-/// clock sits, so they stay in view while the Workspace covers it.
-struct WorkspaceMenuBarClock: View {
-    var body: some View {
-        TimelineView(.everyMinute) { context in
-            Text(Self.text(for: context.date))
-                .font(AppTypography.font(.menuTab))
-                .monospacedDigit()
-                .lineLimit(1)
-                .foregroundStyle(WorkspaceNavigationStyle.textColor)
-        }
-        .frame(height: BoardSurfaceLayout.navigationHeight)
-    }
-
-    /// Written as the menu bar writes it, in the user's locale and 12- or
-    /// 24-hour preference, without the locale's comma: "Sun 1 Nov  8:49 pm".
-    static func text(for date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.setLocalizedDateFormatFromTemplate("EEEdMMM")
-        let day = formatter.string(from: date).replacingOccurrences(of: ",", with: "")
-        formatter.setLocalizedDateFormatFromTemplate("jmm")
-        return day + "  " + formatter.string(from: date)
-    }
-}
-
 struct WorkspaceMenuBarStrip: View {
     @Bindable var workspace: WorkspaceViewModel
-    let hasActiveSession: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionHighlight
 
@@ -179,16 +151,6 @@ struct WorkspaceMenuBarStrip: View {
                     .padding(.trailing, WorkspaceWindowControlsView.metrics.trailingGap)
                     .transition(.relayElement)
             }
-            RelaySwap(hasActiveSession) { hasActiveSession in
-                Image(TrayIconAsset.name(hasActiveSession: hasActiveSession), bundle: RelayRunnerResources.bundle)
-                    .renderingMode(.original)
-                    .frame(
-                        width: BoardSurfaceLayout.navigationHeight,
-                        height: BoardSurfaceLayout.navigationHeight
-                    )
-            }
-            .accessibilityLabel(hasActiveSession ? "Relay Runner session active" : "Relay Runner session inactive")
-
             HStack(spacing: GraphicalTheme.spaceXXS) {
                 ForEach(workspace.availableTabs) { tab in
                     WorkspaceTabButton(
@@ -218,8 +180,10 @@ struct WorkspaceMenuBarStrip: View {
             .padding(WorkspaceNavigationStyle.listPadding)
         }
         .frame(height: BoardSurfaceLayout.navigationHeight)
-        // The window buttons bring their own title-bar inset from the edge.
-        .padding(.leading, workspace.isDetached ? 0 : Self.dockedLeadingInset)
+        // The window buttons sit as far from the left edge as from the top.
+        .padding(.leading, workspace.isDetached
+            ? WorkspaceWindowControlsView.metrics.leadingPadding
+            : Self.dockedLeadingInset)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.availableTabs)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.isDetached)
@@ -252,7 +216,17 @@ final class WorkspaceWindowControlsView: NSView {
         let size: CGSize
         let buttonSize: CGSize
         let pitch: CGFloat
-        /// The tray icon keeps the gap the buttons keep from each other.
+        /// The close button's offset from this view's left and top edges.
+        var buttonInset = CGPoint(x: 9, y: 9)
+        /// The strip's leading padding that puts the buttons as far from the
+        /// window's left edge as they are from its top edge.
+        var leadingPadding: CGFloat {
+            let top = BoardSurfaceLayout.navigationTopPadding
+                + (BoardSurfaceLayout.navigationHeight - size.height) / 2
+                + buttonInset.y
+            return max(0, top - buttonInset.x)
+        }
+        /// The tabs keep the gap the buttons keep from each other.
         var trailingGap: CGFloat { max(0, pitch - buttonSize.width) + 4 }
     }
 
@@ -270,7 +244,8 @@ final class WorkspaceWindowControlsView: NSView {
         return Metrics(
             size: CGSize(width: zoom.frame.maxX, height: titlebarHeight),
             buttonSize: close.frame.size,
-            pitch: minimize.frame.minX - close.frame.minX
+            pitch: minimize.frame.minX - close.frame.minX,
+            buttonInset: CGPoint(x: close.frame.minX, y: titlebarHeight - close.frame.maxY)
         )
     }()
 

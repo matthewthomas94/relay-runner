@@ -532,11 +532,18 @@ final class RelayTerminalView: TerminalView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
+        hideScrollers()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         registerForDraggedTypes([.fileURL])
+        hideScrollers()
+    }
+
+    /// The Workspace shows no scrollbars, the terminal's included.
+    private func hideScrollers() {
+        for case let scroller as NSScroller in subviews { scroller.isHidden = true }
     }
 
     deinit {
@@ -552,6 +559,7 @@ final class RelayTerminalView: TerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        hideScrollers()
         installNavigationKeyMonitorIfNeeded()
         configureRendererFromEnvironmentIfNeeded()
     }

@@ -496,7 +496,7 @@ struct SessionWheelView: View {
         let presentation = ProgramBoardInteractionPresentation.resolve(
             surface: .control, isHovered: hubHovered, reduceMotion: reduceMotion
         )
-        let title = "Close"
+        let title = "Hide Workspace"
         let detail = model.notice ?? model.startUnavailableReason ?? ""
         return Button(action: selectCenter) {
             SessionWheelCloseGlyph()

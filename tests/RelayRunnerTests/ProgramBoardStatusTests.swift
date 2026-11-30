@@ -48,8 +48,8 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertEqual(BoardDarkSurfaceStyle.columnCornerRadius, GraphicalTheme.radiusM)
         XCTAssertEqual(BoardDarkSurfaceStyle.nestedCardCornerRadius, GraphicalTheme.radiusS)
         XCTAssertEqual(BoardDarkSurfaceStyle.floatingPanelCornerRadius, GraphicalTheme.radiusM)
-        XCTAssertEqual(BoardSurfaceLayout.horizontalPadding, 8)
-        XCTAssertEqual(BoardSurfaceLayout.columnSpacing, 12)
+        XCTAssertEqual(BoardSurfaceLayout.horizontalPadding, 18)
+        XCTAssertEqual(BoardSurfaceLayout.columnSpacing, 8)
         XCTAssertEqual(BoardSurfaceLayout.navigationTopPadding, 7)
         XCTAssertEqual(BoardSurfaceLayout.navigationHeight, 36)
         XCTAssertEqual(BoardSurfaceLayout.navigationToPanelSpacing, 16)
@@ -276,16 +276,15 @@ final class ProgramBoardStatusTests: XCTestCase {
         let card = String(contents[cardStart.lowerBound..<cardEnd.lowerBound])
 
         // Exactly one Start/End control, in the Done column header; the top
-        // row keeps only the clock, and neither project rows nor the terminal
+        // row keeps only the update button, and neither project rows nor the terminal
         // have one.
         XCTAssertEqual(contents.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
         // The terminal's empty state repeats the same control under its copy.
         XCTAssertEqual(terminal.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
         XCTAssertFalse(contents.contains("workspaceTerminalSessionAction"))
-        let clock = try XCTUnwrap(contents.range(of: "WorkspaceMenuBarClock()"))
+        let clock = try XCTUnwrap(contents.range(of: "WorkspaceMenuBarUpdateButton("))
         let row = String(contents[clock.lowerBound...]).components(separatedBy: ".zIndex(2)")[0]
         XCTAssertFalse(row.contains("ProgramSessionPrimaryButton("))
-        XCTAssertTrue(row.contains(".allowsHitTesting(false)"))
         let control = try XCTUnwrap(contents.range(of: "ProgramSessionPrimaryButton("))
         XCTAssertLessThan(cardEnd.lowerBound, control.lowerBound)
         let header = String(contents[cardEnd.lowerBound..<control.lowerBound])

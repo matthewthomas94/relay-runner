@@ -67,7 +67,6 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                         WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
                             .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
                     }
-                    .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 10)
                     .background {
                         PanelGlassUnderlay()
                             .clipShape(WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop))
@@ -225,6 +224,9 @@ private struct WorkspaceAddTabButton: View {
     var body: some View {
         Button { isMenuPresented.toggle() } label: {
             LucideImage(.plus, size: 16)
+                // Only the icon dims while unavailable: dimming the whole
+                // button let the background show through its glass.
+                .opacity(isAvailable ? 1 : 0.45)
                 .frame(width: WorkspaceTerminalLayout.addButtonSize, height: WorkspaceTerminalLayout.addButtonSize)
                 .background {
                     RoundedRectangle(cornerRadius: WorkspaceTerminalLayout.addButtonCornerRadius, style: .continuous)
@@ -245,7 +247,6 @@ private struct WorkspaceAddTabButton: View {
         .buttonStyle(.graphicalPress)
         .foregroundStyle(ProgramBoardStyle.primaryText)
         .disabled(!isAvailable)
-        .opacity(isAvailable ? 1 : 0.45)
         .onHover { isHovered = $0 }
         .animation(RelayMotion.hover, value: isHovered)
         .notchHint(unavailableReason ?? "Add agent")

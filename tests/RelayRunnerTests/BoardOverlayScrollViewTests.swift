@@ -182,7 +182,7 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         )
     }
 
-    func testEmptyWorkColumnsHaveNoScrollRangeOrThumb() throws {
+    func testEmptyWorkColumnsHaveNoScrollRange() throws {
         let model = ProgramBoardViewModel()
         model.snapshot = programDashboardSnapshot(doneItems: [])
 
@@ -194,7 +194,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
                 let views = try scrollViews(in: container)
                 XCTAssertEqual(views.documentView.frame.height, views.scrollView.contentView.bounds.height,
                                accuracy: 0.5, "Empty \(lane.title) must not scroll")
-                XCTAssertTrue(try XCTUnwrap(thumbView(in: container)).frame.isEmpty)
             }
         }
     }
@@ -215,7 +214,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
             let views = try scrollViews(in: container)
             XCTAssertEqual(views.documentView.frame.height, views.scrollView.contentView.bounds.height, accuracy: 0.5)
             XCTAssertEqual(views.scrollView.documentVisibleRect.minY, 0, accuracy: 0.5)
-            XCTAssertTrue(try XCTUnwrap(thumbView(in: container)).frame.isEmpty)
         }
 
         model.snapshot = populated
@@ -252,8 +250,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         let updatedContainer = try XCTUnwrap(findScrollContainer(in: host))
         let updatedViews = try scrollViews(in: updatedContainer)
         XCTAssertEqual(updatedViews.scrollView.documentVisibleRect.minY, 0, accuracy: 0.5)
-        let updatedThumb = try XCTUnwrap(thumbView(in: updatedContainer))
-        XCTAssertEqual(updatedThumb.frame.minY, 6, accuracy: 0.5)
 
         let firstCardMarker = try XCTUnwrap(findFirstCardMarker(in: updatedContainer))
         let firstCardMarkerFrame = firstCardMarker.convert(firstCardMarker.bounds, to: updatedViews.scrollView.contentView)
@@ -453,6 +449,18 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         XCTAssertTrue(liveCard.hitTest(CGPoint(x: 110, y: 60)) === liveCard)
         XCTAssertNil(removedCard.hitTest(CGPoint(x: 110, y: 60)))
         XCTAssertNil(marker.hitTest(CGPoint(x: 110, y: 60)))
+    }
+
+    func testCardHitTestUsesItsFrameInTheSuperviewNotItsBounds() {
+        let parent = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
+        let card = ProgramWorkCardDragEventView()
+        card.frame = CGRect(x: 20, y: 400, width: 220, height: 120)
+        parent.addSubview(card)
+
+        // Empty space near the parent's origin lies inside the card's bounds
+        // rect but outside the card itself, so it must not hit the card.
+        XCTAssertNil(card.hitTest(CGPoint(x: 100, y: 60)))
+        XCTAssertTrue(card.hitTest(CGPoint(x: 100, y: 460)) === card)
     }
 
     func testCardDragLayerKeepsHoverAcrossTrackingReplacementAndClearsOnIdentityAndDetachment() {
@@ -1714,8 +1722,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
             views.scrollView.documentVisibleRect.minY + BoardOverlayScrollContentInsets.standard.top - 1
         )
         XCTAssertLessThanOrEqual(firstBodyFrame.maxY, views.scrollView.documentVisibleRect.maxY)
-        let topThumb = try XCTUnwrap(thumbView(in: container))
-        XCTAssertEqual(topThumb.frame.minY, 6, accuracy: 0.5)
 
         sendScrollWheel(
             deltaY: -48,
@@ -1727,12 +1733,10 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(views.scrollView.documentVisibleRect.minY, maxOffset, accuracy: 0.5)
         assertFinalDetailContentVisible(views: views)
-        XCTAssertEqual(topThumb.frame.maxY, container.bounds.height - 6, accuracy: 0.5)
 
         sendHomeKey(to: views.scrollView, in: mounted.window)
         drainMainQueue()
         XCTAssertEqual(views.scrollView.documentVisibleRect.minY, 0, accuracy: 0.5)
-        XCTAssertEqual(topThumb.frame.minY, 6, accuracy: 0.5)
 
         sendEndKey(to: views.scrollView, in: mounted.window)
         drainMainQueue()
@@ -1748,7 +1752,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         )
         drainMainQueue()
         XCTAssertEqual(views.scrollView.documentVisibleRect.minY, 0, accuracy: 0.5)
-        XCTAssertEqual(topThumb.frame.minY, 6, accuracy: 0.5)
         XCTAssertEqual(views.documentView.frame.height, documentHeight, accuracy: 0.5)
         XCTAssertEqual(views.scrollView.contentView.bounds.height, viewportHeight, accuracy: 0.5)
     }
@@ -1837,10 +1840,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
             }
         }
         return nil
-    }
-
-    private func thumbView(in container: BoardOverlayScrollContainer) -> NSView? {
-        container.subviews.first { !($0 is NSScrollView) }
     }
 
     private func textValues(in view: NSView) -> [String] {
@@ -1947,8 +1946,6 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         line: UInt = #line
     ) throws {
         XCTAssertEqual(views.scrollView.documentVisibleRect.minY, 0, accuracy: 0.5, file: file, line: line)
-        let thumb = try XCTUnwrap(thumbView(in: container), file: file, line: line)
-        XCTAssertEqual(thumb.frame.minY, 6, accuracy: 0.5, file: file, line: line)
 
         let expectedFirstCardTop = ProgramBoardLayout.workScrollContentInsets.top
             + ProgramBoardLayout.dropIndicatorHeight

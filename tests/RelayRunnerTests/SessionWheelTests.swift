@@ -888,7 +888,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(model.hoverDescriptor(at: glyphPoint(3)), "Start Sky")
 
         model.hover(at: geometry.center)
-        XCTAssertEqual(model.hoverDescriptor(at: geometry.center), "Close session wheel")
+        XCTAssertEqual(model.hoverDescriptor(at: geometry.center), "Hide Workspace")
         model.notice = "Couldn't start session"
         XCTAssertEqual(model.hoverDescriptor(at: geometry.center), "Couldn't start session")
         let outside = CGPoint(x: -30, y: -30)

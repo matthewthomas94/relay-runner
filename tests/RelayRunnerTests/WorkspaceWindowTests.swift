@@ -103,26 +103,6 @@ final class WorkspaceWindowTests: XCTestCase {
         XCTAssertNil(WorkspaceWindowPlacement.dockScreenIndex(builtInFlags: []))
     }
 
-    // MARK: Persistence
-
-    func testFrameStoreRoundTripsTheLastFrame() throws {
-        let suite = "RR-564-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = WorkspaceWindowFrameStore(defaults: defaults)
-
-        XCTAssertNil(store.load())
-        let frame = CGRect(x: 120.5, y: 80, width: 1100, height: 690)
-        store.save(frame)
-        XCTAssertEqual(store.load(), frame)
-        XCTAssertEqual(WorkspaceWindowFrameStore(defaults: defaults).load(), frame, "It survives a relaunch")
-
-        store.save(.zero)
-        XCTAssertEqual(store.load(), frame, "An empty frame is never stored")
-        defaults.set("garbage", forKey: WorkspaceWindowFrameStore.defaultsKey)
-        XCTAssertNil(store.load())
-    }
-
     // MARK: Close paths
 
     func testToggleDocksAndAnimatesWhileTheWindowButtonAndShortcutHideAtOnce() {
@@ -221,16 +201,9 @@ final class WorkspaceWindowTests: XCTestCase {
     }
 
     @MainActor
-    func testWorkspaceDetachesAfterItsRevealAndReopensAtItsLastFrame() throws {
+    func testWorkspaceDetachesAfterItsRevealAndAlwaysReopensAtTheDefaultFrame() throws {
         _ = NSApplication.shared
-        let suite = "RR-564-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = WorkspaceWindowFrameStore(defaults: defaults)
-        let controller = ProgramBoardOverlayController(
-            boardRouteResolver: { .unavailable },
-            windowFrameStore: store
-        )
+        let controller = ProgramBoardOverlayController(boardRouteResolver: { .unavailable })
         controller.setSettingsContentProvider { AnyView(Text("Settings")) }
         defer { controller.suspendForExternalWindow() }
         let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
@@ -250,7 +223,6 @@ final class WorkspaceWindowTests: XCTestCase {
             visibleFrame: screen.visibleFrame
         )
         XCTAssertEqual(panel.frame, first)
-        XCTAssertEqual(store.load(), first)
 
         // The user moves and resizes it, then closes it with the red button.
         let moved = CGRect(
@@ -260,17 +232,16 @@ final class WorkspaceWindowTests: XCTestCase {
             height: 600
         )
         panel.setFrame(moved, display: true)
-        XCTAssertEqual(store.load(), moved)
         panel.performClose(nil)
         XCTAssertFalse(controller.isVisible)
         waitUntil("hidden at once") { !panel.isVisible }
 
-        // It reopens from the notch and travels to where it was left.
+        // It reopens from the notch at the default frame, not where it was left.
         controller.showSettings()
         XCTAssertTrue(controller.isVisible)
         XCTAssertEqual(panel.presentation, .docked)
         waitUntil("detached again") { panel.presentation == .detached && !panel.isAnimatingFrame }
-        XCTAssertEqual(panel.frame, moved)
+        XCTAssertEqual(panel.frame, first)
 
         // Double tap Shift docks it back under the notch, then closes.
         controller.hide()
@@ -280,7 +251,6 @@ final class WorkspaceWindowTests: XCTestCase {
             XCTAssertEqual(panel.frame, ProgramBoardOverlayController.dockedFrame(on: dockScreen))
         }
         waitUntil("closed into the notch") { !panel.isVisible }
-        XCTAssertEqual(store.load(), moved, "Docking never overwrites the frame the user left")
     }
 
     private func waitUntil(_ label: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {

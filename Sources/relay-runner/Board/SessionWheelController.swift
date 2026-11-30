@@ -10,6 +10,8 @@ final class SessionWheelController {
     /// RR-521: a session submenu click: start, switch to or stop an agent.
     var agentAction: ((SessionWheelAgentAction) -> Bool)?
     var openShortcut: ((SessionWheelShortcut) -> Void)?
+    /// Docks an open Workspace back into the notch.
+    var closeWorkspace: (() -> Void)?
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
     /// Live particle preview while dragging; `commitIntensity` persists the final value.
     var previewIntensity: ((Double) -> Void)?
@@ -20,6 +22,10 @@ final class SessionWheelController {
     var autoPlayAction: (() -> Bool)?
 
     private var panel: SessionWheelPanel?
+    /// Invisible panels over every display while the wheel is open, so a
+    /// click outside the wheel only closes the wheel and never reaches the
+    /// window or app beneath it.
+    private var clickShields: [NSPanel] = []
     private let motion = SessionWheelMotion()
     private var motionCompletion: DispatchWorkItem?
     private var motionGeneration = 0
@@ -81,13 +87,43 @@ final class SessionWheelController {
             self.syncParticlePreview()
         }
         animate(visible: true, panel: panel)
+        showClickShields()
         panel.orderFrontRegardless()
+    }
+
+    private func showClickShields() {
+        removeClickShields()
+        clickShields = NSScreen.screens.map { screen in
+            let shield = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+            shield.level = .screenSaver
+            shield.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            // Not quite clear: the window server sends clicks through fully
+            // clear pixels, so the shield keeps a trace of black to catch them.
+            shield.backgroundColor = NSColor(white: 0, alpha: 0.005)
+            shield.isOpaque = false
+            shield.hasShadow = false
+            shield.hidesOnDeactivate = false
+            shield.animationBehavior = .none
+            // Set explicitly, so the clear panel still takes the click.
+            shield.ignoresMouseEvents = false
+            shield.contentView = SessionWheelClickShieldView { [weak self] in self?.dismiss() }
+            shield.setFrame(screen.frame, display: false)
+            shield.orderFrontRegardless()
+            return shield
+        }
+    }
+
+    private func removeClickShields() {
+        for shield in clickShields { shield.orderOut(nil) }
+        clickShields.removeAll()
     }
 
     func dismiss() {
         guard isVisible else { return }
         finishIntensity(confirm: false)
         isVisible = false
+        removeClickShields()
         syncParticlePreview()
         refreshTimer?.invalidate()
         refreshTimer = nil
@@ -130,6 +166,7 @@ final class SessionWheelController {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         for observer in sleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         panel?.orderOut(nil)
+        for shield in clickShields { shield.orderOut(nil) }
     }
 
     private var pointerLocation: CGPoint {
@@ -145,11 +182,14 @@ final class SessionWheelController {
         haptics.hover(target, at: point)
     }
 
-    /// The centre closes the wheel.
+    /// The centre closes the wheel and pushes an open Workspace back up into
+    /// the notch. Tapping outside the wheel, or four fingers again, closes
+    /// only the wheel.
     func selectCenter() {
         guard isVisible else { return }
         haptics.activate()
         dismiss()
+        closeWorkspace?()
     }
 
     func selectSlot(_ index: Int, fromPointer: Bool) {
@@ -299,6 +339,22 @@ final class SessionWheelController {
 private final class SessionWheelPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+private final class SessionWheelClickShieldView: NSView {
+    let onClick: () -> Void
+
+    init(onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick() }
+    override func rightMouseDown(with event: NSEvent) { onClick() }
+    override func otherMouseDown(with event: NSEvent) { onClick() }
 }
 
 private final class SessionWheelHostingView<Content: View>: NSHostingView<Content> {

@@ -63,18 +63,12 @@ final class BoardOverlayScrollContainer: NSView {
     private let documentView = BoardOverlayScrollDocumentView()
     private let contentView = BoardOverlayScrollContentView()
     private let hostingView: BoardOverlayScrollHostingView
-    private let thumbView = NSView()
     /// Content scrolled under either edge fades out instead of being cut off.
     private let edgeFadeMask = CAGradientLayer()
-    private var trackingArea: NSTrackingArea?
-    private var isHovering = false
-    private var hideWorkItem: DispatchWorkItem?
     private var lastLaidOutWidth: CGFloat = 0
     private var lastViewportHeight: CGFloat = 0
     private var lastContentHeight: CGFloat = 0
     private var lastContentMinY: CGFloat = 0
-    /// Overflowing content is laid out narrower, leaving the thumb its own lane.
-    private var reservesThumbGutter = false
     private var isPerformingLayout = false
     private var workCardsByView: [ObjectIdentifier: WorkCardHitEntry] = [:]
     private var workCardHitIndex: [WorkCardHitEntry] = []
@@ -103,7 +97,6 @@ final class BoardOverlayScrollContainer: NSView {
         super.layout()
         scrollView.frame = bounds
         layoutDocument()
-        updateThumbFrame()
         updateEdgeFade()
     }
 
@@ -123,33 +116,6 @@ final class BoardOverlayScrollContainer: NSView {
             : scrollView.contentView
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
-            owner: self,
-            userInfo: nil
-        )
-        trackingArea = area
-        addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovering = true
-        if isScrollable {
-            revealThumb()
-        }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovering = false
-        scheduleHide(after: 0.25)
-    }
-
     func update(rootView: AnyView, resetID: AnyHashable? = nil) {
         let shouldResetOffset = self.resetID != resetID
         self.resetID = resetID
@@ -158,7 +124,6 @@ final class BoardOverlayScrollContainer: NSView {
         if shouldResetOffset {
             scrollToTop()
         }
-        updateThumbFrame()
         updateEdgeFade()
     }
 
@@ -167,7 +132,6 @@ final class BoardOverlayScrollContainer: NSView {
         hostingView.onLayout = { [weak self] in
             guard let self, !self.isPerformingLayout else { return }
             self.layoutDocument()
-            self.updateThumbFrame()
             self.updateEdgeFade()
         }
 
@@ -191,12 +155,6 @@ final class BoardOverlayScrollContainer: NSView {
         contentView.addSubview(hostingView)
         hostingView.translatesAutoresizingMaskIntoConstraints = true
 
-        thumbView.wantsLayer = true
-        thumbView.layer?.backgroundColor = RelayScrollbar.thumbNSColor.cgColor
-        thumbView.layer?.cornerRadius = RelayScrollbar.width / 2
-        thumbView.alphaValue = 0
-        addSubview(thumbView)
-
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(contentBoundsDidChange),
@@ -216,23 +174,7 @@ final class BoardOverlayScrollContainer: NSView {
         isPerformingLayout = true
         defer { isPerformingLayout = false }
 
-        var (contentMinY, contentHeight) = fitHostingView(viewportWidth: viewport.width)
-        // Narrowing only makes content taller, so the full-width height
-        // decides: reserve the lane when that overflows, release it when not.
-        let overflows = contentHeight > viewport.height + 1
-        if overflows != reservesThumbGutter {
-            if overflows {
-                reservesThumbGutter = true
-                (contentMinY, contentHeight) = fitHostingView(viewportWidth: viewport.width)
-            } else {
-                reservesThumbGutter = false
-                (contentMinY, contentHeight) = fitHostingView(viewportWidth: viewport.width)
-                if contentHeight > viewport.height + 1 {
-                    reservesThumbGutter = true
-                    (contentMinY, contentHeight) = fitHostingView(viewportWidth: viewport.width)
-                }
-            }
-        }
+        let (contentMinY, contentHeight) = fitHostingView(viewportWidth: viewport.width)
 
         if !force,
            abs(viewport.width - lastLaidOutWidth) < 0.5,
@@ -274,10 +216,10 @@ final class BoardOverlayScrollContainer: NSView {
         schedulePointerReconciliation()
     }
 
-    /// Sizes the hosted content to its fitting height at the width the thumb
-    /// lane leaves it, and returns where its content starts and how tall it is.
+    /// Sizes the hosted content to its fitting height at the viewport width,
+    /// and returns where its content starts and how tall it is.
     private func fitHostingView(viewportWidth: CGFloat) -> (minY: CGFloat, height: CGFloat) {
-        let width = max(1, viewportWidth - (reservesThumbGutter ? RelayScrollbar.gutter : 0))
+        let width = max(1, viewportWidth)
         let proposedFrame = CGRect(x: 0, y: 0, width: width, height: max(hostingView.frame.height, 1))
         if hostingView.frame != proposedFrame {
             hostingView.frame = proposedFrame
@@ -316,18 +258,8 @@ final class BoardOverlayScrollContainer: NSView {
     }
 
     @objc private func contentBoundsDidChange() {
-        updateThumbFrame()
         updateEdgeFade()
         schedulePointerReconciliation()
-        guard isScrollable else {
-            hideThumb(immediate: true)
-            return
-        }
-        revealThumb()
-    }
-
-    private var isScrollable: Bool {
-        contentHeight > viewportHeight + 1
     }
 
     private var viewportHeight: CGFloat {
@@ -340,25 +272,6 @@ final class BoardOverlayScrollContainer: NSView {
 
     private var scrollOffset: CGFloat {
         min(max(scrollView.documentVisibleRect.minY, 0), max(0, contentHeight - viewportHeight))
-    }
-
-    private func updateThumbFrame() {
-        guard isScrollable else {
-            thumbView.frame = .zero
-            return
-        }
-        let trackInset = RelayScrollbar.trackInset
-        let width = RelayScrollbar.width
-        let trackHeight = max(0, bounds.height - trackInset * 2)
-        let height = min(trackHeight, max(RelayScrollbar.minimumLength, trackHeight * viewportHeight / contentHeight))
-        let maxScroll = max(1, contentHeight - viewportHeight)
-        let y = trackInset + (trackHeight - height) * scrollOffset / maxScroll
-        thumbView.frame = CGRect(
-            x: bounds.maxX - width - RelayScrollbar.edgeInset,
-            y: y,
-            width: width,
-            height: height
-        )
     }
 
     private static let edgeFadeColors: [CGColor] = [
@@ -402,40 +315,6 @@ final class BoardOverlayScrollContainer: NSView {
             NSNumber(value: Double(1 - endFade)),
             1,
         ]
-    }
-
-    private func revealThumb() {
-        hideWorkItem?.cancel()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.10 * RelayMotion.durationScale
-            context.timingFunction = RelayMotion.enterCurve.mediaTimingFunction
-            thumbView.animator().alphaValue = 1
-        }
-        scheduleHide(after: RelayScrollbar.lingerDuration)
-    }
-
-    private func scheduleHide(after delay: TimeInterval) {
-        hideWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.hideThumb(immediate: false)
-        }
-        hideWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-
-    private func hideThumb(immediate: Bool) {
-        hideWorkItem?.cancel()
-        hideWorkItem = nil
-        guard !isHovering || !isScrollable else { return }
-        if immediate {
-            thumbView.alphaValue = 0
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22 * RelayMotion.durationScale
-            context.timingFunction = RelayMotion.exitCurve.mediaTimingFunction
-            thumbView.animator().alphaValue = 0
-        }
     }
 
     func registerMountedWorkCard(_ card: ProgramWorkCardDragEventView) {
@@ -582,7 +461,6 @@ final class BoardOverlayScrollContainer: NSView {
     }
 
     deinit {
-        hideWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 }

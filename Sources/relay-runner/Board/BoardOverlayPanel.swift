@@ -28,7 +28,7 @@ final class BoardOverlayPanel: NSWindow {
         /// skips the start of the motion.
         var startTime: CFTimeInterval?
         let duration: TimeInterval
-        let curve: RelayMotion.Curve
+        let progress: (CGFloat) -> CGFloat
     }
 
     private var frameAnimation: FrameAnimation?
@@ -141,8 +141,8 @@ final class BoardOverlayPanel: NSWindow {
         // titled window keeps its place under the menu bar until it drops.
         animateFrame(
             to: target,
-            duration: Self.detachDuration,
-            curve: RelayMotion.enterCurve,
+            duration: WorkspaceMotion.openFlight.duration,
+            progress: WorkspaceMotion.openFlight.progress,
             completion: completion
         )
         applyDetachedChrome()
@@ -187,8 +187,8 @@ final class BoardOverlayPanel: NSWindow {
             self.orderFrontRegardless()
             self.animateFrame(
                 to: destination,
-                duration: Self.dockDuration,
-                curve: Self.dockCurve,
+                duration: WorkspaceMotion.closeFlight.duration,
+                progress: WorkspaceMotion.closeFlight.progress,
                 completion: finish
             )
         }
@@ -338,7 +338,7 @@ final class BoardOverlayPanel: NSWindow {
     private func animateFrame(
         to target: NSRect,
         duration: TimeInterval,
-        curve: RelayMotion.Curve,
+        progress: @escaping (CGFloat) -> CGFloat,
         completion: @escaping () -> Void
     ) {
         frameAnimation?.link.invalidate()
@@ -352,7 +352,7 @@ final class BoardOverlayPanel: NSWindow {
             target: target,
             startTime: nil,
             duration: duration,
-            curve: curve
+            progress: progress
         )
         link.add(to: .main, forMode: .common)
     }
@@ -369,7 +369,7 @@ final class BoardOverlayPanel: NSWindow {
         }
         let elapsed = now - (animation.startTime ?? now)
         let raw = animation.duration > 0 ? min(1, elapsed / animation.duration) : 1
-        let progress = animation.curve.progress(CGFloat(raw))
+        let progress = animation.progress(CGFloat(raw))
         let start = animation.start
         let target = animation.target
         let next = raw >= 1 ? target : NSRect(
@@ -399,10 +399,6 @@ final class BoardOverlayPanel: NSWindow {
     private static let dockedCollectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .fullScreenAuxiliary, .stationary,
     ]
-    static let detachDuration: TimeInterval = 0.32 * RelayMotion.durationScale
-    static let dockDuration: TimeInterval = 0.3 * RelayMotion.durationScale
-    /// Gathers speed as it nears the notch, so it lands with a snap.
-    static let dockCurve = RelayMotion.Curve(x1: 0.5, y1: 0, x2: 0.9, y2: 0.55)
     static let reducedMotionFadeDuration: TimeInterval = 0.12
     private static let preparationTimeout: TimeInterval = 2
 

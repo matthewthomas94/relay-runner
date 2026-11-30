@@ -3,26 +3,29 @@ import QuartzCore
 
 enum BoardRevealTransitionTiming {
     static let firstMotionBudget: TimeInterval = 0.10
-    static let expandToFullWidthDuration: TimeInterval = 0.24 * RelayMotion.durationScale
-    static let expandDuration: TimeInterval = 0.34 * RelayMotion.durationScale
     static let contentRevealDuration: TimeInterval = 0.38 * RelayMotion.durationScale
     static let contentHideDuration: TimeInterval = 0.22 * RelayMotion.durationScale
-    static let dismissToFullWidthDuration: TimeInterval = 0.24 * RelayMotion.durationScale
-    static let compactDuration: TimeInterval = 0.22 * RelayMotion.durationScale
 
+    /// The surface widens and drops, then the content arrives.
     static var revealAnimationDuration: TimeInterval {
-        expandToFullWidthDuration + expandDuration + contentRevealDuration
+        surfaceOpenDuration + contentRevealDuration
     }
 
+    /// The content hides while the surface lifts, then the surface narrows.
     static var dismissAnimationDuration: TimeInterval {
-        contentHideDuration + dismissToFullWidthDuration + compactDuration
+        max(contentHideDuration, WorkspaceMotion.closeLift.duration)
+            + WorkspaceMotion.closeNarrow.duration
     }
 
     /// RR-566: past this, an opening surface that has not reached its full
     /// height is set there, so the reveal always finishes. The margin covers
     /// a slow first open, whose animation catches up by elapsed time.
     static var revealDeadline: TimeInterval {
-        expandToFullWidthDuration + expandDuration + 1
+        surfaceOpenDuration + 1
+    }
+
+    private static var surfaceOpenDuration: TimeInterval {
+        WorkspaceMotion.openWiden.duration + WorkspaceMotion.openDrop.duration
     }
 }
 
@@ -237,7 +240,9 @@ final class BoardRevealContainerView: NSView {
         isDetached = detached
         revealView.fillsBounds = detached
         let alpha: CGFloat = detached ? 0 : 1
-        guard animated, !reduceMotion else {
+        // The four dots stay with the notch: they go the moment the window
+        // starts to drop, rather than riding down with it.
+        guard animated, !reduceMotion, !detached else {
             glyphView.alphaValue = alpha
             glyphView.isHidden = detached
             return
@@ -314,9 +319,9 @@ final class BoardRevealContainerView: NSView {
             return
         }
 
-        revealView.animateToFullWidth(firstMotion: firstMotion) { [weak self] in
+        revealView.animateToFullWidth(stage: WorkspaceMotion.openWiden, firstMotion: firstMotion) { [weak self] in
             guard let self else { return }
-            self.revealView.animateToExpanded { finish(false) }
+            self.revealView.animateToExpanded(stage: WorkspaceMotion.openDrop) { finish(false) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
             finish(true)
@@ -345,14 +350,13 @@ final class BoardRevealContainerView: NSView {
         }
 
         firstMotion()
-        hideContentIfNeeded { [weak self] in
+        // The content leaves as the surface lifts, so nothing waits on it.
+        hideContentIfNeeded {}
+        revealView.setLoading(false)
+        revealView.animateToFullWidth(stage: WorkspaceMotion.closeLift) { [weak self] in
             guard let self else { return }
-            self.revealView.setLoading(false)
-            self.revealView.animateToFullWidth { [weak self] in
-                guard let self else { return }
-                self.revealView.animateToCompact {
-                    completion()
-                }
+            self.revealView.animateToCompact(stage: WorkspaceMotion.closeNarrow) {
+                completion()
             }
         }
     }
@@ -678,39 +682,27 @@ private final class BoardRevealSurfaceView: NSView {
     }
 
     func animateToFullWidth(
+        stage: WorkspaceMotionStage,
         firstMotion: (() -> Void)? = nil,
         completion: @escaping () -> Void
     ) {
-        animate(
-            to: plan.fullWidthFrame,
-            duration: BoardRevealTransitionTiming.expandToFullWidthDuration,
-            firstMotion: firstMotion,
-            completion: completion
-        )
+        animate(to: plan.fullWidthFrame, stage: stage, firstMotion: firstMotion, completion: completion)
     }
 
     func animateToExpanded(
+        stage: WorkspaceMotionStage,
         firstMotion: (() -> Void)? = nil,
         completion: @escaping () -> Void
     ) {
-        animate(
-            to: plan.expandedFrame,
-            duration: BoardRevealTransitionTiming.expandDuration,
-            firstMotion: firstMotion,
-            completion: completion
-        )
+        animate(to: plan.expandedFrame, stage: stage, firstMotion: firstMotion, completion: completion)
     }
 
     func animateToCompact(
+        stage: WorkspaceMotionStage,
         firstMotion: (() -> Void)? = nil,
         completion: @escaping () -> Void
     ) {
-        animate(
-            to: plan.compactFrame,
-            duration: BoardRevealTransitionTiming.compactDuration,
-            firstMotion: firstMotion,
-            completion: completion
-        )
+        animate(to: plan.compactFrame, stage: stage, firstMotion: firstMotion, completion: completion)
     }
 
     func cancelAnimation() {
@@ -728,7 +720,7 @@ private final class BoardRevealSurfaceView: NSView {
 
     private func animate(
         to targetFrame: CGRect,
-        duration: TimeInterval,
+        stage: WorkspaceMotionStage,
         firstMotion: (() -> Void)? = nil,
         completion: @escaping () -> Void
     ) {
@@ -746,8 +738,8 @@ private final class BoardRevealSurfaceView: NSView {
             }
 
             let elapsed = CACurrentMediaTime() - startTime
-            let rawProgress = max(0, min(1, elapsed / duration))
-            let progress = Self.easeOutQuart(CGFloat(rawProgress))
+            let rawProgress = stage.duration > 0 ? max(0, min(1, elapsed / stage.duration)) : 1
+            let progress = stage.progress(CGFloat(rawProgress))
             self.surfaceFrame = Self.interpolate(from: startFrame, to: targetFrame, progress: progress)
             self.updateSurfaceMask()
             self.updateLoadingIndicator(animated: true)
@@ -929,10 +921,6 @@ private final class BoardRevealSurfaceView: NSView {
         )
     }
 
-    private static func easeOutQuart(_ value: CGFloat) -> CGFloat {
-        let inverse = 1 - value
-        return 1 - inverse * inverse * inverse * inverse
-    }
 }
 
 /// A scalar that eases toward its target on the caller's display timer.

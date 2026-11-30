@@ -2,8 +2,10 @@ import AppKit
 import SwiftUI
 
 enum BoardSurfaceLayout {
-    static let horizontalPadding: CGFloat = 8
-    static let columnSpacing: CGFloat = 12
+    /// Every page keeps its panels as far from the window's sides as the
+    /// window buttons and the tray icon sit from its top: 18 points.
+    static let horizontalPadding: CGFloat = 18
+    static let columnSpacing: CGFloat = 8
     static let navigationTopPadding: CGFloat = 7
     /// The kit's tab list: a 28-point trigger inside 4 points of padding.
     static let navigationHeight: CGFloat = 36
