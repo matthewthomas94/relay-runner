@@ -509,8 +509,27 @@ cmd_run() {
         return 0
     fi
     mkdir -p "$ORCH_DIR"
+    use_relay_git "$(dirname "$daemon")"
     echo "[relay-orchestrator] daemon runtime: rust ($daemon)" >&2
     exec "$daemon" "$@"
+}
+
+# RR-569: the daemon, its workers and their agents use the one Git
+# `relay-rs git-path` resolves: the user's own, else Relay's. Never Apple's
+# /usr/bin/git launcher, which on a Mac without the developer tools opens the
+# install dialog. The LaunchAgent's fixed PATH ends in /usr/bin, so Relay's
+# Git goes first on it; a user's Git leaves PATH alone.
+use_relay_git() {
+    local relay_rs="$1/relay-rs" resolved git entry
+    [ -x "$relay_rs" ] || return 0
+    resolved="$("$relay_rs" git-path 2>/dev/null)" || return 0
+    git="$(printf '%s\n' "$resolved" | sed -n 1p)"
+    entry="$(printf '%s\n' "$resolved" | sed -n 2p)"
+    [ -n "$git" ] || return 0
+    export RELAY_GIT="$git"
+    if [ -n "$entry" ]; then
+        export PATH="$entry:$PATH"
+    fi
 }
 
 cmd_install() {

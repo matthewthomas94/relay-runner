@@ -501,7 +501,7 @@ fn walk(root: &Path, into: &mut Vec<PathBuf>) {
 }
 
 fn spike_git(workspace: &Path, arguments: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new("git")
+    relay_artifacts::git::command()?
         .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(workspace)
         .args(arguments)
@@ -531,7 +531,7 @@ pub fn create_spike_workspace(repo: &str, workspace: &Path, base_branch: &str) -
     if let Some(parent) = workspace.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let clone = Command::new("git")
+    let clone = relay_artifacts::git::command()?
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -552,7 +552,7 @@ pub fn create_spike_workspace(repo: &str, workspace: &Path, base_branch: &str) -
         )));
     }
     let mut revision = format!("refs/remotes/origin/{base_branch}");
-    let verified = Command::new("git")
+    let verified = relay_artifacts::git::command()?
         .arg("-C")
         .arg(workspace)
         .args(["rev-parse", "--verify", &revision])
@@ -568,11 +568,13 @@ pub fn create_spike_workspace(repo: &str, workspace: &Path, base_branch: &str) -
             output_message(&checkout)
         )));
     }
-    let _ = Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(["remote", "remove", "origin"])
-        .output();
+    if let Ok(mut git) = relay_artifacts::git::command() {
+        let _ = git
+            .arg("-C")
+            .arg(workspace)
+            .args(["remote", "remove", "origin"])
+            .output();
+    }
     let mut children = Vec::new();
     walk(workspace, &mut children);
     // Deepest first, so a directory loses its write bit after its children.
@@ -625,13 +627,19 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 /// `_spike_git_candidates()`: every Git the research sandbox may run, never
-/// Apple's `/usr/bin/git` launcher.
+/// Apple's `/usr/bin/git` launcher. The Git Relay resolved comes first, so a
+/// Mac without the developer tools inspects with Relay's own (RR-569).
 fn spike_git_candidates() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-    let mut candidates: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .map(|directory| directory.join("git"))
+    let mut candidates: Vec<PathBuf> = relay_artifacts::git::resolved()
+        .map(|git| git.path)
+        .into_iter()
         .collect();
+    candidates.extend(
+        std::env::split_paths(&path)
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .map(|directory| directory.join("git")),
+    );
     if let Ok(selected) = Command::new("/usr/bin/xcode-select")
         .arg("-p")
         .stdin(Stdio::null())

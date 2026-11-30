@@ -2622,7 +2622,7 @@ impl ArtifactMigrationCoordinator {
         let git_dir = temporary.path.join("inspect.git");
         let git_dir_flag = format!("--git-dir={}", path_text(&git_dir));
         let plain = |arguments: &[&str], timeout: Option<f64>| -> Result<ProcessOutput> {
-            let mut command = Command::new("git");
+            let mut command = crate::git::command()?;
             command.args(arguments);
             run_process(command, None, timeout)
                 .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?
@@ -3292,7 +3292,7 @@ impl ArtifactMigrationCoordinator {
     ) -> Result<ProcessOutput> {
         let mut environment: Vec<(&str, &str)> = vec![("GIT_OPTIONAL_LOCKS", "0")];
         environment.extend_from_slice(additions);
-        let mut command = Command::new("git");
+        let mut command = crate::git::command()?;
         command
             .arg("-C")
             .arg(&self.repo)

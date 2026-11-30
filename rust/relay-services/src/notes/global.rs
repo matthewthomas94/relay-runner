@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,7 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `subprocess.run(arguments, check=True, capture_output=True, timeout=...)`
 /// for git; a failure is `CalledProcessError`, as `sync` expects.
 fn git(arguments: &[&str], timeout: Duration) -> Result<String> {
-    let mut child = Command::new("git")
+    let mut child = relay_artifacts::git::command()?
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

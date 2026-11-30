@@ -7,7 +7,7 @@
 //! file changes.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use relay_intents::json::{self, Dict, Value};
 
@@ -108,7 +108,7 @@ impl Drop for RemoteReader {
 /// `git -C <directory> ...` as the history reader runs it: the caller's
 /// environment, no credential prompt, a 60 second limit, stripped stdout.
 fn reader_git(directory: &Path, arguments: &[&str]) -> Result<String> {
-    let mut child = Command::new("git")
+    let mut child = crate::git::command()?
         .arg("-C")
         .arg(directory)
         .args(arguments)

@@ -12,7 +12,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 
 use relay_artifacts::tickets::{self, Fields, Ticket};
@@ -370,7 +369,7 @@ impl GitOutput {
 
 /// `_git(repo, *args, check=False)`: the caller's environment and identity.
 pub(crate) fn git(repo: &Path, arguments: &[&str]) -> Outcome<GitOutput> {
-    let output = Command::new("git")
+    let output = relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(arguments)

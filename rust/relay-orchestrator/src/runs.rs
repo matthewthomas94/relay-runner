@@ -8,7 +8,7 @@
 //! and answer.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use relay_artifacts::lifecycle::ArtifactLifecycleCoordinator;
 use relay_artifacts::tickets::{self, Ticket};
@@ -89,7 +89,7 @@ fn repo_argument(request: &Request) -> Outcome<PathBuf> {
 
 /// `subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)`.
 fn git(repo: &str, args: &[&str]) -> Outcome<Output> {
-    Command::new("git")
+    relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(args)

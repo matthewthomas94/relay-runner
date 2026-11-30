@@ -6,9 +6,9 @@
 //! are subcommands too (RR-487), with the scripts' arguments, output and exit
 //! statuses: `fresh-install` (`relay-runner-fresh-install`), `work-style`
 //! (`relay-work-style`), `harness-update`, `claude-subscription`,
-//! `codex-model`, and the artifact CLIs `ticket-history`
-//! (`relay-ticket-history`), `artifact-rollout`, `artifact-verify` and
-//! `artifact-migrate`.
+//! `codex-model`, `git-path` (the Git Relay runs, RR-569), and the artifact
+//! CLIs `ticket-history` (`relay-ticket-history`), `artifact-rollout`,
+//! `artifact-verify` and `artifact-migrate`.
 
 mod bridge;
 mod cli;
@@ -45,6 +45,7 @@ const USAGE: &str = "usage: relay-rs --version\n       \
      relay-rs harness-update --provider {codex,claude} --command COMMAND\n       \
      relay-rs claude-subscription [--binary BINARY] [--cwd CWD] [--signal-login-required]\n       \
      relay-rs codex-model [--command COMMAND] --family FAMILY [--effort EFFORT] [--include-hidden]\n       \
+     relay-rs git-path\n       \
      relay-rs ticket-history ...\n       \
      relay-rs artifact-rollout ...\n       \
      relay-rs artifact-verify ...\n       \
@@ -78,6 +79,9 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "codex-model" => {
             return ExitCode::from(provider_gates::codex_model(rest));
+        }
+        Some((command, rest)) if command == "git-path" => {
+            return ExitCode::from(relay_artifacts::git::cli_main(rest));
         }
         Some((command, rest)) if command == "ticket-history" => {
             return ExitCode::from(relay_artifacts::history::cli_main(rest));
