@@ -328,7 +328,7 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertEqual(intro.runtimePrompts.map(\.provider).suffix(2), [.claude, .claude])
     }
 
-    func testSignInLaterFinishesSetupUnsignedForBothProviders() throws {
+    func testFinishLaterOnSignInLeavesSetupUnfinishedForBothProviders() throws {
         for provider in [GeneralConfig.AgentProvider.codex, .claude] {
             OnboardingResumeState.clear()
             let directory = FileManager.default.temporaryDirectory
@@ -365,11 +365,23 @@ final class OnboardingIntroTests: XCTestCase {
             XCTAssertEqual(intro.loginPrompts.last?.signedIn, false, provider.rawValue)
             XCTAssertEqual(intro.continueWithoutSignInOffered.last, true, provider.rawValue)
 
+            var dismissed = 0
+            intro.onDismiss = { dismissed += 1 }
             intro.performContinueWithoutSignIn()
 
+            // RR-565: no path finishes setup unsigned. Finish later closes it
+            // and leaves the app in Finish setup.
             XCTAssertEqual(terminalLaunches, [], provider.rawValue)
-            XCTAssertEqual(intro.workspacePromptPaths, ["/Users/example/current"], provider.rawValue)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.agentChoice.path), provider.rawValue)
+            XCTAssertEqual(dismissed, 1, provider.rawValue)
+            XCTAssertEqual(intro.workspacePromptPaths, [], provider.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.agentChoice.path), provider.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), provider.rawValue)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.started.path), provider.rawValue)
+            XCTAssertTrue(
+                OnboardingController.sharedOnboardingInProgress(flagURLs: flagURLs, usesProjectRegistryV2: false),
+                "the Workspace stays closed until setup is finished"
+            )
+            XCTAssertEqual(OnboardingResumeState.load()?.step, .agentLogin, "Finish setup resumes at sign-in")
         }
     }
 
@@ -2859,7 +2871,9 @@ final class OnboardingIntroTests: XCTestCase {
         intro: CapturingIntroPresenter,
         prepareTutorialSpeech: @escaping () -> Bool = { true },
         stopTutorialSpeech: @escaping () -> Void = {},
-        workspaceOpen: @escaping () -> Void = {}
+        workspaceOpen: @escaping () -> Void = {},
+        setupReadiness: @escaping () -> SetupReadinessSnapshot = { .ready },
+        retryTutorialSpeechSetup: @escaping () -> Void = {}
     ) -> OnboardingController {
         OnboardingController(
             permissions: PermissionsManager(),
@@ -2868,8 +2882,11 @@ final class OnboardingIntroTests: XCTestCase {
             permissionStatus: { _ in .granted },
             makeIntroController: { intro },
             makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
+            refreshSetupReadiness: { $0(setupReadiness()) },
+            setupReadiness: setupReadiness,
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
+            runtimeItemRecheckInterval: 0.01,
             introAdvanceDelay: 0,
             loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
@@ -2879,7 +2896,8 @@ final class OnboardingIntroTests: XCTestCase {
             prepareTutorialSpeech: prepareTutorialSpeech,
             stopTutorialSpeech: stopTutorialSpeech,
             scheduleWorkspaceOpenAfterTutorialDismissal: { $0() },
-            openWorkspaceAfterCompletion: workspaceOpen
+            openWorkspaceAfterCompletion: workspaceOpen,
+            retryTutorialSpeechSetup: retryTutorialSpeechSetup
         )
     }
 
@@ -3564,6 +3582,192 @@ final class OnboardingIntroTests: XCTestCase {
         }
     }
 
+    // MARK: - RR-565 setup readiness gate
+
+    func testSkippingTheTutorialWithAnItemMissingKeepsSetupOpenAtThatItem() throws {
+        for provider in [GeneralConfig.AgentProvider.codex, .claude] {
+            OnboardingResumeState.clear()
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+            let intro = CapturingIntroPresenter()
+            var workspaceOpens = 0
+            var speechRetries = 0
+            var speech: SetupItemState = .ready
+            let readiness: () -> SetupReadinessSnapshot = {
+                SetupReadinessSnapshot(entries: [
+                    SetupReadinessSnapshot.Entry(id: .speechModel, title: "Speech recognition model",
+                                                 resumeStep: .voiceSetup, state: speech),
+                    SetupReadinessSnapshot.Entry(id: .providerSignIn, title: "Coding agent sign-in",
+                                                 resumeStep: .agentLogin, state: .ready),
+                ])
+            }
+            let controller = makeSessionControlsTutorialController(
+                flagURLs: flagURLs,
+                intro: intro,
+                workspaceOpen: { workspaceOpens += 1 },
+                setupReadiness: readiness,
+                retryTutorialSpeechSetup: {
+                    speechRetries += 1
+                    speech = .ready
+                }
+            )
+            beginSessionControlsTutorial(controller, intro: intro, provider: provider)
+            drainMainQueue()
+            XCTAssertEqual(intro.tutorialPresentations.last?.screen, .recording, provider.rawValue)
+
+            // The speech model fails ("could not prepare speech"): Skip no
+            // longer finishes; setup returns to the step that fixes it.
+            speech = .failed("Speech recognition couldn't start.")
+            intro.performSkip()
+            drainMainQueue()
+            waitForMainQueue(after: 0.05)
+
+            XCTAssertEqual(workspaceOpens, 0, provider.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), provider.rawValue)
+            XCTAssertFalse(controller.isSessionControlsTutorialActive, provider.rawValue)
+            XCTAssertEqual(intro.events.last, "runtime:\(provider.rawValue)", provider.rawValue)
+            guard case .failed(let message) = intro.runtimePrompts.last?.status else {
+                return XCTFail("runtime step should show the item's failure: \(String(describing: intro.runtimePrompts.last))")
+            }
+            XCTAssertTrue(message.contains("Speech recognition model"), message)
+            XCTAssertEqual(intro.runtimeFinishLaterOffered.last, true, "a failed step offers Finish later")
+
+            // Retry retries speech too; once it is ready setup finishes.
+            intro.performRuntimeRetry()
+            waitForMainQueue(after: 0.1)
+            XCTAssertEqual(speechRetries, 1, provider.rawValue)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), provider.rawValue)
+            XCTAssertEqual(workspaceOpens, 0, "setup finished from its runtime step, not the tutorial")
+        }
+    }
+
+    func testRuntimeStepWaitsForAnItemStillInstalling() throws {
+        OnboardingResumeState.clear()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        let intro = CapturingIntroPresenter()
+        var speech: SetupItemState = .installing("Downloading 40%")
+        let controller = makeSessionControlsTutorialController(
+            flagURLs: flagURLs,
+            intro: intro,
+            setupReadiness: {
+                SetupReadinessSnapshot(entries: [
+                    SetupReadinessSnapshot.Entry(id: .speechModel, title: "Speech recognition model",
+                                                 resumeStep: .voiceSetup, state: speech),
+                ])
+            }
+        )
+        controller.showIfNeeded()
+        intro.performClaudeAction()
+        waitForMainQueue(after: 0.05)
+
+        XCTAssertTrue(intro.loginPrompts.isEmpty, "the installer finishing is not enough")
+        XCTAssertEqual(
+            intro.runtimePrompts.last?.status,
+            .running(message: "Speech recognition model: Downloading 40%", progress: nil)
+        )
+        XCTAssertEqual(intro.runtimeFinishLaterOffered.last, false)
+
+        speech = .ready
+        waitForMainQueue(after: 0.1)
+        drainMainQueue()
+        XCTAssertTrue(intro.runtimePrompts.contains { $0.status == .succeeded })
+        XCTAssertEqual(intro.loginPrompts.last?.provider, .claude)
+    }
+
+    func testFinishLaterOnAFailedRuntimeStepLeavesSetupUnfinished() throws {
+        OnboardingResumeState.clear()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        let intro = CapturingIntroPresenter()
+        let controller = makeSessionControlsTutorialController(
+            flagURLs: flagURLs,
+            intro: intro,
+            setupReadiness: {
+                SetupReadinessSnapshot(entries: [
+                    SetupReadinessSnapshot.Entry(id: .git, title: "Git", resumeStep: .voiceSetup,
+                                                 state: .missing(SetupReadinessItems.gitMissingDetail)),
+                ])
+            }
+        )
+        controller.showIfNeeded()
+        intro.performCodexAction()
+        waitForMainQueue(after: 0.05)
+
+        XCTAssertEqual(intro.runtimePrompts.last?.status,
+                       .failed(message: "Git is still missing. \(SetupReadinessItems.gitMissingDetail)"))
+        XCTAssertTrue(intro.loginPrompts.isEmpty)
+        var dismissed = 0
+        intro.onDismiss = { dismissed += 1 }
+        intro.performRuntimeFinishLater()
+
+        XCTAssertEqual(dismissed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.onboarded.path))
+        XCTAssertTrue(OnboardingController.sharedOnboardingInProgress(flagURLs: flagURLs, usesProjectRegistryV2: false))
+
+        // Finish setup reopens it at the same step.
+        let reopened = CapturingIntroPresenter()
+        let relaunched = makeSessionControlsTutorialController(flagURLs: flagURLs, intro: reopened, setupReadiness: {
+            SetupReadinessSnapshot(entries: [
+                SetupReadinessSnapshot.Entry(id: .git, title: "Git", resumeStep: .voiceSetup,
+                                             state: .missing(nil)),
+            ])
+        })
+        relaunched.resumeSetup()
+        waitForMainQueue(after: 0.05)
+        XCTAssertEqual(reopened.events.first, "runtime:codex")
+    }
+
+    func testResumeSetupOpensAnOnboardedInstallAtTheFirstUnfinishedItem() throws {
+        OnboardingResumeState.clear()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.onboarded)
+        try Data().write(to: flagURLs.agentChoice)
+        let intro = CapturingIntroPresenter()
+        var signedIn = false
+        let controller = OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: flagURLs,
+            getAgentProvider: { .claude },
+            permissionStatus: { _ in .granted },
+            makeIntroController: { intro },
+            makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
+            runtimeAlreadyInstalled: { _ in true },
+            refreshSetupReadiness: { done in
+                done(SetupReadinessSnapshot(entries: [
+                    SetupReadinessSnapshot.Entry(id: .providerSignIn, title: "Coding agent sign-in",
+                                                 resumeStep: .agentLogin, state: signedIn ? .ready : .missing(nil)),
+                ]))
+            },
+            isAgentAuthenticated: { _ in signedIn },
+            introAdvanceDelay: 0,
+            loginPromptDwell: 0,
+            reduceMotion: { true }
+        )
+
+        controller.resumeSetup(at: .agentLogin)
+        waitForMainQueue(after: 0.05)
+        XCTAssertEqual(intro.events.first, "login:claude:false")
+        XCTAssertEqual(intro.continueWithoutSignInOffered.last, true, "Finish later, never Sign in later")
+    }
+
     func testSignInStepShowsOnlyItsSubtitleUntilAnAttemptFails() throws {
         for (provider, plan) in [(GeneralConfig.AgentProvider.claude, "Claude"), (.codex, "ChatGPT")] {
             let first = OnboardingAgentLoginPromptPresentation(provider: provider, signedIn: false, message: "Gate detail.")
@@ -3581,17 +3785,17 @@ final class OnboardingIntroTests: XCTestCase {
             let signedIn = OnboardingAgentLoginPromptPresentation(provider: provider, signedIn: true, message: nil)
             XCTAssertNil(OnboardingIntroAgentLoginPromptView.subtitle(for: signedIn))
         }
-        XCTAssertEqual(OnboardingIntroAgentLoginPromptView.signInLaterTitle, "Sign in later")
+        XCTAssertEqual(OnboardingFinishLaterButton.title, "Finish later")
 
         // Besides the title, the step's only copy is that one line (or
-        // "Signed in."), the sign-in button and Sign in later.
+        // "Signed in."), the sign-in button and Finish later.
         let source = try onboardingIntroSource()
         let start = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginPromptView: View"))
         let end = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginTerminalView", range: start.upperBound..<source.endIndex))
         let view = String(source[start.upperBound..<end.lowerBound])
         XCTAssertEqual(view.components(separatedBy: "Text(").count - 1, 2)
         XCTAssertEqual(view.components(separatedBy: "OnboardingIntroWhiteActionButton(").count - 1, 1)
-        XCTAssertEqual(view.components(separatedBy: "Button(Self.signInLaterTitle").count - 1, 1)
+        XCTAssertEqual(view.components(separatedBy: "OnboardingFinishLaterButton(").count - 1, 1)
         // Those two are the only buttons.
         XCTAssertEqual(view.components(separatedBy: "Button(").count - 1, 2)
     }
@@ -3704,6 +3908,21 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
         events.append("runtime:\(presentation.provider.rawValue)")
         runtimePrompts.append(presentation)
         runtimeRetryAction = retryAction
+    }
+
+    private(set) var runtimeFinishLaterOffered: [Bool] = []
+    private var runtimeFinishLaterAction: (() -> Void)?
+
+    func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
+                              retryAction: @escaping () -> Void,
+                              finishLaterAction: (() -> Void)?) {
+        presentRuntimePrompt(presentation, retryAction: retryAction)
+        runtimeFinishLaterOffered.append(finishLaterAction != nil)
+        runtimeFinishLaterAction = finishLaterAction
+    }
+
+    func performRuntimeFinishLater() {
+        runtimeFinishLaterAction?()
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,

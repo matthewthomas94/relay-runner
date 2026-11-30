@@ -79,6 +79,11 @@ final class OnboardingController {
     private let makeIntroController: () -> any OnboardingIntroPresenting
     private let makeSetupInstaller: () -> any OnboardingRuntimeInstalling
     private let runtimeAlreadyInstalled: (GeneralConfig.AgentProvider) -> Bool
+    /// RR-565: probes every required setup item off the main thread and
+    /// answers on it. Onboarding finishes only once all of them are ready.
+    private let refreshSetupReadiness: (@escaping (SetupReadinessSnapshot) -> Void) -> Void
+    /// The last probed readiness, read without probing again.
+    private let setupReadiness: () -> SetupReadinessSnapshot
     private let isAgentAuthenticated: (GeneralConfig.AgentProvider) -> Bool
     /// Rechecks readiness before `isAgentAuthenticated` is read and reports
     /// why the provider isn't ready. Claude's subscription gate is slow, so it
@@ -90,6 +95,7 @@ final class OnboardingController {
     private let openAgentLoginInTerminal: (GeneralConfig.AgentProvider) -> Bool
     private let onOpenExternalWindow: () -> Void
     private let runtimePollInterval: TimeInterval
+    private let runtimeItemRecheckInterval: TimeInterval
     private let authPollInterval: TimeInterval
     private let introAdvanceDelay: TimeInterval
     private let loginPromptDwell: TimeInterval
@@ -121,6 +127,9 @@ final class OnboardingController {
     private let diagnosticLog: (String) -> Void
     private let copyToPasteboard: (String) -> Void
     private var tutorialRecordingWatch: OnboardingTutorialRecordingWatch?
+    /// Identifies the runtime step being shown, so a readiness check that
+    /// answers after the step has moved on does nothing.
+    private var runtimeStepToken: UUID?
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
     private var tutorialRecordingTimer: Timer?
     private var tutorialKeyMonitorTimer: Timer?
@@ -201,13 +210,16 @@ final class OnboardingController {
          permissionLikelyRestricted: ((PermissionKind) -> Bool)? = nil,
          makeIntroController: @escaping () -> any OnboardingIntroPresenting = { OnboardingIntroController() },
          makeSetupInstaller: @escaping () -> any OnboardingRuntimeInstalling = { RelaySetupInstaller() },
-         runtimeAlreadyInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { RelaySetupInstaller.alreadyInstalled(for: $0) },
+         runtimeAlreadyInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { _ in false },
+         refreshSetupReadiness: @escaping (@escaping (SetupReadinessSnapshot) -> Void) -> Void = { $0(.ready) },
+         setupReadiness: @escaping () -> SetupReadinessSnapshot = { .ready },
          isAgentAuthenticated: @escaping (GeneralConfig.AgentProvider) -> Bool = { AgentAuth.isAuthenticated(for: $0) },
          refreshAgentReadiness: @escaping (GeneralConfig.AgentProvider, @escaping (String?) -> Void) -> Void = { _, done in done(nil) },
          makeProviderLogin: @escaping (GeneralConfig.AgentProvider) -> any ProviderLoginRunning = { ProviderLoginTerminal(provider: $0) },
          openAgentLoginInTerminal: @escaping (GeneralConfig.AgentProvider) -> Bool = { AgentAuth.openLoginInTerminal(for: $0) },
          onOpenExternalWindow: @escaping () -> Void = {},
          runtimePollInterval: TimeInterval = 0.5,
+         runtimeItemRecheckInterval: TimeInterval = 2,
          authPollInterval: TimeInterval = 1.0,
          introAdvanceDelay: TimeInterval = OnboardingFlowMotion.completedStepHold,
          loginPromptDwell: TimeInterval = OnboardingPromptTiming.agentLoginDwell,
@@ -266,12 +278,15 @@ final class OnboardingController {
         self.makeSetupInstaller = makeSetupInstaller
         self.setupInstaller = makeSetupInstaller()
         self.runtimeAlreadyInstalled = runtimeAlreadyInstalled
+        self.refreshSetupReadiness = refreshSetupReadiness
+        self.setupReadiness = setupReadiness
         self.isAgentAuthenticated = isAgentAuthenticated
         self.refreshAgentReadiness = refreshAgentReadiness
         self.makeProviderLogin = makeProviderLogin
         self.openAgentLoginInTerminal = openAgentLoginInTerminal
         self.onOpenExternalWindow = onOpenExternalWindow
         self.runtimePollInterval = runtimePollInterval
+        self.runtimeItemRecheckInterval = runtimeItemRecheckInterval
         self.authPollInterval = authPollInterval
         self.introAdvanceDelay = introAdvanceDelay
         self.loginPromptDwell = loginPromptDwell
@@ -831,6 +846,14 @@ final class OnboardingController {
         resumeState: OnboardingResumeState.Snapshot? = nil
     ) {
         guard !presentation.isPresented else { return }
+        // RR-565: a saved step past the first unfinished item resumes at that item.
+        let resumeState = resumeState.map { saved in
+            OnboardingResumeState.Snapshot(
+                step: Self.setupResumeStep(saved: saved.step, readiness: setupReadiness()),
+                provider: saved.provider,
+                parentPermissionsReviewed: saved.parentPermissionsReviewed
+            )
+        }
         let provider = resumeState?.provider ?? getAgentProvider()
         let intro = introController ?? makeIntroController()
         let isContinuingExistingIntro = introController === intro
@@ -872,7 +895,7 @@ final class OnboardingController {
             } else if requiresProjectlessTutorial {
                 beginSessionControlsTutorial(screen: .intro)
             } else {
-                finish()
+                finishWhenReady()
             }
         default:
             showIntroAgentChoice()
@@ -922,18 +945,31 @@ final class OnboardingController {
             provider: state.provider,
             parentPermissionsReviewed: true
         )
+        runtimeStepToken = UUID()
         setupInstaller.install(for: state.provider)
-        intro.presentRuntimePrompt(
-            OnboardingRuntimePromptPresentation(
-                provider: state.provider,
-                status: setupInstaller.status
-            ),
-            retryAction: { [weak self] in self?.retryIntroRuntimePreparation() }
-        )
+        presentRuntimeStatus(provider: state.provider, status: setupInstaller.status)
         startRuntimePolling(provider: state.provider)
     }
 
+    private func presentRuntimeStatus(provider: GeneralConfig.AgentProvider, status: RelaySetupInstaller.Status) {
+        let failed: Bool
+        if case .failed = status { failed = true } else { failed = false }
+        introController?.presentRuntimePrompt(
+            OnboardingRuntimePromptPresentation(provider: provider, status: status),
+            retryAction: { [weak self] in self?.retryIntroRuntimePreparation() },
+            finishLaterAction: failed ? { [weak self] in self?.finishLater() } : nil
+        )
+    }
+
     private func retryIntroRuntimePreparation() {
+        // RR-565: a speech model that failed to load, or never started because
+        // the microphone is off, is retried with the rest of the step.
+        if case .failed = setupReadiness().state(of: .speechModel) {
+            retryTutorialSpeechSetup()
+        } else if setupReadiness().state(of: .speechModel)?.isReady == false,
+                  permissionStatus(.microphone) != .granted {
+            requestPermissionSetup(.microphone, .onboarding, OnboardingPermissionTreatment.explanation(for: .microphone))
+        }
         setupInstaller = makeSetupInstaller()
         showIntroRuntimePreparation()
     }
@@ -952,26 +988,54 @@ final class OnboardingController {
 
     private func runtimePollTick(provider: GeneralConfig.AgentProvider) {
         guard agentSetupState?.provider == provider,
-              let intro = introController else { return }
-        intro.presentRuntimePrompt(
-            OnboardingRuntimePromptPresentation(
-                provider: provider,
-                status: setupInstaller.status
-            ),
-            retryAction: { [weak self] in self?.retryIntroRuntimePreparation() }
-        )
-        switch setupInstaller.status {
+              introController != nil else { return }
+        let status = setupInstaller.status
+        switch status {
         case .succeeded:
             stopRuntimePolling()
-            let delay = reduceMotion() ? 0 : introAdvanceDelay
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard self?.agentSetupState?.provider == provider else { return }
-                self?.showIntroAgentLogin(message: nil)
-            }
+            checkRuntimeItems(provider: provider, token: runtimeStepToken)
+            return
         case .failed:
             stopRuntimePolling()
         case .idle, .running:
             break
+        }
+        presentRuntimeStatus(provider: provider, status: status)
+    }
+
+    /// RR-565: the installer finishing is not enough; the step moves on only
+    /// once the readiness model finds every item it covers ready. While an
+    /// item installs, its live state is reread without probing everything again.
+    private func checkRuntimeItems(provider: GeneralConfig.AgentProvider, token: UUID?, probe: Bool = true) {
+        guard token != nil, runtimeStepToken == token else { return }
+        let decide: (SetupReadinessSnapshot) -> Void = { [weak self] snapshot in
+            guard let self,
+                  token != nil, self.runtimeStepToken == token,
+                  self.agentSetupState?.provider == provider,
+                  self.introController != nil else { return }
+            switch SetupGate.runtimeStep(snapshot) {
+            case .advance:
+                self.presentRuntimeStatus(provider: provider, status: .succeeded)
+                let delay = self.reduceMotion() ? 0 : self.introAdvanceDelay
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.runtimeStepToken == token,
+                          self.agentSetupState?.provider == provider else { return }
+                    self.showIntroAgentLogin(message: nil)
+                }
+            case .waiting(let message):
+                self.presentRuntimeStatus(provider: provider, status: .running(message: message, progress: nil))
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.runtimeItemRecheckInterval) { [weak self] in
+                    self?.checkRuntimeItems(provider: provider, token: token, probe: false)
+                }
+            case .failed(let message):
+                self.diagnosticLog("[Onboarding] runtime step blocked by a setup item")
+                self.presentRuntimeStatus(provider: provider, status: .failed(message: message))
+            }
+        }
+        if probe {
+            refreshSetupReadiness(decide)
+        } else {
+            decide(setupReadiness())
         }
     }
 
@@ -983,6 +1047,7 @@ final class OnboardingController {
     private func showIntroAgentLogin(message: String?, retry: Bool = false) {
         guard let state = agentSetupState,
               introController != nil else { return }
+        runtimeStepToken = nil
         stopRuntimePolling()
         OnboardingResumeState.save(
             step: .agentLogin,
@@ -1023,23 +1088,10 @@ final class OnboardingController {
                 }
             },
             signInAction: { [weak self] in self?.startIntroAgentLogin() },
-            continueWithoutSignInAction: Self.allowsContinueWithoutSignIn(state.provider)
-                ? { [weak self] in self?.continueIntroWithoutSignIn() }
-                : nil
+            // RR-565: no sign-in, no finished setup. "Finish later" replaces
+            // RR-514's "Sign in later" and leaves the app in Finish setup.
+            continueWithoutSignInAction: { [weak self] in self?.finishLater() }
         )
-    }
-
-    /// "Sign in later" (RR-514) finishes app setup unsigned for either
-    /// provider. Claude sessions stay unavailable until the subscription gate
-    /// verifies the account; Codex asks for its sign-in when a session starts.
-    static func allowsContinueWithoutSignIn(_ provider: GeneralConfig.AgentProvider) -> Bool {
-        true
-    }
-
-    private func continueIntroWithoutSignIn() {
-        guard let state = agentSetupState else { return }
-        stopAuthPolling()
-        completeAuthenticatedProvider(state.provider, introDismissed: false)
     }
 
     private func startIntroAgentLogin() {
@@ -1271,7 +1323,7 @@ final class OnboardingController {
             if introDismissed {
                 introController = nil
             }
-            finish()
+            finishWhenReady()
         }
     }
 
@@ -1444,7 +1496,7 @@ final class OnboardingController {
         guard tutorialState != nil, !tutorialWorkspaceHandoffInProgress else { return }
         diagnosticLog("[OnboardingTutorial] skipped")
         tutorialWorkspaceHandoffInProgress = true
-        finish { [weak self] in
+        finishWhenReady { [weak self] in
             self?.scheduleWorkspaceOpenAfterTutorialDismissalOnce()
         }
     }
@@ -1673,7 +1725,7 @@ final class OnboardingController {
         guard OnboardingResumeState.load()?.step == .tutorialWorkspace,
               !tutorialWorkspaceHandoffInProgress else { return }
         tutorialWorkspaceHandoffInProgress = true
-        finish { [weak self] in
+        finishWhenReady { [weak self] in
             self?.scheduleWorkspaceOpenAfterTutorialDismissalOnce()
         }
     }
@@ -1713,10 +1765,132 @@ final class OnboardingController {
         }
     }
 
+    /// RR-565: every way out of onboarding that would finish it comes here.
+    /// Setup finishes only once every required item is ready; otherwise it
+    /// stays open at the step for the first unfinished one.
+    private func finishWhenReady(completion: @escaping () -> Void = {}) {
+        refreshSetupReadiness { [weak self] snapshot in
+            guard let self else { return }
+            switch SetupGate.onboardingFinish(snapshot) {
+            case .finish:
+                self.finish(completion: completion)
+            case .resume(let item, let step):
+                self.diagnosticLog("[Onboarding] finish waits for setup item=\(item.rawValue)")
+                self.resumeUnfinishedSetup(at: step)
+            }
+        }
+    }
+
+    private func resumeUnfinishedSetup(at step: OnboardingStepID) {
+        tutorialWorkspaceHandoffInProgress = false
+        cancelTutorialIntroAdvance()
+        stopTutorialRecordingWatch()
+        if tutorialState != nil {
+            stopTutorialSpeech()
+            tutorialState = nil
+        }
+        let provider = agentSetupState?.provider ?? getAgentProvider()
+        agentSetupState = nil
+        // The workspace and tutorial are behind this point already; once the
+        // item is ready, setup finishes.
+        beginIntroAgentSetup(
+            requiresWorkspaceSelection: false,
+            resumeState: OnboardingResumeState.Snapshot(
+                step: step,
+                provider: provider,
+                parentPermissionsReviewed: true
+            )
+        )
+    }
+
+    /// RR-565: reopens setup at the first unfinished item, for the menu bar's
+    /// and notch's Finish setup and for a Start Session that setup blocked.
+    func resumeSetup(at step: OnboardingStepID? = nil) {
+        guard introController == nil, !presentation.isPresented else { return }
+        let target = step ?? setupReadiness().firstUnfinished?.resumeStep
+        if manualRedoInProgress || !hasOnboarded
+            || (usesProjectRegistryV2 && !hasCompletedCurrentArchitectureOnboarding) {
+            // The first-run flow picks up where it was left, which is never
+            // past the first unfinished item.
+            showIfNeeded()
+            return
+        }
+        beginIntroAgentSetup(
+            requiresWorkspaceSelection: false,
+            resumeState: OnboardingResumeState.Snapshot(
+                step: target ?? .voiceSetup,
+                provider: getAgentProvider(),
+                parentPermissionsReviewed: true
+            )
+        )
+    }
+
+    /// RR-565: "Finish later" closes setup without finishing it. The started
+    /// flag and resume step stay, so the app is in Finish setup: the
+    /// Workspace stays closed on a first run, and the menu bar and notch
+    /// reopen setup at the first unfinished item.
+    private func finishLater() {
+        diagnosticLog("[Onboarding] finish later")
+        cancelExternalHandoff()
+        stopRuntimePolling()
+        stopAuthPolling()
+        runtimeStepToken = nil
+        providerLogin?.cancel()
+        providerLogin = nil
+        cancelTutorialIntroAdvance()
+        stopTutorialRecordingWatch()
+        stopTutorialSpeech()
+        cancelPermissionSetup(.onboarding)
+        if !hasOnboarded {
+            try? Data().write(to: flagURLs.started)
+        }
+        presentation.clear()
+        agentSetupState = nil
+        tutorialState = nil
+        let intro = introController
+        introController = nil
+        let complete: () -> Void = { [weak self] in
+            self?.dismissingIntroController = nil
+            self?.setOnboardingNotchOverrideActive(false)
+            self?.setFirstRunExperienceActive(false)
+        }
+        if let intro {
+            dismissingIntroController = intro
+            intro.dismiss(completion: complete)
+        } else {
+            complete()
+        }
+    }
+
+    /// Where onboarding resumes: the saved step, unless that is past the
+    /// first item known to be unfinished. Unchecked items never move it.
+    static func setupResumeStep(
+        saved: OnboardingStepID,
+        readiness: SetupReadinessSnapshot
+    ) -> OnboardingStepID {
+        guard let unfinished = readiness.entries
+            .first(where: { !$0.state.isReady && !$0.state.isUnknown })?.resumeStep else { return saved }
+        return setupStepRank(saved) > setupStepRank(unfinished) ? unfinished : saved
+    }
+
+    private static func setupStepRank(_ step: OnboardingStepID) -> Int {
+        switch step {
+        case .agentChoice: return 1
+        case .voiceSetup: return 2
+        case .agentLogin: return 3
+        case .ready: return 4
+        case .tutorialIntro, .tutorialRecording, .tutorialRecordingActive, .tutorialPlayback,
+             .tutorialCancellation, .tutorialWorkspace, .tutorialSessionRetry: return 5
+        case .welcome, .microphone, .inputMonitoring, .parentAccessibility,
+             .parentScreenRecording, .parentPermissions: return 0
+        }
+    }
+
     /// Mark the flag file and clear the embedded presentation. Called when the user
     /// completes or skips past the final step.
     private func finish(completion: @escaping () -> Void = {}) {
         cancelExternalHandoff()
+        runtimeStepToken = nil
         stopRuntimePolling()
         stopAuthPolling()
         providerLogin?.cancel()
