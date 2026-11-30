@@ -104,7 +104,10 @@ fn config_path(parsed: &[(String, String)]) -> PathBuf {
 }
 
 fn control_socket_path() -> PathBuf {
-    PathBuf::from(environment("TTS_CONTROL_SOCK").unwrap_or_else(|| "/tmp/tts_control.sock".into()))
+    PathBuf::from(
+        environment("TTS_CONTROL_SOCK")
+            .unwrap_or_else(|| support::per_user_tmp("tts_control.sock")),
+    )
 }
 
 /// The worker of this process: Kokoro on an AudioQueue, or silence on a timer
@@ -176,7 +179,7 @@ fn serve(args: &[String]) -> ExitCode {
         option(&parsed, "socket")
             .map(str::to_string)
             .or_else(|| environment("RELAY_SPEECH_SERVICE_SOCK"))
-            .unwrap_or_else(|| service::DEFAULT_SOCKET.into()),
+            .unwrap_or_else(|| service::default_socket().into()),
     );
     let parent = parent_pid();
     for signal in [libc::SIGTERM, libc::SIGINT] {

@@ -134,20 +134,11 @@ final class RelayUpdaterController: NSObject, SPUUpdaterDelegate {
     nonisolated static func shouldStartAutomatically(
         installerContext: RelayInstallerContext?,
         bundleURL: URL,
-        applicationsURL: URL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        applicationsURLs: [URL] = RelayInstallerContext.installDirectories
     ) -> Bool {
-        guard installerContext == nil,
-              bundleURL.pathExtension == "app",
-              bundleURL.lastPathComponent == RelayInstallerContext.bundleName else {
-            return false
-        }
-        let installed = applicationsURL
-            .appendingPathComponent(RelayInstallerContext.bundleName, isDirectory: true)
-        return normalizedPath(bundleURL) == normalizedPath(installed)
-    }
-
-    private nonisolated static func normalizedPath(_ url: URL) -> String {
-        url.standardizedFileURL.resolvingSymlinksInPath().path
+        // A standard account's copy in ~/Applications updates like /Applications.
+        installerContext == nil
+            && RelayInstallerContext.isInstalledCopy(bundleURL, directories: applicationsURLs)
     }
 
     private static func focusUpdateUI() {

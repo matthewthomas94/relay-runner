@@ -27,6 +27,69 @@ final class InstallerTests: XCTestCase {
         ))
     }
 
+    func testStandardAccountInstallsToUserApplicationsWhenApplicationsIsNotWritable() {
+        let system = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let user = URL(fileURLWithPath: "/Users/standard/Applications", isDirectory: true)
+
+        XCTAssertEqual(
+            RelayInstallerContext.installDirectory(system: system, user: user, isWritable: { _ in true }),
+            system
+        )
+        XCTAssertEqual(
+            RelayInstallerContext.installDirectory(system: system, user: user, isWritable: { _ in false }),
+            user
+        )
+
+        let dmg = URL(fileURLWithPath: "/Volumes/Relay Runner/Relay Runner.app", isDirectory: true)
+        let context = RelayInstallerContext.current(bundleURL: dmg, applicationsURL: user)
+        XCTAssertEqual(context?.installedBundleURL.path, "/Users/standard/Applications/Relay Runner.app")
+        XCTAssertEqual(context?.applicationsDisplayName, "your Applications folder")
+        XCTAssertEqual(
+            RelayInstallerContext(sourceBundleURL: dmg, applicationsURL: system).applicationsDisplayName,
+            "Applications"
+        )
+        // The relaunched ~/Applications copy is the real app, not another installer.
+        XCTAssertNil(RelayInstallerContext.current(
+            bundleURL: user.appendingPathComponent("Relay Runner.app", isDirectory: true),
+            applicationsURL: user
+        ))
+    }
+
+    func testInstalledCopyIsRecognisedInEitherApplicationsFolder() {
+        let system = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let user = URL(fileURLWithPath: "/Users/standard/Applications", isDirectory: true)
+        let directories = [system, user]
+
+        XCTAssertTrue(RelayInstallerContext.isInstalledCopy(
+            system.appendingPathComponent("Relay Runner.app"), directories: directories))
+        XCTAssertTrue(RelayInstallerContext.isInstalledCopy(
+            user.appendingPathComponent("Relay Runner.app"), directories: directories))
+        XCTAssertFalse(RelayInstallerContext.isInstalledCopy(
+            URL(fileURLWithPath: "/Users/standard/Downloads/Relay Runner.app"), directories: directories))
+        XCTAssertFalse(RelayInstallerContext.isInstalledCopy(
+            user.appendingPathComponent("Other.app"), directories: directories))
+        XCTAssertTrue(RelayInstallerContext.installDirectories.contains(
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)))
+    }
+
+    func testInstallCreatesMissingUserApplicationsFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RelayInstallerTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let source = root.appendingPathComponent("Relay Runner.app", isDirectory: true)
+        let userApplications = root.appendingPathComponent("home/Applications", isDirectory: true)
+        let destination = userApplications.appendingPathComponent("Relay Runner.app", isDirectory: true)
+        try writeBundle(source, marker: "new")
+
+        try RelayBundleInstaller.install(from: source, to: destination) { _ in }
+
+        XCTAssertEqual(
+            try String(contentsOf: destination.appendingPathComponent("Contents/Resources/marker.txt"), encoding: .utf8),
+            "new"
+        )
+    }
+
     func testInstallRefreshesExistingBundleInApplicationsDirectory() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("RelayInstallerTests-\(UUID().uuidString)", isDirectory: true)

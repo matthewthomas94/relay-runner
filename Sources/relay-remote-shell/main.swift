@@ -13,10 +13,10 @@ import Foundation
 // listening the helper reports `session_state` with `app_running: false`.
 
 let maxLineBytes = 64 * 1024
-let deviceSocketPath = ProcessInfo.processInfo.environment["RELAY_REMOTE_SOCKET_PATH"] ?? "/tmp/relay_remote.sock"
-let pairSocketPath = ProcessInfo.processInfo.environment["RELAY_REMOTE_PAIR_SOCKET_PATH"] ?? "/tmp/relay_remote_pair.sock"
+let deviceSocketPath = ProcessInfo.processInfo.environment["RELAY_REMOTE_SOCKET_PATH"] ?? "/tmp/relay_remote-\(getuid()).sock"
+let pairSocketPath = ProcessInfo.processInfo.environment["RELAY_REMOTE_PAIR_SOCKET_PATH"] ?? "/tmp/relay_remote_pair-\(getuid()).sock"
 let controlSocketPath = ProcessInfo.processInfo.environment["RELAY_SESSION_CONTROL_SOCKET_PATH"]
-    ?? "/tmp/relay_session_control.sock"
+    ?? "/tmp/relay_session_control-\(getuid()).sock"
 
 signal(SIGPIPE, SIG_IGN)
 

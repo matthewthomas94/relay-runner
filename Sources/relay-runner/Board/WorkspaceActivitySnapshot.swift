@@ -154,7 +154,7 @@ actor WorkspaceActivitySnapshotStore {
     }
 
     private static func loadRouteKey(bridgeSessionAlive: Bool) -> RouteKey {
-        let socket = URL(fileURLWithPath: "/tmp/voice_bridge.sock")
+        let socket = URL(fileURLWithPath: RelayRuntimePath.bridgeSocket)
         let cwd = URL(fileURLWithPath: "/tmp/voice_bridge.cwd")
         let provider = URL(fileURLWithPath: "/tmp/voice_bridge.provider")
         let socketExists = bridgeSessionAlive && FileManager.default.fileExists(atPath: socket.path)
@@ -174,7 +174,7 @@ actor WorkspaceActivitySnapshotStore {
             return ProjectResolver.resolveWorkspaceScope(registryV2: registryV2)
         }
         return ProjectResolver.resolveWorkspaceScope(
-            bridgeSocket: URL(fileURLWithPath: "/tmp/voice_bridge.sock"),
+            bridgeSocket: URL(fileURLWithPath: RelayRuntimePath.bridgeSocket),
             bridgeCwdFile: URL(fileURLWithPath: "/tmp/voice_bridge.cwd"),
             bridgeProviderFile: URL(fileURLWithPath: "/tmp/voice_bridge.provider"),
             bridgeSessionAlive: { bridgeSessionAlive }

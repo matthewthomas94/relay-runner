@@ -14,7 +14,7 @@ quirks; changing it is a separate, deliberate decision.
   `[orchestrator] port` (default `7634`). If that port is taken, or the
   configured port is `0`, it binds an ephemeral port instead.
 - Once listening it writes the bound port as decimal text, with no newline, to
-  the port file (default `/tmp/relay_orchestrator.port`; see
+  the port file (default `/tmp/relay_orchestrator-<uid>.port`; see
   [Isolation](#isolation)). Clients read the port file and fall back to `7634`.
 - Every response is `Content-Type: application/json` with a `Content-Length`.
   Methods other than `GET` and `POST` are answered by the HTTP server library
@@ -667,9 +667,9 @@ installed copy. Each is unset by default and the defaults are unchanged.
 | Variable | Default | Moves |
 |---|---|---|
 | `RELAY_ORCHESTRATOR_DATA_ROOT` | `~/Library/Application Support/relay-runner/orchestrator` | the databases, `runs.json`, default workspaces; its parent is the state root (registry, notes, personal storage) |
-| `RELAY_ORCHESTRATOR_RUNTIME_DIR` | `/tmp` | the port file, `voice_command_state.json`, `voice_command_authorizations.json`, `relay-sessions/`, `voice_state.sock`, `voice_bridge.sock`, `relay_recovery_*.json` |
-| `RELAY_ORCHESTRATOR_PORT_FILE` | `<runtime dir>/relay_orchestrator.port` | the port file alone |
-| `BRIDGE_CONTROL_SOCK` | `<runtime dir>/voice_bridge.sock` | the bridge control socket alone |
+| `RELAY_ORCHESTRATOR_RUNTIME_DIR` | `/tmp` | the port file, `voice_command_state.json`, `voice_command_authorizations.json`, `relay-sessions/`, `voice_state.sock`, `voice_bridge.sock`, `relay_recovery_*.json`. In the default `/tmp` the port file and the two sockets carry the account's uid (`relay_orchestrator-<uid>.port`, RR-574) so two accounts on one Mac never share them; an explicit runtime folder keeps the plain names |
+| `RELAY_ORCHESTRATOR_PORT_FILE` | `/tmp/relay_orchestrator-<uid>.port`, or `<runtime dir>/relay_orchestrator.port` | the port file alone |
+| `BRIDGE_CONTROL_SOCK` | `/tmp/voice_bridge-<uid>.sock`, or `<runtime dir>/voice_bridge.sock` | the bridge control socket alone |
 | `RELAY_DIAGNOSTICS_DIR` | the app's diagnostics directory | support diagnostics |
 
 `--config <path>` selects the TOML configuration; `[orchestrator]

@@ -35,12 +35,12 @@ Every client also sees `get_relay_instructions`, which returns the full rules; i
 - **Destructive tools need `confirm: true`.** `end_session` and `relay_remote_unpair` refuse without it, in the MCP server before anything is sent and again in the app.
 - **Settings validation.** Unknown sections or keys, wrong JSON types, clearing a required value and the keys Relay Runner records itself (`stt.phonon_migration`, `stt.phonon_migration_previous_model`) are refused. Choosing `general.provider` first resets the provider's command, model and efforts as the Settings picker does; a model or effort the provider cannot use is refused with the value Relay Runner would use instead, never coerced silently. `AppConfig` holds no credentials. An open Settings page shows the saved values at once.
 - **Pairing secrets stay in the QR code.** The pairing key and one-time token are rendered into the code on the Settings page and are never returned to the agent, logged or stored; the tool returns only the payload's non-secret fields. The phone still scans the code, and the agent approves it only after `relay_remote_pending_approval` names the device the user expects.
-- **ActionGlow.** Every successful call except `get_relay_instructions` sends `tool_fired` to `/tmp/relay_actions.sock`, like every other Relay server. A failed call does not glow.
+- **ActionGlow.** Every successful call except `get_relay_instructions` sends `tool_fired` to `/tmp/relay_actions-<uid>.sock`, like every other Relay server. A failed call does not glow.
 - **App not running.** When nothing listens on the socket the tool fails with "Relay Runner is not running", and an app that predates Relay App never answers, so the call times out with a message suggesting an update.
 
 ## Transport
 
-Relay App reuses the RR-456 session-control socket, `/tmp/relay_session_control.sock`, rather than opening another one. The app creates it mode 600 while it runs and checks every peer's uid with `getpeereid`.
+Relay App reuses the RR-456 session-control socket, `/tmp/relay_session_control-<uid>.sock`, rather than opening another one. The app creates it mode 600 while it runs and checks every peer's uid with `getpeereid`.
 
 - **Request.** `{"type":"app_command","id":"<uuid>","command":"<tool name>","arguments":{…}}` on one line. The MCP server opens one connection per call.
 - **Reply.** `{"type":"app_result","id":"<uuid>","ok":true,"result":{…}}` or `{"type":"app_result","id":"<uuid>","ok":false,"error":"…"}`. The client skips any other line, such as a pushed `session_state`.

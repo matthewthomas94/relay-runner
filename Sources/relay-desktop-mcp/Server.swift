@@ -10,7 +10,7 @@ import Foundation
 // accessibility calls, so the agent rarely needs a screenshot or a coordinate.
 //
 // Each tool builds one agent-desktop argv and forwards it over
-// /tmp/relay_actions.sock to Relay Runner.app, which runs the CLI as its own
+// /tmp/relay_actions-<uid>.sock to Relay Runner.app, which runs the CLI as its own
 // child so Accessibility belongs to Relay Runner. Successful calls send the
 // same `tool_fired` notification as the other Relay servers, so ActionGlow
 // pulses identically.

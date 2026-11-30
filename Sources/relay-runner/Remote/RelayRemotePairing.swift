@@ -58,7 +58,7 @@ enum RelayRemotePairingOutcome: Hashable, Sendable {
 }
 
 /// One pairing attempt: the ephemeral `authorized_keys` line, the
-/// `/tmp/relay_remote_pair.sock` listener the `--pair` helper connects to,
+/// `/tmp/relay_remote_pair-<uid>.sock` listener the `--pair` helper connects to,
 /// and the permanent line written once the user allows the device.
 actor RelayRemotePairingSession {
     static let lifetime: TimeInterval = 10 * 60

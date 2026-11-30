@@ -34,9 +34,12 @@ pub const RESTART_WINDOW_SECONDS: f64 = 60.0;
 const START_TIMEOUT_SECONDS: f64 = 300.0;
 const REQUEST_TIMEOUT_SECONDS: f64 = 10.0;
 
-/// `tts_worker.VOICE_STATE_SOCK` without `VOICE_STATE_SOCK` set. It is not
-/// the bridge's own default, which follows `RELAY_BRIDGE_RUNTIME_DIR`.
-const DEFAULT_VOICE_STATE_SOCK: &str = "/tmp/voice_state.sock";
+/// `tts_worker.VOICE_STATE_SOCK` without `VOICE_STATE_SOCK` set: the
+/// account's `/tmp/voice_state-<uid>.sock` (RR-574). It is not the bridge's
+/// own default, which follows `RELAY_BRIDGE_RUNTIME_DIR`.
+fn default_voice_state_sock() -> String {
+    relay_artifacts::paths::per_user_tmp("voice_state.sock")
+}
 /// `tts_worker.MAX_STATE_DATAGRAM_BYTES`: macOS refuses a Unix datagram over
 /// `net.local.dgram.maxdgram` (2048 bytes by default).
 const MAX_STATE_DATAGRAM_BYTES: usize = 2048;
@@ -1328,7 +1331,10 @@ pub fn publish_idle() {
 fn notify_state(state: &str, text: Option<String>) {
     let data = state_datagram(&state_message(state, text));
     if let Ok(sock) = UnixDatagram::unbound() {
-        let _ = sock.send_to(&data, env_or("VOICE_STATE_SOCK", DEFAULT_VOICE_STATE_SOCK));
+        let _ = sock.send_to(
+            &data,
+            env_or("VOICE_STATE_SOCK", &default_voice_state_sock()),
+        );
     }
 }
 

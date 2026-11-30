@@ -161,7 +161,7 @@ class IsolationTests(unittest.TestCase):
     """The suite never touches the installed daemon's files."""
 
     maxDiff = None
-    REAL_PORT_FILE = Path("/tmp/relay_orchestrator.port")
+    REAL_PORT_FILE = Path(f"/tmp/relay_orchestrator-{os.getuid()}.port")
 
     def real_port_file(self):
         try:

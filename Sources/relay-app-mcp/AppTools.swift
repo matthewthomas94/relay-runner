@@ -5,7 +5,8 @@ import Foundation
 /// matching `{"type":"app_result","id":…,"ok":…}` back. Lines the socket
 /// pushes to other clients (`session_state`) are skipped.
 struct AppControlClient {
-    static let defaultSocketPath = "/tmp/relay_session_control.sock"
+    /// Per account (RR-574), matching the app's `RelayRuntimePath.sessionControlSocket`.
+    static let defaultSocketPath = "/tmp/relay_session_control-\(getuid()).sock"
     private static let maxReplyBytes = 4 * 1024 * 1024
 
     var path = ProcessInfo.processInfo.environment["RELAY_SESSION_CONTROL_SOCKET_PATH"] ?? AppControlClient.defaultSocketPath

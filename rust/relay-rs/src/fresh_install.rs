@@ -98,6 +98,22 @@ const RELAY_TEMPORARY_ARTIFACTS: [&str; 31] = [
     "voice_state.sock",
 ];
 
+/// RR-574: the fixed sockets and the port file, which current builds name
+/// per account (`relay_actions-501.sock`). The plain names above are what
+/// older builds left behind.
+const RELAY_PER_USER_TEMPORARY_ARTIFACTS: [&str; 10] = [
+    "relay_actions.sock",
+    "relay_orchestrator.port",
+    "relay_remote.sock",
+    "relay_remote_pair.sock",
+    "relay_session_control.sock",
+    "relay_speech_service.sock",
+    "relay_tutorial_tts_control.sock",
+    "tts_control.sock",
+    "voice_bridge.sock",
+    "voice_state.sock",
+];
+
 /// Command-line fragments of Relay processes a reset must not run beside:
 /// the app, the Python bridge, daemon and TTS worker, and their Rust
 /// replacements (the bridge, the speech service and, below, the daemon).
@@ -398,6 +414,11 @@ fn profile_resources(
                     format!("temporary-{artifact}"),
                     join(temporary_root, artifact),
                 )
+            }));
+            // RR-574: this account's sockets and port file carry its uid.
+            resources.extend(RELAY_PER_USER_TEMPORARY_ARTIFACTS.iter().map(|artifact| {
+                let name = paths::per_user_name(artifact);
+                (format!("temporary-{name}"), join(temporary_root, &name))
             }));
             Ok(resources)
         }
@@ -1951,14 +1972,29 @@ fn execute(parsed: &crate::cli::Parsed) -> Outcome<Value> {
             "Build/select the app bundle, run preflight, then add --execute.",
         ));
     };
+    let default_destination = default_destination();
     let destination = parsed
         .value("--destination")
-        .unwrap_or("/Applications/Relay Runner.app");
+        .unwrap_or(&default_destination);
     Ok(if execute {
         coordinator.reinstall(app, destination, true)?.as_value()
     } else {
         coordinator.preview_reinstall(app, destination)?.as_value()
     })
+}
+
+/// RR-574: `/Applications` when this account can write to it, otherwise the
+/// standard account's `~/Applications`, as the app's own installer chooses.
+fn default_destination() -> String {
+    let writable = std::ffi::CString::new("/Applications")
+        // SAFETY: a valid NUL-terminated path; access only reads it.
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0);
+    if writable {
+        "/Applications/Relay Runner.app".to_string()
+    } else {
+        paths::expanduser("~/Applications/Relay Runner.app")
+            .unwrap_or_else(|_| "/Applications/Relay Runner.app".to_string())
+    }
 }
 
 pub fn run(arguments: &[String]) -> u8 {

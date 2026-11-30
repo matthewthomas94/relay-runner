@@ -62,14 +62,20 @@ struct TailscalePresentation: Equatable {
     let description: String
     let buttons: [Button]
 
-    static func resolve(_ state: TailscaleState) -> Self {
+    /// Said before the install starts on a standard account, whose own
+    /// password can't approve macOS Installer.
+    static let administratorNeededForInstall = "Installing Tailscale needs an administrator: macOS Installer asks for an administrator's name and password, then macOS asks to allow Tailscale's network extension. Ask an administrator of this Mac to be there before you start."
+
+    static func resolve(_ state: TailscaleState, isAdministrator: Bool = MacAccount.isAdministrator) -> Self {
         switch state {
         case .checking:
             return Self(title: "Checking Tailscale…", description: "Looking for Tailscale on this Mac.", buttons: [])
         case .notInstalled:
             return Self(
                 title: "Tailscale isn't installed",
-                description: "Relay Remote needs Tailscale to reach this Mac away from home. macOS Installer asks for your password, then macOS asks you to allow Tailscale's network extension.",
+                description: isAdministrator
+                    ? "Relay Remote needs Tailscale to reach this Mac away from home. macOS Installer asks for your password, then macOS asks you to allow Tailscale's network extension."
+                    : "Relay Remote needs Tailscale to reach this Mac away from home. \(administratorNeededForInstall)",
                 buttons: [.install, .downloadPage, .checkAgain]
             )
         case .notRunning:

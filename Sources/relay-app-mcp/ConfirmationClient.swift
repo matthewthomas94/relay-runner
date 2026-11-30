@@ -1,10 +1,10 @@
 import Foundation
 
 // `tool_fired` to the menu-bar app's ActionsConfirmBus listener on
-// /tmp/relay_actions.sock, so ActionGlow pulses for Relay App like every
+// /tmp/relay_actions-<uid>.sock, so ActionGlow pulses for Relay App like every
 // other Relay server. Fire-and-forget: a missing listener is not an error.
 enum ConfirmationClient {
-    static let socketPath = "/tmp/relay_actions.sock"
+    static let socketPath = "/tmp/relay_actions-\(getuid()).sock"
 
     static func notifyToolFired(toolName: String) {
         guard var data = try? JSONSerialization.data(withJSONObject: ["type": "tool_fired", "tool": toolName]),

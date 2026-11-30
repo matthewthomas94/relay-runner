@@ -3,7 +3,7 @@ import Foundation
 // Relay Desktop: Relay Runner.app runs the bundled vercel-labs/agent-desktop
 // CLI as its own child process, so macOS attributes Accessibility to Relay
 // Runner rather than to Codex, Claude, Terminal, or an editor. The
-// relay-desktop-mcp helper only forwards an argv over /tmp/relay_actions.sock;
+// relay-desktop-mcp helper only forwards an argv over /tmp/relay_actions-<uid>.sock;
 // this file decides what may run and runs it.
 
 /// Which agent-desktop invocations the hosted path accepts. Observation and

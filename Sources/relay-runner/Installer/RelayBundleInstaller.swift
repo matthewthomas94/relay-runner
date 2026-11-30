@@ -18,6 +18,11 @@ enum RelayBundleInstaller {
         progress: (RelayInstallProgress) -> Void
     ) throws {
         let fileManager = FileManager.default
+        // ~/Applications may not exist yet on a standard account.
+        try fileManager.createDirectory(
+            at: destinationBundleURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         let tempURL = destinationBundleURL.deletingLastPathComponent()
             .appendingPathComponent(".\(RelayInstallerContext.bundleName).installing-\(UUID().uuidString)",
                                     isDirectory: true)

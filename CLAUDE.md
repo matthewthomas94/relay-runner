@@ -190,7 +190,7 @@ Every successful Relay Desktop call pulses ActionGlow like every other Relay too
 
 ## Toggling the local kanban board
 
-When the user says "bring up the Workspace", "show the Workspace", or similar, call `mcp__relay-actions__toggle_board`. The tool routes through `/tmp/relay_actions.sock` into the menu-bar app and toggles `AppState.toggleWorkspace()`. The Workspace can open before a session starts. The existing Projects list includes the preinstalled general-tasks project, backed by the app-owned Application Support folder. Selecting a project shows its normal board. A folder with child git repos opens the program view without creating a parent `.orchestrator/` board. Opening a view alone grants no project mutation authority.
+When the user says "bring up the Workspace", "show the Workspace", or similar, call `mcp__relay-actions__toggle_board`. The tool routes through `/tmp/relay_actions-<uid>.sock` into the menu-bar app and toggles `AppState.toggleWorkspace()`. The Workspace can open before a session starts. The existing Projects list includes the preinstalled general-tasks project, backed by the app-owned Application Support folder. Selecting a project shows its normal board. A folder with child git repos opens the program view without creating a parent `.orchestrator/` board. Opening a view alone grants no project mutation authority.
 
 ## RelayVision — looking at the user's screen
 
@@ -214,7 +214,7 @@ If you need user permission for a risky screen action:
 
 ## Naming notes
 
-- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, keep_awake, set_working_on. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control.sock`).
+- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, keep_awake, set_working_on. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control-<uid>.sock`, one per macOS account).
 - **Relay Desktop** = the *accessibility-tree* feature and its MCP tool family (`mcp__relay-desktop__*`): snapshot, find, act, press, get, wait, list_apps, list_windows, focus_window, launch, status. Backed by the bundled agent-desktop CLI, run inside Relay Runner.app.
 - **Relay Actions** = the *physical* screen-manipulation feature and its MCP tool family (`mcp__relay-actions__*`): click, type, scroll, key, list_windows, frontmost_app.
 - **Relay Vision** = the screen-*observation* feature and its MCP tool family (`mcp__relay-vision__*`): screenshot, record. Split out of Relay Actions in RR-10.
@@ -234,7 +234,7 @@ Every build installed on Matt's iPhone is an optimised Release build: `xcodebuil
 - `Sources/relay-orchestrator-mcp/` — Swift MCP proxy
 - `Sources/relay-actions-mcp/` — Swift MCP server for RelayActions screen-manipulation tools
 - `Sources/relay-vision-mcp/` — Swift MCP server for RelayVision screen-observation tools (`screenshot`)
-- `Sources/relay-app-mcp/` — Swift MCP server for Relay App, first-party control of Relay Runner itself (status, navigation, settings, sessions, Relay Remote pairing, Keep Awake); the app side is `Sources/relay-runner/App/RelayAppCommands.swift` behind `/tmp/relay_session_control.sock`
+- `Sources/relay-app-mcp/` — Swift MCP server for Relay App, first-party control of Relay Runner itself (status, navigation, settings, sessions, Relay Remote pairing, Keep Awake); the app side is `Sources/relay-runner/App/RelayAppCommands.swift` behind `/tmp/relay_session_control-<uid>.sock`
 - `Sources/relay-desktop-mcp/` — Swift MCP server for RelayDesktop accessibility-tree tools (`snapshot`, `find`, `act`, …); `Sources/relay-runner/Overlay/RelayDesktopHost.swift` runs the bundled agent-desktop CLI inside the app, and `scripts/fetch-agent-desktop.sh` pins the release
 - `Sources/relay-runner/Overlay/` — ActionGlow overlay (state machine, perimeter panel, particle field)
 - `Sources/relay-runner/Board/` — local kanban board overlay (RR-* tickets in `.orchestrator/`)

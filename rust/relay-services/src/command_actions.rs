@@ -1271,9 +1271,12 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
                 Some(agent) => format!("{}'s", agent_name(agent)),
                 None => "your".to_string(),
             };
+            let helper = relay_artifacts::paths::localize_app_path(
+                "/Applications/Relay Runner.app/Contents/SharedSupport/scripts/relay-work-style",
+            );
             lines.push(format!(
                 "- Set {owner} work style now with `relay-work-style set {style}` (installed at \
-                 /Applications/Relay Runner.app/Contents/SharedSupport/scripts/relay-work-style), then confirm in one \
+                 {helper}), then confirm in one \
                  sentence what the style now does. It is this agent's setting, shown on its card in Settings: it \
                  applies to every project from the next request and stays when the agent restarts. The other agents \
                  keep theirs; no ticket."

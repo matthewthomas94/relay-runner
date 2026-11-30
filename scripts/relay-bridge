@@ -54,7 +54,9 @@ relay_reply_command() {
 # still matches a Python bridge an older release left running, so it is stopped.
 USER_DATA_DIR="$HOME/Library/Application Support/relay-runner"
 VOICE_FIFO="/tmp/voice_in.fifo"
-BRIDGE_SOCK="/tmp/voice_bridge.sock"
+# RR-574: fixed sockets carry the account's uid, so two accounts on one Mac
+# never share them.
+BRIDGE_SOCK="/tmp/voice_bridge-$(id -u).sock"
 BRIDGE_STOP_REQUESTED_FILE="/tmp/voice_bridge_stop_requested"
 # Records the cwd of whoever launched the bridge so the menu-bar app can
 # classify the active session as either a workspace root or a project repo.
@@ -79,7 +81,7 @@ BRIDGE_RUNTIME_FILES=(
     "/tmp/relay_terminal_manual_submission.json"
     "/tmp/relay_terminal_delivery_events.jsonl"
     "/tmp/tts_in.fifo"
-    "/tmp/tts_control.sock"
+    "/tmp/tts_control-$(id -u).sock"
     "/tmp/voice_bridge_heartbeat"
     "/tmp/voice_bridge_heartbeat.pid"
     "/tmp/voice_bridge.pid"
@@ -463,6 +465,25 @@ legacy_relay_command() {
     return 1
 }
 
+# RR-574: the installed app's real location, for skills that name a bundled
+# helper. A standard account installs to ~/Applications, not /Applications.
+# Empty in a source checkout, whose skills keep naming /Applications.
+relay_app_bundle() {
+    case "$PROJECT_ROOT" in
+        *.app/Contents/SharedSupport) (cd "$PROJECT_ROOT/../.." && pwd) ;;
+    esac
+}
+
+# Rewrite the /Applications/Relay Runner.app the skill sources name to the
+# bundle this script ships in, when it is installed elsewhere.
+localize_relay_app_path() {
+    local staged="$1" bundle
+    bundle="$(relay_app_bundle)"
+    [ -n "$bundle" ] && [ "$bundle" != "/Applications/Relay Runner.app" ] || return 0
+    sed -e "s|/Applications/Relay Runner\.app|$bundle|g" "$staged" > "$staged.tmp" \
+        && mv "$staged.tmp" "$staged"
+}
+
 # Move <staged> into <dest>. "force" always writes (Settings → Reinstall,
 # after the user confirmed). "refresh" writes a missing file and replaces an
 # existing one only while it is still exactly what Relay installed: its hash
@@ -471,6 +492,7 @@ legacy_relay_command() {
 install_relay_command() {
     local mode="$1" staged="$2" dest="$3"
     local new_hash current_hash recorded
+    localize_relay_app_path "$staged"
     new_hash="$(relay_command_hash "$staged")"
     if [ "$mode" != "force" ] && [ -f "$dest" ]; then
         current_hash="$(relay_command_hash "$dest")"
@@ -610,7 +632,7 @@ RELAY_CWD=$(pwd)
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null || true
 rm -f /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 RELAY_BRIDGE='__RELAY_BRIDGE__'
 RELAY_PROVIDER=claude
 VOICE_BRIDGE_LOG=/tmp/voice_bridge.log
@@ -625,14 +647,14 @@ launch_relay_bridge() {
         echo "[relay-bridge] launchctl job submission failed exit_status=$submit_status provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
     fi
     for i in $(seq 1 20); do
-        if [ -S /tmp/voice_bridge.sock ]; then
+        if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
             echo "[relay-bridge] launchctl produced socket after ${i} checks provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
             return 0
         fi
         launchctl print "gui/$(id -u)/com.relay.voicebridge" >/dev/null 2>&1 || break
         sleep 0.5
     done
-    if [ -S /tmp/voice_bridge.sock ]; then
+    if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
         echo "[relay-bridge] launchctl produced socket provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
         return 0
     fi
@@ -646,7 +668,7 @@ launch_relay_bridge() {
     fallback_pid=$!
     echo "[relay-bridge] direct fallback launched pid=$fallback_pid provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
     for i in $(seq 1 20); do
-        if [ -S /tmp/voice_bridge.sock ]; then
+        if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
             echo "[relay-bridge] direct fallback produced socket after ${i} checks provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
             return 0
         fi
@@ -661,7 +683,7 @@ launch_relay_bridge
 3. Wait for the relay bridge to come up. The 60-iteration cap is generous on purpose: the very first invocation may need to download the Kokoro speech model (~350 MB) before the bridge can listen, so allow ~30 seconds:
 
 ```bash
-for i in $(seq 1 60); do [ -S /tmp/voice_bridge.sock ] && echo "bridge: ok" && break; sleep 0.5; done; [ -S /tmp/voice_bridge.sock ] || echo "bridge: FAILED"
+for i in $(seq 1 60); do [ -S /tmp/voice_bridge-$(id -u).sock ] && echo "bridge: ok" && break; sleep 0.5; done; [ -S /tmp/voice_bridge-$(id -u).sock ] || echo "bridge: FAILED"
 ```
 
 If the bridge failed to start, tell the user to check `/tmp/voice_bridge.log` and stop here.
@@ -718,7 +740,7 @@ Do **not** announce changes that are just consequences of an action the user exp
 while [ ! -f /tmp/voice_cmd_ready ]; do
     sleep 0.2
     touch /tmp/voice_bridge_heartbeat
-    [ -S /tmp/voice_bridge.sock ] || { echo "__BRIDGE_DIED__"; exit 0; }
+    [ -S /tmp/voice_bridge-$(id -u).sock ] || { echo "__BRIDGE_DIED__"; exit 0; }
 done
 cmd_tmp=$(mktemp /tmp/voice_cmd_claim.XXXXXX) || exit 1
 meta_tmp="$cmd_tmp.meta"
@@ -851,7 +873,7 @@ When the session ends (user says "stop listening", "exit voice", or similar), cl
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null; rm -f /tmp/voice_bridge_heartbeat.pid
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 : > /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 ```
 
 ## Important Notes
@@ -888,7 +910,7 @@ Stop the voice I/O bridge for this Claude session. Use this to end a `/relay-bri
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null || true
 : > /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 ```
 
 2. Confirm it's stopped:
@@ -936,7 +958,7 @@ If not running, tell the user to start the Relay Runner menu bar app, then stop.
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null || true
 rm -f /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 RELAY_CWD=$(pwd)
 RELAY_BRIDGE='__RELAY_BRIDGE__'
 RELAY_PROVIDER=codex
@@ -952,14 +974,14 @@ launch_relay_bridge() {
         echo "[relay-bridge] launchctl job submission failed exit_status=$submit_status provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
     fi
     for i in $(seq 1 20); do
-        if [ -S /tmp/voice_bridge.sock ]; then
+        if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
             echo "[relay-bridge] launchctl produced socket after ${i} checks provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
             return 0
         fi
         launchctl print "gui/$(id -u)/com.relay.voicebridge" >/dev/null 2>&1 || break
         sleep 0.5
     done
-    if [ -S /tmp/voice_bridge.sock ]; then
+    if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
         echo "[relay-bridge] launchctl produced socket provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
         return 0
     fi
@@ -973,7 +995,7 @@ launch_relay_bridge() {
     fallback_pid=$!
     echo "[relay-bridge] direct fallback launched pid=$fallback_pid provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
     for i in $(seq 1 20); do
-        if [ -S /tmp/voice_bridge.sock ]; then
+        if [ -S /tmp/voice_bridge-$(id -u).sock ]; then
             echo "[relay-bridge] direct fallback produced socket after ${i} checks provider=$RELAY_PROVIDER" >> "$VOICE_BRIDGE_LOG"
             return 0
         fi
@@ -988,7 +1010,7 @@ launch_relay_bridge
 3. Wait for the bridge:
 
 ```bash
-for i in $(seq 1 60); do [ -S /tmp/voice_bridge.sock ] && echo "bridge: ok" && break; sleep 0.5; done; [ -S /tmp/voice_bridge.sock ] || echo "bridge: FAILED"
+for i in $(seq 1 60); do [ -S /tmp/voice_bridge-$(id -u).sock ] && echo "bridge: ok" && break; sleep 0.5; done; [ -S /tmp/voice_bridge-$(id -u).sock ] || echo "bridge: FAILED"
 ```
 
 If the bridge failed, tell the user to check `/tmp/voice_bridge.log` and stop.
@@ -1036,7 +1058,7 @@ Wait for voice input:
 while [ ! -f /tmp/voice_cmd_ready ]; do
     sleep 0.2
     touch /tmp/voice_bridge_heartbeat
-    [ -S /tmp/voice_bridge.sock ] || { echo "__BRIDGE_DIED__"; exit 0; }
+    [ -S /tmp/voice_bridge-$(id -u).sock ] || { echo "__BRIDGE_DIED__"; exit 0; }
 done
 cmd_tmp=$(mktemp /tmp/voice_cmd_claim.XXXXXX) || exit 1
 meta_tmp="$cmd_tmp.meta"
@@ -1162,7 +1184,7 @@ When the session ends:
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null; rm -f /tmp/voice_bridge_heartbeat.pid
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 : > /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 ```
 CODEX_BRIDGE_MD_EOF
     sed \
@@ -1186,7 +1208,7 @@ Stop the voice I/O bridge for this Codex session.
 launchctl remove com.relay.voicebridge 2>/dev/null || true
 [ -f /tmp/voice_bridge_heartbeat.pid ] && kill "$(cat /tmp/voice_bridge_heartbeat.pid)" 2>/dev/null || true
 : > /tmp/voice_bridge_stop_requested
-{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge.sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control.sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
+{ BP=$(cat /tmp/voice_bridge.pid 2>/dev/null); [ -n "$BP" ] && ps -p "$BP" -o command= 2>/dev/null | grep -qE '[v]oice_bridge[.]py|[r]elay-rs bridge' && kill "$BP" 2>/dev/null; }; rm -f /tmp/voice_in.fifo /tmp/voice_bridge-$(id -u).sock /tmp/voice_cmd_ready /tmp/voice_cmd_ready.meta /tmp/voice_command_state.json /tmp/voice_cmd_claimed.json /tmp/voice_cmd_manual_ack.json /tmp/voice_command_authorizations.json /tmp/voice_provider_turns.json /tmp/voice_provider_turns_v2.json /tmp/voice_provider_session_id /tmp/relay_terminal_manual_submission.json /tmp/relay_terminal_delivery_events.jsonl /tmp/tts_in.fifo /tmp/tts_control-$(id -u).sock /tmp/voice_bridge_heartbeat /tmp/voice_bridge_heartbeat.pid /tmp/voice_bridge.cwd /tmp/voice_bridge.provider /tmp/relay_board_now.txt /tmp/relay_board_prev.txt
 pgrep -f '[v]oice_bridge[.]py|[r]elay-rs bridge' > /dev/null 2>&1 && echo "bridge: STILL RUNNING" || echo "bridge: stopped"
 ```
 

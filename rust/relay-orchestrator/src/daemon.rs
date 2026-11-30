@@ -88,13 +88,22 @@ impl Paths {
     pub fn from_environment(workspace_root: &str, workflow_path: &str) -> Self {
         let data_root = relay_store::daemon::data_root();
         let state_root = relay_store::daemon::state_root(&data_root);
-        let runtime_dir =
-            env_path("RELAY_ORCHESTRATOR_RUNTIME_DIR").unwrap_or_else(|| PathBuf::from("/tmp"));
+        let explicit_runtime_dir = env_path("RELAY_ORCHESTRATOR_RUNTIME_DIR");
+        // RR-574: in the shared /tmp the sockets and the port file carry the
+        // account's uid; an explicit runtime folder is already private.
+        let runtime_name = |name: &str| match explicit_runtime_dir {
+            Some(_) => name.to_string(),
+            None => paths::per_user_name(name),
+        };
+        let runtime_dir = explicit_runtime_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
         let port_file = env_path("RELAY_ORCHESTRATOR_PORT_FILE")
-            .unwrap_or_else(|| runtime_dir.join("relay_orchestrator.port"));
+            .unwrap_or_else(|| runtime_dir.join(runtime_name("relay_orchestrator.port")));
         let bridge_control_sock = std::env::var_os("BRIDGE_CONTROL_SOCK")
             .map(PathBuf::from)
-            .unwrap_or_else(|| runtime_dir.join("voice_bridge.sock"));
+            .unwrap_or_else(|| runtime_dir.join(runtime_name("voice_bridge.sock")));
+        let voice_state_sock = runtime_dir.join(runtime_name("voice_state.sock"));
         let workspace_root = if workspace_root.is_empty() {
             data_root.join("workspaces")
         } else {
@@ -118,7 +127,7 @@ impl Paths {
             command_state_file: runtime_dir.join("voice_command_state.json"),
             authorization_file: runtime_dir.join("voice_command_authorizations.json"),
             session_spool_root: runtime_dir.join("relay-sessions"),
-            voice_state_sock: runtime_dir.join("voice_state.sock"),
+            voice_state_sock,
             program_registry,
             bridge_control_sock,
             port_file,

@@ -256,6 +256,16 @@ final class RelayRemotePairingTests: XCTestCase {
         XCTAssertFalse(RelayRemoteLoginPresentation.resolve(.available).showsSettingsLink)
     }
 
+    func testStandardAccountIsToldRemoteLoginNeedsAnAdministrator() {
+        let standard = RelayRemoteLoginPresentation.resolve(.unavailable, isAdministrator: false)
+        XCTAssertTrue(standard.description.contains("needs an administrator"))
+        XCTAssertTrue(standard.showsSettingsLink)
+        XCTAssertFalse(RelayRemoteLoginPresentation.resolve(.unavailable, isAdministrator: true)
+            .description.contains("administrator"))
+        XCTAssertFalse(RelayRemoteLoginPresentation.resolve(.available, isAdministrator: false)
+            .description.contains("administrator"))
+    }
+
     func testBannerProbeRecognisesAnSSHServer() throws {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(listener) }

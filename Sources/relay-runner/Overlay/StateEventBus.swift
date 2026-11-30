@@ -191,11 +191,11 @@ struct ContinuityRecoveryResponse: Equatable {
     }
 }
 
-/// Listens on /tmp/voice_state.sock for JSON state updates from the voice services.
+/// Listens on /tmp/voice_state-<uid>.sock for JSON state updates from the voice services.
 /// Dispatches parsed events to the StateMachine on the main actor.
 actor StateEventBus {
 
-    static let socketPath = "/tmp/voice_state.sock"
+    static let socketPath = RelayRuntimePath.voiceStateSocket
 
     private var fd: Int32 = -1
     private var receiveTask: Task<Void, Never>?

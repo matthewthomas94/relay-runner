@@ -5,7 +5,7 @@ import Foundation
 // Keep Awake, without screenshots or coordinate clicks.
 //
 // Each tool sends one `app_command` line to Relay Runner.app's command socket,
-// /tmp/relay_session_control.sock (owner-only, same-uid peers; RR-456's
+// /tmp/relay_session_control-<uid>.sock (owner-only, same-uid peers; RR-456's
 // session-control socket generalised), and returns the app's structured JSON
 // result. Successful calls send the same `tool_fired` notification as the
 // other Relay servers, so ActionGlow pulses identically.

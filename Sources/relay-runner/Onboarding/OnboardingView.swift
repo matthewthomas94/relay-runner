@@ -82,14 +82,18 @@ enum OnboardingPermissionTreatment {
         }
     }
 
+    /// On a standard account, System Settings asks for an administrator before
+    /// it turns on Accessibility or Input Monitoring.
+    static let administratorPasswordNote = "On a standard account, macOS may ask for an administrator's name and password."
+
     static func explanation(for kind: PermissionKind) -> String {
         switch kind {
         case .microphone:
             return "Relay Runner needs to hear you so it can transcribe your speech. Audio stays completely local — nothing is sent off your Mac."
         case .accessibility:
-            return "Accessibility lets Relay Runner host Relay Actions for clicking, typing, pressing keys, scrolling, and UI automation. Voice, the record shortcut and the hotkeys don't need it."
+            return "Accessibility lets Relay Runner host Relay Actions for clicking, typing, pressing keys, scrolling, and UI automation. Voice, the record shortcut and the hotkeys don't need it. \(administratorPasswordNote)"
         case .inputMonitoring:
-            return "Input Monitoring lets Relay Runner notice the record shortcut and its hotkeys (double-tap Shift, Option and Control) in any app. It only listens to the keyboard; it can't type or click."
+            return "Input Monitoring lets Relay Runner notice the record shortcut and its hotkeys (double-tap Shift, Option and Control) in any app. It only listens to the keyboard; it can't type or click. \(administratorPasswordNote)"
         case .screenRecording:
             return "Screen Recording lets Relay Vision capture screenshots for visual grounding. Voice transcription and speech don't need it."
         case .camera:

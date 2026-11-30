@@ -7,7 +7,11 @@ struct RelayRemoteLoginPresentation: Equatable {
     let description: String
     let showsSettingsLink: Bool
 
-    static func resolve(_ state: RelayRemoteController.RemoteLoginState) -> Self {
+    /// Said up front on a standard account: only an administrator can turn on Remote Login.
+    static let administratorNeeded = "Turning on Remote Login needs an administrator. Ask an administrator of this Mac to turn it on in System Settings › General › Sharing, allowing only your account. Relay Remote uses key authentication only and never your password."
+
+    static func resolve(_ state: RelayRemoteController.RemoteLoginState,
+                        isAdministrator: Bool = MacAccount.isAdministrator) -> Self {
         switch state {
         case .checking:
             return Self(title: "Checking Remote Login…", description: "Looking for the Mac's SSH server.", showsSettingsLink: false)
@@ -20,7 +24,9 @@ struct RelayRemoteLoginPresentation: Equatable {
         case .unavailable:
             return Self(
                 title: "Remote Login is off",
-                description: "Turn on Remote Login in System Settings › General › Sharing, allowing only your user. Relay Remote uses key authentication only and never your password.",
+                description: isAdministrator
+                    ? "Turn on Remote Login in System Settings › General › Sharing, allowing only your user. Relay Remote uses key authentication only and never your password."
+                    : administratorNeeded,
                 showsSettingsLink: true
             )
         }

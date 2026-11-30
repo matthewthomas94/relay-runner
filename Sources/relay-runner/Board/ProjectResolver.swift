@@ -40,7 +40,7 @@ enum ProjectResolver {
         let projects: [LinkedProject]
     }
 
-    private static let bridgeSocketPath = "/tmp/voice_bridge.sock"
+    private static let bridgeSocketPath = RelayRuntimePath.bridgeSocket
     private static let bridgeCwdFilePath = "/tmp/voice_bridge.cwd"
     private static let bridgeProviderFilePath = "/tmp/voice_bridge.provider"
 

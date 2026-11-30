@@ -10,6 +10,50 @@ use crate::{Error, ErrorKind, Result};
 
 /// `str(Path(text))`: repeated and trailing separators and `.` components
 /// dropped; exactly two leading slashes kept, as POSIX allows.
+/// RR-574: a fixed Relay socket or port file name carrying the account's uid
+/// (`relay_actions.sock` -> `relay_actions-501.sock`), so two accounts on one
+/// Mac never share them. The app, the MCP helpers and the scripts derive the
+/// same names.
+pub fn per_user_name(name: &str) -> String {
+    // SAFETY: getuid cannot fail.
+    per_user_name_for(name, unsafe { libc::getuid() })
+}
+
+pub fn per_user_name_for(name: &str, uid: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) => format!("{stem}-{uid}.{extension}"),
+        None => format!("{name}-{uid}"),
+    }
+}
+
+/// `/tmp/<per_user_name(name)>`.
+pub fn per_user_tmp(name: &str) -> String {
+    format!("/tmp/{}", per_user_name(name))
+}
+
+/// Where the docs, skills and prompts say Relay Runner is installed.
+pub const DEFAULT_APP_BUNDLE: &str = "/Applications/Relay Runner.app";
+
+/// RR-574: the `.app` bundle whose `Contents/MacOS` holds `executable`.
+pub fn app_bundle_of(executable: &str) -> Option<String> {
+    let marker = ".app/Contents/MacOS/";
+    let index = executable.rfind(marker)?;
+    Some(executable[..index + ".app".len()].to_string())
+}
+
+/// RR-574: `text` with [`DEFAULT_APP_BUNDLE`] replaced by the bundle this
+/// executable runs from, so a standard account's `~/Applications` copy names
+/// its own helpers. Unchanged from a source build.
+pub fn localize_app_path(text: &str) -> String {
+    let bundle = std::env::current_exe()
+        .ok()
+        .and_then(|executable| app_bundle_of(&resolve(&executable.to_string_lossy())));
+    match bundle {
+        Some(bundle) if bundle != DEFAULT_APP_BUNDLE => text.replace(DEFAULT_APP_BUNDLE, &bundle),
+        _ => text.to_string(),
+    }
+}
+
 pub fn normalize(text: &str) -> String {
     let root = if text.starts_with("//") && !text.starts_with("///") {
         "//"
@@ -188,6 +232,42 @@ pub fn resolve(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_user_names_carry_the_uid() {
+        assert_eq!(
+            per_user_name_for("relay_actions.sock", 501),
+            "relay_actions-501.sock"
+        );
+        assert_eq!(
+            per_user_name_for("relay_orchestrator.port", 502),
+            "relay_orchestrator-502.port"
+        );
+        assert_eq!(per_user_name_for("plain", 7), "plain-7");
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(
+            per_user_tmp("voice_state.sock"),
+            format!("/tmp/voice_state-{uid}.sock")
+        );
+    }
+
+    #[test]
+    fn finds_the_app_bundle_an_executable_ships_in() {
+        assert_eq!(
+            app_bundle_of(
+                "/Users/s/Applications/Relay Runner.app/Contents/MacOS/relay-orchestrator"
+            )
+            .as_deref(),
+            Some("/Users/s/Applications/Relay Runner.app")
+        );
+        assert_eq!(
+            app_bundle_of("/repo/rust/target/debug/relay-orchestrator"),
+            None
+        );
+        // A source build leaves the documented location alone.
+        let text = format!("run {DEFAULT_APP_BUNDLE}/Contents/SharedSupport/scripts/x");
+        assert_eq!(localize_app_path(&text), text);
+    }
 
     #[test]
     fn normalises_like_pathlib() {

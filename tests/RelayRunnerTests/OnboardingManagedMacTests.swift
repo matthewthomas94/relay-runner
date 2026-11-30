@@ -664,6 +664,11 @@ final class OnboardingManagedMacTests: XCTestCase {
         let accessibility = OnboardingPermissionTreatment.explanation(for: .accessibility)
         XCTAssertTrue(accessibility.contains("Voice, the record shortcut and the hotkeys don't need it"))
         XCTAssertTrue(OnboardingPermissionTreatment.explanation(for: .inputMonitoring).contains("the record shortcut"))
+        // A standard account learns up front that an administrator may be needed.
+        for kind in [PermissionKind.accessibility, .inputMonitoring] {
+            XCTAssertTrue(OnboardingPermissionTreatment.explanation(for: kind).contains("administrator's name and password"))
+        }
+        XCTAssertFalse(OnboardingPermissionTreatment.explanation(for: .microphone).contains("administrator"))
         XCTAssertTrue(OnboardingPermissionTreatment.managedNotice(for: .inputMonitoring, itRequestCopied: false)
             .contains("the record shortcut and the hotkeys need it"))
         XCTAssertTrue(ManagedPermissionRequest.text().contains("Input Monitoring lets the record shortcut and the hotkeys work"))
