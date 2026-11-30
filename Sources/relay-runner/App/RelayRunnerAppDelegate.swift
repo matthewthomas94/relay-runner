@@ -29,6 +29,12 @@ final class RelayRunnerAppDelegate: NSObject, NSApplicationDelegate {
         RelayMetricKitSubscriber.shared.stop()
     }
 
+    /// RR-564: closing the Workspace window, the last one open, only hides
+    /// it. Relay Runner keeps running in the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         return handleDockReopen(activationPolicy: sender.activationPolicy())
     }

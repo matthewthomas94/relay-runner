@@ -86,6 +86,12 @@ final class ProgramBoardOverlayController {
     }
 
     private var panel: BoardOverlayPanel?
+    /// RR-564: where the detached window was last left.
+    private let windowFrameStore: WorkspaceWindowFrameStore
+    /// Bumped by every open and close, so a reveal's pending detach never
+    /// outlives the open that scheduled it.
+    private var revealGeneration = 0
+    private var windowObservers: [NSObjectProtocol] = []
     private(set) var isVisible = false
     private(set) var isSuspendedForExternalWindow = false
     private var dismissInFlight = false
@@ -150,27 +156,30 @@ final class ProgramBoardOverlayController {
     private var boardRouteResolver: () -> ProjectResolver.BoardRoute
     private var spaceChangeObserver: NSObjectProtocol?
     /// A three-finger swipe up into Mission Control (or App Exposé / Show
-    /// Desktop) dismisses the Workspace too.
+    /// Desktop) dismisses the docked Workspace too. A detached window takes
+    /// part in Mission Control like any other.
     private lazy var missionControlObserver = MissionControlObserver(onShow: { [weak self] in
-        self?.hide()
+        self?.hideIfDocked()
     })
 
     init(
         boardRouteResolver: @escaping () -> ProjectResolver.BoardRoute = ProjectResolver.resolveBoardRoute,
         diagnostics: RelayDiagnostics = .shared,
-        model: ProgramBoardViewModel? = nil
+        model: ProgramBoardViewModel? = nil,
+        windowFrameStore: WorkspaceWindowFrameStore = WorkspaceWindowFrameStore()
     ) {
         self.boardRouteResolver = boardRouteResolver
         self.diagnostics = diagnostics
         self.model = model ?? ProgramBoardViewModel(diagnostics: diagnostics)
-        // A three-finger swipe to another Space dismisses the Workspace,
-        // which otherwise follows the user onto every Space.
+        self.windowFrameStore = windowFrameStore
+        // A three-finger swipe to another Space dismisses the docked
+        // Workspace, which otherwise follows the user onto every Space.
         spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.hide()
+            self?.hideIfDocked()
         }
     }
 
@@ -520,10 +529,21 @@ final class ProgramBoardOverlayController {
         if localMonitor == nil {
             localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
                 if self?.handlePMTabShortcut(event) == true { return nil }
+                if self?.handleCloseWindowShortcut(event) == true { return nil }
                 self?.handle(event)
                 return event
             }
         }
+    }
+
+    /// RR-564: Command-W hides the detached Workspace straight away, unless
+    /// the Terminal tab already used it to close an agent tab (RR-472).
+    private func handleCloseWindowShortcut(_ event: NSEvent) -> Bool {
+        guard isVisible, let panel, event.window === panel,
+              panel.presentation == .detached,
+              PMTabShortcut(event: event) == .close else { return false }
+        close(.closeShortcut)
+        return true
     }
 
     /// RR-472: set by the app; performs a routed Command-T / Command-W.
@@ -567,6 +587,7 @@ final class ProgramBoardOverlayController {
 
     deinit {
         if let o = spaceChangeObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
         if let m = globalMonitor { NSEvent.removeMonitor(m) }
         if let m = localMonitor { NSEvent.removeMonitor(m) }
         updateCheckTask?.cancel()
@@ -594,6 +615,7 @@ final class ProgramBoardOverlayController {
     func showWork() -> Bool {
         if isVisible {
             selectWorkspaceTab(.work)
+            bringDetachedWindowForward()
             return true
         }
         return show(initialTab: .work)
@@ -804,7 +826,7 @@ final class ProgramBoardOverlayController {
             return
         }
         let initialTab = workspace.selectedTab
-        hide()
+        close(.closeButton)
         show(initialTab: initialTab)
     }
 
@@ -821,11 +843,17 @@ final class ProgramBoardOverlayController {
         )
         lastSelectedTab = workspace.selectedTab
 
-        let p = panel ?? BoardOverlayPanel()
+        let p = panel ?? makePanel()
+        // A reopen during the flight back to the notch takes the window as
+        // it is, docked again.
+        p.returnToDocked()
         let screen = currentMouseScreen()
         if let screen {
-            p.reframe(to: screen)
+            p.reframeDocked(to: Self.dockedFrame(on: screen))
         }
+        // The content first shows as the window detaches, so it is laid out
+        // as a window from the start.
+        workspace.isDetached = true
 
         refreshContextPresentation()
         if let remembered = Self.reopenedProjectSelection(
@@ -919,6 +947,9 @@ final class ProgramBoardOverlayController {
             hosting.frame = contentFrame
             hosting.autoresizingMask = [.width, .height]
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
+            // The window is the Workspace surface: neither the notch nor a
+            // detached window's title bar insets it.
+            hosting.safeAreaRegions = []
 
             container = BoardRevealContainerView(
                 frame: contentFrame,
@@ -929,6 +960,10 @@ final class ProgramBoardOverlayController {
             container.autoresizingMask = [.width, .height]
             p.contentView = container
         }
+        container.setDetached(false, animated: false)
+        // Laid out once, now, at the size it detaches to, so the drop that
+        // follows the reveal never stops for a layout.
+        container.holdContentSize(detachTarget(for: p).size)
         p.orderFrontRegardless()
         probe.log("command_to_first_visible_shell")
         probe.logDuration(
@@ -939,12 +974,17 @@ final class ProgramBoardOverlayController {
         revealContainer = container
         dismissInFlight = false
         isVisible = true
+        revealGeneration += 1
+        let generation = revealGeneration
         missionControlObserver.start()
         updatePanelKeyEligibility()
-        DispatchQueue.main.async { [weak container] in
+        DispatchQueue.main.async { [weak self, weak container] in
             container?.animateReveal(
                 firstMotion: {
                     probe.log("command_to_first_motion")
+                },
+                surfaceExpanded: {
+                    self?.detachAfterReveal(generation: generation)
                 },
                 completion: {
                     probe.log("command_to_interactive_content")
@@ -1013,6 +1053,7 @@ final class ProgramBoardOverlayController {
     func showNotes() {
         if isVisible {
             selectWorkspaceTab(.notes)
+            bringDetachedWindowForward()
         } else {
             show(initialTab: .notes)
         }
@@ -1022,6 +1063,7 @@ final class ProgramBoardOverlayController {
         guard settingsContentProvider != nil else { return }
         if isVisible {
             selectWorkspaceTab(.systemSettings)
+            bringDetachedWindowForward()
         } else {
             show(initialTab: .systemSettings)
         }
@@ -1030,6 +1072,7 @@ final class ProgramBoardOverlayController {
     func showTerminal() {
         if isVisible {
             selectWorkspaceTab(.terminal)
+            bringDetachedWindowForward()
         } else {
             show(initialTab: .terminal)
         }
@@ -1038,6 +1081,7 @@ final class ProgramBoardOverlayController {
     func showHistory() {
         if isVisible {
             selectWorkspaceTab(.history)
+            bringDetachedWindowForward()
         } else {
             show(initialTab: .history)
         }
@@ -1075,24 +1119,27 @@ final class ProgramBoardOverlayController {
         missionControlObserver.stop()
         isSuspendedForExternalWindow = true
 
+        revealGeneration += 1
+        saveDetachedFrame()
+
         let panelToDismiss = panel
         let container = revealContainer ?? panelToDismiss?.contentView as? BoardRevealContainerView
         guard animated, let container else {
-            panelToDismiss?.orderOut(nil)
-            dismissInFlight = false
-            completion()
+            hideWindowImmediately(completion: completion)
             return
         }
 
         dismissInFlight = true
-        container.animateDismiss(
-            firstMotion: {},
-            completion: { [weak self, weak panelToDismiss] in
-                panelToDismiss?.orderOut(nil)
-                self?.dismissInFlight = false
-                completion()
-            }
-        )
+        dockIfDetached(container: container) {
+            container.animateDismiss(
+                firstMotion: {},
+                completion: { [weak self, weak panelToDismiss] in
+                    panelToDismiss?.orderOut(nil)
+                    self?.dismissInFlight = false
+                    completion()
+                }
+            )
+        }
     }
 
     private func resumeAfterExternalWindow(initialTab: WorkspaceTab) -> Bool {
@@ -1111,10 +1158,20 @@ final class ProgramBoardOverlayController {
         // Even after an instant suspend, the Workspace returns with its
         // reveal rather than popping back in.
         let container = revealContainer ?? panel.contentView as? BoardRevealContainerView
+        panel.returnToDocked()
+        workspace.isDetached = true
+        if let screen = currentMouseScreen() {
+            container?.updatePlan(for: NotchStatusDisplayGeometry(screen: screen))
+            panel.reframeDocked(to: Self.dockedFrame(on: screen))
+        }
         if let container {
+            container.setDetached(false, animated: false)
+            container.holdContentSize(detachTarget(for: panel).size)
             container.prepareForOpening(startsLoading: contentLoadBlocked)
         }
         isVisible = true
+        revealGeneration += 1
+        let generation = revealGeneration
         missionControlObserver.start()
         panel.orderFrontRegardless()
         updatePanelKeyEligibility()
@@ -1127,8 +1184,12 @@ final class ProgramBoardOverlayController {
             loadingStateHandler?(.idle)
         }
         if let container {
-            DispatchQueue.main.async {
-                container.animateReveal(firstMotion: {}, completion: {})
+            DispatchQueue.main.async { [weak self] in
+                container.animateReveal(
+                    firstMotion: {},
+                    surfaceExpanded: { self?.detachAfterReveal(generation: generation) },
+                    completion: {}
+                )
             }
         }
         return true
@@ -1150,6 +1211,18 @@ final class ProgramBoardOverlayController {
     }
 
     func hide(recognizedAt: CFTimeInterval? = nil) {
+        close(.toggle, recognizedAt: recognizedAt)
+    }
+
+    private func hideIfDocked() {
+        guard panel?.presentation != .detached else { return }
+        hide()
+    }
+
+    /// RR-564: double tap Shift and every other toggle dock the window back
+    /// under the notch and close into it; the red button and Command-W hide
+    /// it straight away. Neither quits the app or ends a session.
+    private func close(_ trigger: WorkspaceCloseTrigger, recognizedAt: CFTimeInterval? = nil) {
         guard isVisible else { return }
         let probe = WorkspaceLatencyProbe(recognizedAt: recognizedAt)
         probe.logDuration(
@@ -1178,24 +1251,33 @@ final class ProgramBoardOverlayController {
         stopStatusPoll()
         isVisible = false
         missionControlObserver.stop()
+        revealGeneration += 1
+        saveDetachedFrame()
+        if WorkspaceCloseRoute.resolve(trigger) == .hideImmediately {
+            hideWindowImmediately()
+            probe.log("command_to_hidden")
+            return
+        }
         dismissInFlight = true
         let panelToDismiss = panel
         let container = revealContainer ?? panelToDismiss?.contentView as? BoardRevealContainerView
         if let container {
-            container.animateDismiss(
-                firstMotion: {
-                    probe.log("command_to_first_motion")
-                },
-                completion: { [weak self, weak panelToDismiss] in
-                    guard let panelToDismiss else { return }
-                    if let self, self.revealContainer !== container { return }
-                    panelToDismiss.orderOut(nil)
-                    probe.log("command_to_hidden")
-                    if let self, self.panel === panelToDismiss {
-                        self.dismissInFlight = false
+            dockIfDetached(container: container) {
+                container.animateDismiss(
+                    firstMotion: {
+                        probe.log("command_to_first_motion")
+                    },
+                    completion: { [weak self, weak panelToDismiss] in
+                        guard let panelToDismiss else { return }
+                        if let self, self.revealContainer !== container { return }
+                        panelToDismiss.orderOut(nil)
+                        probe.log("command_to_hidden")
+                        if let self, self.panel === panelToDismiss {
+                            self.dismissInFlight = false
+                        }
                     }
-                }
-            )
+                )
+            }
         } else {
             panelToDismiss?.orderOut(nil)
             probe.log("command_to_hidden")
@@ -1721,8 +1803,13 @@ final class ProgramBoardOverlayController {
         guard let panel else { return }
         panel.keyEligible = enabled
         if enabled {
+            // The Workspace is an ordinary window now, so taking the
+            // keyboard means bringing Relay Runner forward.
+            if isVisible, !NSApp.isActive {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             panel.makeKeyAndOrderFront(nil)
-        } else {
+        } else if panel.presentation == .docked {
             panel.resignKey()
         }
     }
@@ -1740,6 +1827,124 @@ final class ProgramBoardOverlayController {
                 self?.terminalFocusHandler?()
             }
         }
+    }
+
+    // MARK: RR-564 detached window
+
+    private func makePanel() -> BoardOverlayPanel {
+        let panel = BoardOverlayPanel()
+        panel.closeRequestHandler = { [weak self] in
+            self?.close(.closeButton)
+        }
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            windowObservers.append(NotificationCenter.default.addObserver(
+                forName: name,
+                object: panel,
+                queue: .main
+            ) { [weak self] _ in
+                self?.saveDetachedFrame()
+            })
+        }
+        return panel
+    }
+
+    /// The docked surface on `screen`: its full width, as tall as the reveal
+    /// opens, hanging from the top edge.
+    static func dockedFrame(on screen: NSScreen) -> NSRect {
+        let plan = BoardRevealTransitionPlanner.plan(for: NotchStatusDisplayGeometry(screen: screen))
+        return WorkspaceWindowPlacement.dockedFrame(
+            screenFrame: screen.frame,
+            surfaceHeight: plan.expandedFrame.height
+        )
+    }
+
+    private func detachAfterReveal(generation: Int) {
+        guard generation == revealGeneration, isVisible,
+              let panel, panel.presentation == .docked,
+              let container = revealContainer, panel.contentView === container else { return }
+        let target = detachTarget(for: panel)
+        workspace.isDetached = true
+        container.setDetached(true, animated: true)
+        container.holdContentSize(target.size)
+        panel.detach(
+            to: target,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ) { [weak self, weak container] in
+            container?.releaseContentSize()
+            self?.saveDetachedFrame()
+        }
+        updatePanelKeyEligibility()
+    }
+
+    /// Where a docked window goes when it detaches: the frame the user last
+    /// left it at, else just below the notch at the docked size.
+    private func detachTarget(for panel: BoardOverlayPanel) -> NSRect {
+        let docked = panel.frame
+        let visibleFrame = (panel.screen ?? currentMouseScreen())?.visibleFrame ?? docked
+        return WorkspaceWindowPlacement.restoredFrame(
+            saved: windowFrameStore.load(),
+            visibleFrames: NSScreen.screens.map(\.visibleFrame),
+            fallback: WorkspaceWindowPlacement.firstPlacement(docked: docked, visibleFrame: visibleFrame)
+        )
+    }
+
+    /// Flies a detached window back under the notch of the built-in or main
+    /// display, then runs `completion` with the window docked there.
+    private func dockIfDetached(container: BoardRevealContainerView, completion: @escaping () -> Void) {
+        guard let panel, panel.presentation == .detached else {
+            completion()
+            return
+        }
+        panel.dock(
+            to: { [weak panel] in
+                WorkspaceWindowPlacement.dockScreen().map(Self.dockedFrame(on:)) ?? panel?.frame ?? .zero
+            },
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            willFly: { [weak container, weak panel] _ in
+                // The content keeps its layout through the flight and the
+                // close that hides it; the next open lays it out again.
+                if let panel { container?.holdContentSize(panel.frame.size) }
+            }
+        ) { [weak self, weak container] in
+            guard let self, let container, self.revealContainer === container else { return }
+            self.workspace.isDetached = false
+            if let screen = WorkspaceWindowPlacement.dockScreen() {
+                container.updatePlan(for: NotchStatusDisplayGeometry(screen: screen))
+            }
+            container.setDetached(false, animated: true)
+            completion()
+        }
+    }
+
+    private func hideWindowImmediately(completion: @escaping () -> Void = {}) {
+        let container = revealContainer
+        dismissInFlight = false
+        workspace.isDetached = false
+        guard let panel else {
+            completion()
+            return
+        }
+        panel.closeImmediately {
+            container?.setDetached(false, animated: false)
+            container?.releaseContentSize()
+            completion()
+        }
+    }
+
+    private func saveDetachedFrame() {
+        guard let panel, panel.presentation == .detached, panel.isVisible,
+              !panel.isAnimatingFrame, !panel.isFullScreen, !panel.isMiniaturized else { return }
+        windowFrameStore.save(panel.frame)
+    }
+
+    /// A voice, remote or wheel request for a tab brings a detached window
+    /// back in front, restoring it from the Dock.
+    private func bringDetachedWindowForward() {
+        guard isVisible, let panel, panel.presentation == .detached else { return }
+        if panel.isMiniaturized {
+            panel.deminiaturize(nil)
+        }
+        panel.orderFrontRegardless()
     }
 
     private func currentMouseScreen() -> NSScreen? {

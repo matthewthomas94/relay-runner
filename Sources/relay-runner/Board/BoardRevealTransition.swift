@@ -115,7 +115,7 @@ extension NotchStatusDisplayGeometry {
 }
 
 final class BoardRevealContainerView: NSView {
-    private let plan: BoardRevealTransitionPlan
+    private var plan: BoardRevealTransitionPlan
     private let revealView: BoardRevealSurfaceView
     private let glyphView: BoardRevealGlyphView
     private let contentContainerView = NSView()
@@ -194,6 +194,55 @@ final class BoardRevealContainerView: NSView {
         BoardRevealTransitionPlanner.plan(for: displayGeometry) == plan
     }
 
+    /// RR-564: a detached Workspace window docks back under the notch of
+    /// the built-in or main display, which may not be the one it opened on.
+    func updatePlan(for displayGeometry: NotchStatusDisplayGeometry) {
+        let next = BoardRevealTransitionPlanner.plan(for: displayGeometry)
+        guard next != plan else { return }
+        plan = next
+        revealView.updatePlan(next)
+        glyphView.updatePlan(next)
+    }
+
+    private(set) var isDetached = false
+
+    /// RR-564: while the window flies between the notch and its detached
+    /// frame, the content is laid out once at `size`, pinned to the top
+    /// left, instead of on every step of the flight.
+    func holdContentSize(_ size: CGSize) {
+        contentContainerView.autoresizingMask = []
+        contentContainerView.frame = CGRect(origin: .zero, size: size)
+    }
+
+    func releaseContentSize() {
+        contentContainerView.autoresizingMask = [.width, .height]
+        contentContainerView.frame = bounds
+    }
+
+    /// RR-564: detached, the surface fills the window as the user moves and
+    /// resizes it, and the notch glyph, which only belongs under the notch,
+    /// fades out. Docking returns both before the close animation.
+    func setDetached(_ detached: Bool, animated: Bool) {
+        guard detached != isDetached else { return }
+        isDetached = detached
+        revealView.fillsBounds = detached
+        let alpha: CGFloat = detached ? 0 : 1
+        guard animated, !reduceMotion else {
+            glyphView.alphaValue = alpha
+            glyphView.isHidden = detached
+            return
+        }
+        glyphView.isHidden = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = detached ? RelayMotion.exitDuration : RelayMotion.enterDuration
+            context.timingFunction = detached ? Self.hideTiming : Self.revealTiming
+            glyphView.animator().alphaValue = alpha
+        } completionHandler: { [weak self] in
+            guard let self, self.isDetached == detached else { return }
+            self.glyphView.isHidden = detached
+        }
+    }
+
     var isPreparedForOpening: Bool {
         !revealExpanded
             && !contentVisible
@@ -223,8 +272,11 @@ final class BoardRevealContainerView: NSView {
         glyphView.setLoading(active)
     }
 
+    /// `surfaceExpanded` runs once the surface has opened fully, as the
+    /// content starts to arrive; the Workspace detaches from there.
     func animateReveal(
         firstMotion: @escaping () -> Void,
+        surfaceExpanded: @escaping () -> Void = {},
         completion: @escaping () -> Void
     ) {
         guard !reduceMotion else {
@@ -232,6 +284,7 @@ final class BoardRevealContainerView: NSView {
             revealExpanded = true
             revealView.showExpanded()
             revealContentIfReady(completion: completion)
+            surfaceExpanded()
             return
         }
 
@@ -241,6 +294,7 @@ final class BoardRevealContainerView: NSView {
                 guard let self else { return }
                 self.revealExpanded = true
                 self.revealContentIfReady(completion: completion)
+                surfaceExpanded()
             }
         }
     }
@@ -478,7 +532,7 @@ private final class BoardRevealGlassTintView: NSView {
 }
 
 private final class BoardRevealSurfaceView: NSView {
-    private let plan: BoardRevealTransitionPlan
+    private var plan: BoardRevealTransitionPlan
     private let surfaceMaskLayer = CAShapeLayer()
     /// The board's glass shell, so the loader sits on what the loaded
     /// Workspace sits on: the blurred desktop under a black that thins to
@@ -539,19 +593,42 @@ private final class BoardRevealSurfaceView: NSView {
         animationTimer == nil && surfaceFrame == plan.compactFrame
     }
 
+    /// RR-564: a detached Workspace's surface covers the whole window.
+    var fillsBounds = false {
+        didSet {
+            guard fillsBounds != oldValue else { return }
+            if animationTimer == nil {
+                surfaceFrame = fillsBounds ? bounds : plan.expandedFrame
+            }
+            updateSurfaceMask()
+            layoutLoadingView()
+            needsDisplay = true
+        }
+    }
+
+    func updatePlan(_ plan: BoardRevealTransitionPlan) {
+        self.plan = plan
+        showExpanded()
+    }
+
     deinit {
         cancelAnimation()
     }
 
     override func layout() {
         super.layout()
+        if fillsBounds, animationTimer == nil {
+            surfaceFrame = bounds
+            needsDisplay = true
+        }
         updateSurfaceMask()
+        layoutLoadingView()
         updateLoadingIndicator(animated: true)
     }
 
     func showExpanded() {
         cancelAnimation()
-        surfaceFrame = plan.expandedFrame
+        surfaceFrame = fillsBounds ? bounds : plan.expandedFrame
         updateSurfaceMask()
         updateLoadingIndicator(animated: false)
         needsDisplay = true
@@ -700,17 +777,28 @@ private final class BoardRevealSurfaceView: NSView {
             layout: .board(columnTop: BoardSurfaceLayout.columnTopPadding - notchStrip),
             label: BoardUpdateStatus.workingLabel
         )
-        view.frame = CGRect(
-            x: plan.expandedFrame.minX,
-            y: plan.expandedFrame.minY + notchStrip,
-            width: plan.expandedFrame.width,
-            height: max(0, plan.expandedFrame.height - notchStrip)
-        )
+        view.frame = loadingFrame
         view.isHidden = true
         view.setPresence(0)
         addSubview(view)
         loadingView = view
         return view
+    }
+
+    private var loadingFrame: CGRect {
+        let notchStrip = plan.fullWidthFrame.height
+        let surface = fillsBounds ? bounds : plan.expandedFrame
+        return CGRect(
+            x: surface.minX,
+            y: surface.minY + notchStrip,
+            width: surface.width,
+            height: max(0, surface.height - notchStrip)
+        )
+    }
+
+    private func layoutLoadingView() {
+        guard let loadingView, loadingView.frame != loadingFrame else { return }
+        loadingView.frame = loadingFrame
     }
 
     private func surfacePath(in rect: CGRect) -> NSBezierPath {
@@ -728,7 +816,7 @@ private final class BoardRevealSurfaceView: NSView {
 
     private func updateGlass() {
         let travel = plan.expandedFrame.height - plan.fullWidthFrame.height
-        let opened = travel > 0
+        let opened = fillsBounds ? 1 : travel > 0
             ? max(0, min(1, (surfaceFrame.height - plan.fullWidthFrame.height) / travel))
             : 0
         let solid = Self.surfaceBlackAlpha
@@ -862,7 +950,7 @@ struct BoardRevealEasedValue {
 }
 
 private final class BoardRevealGlyphView: NSView {
-    private let plan: BoardRevealTransitionPlan
+    private var plan: BoardRevealTransitionPlan
     private var loading = false
     private var glyphHovered = false
     // Crossfades the resting glyph with the animated working glyph so a
@@ -909,8 +997,14 @@ private final class BoardRevealGlyphView: NSView {
         needsDisplay = true
     }
 
+    func updatePlan(_ plan: BoardRevealTransitionPlan) {
+        self.plan = plan
+        updateTrackingAreas()
+        needsDisplay = true
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
-        currentGlyphFrame().contains(point) ? self : nil
+        !isHidden && currentGlyphFrame().contains(point) ? self : nil
     }
 
     override func updateTrackingAreas() {

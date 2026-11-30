@@ -13,6 +13,16 @@ enum ProgramBoardBackdropStyle {
         BoardSurfaceLayout.columnTopPadding + BoardSurfaceLayout.columnHeight + bottomPadding
     }
 
+    /// RR-564: the shell's height in a viewport. Docked it hangs at its
+    /// design height; a detached window's shell fills the window.
+    static func surfaceHeight(viewportHeight: CGFloat, fillsViewport: Bool) -> CGFloat {
+        fillsViewport ? max(0, viewportHeight) : min(max(0, viewportHeight), backdropHeight)
+    }
+
+    static func columnHeight(surfaceHeight: CGFloat) -> CGFloat {
+        max(0, surfaceHeight - BoardSurfaceLayout.columnTopPadding - bottomPadding)
+    }
+
     static func contains(_ point: CGPoint, viewportSize: CGSize) -> Bool {
         let rect = CGRect(
             origin: .zero,
@@ -170,7 +180,8 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         showsSpikeFollowup: Bool,
         showsHistory: Bool = false,
         showsDialog: Bool = false,
-        viewportHeight: CGFloat
+        viewportHeight: CGFloat,
+        fillsViewport: Bool = false
     ) -> ProgramWorkspaceDotMatrixPresentation {
         let modalKind: ProgramWorkspaceModalKind
         if showsHistory {
@@ -191,7 +202,9 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         return ProgramWorkspaceDotMatrixPresentation(
             modalKind: modalKind,
             isVisible: modalKind != .none,
-            surfaceHeight: min(max(0, viewportHeight), ProgramBoardBackdropStyle.backdropHeight),
+            surfaceHeight: fillsViewport
+                ? max(0, viewportHeight)
+                : min(max(0, viewportHeight), ProgramBoardBackdropStyle.backdropHeight),
             backdropOpacity: ProgramWorkspaceDotMatrixStyle.backdropOpacity,
             allowsHitTesting: ProgramWorkspaceDotMatrixStyle.allowsHitTesting,
             layerZIndex: ProgramWorkspaceDotMatrixStyle.layerZIndex,
@@ -495,9 +508,13 @@ struct ProgramBoardOverlayView: View {
     }
 
     private func boardContent(viewportSize: CGSize) -> some View {
+        let surfaceHeight = ProgramBoardBackdropStyle.surfaceHeight(
+            viewportHeight: viewportSize.height,
+            fillsViewport: workspace.isDetached
+        )
         let detailSurfaceSize = CGSize(
             width: viewportSize.width,
-            height: min(viewportSize.height, ProgramBoardBackdropStyle.backdropHeight)
+            height: surfaceHeight
         )
         let dotMatrixPresentation = ProgramWorkspaceDotMatrixPresentation.resolve(
             showsTicketDetail: model.selectedTicketDetail != nil,
@@ -505,7 +522,8 @@ struct ProgramBoardOverlayView: View {
             showsEditTicket: model.editing != nil,
             showsSpikeFollowup: model.spikeFollowupBatch != nil,
             showsDialog: GraphicalDialogWorkspacePresence.shared.count > 0,
-            viewportHeight: viewportSize.height
+            viewportHeight: viewportSize.height,
+            fillsViewport: workspace.isDetached
         )
         let backgroundBlurRadius = dotMatrixPresentation.isVisible
             ? ProgramWorkspaceDotMatrixStyle.backgroundBlurRadius
@@ -518,7 +536,7 @@ struct ProgramBoardOverlayView: View {
         return ZStack(alignment: .topLeading) {
             ProgramBoardGlassShell()
                 .frame(maxWidth: .infinity)
-                .frame(height: ProgramBoardBackdropStyle.backdropHeight)
+                .frame(height: surfaceHeight)
                 .allowsHitTesting(false)
 
             Color.clear
@@ -526,17 +544,25 @@ struct ProgramBoardOverlayView: View {
                 .gesture(SpatialTapGesture().onEnded { value in
                     if dotMatrixPresentation.isVisible {
                         dismissActiveModal()
-                    } else if !ProgramBoardBackdropStyle.contains(value.location, viewportSize: viewportSize) {
+                    } else if !workspace.isDetached,
+                              !ProgramBoardBackdropStyle.contains(value.location, viewportSize: viewportSize) {
                         onDismiss()
                     }
                 })
+
+            if workspace.isDetached {
+                // RR-564: the top bar moves the window; tabs and buttons sit above it.
+                WorkspaceWindowDragArea()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: WorkspaceWindowPlacement.topBarHeight + BoardSurfaceLayout.navigationTopPadding)
+                    .zIndex(1)
+            }
 
             WorkspaceMenuBarStrip(
                 workspace: workspace,
                 hasActiveSession: model.hasActiveSession
             )
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
-            .padding(.leading, 20)
             .blur(radius: backgroundBlurRadius)
             .allowsHitTesting(!dotMatrixPresentation.isVisible)
             .zIndex(2)
@@ -584,14 +610,14 @@ struct ProgramBoardOverlayView: View {
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
-                        .frame(height: min(viewportSize.height, ProgramBoardBackdropStyle.backdropHeight))
+                        .frame(height: surfaceHeight)
                         .transition(.programBoardLeaving(.surface, replacing: true))
                 } else if workspace.selectedTab == .notes {
                     notesLibrary
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
-                        .frame(height: min(viewportSize.height, ProgramBoardBackdropStyle.backdropHeight))
+                        .frame(height: surfaceHeight)
                         .transition(.programBoardLeaving(.surface, replacing: true))
                 } else if workspace.showsWorkTab {
                     let contentPresentation = boardContentPresentation
@@ -628,7 +654,7 @@ struct ProgramBoardOverlayView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(
-                        height: ProgramBoardLayout.workspaceContentHeight,
+                        height: surfaceHeight,
                         alignment: contentPresentation.fillsWorkspace ? .center : .top
                     )
                     .blur(radius: backgroundBlurRadius)
@@ -733,6 +759,7 @@ struct ProgramBoardOverlayView: View {
             }
         }
         .frame(width: viewportSize.width, height: viewportSize.height, alignment: .topLeading)
+        .environment(\.workspaceColumnHeight, ProgramBoardBackdropStyle.columnHeight(surfaceHeight: surfaceHeight))
         .coordinateSpace(name: "programBoard")
         .background(
             ProgramBoardWindowFrameReader { frame in
@@ -955,6 +982,7 @@ private struct ProgramBoardModalLayer<Content: View>: View {
     let onDismiss: () -> Void
     let availableHeight: CGFloat?
     @ViewBuilder let content: Content
+    @Environment(\.workspaceColumnHeight) private var columnHeight
 
     init(
         onDismiss: @escaping () -> Void,
@@ -972,7 +1000,8 @@ private struct ProgramBoardModalLayer<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity)
-        .frame(height: availableHeight ?? ProgramBoardBackdropStyle.backdropHeight)
+        .frame(height: availableHeight
+            ?? BoardSurfaceLayout.columnTopPadding + columnHeight + ProgramBoardBackdropStyle.bottomPadding)
         .frame(maxHeight: .infinity, alignment: .top)
         .zIndex(ProgramWorkspaceDotMatrixStyle.modalContentZIndex)
     }
@@ -4475,6 +4504,7 @@ private struct ProgramStatePanel: View {
     var isDiagnosticsExporting = false
     var onCreateDiagnostics: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceColumnHeight) private var columnHeight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -4575,8 +4605,8 @@ private struct ProgramStatePanel: View {
         .padding(.vertical, 18)
         .frame(
             maxWidth: .infinity,
-            minHeight: ProgramBoardLayout.statePanelHeight,
-            maxHeight: ProgramBoardLayout.statePanelHeight,
+            minHeight: columnHeight,
+            maxHeight: columnHeight,
             alignment: .topLeading
         )
         .background(ProgramBoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.columnCornerRadius))
@@ -4966,12 +4996,13 @@ private struct ProgramIssuePill: View {
 private struct ProgramBoardColumnChrome: ViewModifier {
     let theme: ParticleFieldRenderer.Theme?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceColumnHeight) private var columnHeight
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, ProgramBoardLayout.panelHorizontalPadding)
             .padding(.vertical, ProgramBoardLayout.panelVerticalPadding)
-            .frame(maxWidth: .infinity, minHeight: BoardSurfaceLayout.columnHeight, maxHeight: BoardSurfaceLayout.columnHeight, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: columnHeight, maxHeight: columnHeight, alignment: .topLeading)
             .background(ProgramBoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.columnCornerRadius))
             .shadow(
                 color: Self.shadowColor(for: theme),
