@@ -21,12 +21,8 @@ use crate::cli::{Opt, Spec};
 
 /// `LOGIN_REQUIRED_REASONS`: readiness failures that a fresh
 /// `claude auth login` can fix.
-const LOGIN_REQUIRED_REASONS: [&str; 4] = [
-    "status_unavailable",
-    "not_logged_in",
-    "unknown_route",
-    "no_subscription",
-];
+/// A status check that never answered (`status_check_failed`) is not one.
+const LOGIN_REQUIRED_REASONS: [&str; 3] = ["not_logged_in", "unknown_route", "no_subscription"];
 
 const CLAUDE_SPEC: Spec = Spec {
     prog: "relay-rs claude-subscription",
@@ -187,6 +183,7 @@ mod tests {
         assert_eq!(not_ready_status("no_subscription", true), 77);
         assert_eq!(not_ready_status("not_logged_in", false), 78);
         assert_eq!(not_ready_status("metered_environment", true), 78);
+        assert_eq!(not_ready_status("status_check_failed", true), 78);
     }
 
     #[test]
