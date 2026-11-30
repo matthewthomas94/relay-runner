@@ -126,7 +126,7 @@ final class AppTests: XCTestCase {
     }
 
     /// RR-579: a reply interrupts other audio (falling back to ducking), the
-    /// keep-alive hold mixes with it, and talking ducks it as before.
+    /// keep-alive hold mixes with it, and talking interrupts it too.
     @MainActor
     func testEachHoldChoosesItsSessionOptions() {
         typealias Session = AudioSessionController
@@ -143,8 +143,12 @@ final class AppTests: XCTestCase {
                        "the keep-alive hold never interrupts the user's media")
 
         let voice = Session.configurations(for: .voice)
-        XCTAssertEqual(voice, [Session.Configuration(category: .playAndRecord, mode: .default,
-                                                     options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])])
+        XCTAssertEqual(voice, [
+            Session.Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.allowBluetoothHFP, .defaultToSpeaker]),
+            Session.Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
+        ], "talking pauses other audio, and ducks it only if iOS refuses")
     }
 
     @MainActor
