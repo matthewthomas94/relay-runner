@@ -133,6 +133,8 @@ final class OnboardingController {
     /// RR-570: items listed on the runtime step's download list, so a
     /// finished one keeps its full bar until the step moves on.
     private var shownDownloadIDs: Set<SetupItemID> = []
+    /// RR-571: sign-in tries this onboarding, for the support journal.
+    private var signInAttempt = 0
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
     private var tutorialRecordingTimer: Timer?
     private var tutorialKeyMonitorTimer: Timer?
@@ -1035,7 +1037,27 @@ final class OnboardingController {
                 }
             case .failed(let message):
                 self.diagnosticLog("[Onboarding] runtime step blocked by a setup item")
-                self.presentRuntimeStatus(provider: provider, status: .failed(message: message))
+                // RR-571: an in-app item that is still unready is a typed
+                // failure too: journaled with its item and code, shown with
+                // what to do and the incident Retry continues.
+                let failure = SetupFailure.unready(SetupGate.runtimeBlocker(snapshot)?.id ?? .setup)
+                let (incidentID, attempt) = SetupIncident.shared.failAfterSetup(failure)
+                DispatchQueue.global(qos: .utility).async {
+                    RelayDiagnostics.shared.record(
+                        process: "setup",
+                        phase: "setup",
+                        outcome: "failed",
+                        incidentID: incidentID,
+                        retryAttempt: attempt,
+                        provider: provider.rawValue,
+                        summary: "setup item unready",
+                        attributes: failure.diagnosticAttributes
+                    )
+                }
+                self.presentRuntimeStatus(
+                    provider: provider,
+                    status: .failed(message: "\(message) \(failure.reason.remedy) Incident \(incidentID).")
+                )
             }
         }
         if probe {
@@ -1111,6 +1133,7 @@ final class OnboardingController {
         )
         let login = makeProviderLogin(state.provider)
         providerLogin = login
+        signInAttempt += 1
         login.onBrowserHandoff = { [weak self, weak login] open in
             guard let self, let login, self.providerLogin === login else {
                 open?()
@@ -1172,11 +1195,29 @@ final class OnboardingController {
             completeAuthenticatedProvider(provider, introDismissed: false)
             return
         }
+        // RR-571: the support journal names the step, the cause and the try.
+        // The journal write takes a file lock, so it stays off the main thread.
+        let attempt = max(signInAttempt, 1)
+        let attributes = Self.inAppLoginFailure(outcome: outcome).diagnosticAttributes
+        DispatchQueue.global(qos: .utility).async {
+            RelayDiagnostics.shared.record(
+                process: "setup",
+                phase: "provider_sign_in",
+                outcome: "failed",
+                retryAttempt: attempt,
+                provider: provider.rawValue,
+                attributes: attributes
+            )
+        }
         presentIntroAgentLogin(
             provider: provider,
             message: Self.inAppLoginFailureMessage(provider: provider, outcome: outcome, detail: detail),
             retry: true
         )
+    }
+
+    static func inAppLoginFailure(outcome: ProviderLoginOutcome) -> SetupFailure {
+        SetupFailure(item: .providerSignIn, reason: outcome == .cancelled ? .signInCancelled : .signInFailed)
     }
 
     static func inAppLoginFailureMessage(
@@ -1188,7 +1229,7 @@ final class OnboardingController {
         let reason: String?
         switch outcome {
         case .cancelled:
-            reason = "\(name) sign-in was canceled."
+            reason = inAppLoginFailure(outcome: outcome).message(providerName: name)
         case .exited(0):
             reason = nil
         case .exited(let status?):

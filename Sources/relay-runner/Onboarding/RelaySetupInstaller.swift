@@ -11,6 +11,9 @@ struct RelaySetupProgressState {
     private(set) var message = "Starting setup…"
     private(set) var progress: Double?
     private(set) var diagnosticLines: [String] = []
+    /// RR-571: the first `RELAY_ERROR:` a step reported, which is the cause;
+    /// anything after it is fallout.
+    private(set) var failure: SetupFailure?
 
     private var pendingOutput = Data()
     private var lastProgress: Double = 0
@@ -19,6 +22,7 @@ struct RelaySetupProgressState {
         message = "Starting setup…"
         progress = nil
         diagnosticLines = []
+        failure = nil
         pendingOutput = Data()
         lastProgress = 0
     }
@@ -62,7 +66,9 @@ struct RelaySetupProgressState {
                 diagnosticLines.removeFirst(diagnosticLines.count - 12)
             }
 
-            if let marker = Self.parseProgressMarker(line) {
+            if let reported = SetupFailure.parse(line) {
+                if failure == nil { failure = reported }
+            } else if let marker = Self.parseProgressMarker(line) {
                 let runningProgress = min(
                     Self.maximumRunningProgress,
                     marker.percent / 100.0
@@ -126,18 +132,18 @@ final class RelaySetupInstaller {
     @ObservationIgnored
     private var progressState = RelaySetupProgressState()
 
+    /// RR-571: shared with the installer a retry creates, so the incident
+    /// carries over and each attempt is counted.
     @ObservationIgnored
-    private var setupIncidentID: String?
-
-    @ObservationIgnored
-    private var setupRetryAttempt = 0
+    private let incident: SetupIncident
 
     /// RR-570: the app downloads the voice model itself before the setup
     /// script runs; relay-bridge no longer fetches it.
     @ObservationIgnored
     private let voiceModel: VoiceModelDownload
 
-    init(voiceModel: VoiceModelDownload = .shared) {
+    init(incident: SetupIncident = .shared, voiceModel: VoiceModelDownload = .shared) {
+        self.incident = incident
         self.voiceModel = voiceModel
     }
 
@@ -273,11 +279,8 @@ final class RelaySetupInstaller {
         // gated by the same alreadyInstalled check on the caller side,
         // so on a re-run with a healthy setup nothing ever advanced
         // status off .idle and the screen sat stuck).
-        let incidentID = setupIncidentID ?? RelayDiagnostics.makeIncidentID()
-        let retryAttempt = setupIncidentID == nil ? 1 : setupRetryAttempt + 1
+        let (incidentID, retryAttempt) = incident.beginAttempt()
         let correlationID = UUID().uuidString.lowercased()
-        setupIncidentID = incidentID
-        setupRetryAttempt = retryAttempt
         RelayDiagnostics.shared.record(
             process: "setup",
             phase: "setup",
@@ -298,8 +301,7 @@ final class RelaySetupInstaller {
                 correlationID: correlationID,
                 provider: provider?.rawValue
             )
-            setupIncidentID = nil
-            setupRetryAttempt = 0
+            incident.finish()
             return
         }
         downloadVoiceModel(incidentID: incidentID, retryAttempt: retryAttempt, correlationID: correlationID,
@@ -329,7 +331,15 @@ final class RelaySetupInstaller {
             case .success:
                 next()
             case .failure(let error):
-                self.status = .failed(message: "\(error.localizedDescription) Incident \(incidentID).")
+                // RR-571: the downloader's error, as the item and its cause.
+                let failure = SetupFailure(voiceModelDownload: error)
+                self.incident.fail(failure)
+                self.status = .failed(message: Self.failureMessage(
+                    failure,
+                    provider: provider,
+                    incidentID: incidentID,
+                    detail: SetupFailure.downloadDetail(error)
+                ))
                 RelayDiagnostics.shared.record(
                     process: "setup",
                     phase: "voice_model_download",
@@ -339,19 +349,9 @@ final class RelaySetupInstaller {
                     correlationID: correlationID,
                     provider: provider?.rawValue,
                     summary: "voice model download failed",
-                    attributes: ["error_code": Self.downloadErrorCode(error)]
+                    attributes: failure.diagnosticAttributes
                 )
             }
-        }
-    }
-
-    static func downloadErrorCode(_ error: Error) -> String {
-        switch error as? RelayDownloadError {
-        case .insufficientDisk: return "insufficient_disk"
-        case .checksumMismatch: return "checksum_mismatch"
-        case .server: return "server_refused"
-        case .network: return "network"
-        case nil: return error is CancellationError ? "cancelled" : "download_failed"
         }
     }
 
@@ -362,7 +362,9 @@ final class RelaySetupInstaller {
         correlationID: String
     ) {
         guard let scriptPath = relayOrchestratorScriptPath() else {
-            status = .failed(message: "Couldn't locate relay-orchestrator in the app bundle. Incident \(incidentID).")
+            let failure = SetupFailure(item: .setup, reason: .componentMissing)
+            incident.fail(failure)
+            status = .failed(message: Self.failureMessage(failure, provider: provider, incidentID: incidentID))
             RelayDiagnostics.shared.record(
                 process: "setup",
                 phase: "setup",
@@ -372,7 +374,7 @@ final class RelaySetupInstaller {
                 correlationID: correlationID,
                 provider: provider?.rawValue,
                 summary: "bundled launcher unavailable",
-                attributes: ["error_code": "launcher_missing"]
+                attributes: failure.diagnosticAttributes
             )
             return
         }
@@ -416,13 +418,20 @@ final class RelaySetupInstaller {
                 self.outputPipe = nil
                 self.process = nil
                 self.consume(data: Data(), flush: true)
+                let failure = Self.failure(
+                    terminationStatus: proc.terminationStatus,
+                    provider: provider,
+                    providerReady: providerReady,
+                    reported: self.progressState.failure
+                )
                 self.status = Self.terminalStatus(
                     terminationStatus: proc.terminationStatus,
                     provider: provider,
                     providerReady: providerReady,
-                    diagnostic: self.progressState.diagnosticLines.last,
+                    failure: failure,
                     incidentID: incidentID
                 )
+                if let failure { self.incident.fail(failure) }
                 if proc.terminationStatus == 0 {
                     if let provider, !providerReady {
                         RelayDiagnostics.shared.record(
@@ -434,7 +443,7 @@ final class RelaySetupInstaller {
                             correlationID: correlationID,
                             provider: provider.rawValue,
                             summary: "provider command unavailable",
-                            attributes: ["error_code": "provider_missing"]
+                            attributes: failure?.diagnosticAttributes ?? [:]
                         )
                         return
                     }
@@ -447,8 +456,7 @@ final class RelaySetupInstaller {
                         correlationID: correlationID,
                         provider: provider?.rawValue
                     )
-                    self.setupIncidentID = nil
-                    self.setupRetryAttempt = 0
+                    self.incident.finish()
                 } else {
                     RelayDiagnostics.shared.record(
                         process: "setup",
@@ -459,7 +467,8 @@ final class RelaySetupInstaller {
                         correlationID: correlationID,
                         provider: provider?.rawValue,
                         summary: "setup process exited",
-                        attributes: ["exit_code": String(proc.terminationStatus)]
+                        attributes: (failure?.diagnosticAttributes ?? [:])
+                            .merging(["exit_code": String(proc.terminationStatus)]) { current, _ in current }
                     )
                 }
             }
@@ -469,7 +478,12 @@ final class RelaySetupInstaller {
         // Retry must start indeterminate even if a prior attempt reached a
         // nested phase's terminal marker.
         progressState.reset()
-        status = .running(message: "Starting setup…", progress: nil)
+        // RR-571: each step skips what is already done, so a retry carries
+        // on from the item that stopped.
+        status = .running(
+            message: retryAttempt > 1 ? "Picking up where setup stopped\u{2026}" : "Starting setup…",
+            progress: nil
+        )
 
         do {
             try proc.run()
@@ -477,7 +491,9 @@ final class RelaySetupInstaller {
             self.process = nil
             self.outputPipe?.fileHandleForReading.readabilityHandler = nil
             self.outputPipe = nil
-            status = .failed(message: "Couldn't launch setup. Incident \(incidentID).")
+            let failure = SetupFailure(item: .setup, reason: .componentMissing)
+            incident.fail(failure)
+            status = .failed(message: Self.failureMessage(failure, provider: provider, incidentID: incidentID))
             RelayDiagnostics.shared.record(
                 process: "setup",
                 phase: "setup",
@@ -487,32 +503,64 @@ final class RelaySetupInstaller {
                 correlationID: correlationID,
                 provider: provider?.rawValue,
                 summary: error.localizedDescription,
-                attributes: ["error_code": "launch_failed"]
+                attributes: failure.diagnosticAttributes
             )
         }
     }
 
     // MARK: - Output parsing
 
+    /// RR-571: why setup stopped, or nil when it finished. A step that exits
+    /// without reporting a cause is still a failure, named generically.
+    static func failure(
+        terminationStatus: Int32,
+        provider: GeneralConfig.AgentProvider?,
+        providerReady: Bool,
+        reported: SetupFailure?
+    ) -> SetupFailure? {
+        guard terminationStatus == 0 else {
+            return reported ?? SetupFailure(item: .setup, reason: .unknown)
+        }
+        if provider != nil, !providerReady {
+            return SetupFailure(item: .providerCLI, reason: .installerFailed)
+        }
+        return nil
+    }
+
     static func terminalStatus(
         terminationStatus: Int32,
         provider: GeneralConfig.AgentProvider?,
         providerReady: Bool,
-        diagnostic: String?,
+        failure reported: SetupFailure?,
         incidentID: String
     ) -> Status {
-        guard terminationStatus == 0 else {
-            let detail = diagnostic.map { " Last step: \($0)" } ?? ""
-            return .failed(
-                message: "Setup exited with code \(terminationStatus).\(detail) Incident \(incidentID). Retry setup or run relay-orchestrator --status."
-            )
+        guard let failure = Self.failure(
+            terminationStatus: terminationStatus,
+            provider: provider,
+            providerReady: providerReady,
+            reported: reported
+        ) else {
+            return .succeeded
         }
-        if let provider, !providerReady {
+        if terminationStatus == 0, let provider {
+            // Setup ran to the end, but the provider's command isn't there
+            // (Codex comes with its own app, which setup doesn't install).
             return .failed(
                 message: "\(provider.displayName) setup finished, but the \(provider.displayName) command is still missing. Incident \(incidentID)."
             )
         }
-        return .succeeded
+        return .failed(message: failureMessage(failure, provider: provider, incidentID: incidentID))
+    }
+
+    /// The specific cause and what to do, with the incident ID kept on
+    /// screen for support.
+    static func failureMessage(
+        _ failure: SetupFailure,
+        provider: GeneralConfig.AgentProvider?,
+        incidentID: String,
+        detail: String? = nil
+    ) -> String {
+        "\(failure.message(providerName: provider?.displayName, detail: detail)) Incident \(incidentID)."
     }
 
     /// Apply a raw pipe chunk to the running status. Decoding lives in
@@ -544,5 +592,54 @@ final class RelaySetupInstaller {
         let repoLocal = fm.currentDirectoryPath + "/scripts/relay-orchestrator"
         if fm.isExecutableFile(atPath: repoLocal) { return repoLocal }
         return nil
+    }
+}
+
+/// RR-571: one incident spans a failed setup and every retry of it, even when
+/// each retry runs in a fresh installer, so the incident ID stays the same on
+/// screen and the support journal counts the attempts. Use from the main
+/// thread.
+final class SetupIncident {
+    static let shared = SetupIncident()
+
+    private(set) var incidentID: String?
+    private(set) var attempt = 0
+    /// What stopped the last attempt; nil before the first failure.
+    private(set) var lastFailure: SetupFailure?
+
+    private let makeID: () -> String
+
+    init(makeID: @escaping () -> String = RelayDiagnostics.makeIncidentID) {
+        self.makeID = makeID
+    }
+
+    /// Starts an attempt: a new incident after a success, otherwise the next
+    /// attempt of the open one.
+    func beginAttempt() -> (incidentID: String, attempt: Int) {
+        let id = incidentID ?? makeID()
+        incidentID = id
+        attempt += 1
+        return (id, attempt)
+    }
+
+    func fail(_ failure: SetupFailure) {
+        lastFailure = failure
+    }
+
+    /// An item still unready after setup finished: reopens the incident if
+    /// that attempt closed it, so the failure has an ID to show and Retry
+    /// continues it.
+    func failAfterSetup(_ failure: SetupFailure) -> (incidentID: String, attempt: Int) {
+        let id = incidentID ?? makeID()
+        if incidentID == nil { attempt = 1 }
+        incidentID = id
+        lastFailure = failure
+        return (id, attempt)
+    }
+
+    func finish() {
+        incidentID = nil
+        attempt = 0
+        lastFailure = nil
     }
 }

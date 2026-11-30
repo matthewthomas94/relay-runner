@@ -1984,8 +1984,8 @@ private struct OnboardingIntroRuntimePromptView: View {
                 if showsRetry {
                     VStack(spacing: 24) {
                         OnboardingIntroWhiteActionButton(
-                            title: "Retry",
-                            accessibilityLabel: "Retry \(presentation.provider.displayName) setup",
+                            title: "Try again",
+                            accessibilityLabel: "Try \(presentation.provider.displayName) setup again",
                             action: model.retryAction
                         )
                         if let finishLater = model.finishLaterAction {

@@ -20,7 +20,8 @@ enum RelayDownloadError: LocalizedError, Equatable {
     case insufficientDisk(needed: Int64, available: Int64)
     case checksumMismatch(String)
     case server(String, status: Int)
-    case network(String, detail: String)
+    /// RR-571: `reason` is the cause setup reports, from the error underneath.
+    case network(String, detail: String, reason: SetupFailureReason = .noNetwork)
 
     var errorDescription: String? {
         switch self {
@@ -31,7 +32,7 @@ enum RelayDownloadError: LocalizedError, Equatable {
             return "\(name) didn't match its expected checksum after downloading twice. Retry setup."
         case .server(let name, let status):
             return "The server refused \(name) (HTTP \(status)). Retry setup."
-        case .network(let name, let detail):
+        case .network(let name, let detail, _):
             return "\(name) couldn't be downloaded: \(detail) Check the internet connection, then retry; "
                 + "the download continues from where it stopped."
         }
@@ -151,10 +152,13 @@ final class RelayDownloader: @unchecked Sendable {
     // MARK: - One file
 
     private func fetch(_ file: RelayDownloadFile, progress: @escaping @Sendable (Int64) -> Void) async throws {
-        try FileManager.default.createDirectory(
-            at: file.destination.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        let folder = file.destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // RR-571: a folder macOS won't let us write is reported as such, not
+        // retried as a network failure.
+        guard FileManager.default.isWritableFile(atPath: folder.path) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: folder.path])
+        }
         var failures = 0
         var checksumFailures = 0
         while true {
@@ -176,8 +180,11 @@ final class RelayDownloader: @unchecked Sendable {
                 } catch {
                     if (Self.fileSize(file.partial) ?? 0) > offset { failures = 0 }
                     failures += 1
-                    guard failures < policy.maxFailuresWithoutProgress else {
-                        throw RelayDownloadError.network(file.name, detail: Self.describe(error))
+                    let reason = SetupFailureReason(downloadError: error)
+                    // RR-571: waiting doesn't free disk space or grant access.
+                    let local = reason == .diskFull || reason == .permissionDenied
+                    guard failures < policy.maxFailuresWithoutProgress, !local else {
+                        throw RelayDownloadError.network(file.name, detail: Self.describe(error), reason: reason)
                     }
                     try await sleep(retryDelay(failures))
                     continue
@@ -205,7 +212,12 @@ final class RelayDownloader: @unchecked Sendable {
             }
             // rename(2) replaces the destination atomically on the same volume.
             guard rename(file.partial.path, file.destination.path) == 0 else {
-                throw RelayDownloadError.network(file.name, detail: String(cString: strerror(errno)))
+                let code = errno
+                throw RelayDownloadError.network(
+                    file.name,
+                    detail: String(cString: strerror(code)),
+                    reason: SetupFailureReason(downloadError: POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO))
+                )
             }
             progress(file.size)
             return

@@ -64,7 +64,7 @@ final class OnboardingProgressTests: XCTestCase {
                     terminationStatus: 0,
                     provider: provider,
                     providerReady: true,
-                    diagnostic: "RELAY_PROGRESS:100:Nested complete.",
+                    failure: nil,
                     incidentID: "incident"
                 ),
                 .succeeded
@@ -74,7 +74,7 @@ final class OnboardingProgressTests: XCTestCase {
                 terminationStatus: 0,
                 provider: provider,
                 providerReady: false,
-                diagnostic: nil,
+                failure: nil,
                 incidentID: "incident"
             ) else {
                 return XCTFail("Missing provider readiness must fail")
@@ -85,12 +85,13 @@ final class OnboardingProgressTests: XCTestCase {
                 terminationStatus: 9,
                 provider: provider,
                 providerReady: true,
-                diagnostic: "Health check failed",
+                failure: SetupFailure(item: .orchestrator, reason: .serviceNotStarted),
                 incidentID: "incident"
             ) else {
                 return XCTFail("Outer process failure must fail")
             }
-            XCTAssertTrue(processFailure.contains("Health check failed"))
+            XCTAssertTrue(processFailure.contains("The Relay background service stopped: it didn't start."))
+            XCTAssertTrue(processFailure.contains("Incident incident."))
         }
     }
 

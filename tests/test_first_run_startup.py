@@ -77,6 +77,56 @@ class FirstRunStartupTests(unittest.TestCase):
         speech = (ROOT / "rust" / "relay-speech" / "src" / "kokoro.rs").read_text()
         self.assertNotIn("curl", speech)
 
+    @staticmethod
+    def setup_failures(root: Path) -> list[dict]:
+        return [
+            row
+            for path in (root / "diagnostics").glob("events-v1-shell-*.jsonl")
+            for row in map(json.loads, path.read_text().splitlines())
+            if row["phase"] == "setup" and row["outcome"] == "failed"
+        ]
+
+    def test_claude_install_failures_name_the_provider_step(self):
+        cases = [
+            ("#!/bin/bash\nexit 6\n", "no_network"),
+            ("#!/bin/bash\necho 'exit 3'\n", "installer_failed"),
+            ("#!/bin/bash\necho 'exit 0'\n", "installer_failed"),
+        ]
+        for curl, reason in cases:
+            with self.subTest(reason=reason, curl=curl), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                scripts, fake_bin, home = (root / name for name in ("scripts", "bin", "home"))
+                for directory in (scripts, fake_bin, home):
+                    directory.mkdir()
+                launcher = self.bridge_launcher(scripts)
+                launcher.write_text(
+                    launcher.read_text().replace(" /opt/homebrew/bin/claude /usr/local/bin/claude", "")
+                )
+                self.mark_ready(home)
+                (home / ".local/bin/claude").unlink()
+                self.write_executable(fake_bin / "curl", curl)
+
+                result = subprocess.run(
+                    [str(launcher), "--setup-only"],
+                    env={
+                        **os.environ,
+                        "HOME": str(home),
+                        "PATH": f"{fake_bin}:/usr/bin:/bin",
+                        "RELAY_RUNNER_PROVIDER": "claude",
+                        "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
+                    },
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"RELAY_ERROR:provider-cli:{reason}", result.stderr.splitlines())
+                self.assertEqual(
+                    self.setup_failures(root)[0]["attributes"],
+                    {"error_code": reason, "setup_item": "provider-cli"},
+                )
+
     def test_upgrade_removes_only_the_retired_python_runtime(self):
         """RR-487: an install upgraded from a Python release loses its venv
         and downloaded interpreter, and keeps every other Relay file, under
@@ -402,6 +452,93 @@ esac
             percentages = [int(line.split(":", 2)[1]) for line in markers]
             self.assertEqual(percentages, [80, 82, 85, 88, 92, 95, 98])
             self.assertNotIn(100, percentages)
+
+    def run_install(self, root: Path, *, healthy: bool, locked_library: bool = False) -> subprocess.CompletedProcess:
+        scripts, fake_bin, home = (root / name for name in ("scripts", "bin", "home"))
+        for directory in (scripts, fake_bin, home):
+            directory.mkdir()
+        launcher = scripts / "relay-orchestrator"
+        shutil.copy2(ROOT / "scripts" / "relay-orchestrator", launcher)
+        self.write_executable(scripts / "relay-bridge", "#!/bin/bash\nexit 0\n")
+        self.fake_daemon(root)
+        self.write_executable(
+            fake_bin / "launchctl",
+            """#!/bin/bash
+case "$1" in
+  print) [ -f "$FAKE_LAUNCH_STATE" ] ;;
+  bootstrap) touch "$FAKE_LAUNCH_STATE" ;;
+  bootout) rm -f "$FAKE_LAUNCH_STATE" ;;
+  kickstart) [ -f "$FAKE_LAUNCH_STATE" ] ;;
+esac
+""",
+        )
+        self.write_executable(fake_bin / "curl", f"#!/bin/bash\nexit {0 if healthy else 7}\n")
+        if locked_library:
+            library = home / "Library"
+            library.mkdir()
+            library.chmod(0o500)
+        (root / "orchestrator.port").write_text("7634\n")
+        try:
+            return self._run_install(root, scripts, fake_bin, home)
+        finally:
+            if locked_library:
+                (home / "Library").chmod(0o700)
+
+    def _run_install(self, root: Path, scripts: Path, fake_bin: Path, home: Path) -> subprocess.CompletedProcess:
+        launcher = scripts / "relay-orchestrator"
+        return subprocess.run(
+            [str(launcher), "--install"],
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "FAKE_LAUNCH_STATE": str(root / "launchd-state"),
+                "RELAY_ORCHESTRATOR_HEALTH_WAIT_ATTEMPTS": "1",
+                "RELAY_ORCHESTRATOR_PORT_FILE": str(root / "orchestrator.port"),
+                "RELAY_ORCHESTRATOR_ERR_FILE": str(root / "orchestrator.err"),
+                "RELAY_ORCHESTRATOR_LOG_FILE": str(root / "orchestrator.log"),
+                "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_install_names_the_background_service_failure(self):
+        """RR-571: the service step reports its own cause, not the generic
+        last line."""
+        for locked, reason in ((False, "service_not_started"), (True, "permission_denied")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                result = self.run_install(root, healthy=False, locked_library=locked)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                markers = [line for line in result.stderr.splitlines() if line.startswith("RELAY_ERROR:")]
+                self.assertEqual(markers, [f"RELAY_ERROR:orchestrator:{reason}"])
+                self.assertEqual(
+                    [row["attributes"] for row in self.setup_failures(root)],
+                    [{"error_code": reason, "setup_item": "orchestrator"}],
+                )
+
+    def test_missing_daemon_binary_is_reported_as_a_missing_component(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            launcher = scripts / "relay-orchestrator"
+            shutil.copy2(ROOT / "scripts" / "relay-orchestrator", launcher)
+            self.write_executable(scripts / "relay-bridge", "#!/bin/bash\nexit 0\n")
+            result = subprocess.run(
+                [str(launcher), "--install"],
+                env={**os.environ, "HOME": str(root), "PATH": "/usr/bin:/bin",
+                     "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics")},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("RELAY_ERROR:orchestrator:component_missing", result.stderr.splitlines())
 
     def test_status_reports_only_the_launchd_job_not_workspace_test_daemons(self):
         with tempfile.TemporaryDirectory() as temp:
