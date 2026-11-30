@@ -98,6 +98,11 @@ final class VoiceController {
         didSet { queueChanged() }
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
+    /// RR-568: an interruption (a call, Siri) began while Background playback
+    /// held the session. Replies that arrive meanwhile wait, and play once it ends.
+    @ObservationIgnored private var interruptionHold = false {
+        didSet { syncHold() }
+    }
     /// RR-561: from the press until the microphone and recogniser are
     /// running, and from letting go until the text is handed on.
     @ObservationIgnored private var talkStart: OSSignpostIntervalState?
@@ -402,9 +407,19 @@ final class VoiceController {
         }
     }
 
+    /// RR-568: the app was opened. An interruption whose end never arrived
+    /// (the app was suspended meanwhile) ends now, so replies do not stay held.
+    func appBecameActive() {
+        guard interruptionHold else { return }
+        interrupted(.ended(shouldResume: true))
+    }
+
+    private var isPlayingInBackground: Bool { audio.isKeepingAlive(for: .backgroundPlayback) }
+
     private func interrupted(_ interruption: AudioSessionController.Interruption) {
         switch interruption {
         case .began:
+            if isPlayingInBackground { interruptionHold = true }
             if queue.isSpeaking {
                 player.pause()
             }
@@ -414,13 +429,24 @@ final class VoiceController {
             }
         case .ended(let shouldResume):
             audio.reactivate()
+            // Away from the app, replies the system did not ask to resume
+            // wait for Play rather than being dropped.
+            if !shouldResume, isPlayingInBackground { pauseAutoPlay() }
             if player.isPaused {
                 if shouldResume { player.resume() } else { player.stop() }
             }
+            interruptionHold = false
         }
     }
 
     private func routeLost() {
+        if isPlayingInBackground {
+            // RR-568: headphones or a car went away. As iOS players do, stop,
+            // and keep the rest waiting for Play rather than playing them
+            // through the speaker.
+            pauseAutoPlay()
+            if queue.isSpeaking { queue.stopAll() }
+        }
         guard utteranceOpen else { return }
         isListening = false
         Task { await closeUtterance(send: false) }
@@ -458,7 +484,7 @@ final class VoiceController {
     /// transcribed, then play in turn.
     private func syncHold() {
         let talking = isListening || utteranceOpen
-        queue.isHeld = talking
+        queue.isHeld = talking || interruptionHold
         recognizer.setTalking(talking)
     }
 

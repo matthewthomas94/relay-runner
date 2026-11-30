@@ -11,6 +11,8 @@ struct LocalNotification: Equatable {
     let threadID: String?
     /// The agent whose chat a tap opens; nil opens the app as it was.
     let agent: String?
+    /// RR-568: posted without a sound, because the reply is being spoken.
+    var silent = false
 }
 
 /// The part of `UNUserNotificationCenter` the app uses, faked in tests.
@@ -28,6 +30,10 @@ protocol LocalNotificationCenter: AnyObject {
 /// Mac. No push service is involved. With the Reply notifications preference
 /// off, or notification permission not granted, it does nothing and the app
 /// backgrounds as it always did.
+///
+/// RR-568: it also holds the session for Background playback, so replies are
+/// spoken away from the app. Notifications then post without a sound, and a
+/// lost connection is reported and released the same way.
 @MainActor
 final class ReplyNotifier {
     static let lostConnectionID = "connection.lost"
@@ -42,12 +48,16 @@ final class ReplyNotifier {
         preferenceOn && authorized && sessionUsable
     }
 
-    /// Holds (true) or releases (false) the audio session for the background;
-    /// returns whether it is held. Set by the app to the voice layer's.
-    var holdAudio: ((Bool) -> Bool)?
+    /// Holds (true) or releases (false) the audio session in the background
+    /// for a reason; returns whether it is held. Set by the app to the voice layer's.
+    var holdAudio: ((Bool, KeepAliveReason) -> Bool)?
     private(set) var isForeground = true
     /// True while the audio session is held for notifications in the background.
-    private(set) var isKeepingAlive = false
+    private(set) var isNotifying = false
+    /// RR-568: true while the audio session is held for Background playback.
+    private(set) var isSpeakingReplies = false
+    /// True while the audio session is held in the background for either reason.
+    var isKeepingAlive: Bool { isNotifying || isSpeakingReplies }
 
     private let center: LocalNotificationCenter
     private let preference: ReplyNotificationsPreference
@@ -66,13 +76,17 @@ final class ReplyNotifier {
         authorized = await center.isAuthorized()
     }
 
-    /// The app left the foreground. True when it keeps the channel open.
+    /// The app left the foreground. `backgroundPlayback` is whether replies
+    /// should be spoken there (RR-568). True when it keeps the channel open.
     @discardableResult
-    func enteredBackground(sessionUsable: Bool) -> Bool {
+    func enteredBackground(sessionUsable: Bool, backgroundPlayback: Bool = false) -> Bool {
         isForeground = false
-        guard Self.keepsAlive(preferenceOn: preference.isOn, authorized: authorized,
-                              sessionUsable: sessionUsable) else { return false }
-        isKeepingAlive = holdAudio?(true) ?? false
+        if backgroundPlayback, sessionUsable {
+            isSpeakingReplies = holdAudio?(true, .backgroundPlayback) ?? false
+        }
+        if Self.keepsAlive(preferenceOn: preference.isOn, authorized: authorized, sessionUsable: sessionUsable) {
+            isNotifying = holdAudio?(true, .replyNotifications) ?? false
+        }
         return isKeepingAlive
     }
 
@@ -95,27 +109,38 @@ final class ReplyNotifier {
     /// ends while the app is in the background posts one notification.
     func receive(_ speech: Speech, agent: String) {
         let replies = assembler.receive(speech, agent: agent)
-        guard !isForeground, isKeepingAlive else { return }
+        guard !isForeground, isNotifying else { return }
         for reply in replies {
             center.post(LocalNotification(id: "reply.\(reply.agent).\(reply.seq)", title: AgentsModel.name(reply.agent),
-                                          body: reply.body, threadID: Self.threadID(reply.agent), agent: reply.agent))
+                                          body: reply.body, threadID: Self.threadID(reply.agent), agent: reply.agent,
+                                          silent: isSpeakingReplies))
         }
     }
 
     /// Every session state. In the background a connection that does not come
     /// back posts the lost-connection notice once and releases the audio hold,
     /// so the app stops holding the microphone and speaker and suspends.
-    func sessionStateChanged(_ state: RemoteSession.State) {
-        guard !isForeground, isKeepingAlive, loss.observe(state) else { return }
-        center.post(LocalNotification(id: Self.lostConnectionID, title: "Relay Remote", body: Self.lostConnectionText,
-                                      threadID: nil, agent: nil))
+    /// Returns true when it did. With only Background playback holding the
+    /// session, the notice posts if iOS allows notifications.
+    @discardableResult
+    func sessionStateChanged(_ state: RemoteSession.State) -> Bool {
+        guard !isForeground, isKeepingAlive, loss.observe(state) else { return false }
+        if authorized {
+            center.post(LocalNotification(id: Self.lostConnectionID, title: "Relay Remote", body: Self.lostConnectionText,
+                                          threadID: nil, agent: nil))
+        }
         release()
+        return true
     }
 
+    /// Clears both holds before releasing either, so the release that makes
+    /// the audio idle finds nothing still keeping the app alive.
     private func release() {
-        guard isKeepingAlive else { return }
-        isKeepingAlive = false
-        _ = holdAudio?(false)
+        let held: [KeepAliveReason] = (isNotifying ? [.replyNotifications] : [])
+            + (isSpeakingReplies ? [.backgroundPlayback] : [])
+        isNotifying = false
+        isSpeakingReplies = false
+        for reason in held { _ = holdAudio?(false, reason) }
     }
 }
 
@@ -136,7 +161,7 @@ final class SystemNotificationCenter: LocalNotificationCenter {
         let content = UNMutableNotificationContent()
         content.title = notification.title
         content.body = notification.body
-        content.sound = .default
+        content.sound = notification.silent ? nil : .default
         if let threadID = notification.threadID { content.threadIdentifier = threadID }
         if let agent = notification.agent { content.userInfo = [ReplyNotifier.agentKey: agent] }
         center.add(UNNotificationRequest(identifier: notification.id, content: content, trigger: nil))

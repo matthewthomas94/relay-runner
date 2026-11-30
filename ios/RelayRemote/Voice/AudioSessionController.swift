@@ -8,6 +8,8 @@ import RelayRemoteKit
 enum KeepAliveReason: Hashable {
     /// RR-545: Reply notifications are on and allowed.
     case replyNotifications
+    /// RR-568: Background playback is on, so replies are spoken away from the app.
+    case backgroundPlayback
 }
 
 /// Owns the shared `AVAudioSession`. The session is active while the app
@@ -21,6 +23,11 @@ enum KeepAliveReason: Hashable {
 /// `AVAudioEngine` rendering silence, because an active session that plays
 /// nothing is suspended. Recording or playing a reply switches to the voice
 /// configuration and back, so a reply plays exactly as before.
+///
+/// RR-568: a reply that starts while Background playback holds the session
+/// plays under `playback`, ducking other audio, since nothing records away
+/// from the app. Leaving a ducking configuration for the silent hold
+/// deactivates first, which is what lets the ducked audio come back up.
 @MainActor
 final class AudioSessionController {
     enum Interruption: Equatable {
@@ -41,11 +48,14 @@ final class AudioSessionController {
     private var silenceSource: AVAudioSourceNode?
     private var release: Release?
 
-    private enum Hold {
+    enum Hold {
         /// Recording or playing: `playAndRecord`, as before RR-545.
         case voice
         /// Only kept alive: mixable `playback` and silence.
         case silent
+        /// RR-568: playing a reply while Background playback holds the
+        /// session: `playback`, ducking other audio.
+        case spoken
     }
 
     /// A switch away from recording, under way off the main thread.
@@ -60,6 +70,9 @@ final class AudioSessionController {
 
     /// True while a `KeepAliveReason` holds the session.
     var isKeepingAlive: Bool { !keepAliveReasons.isEmpty }
+
+    /// True while `reason` holds the session.
+    func isKeepingAlive(for reason: KeepAliveReason) -> Bool { keepAliveReasons.contains(reason) }
 
     init() {
         let center = NotificationCenter.default
@@ -116,13 +129,14 @@ final class AudioSessionController {
         recording = false
         settle()
         let wanted = wanted
-        guard wanted != hold else { return }
+        let held = hold
+        guard wanted != held else { return }
         if wanted != .silent { stopSilence() }
         let release = Release(wanted)
         self.release = release
         release.done.enter()
         await Task.detached(priority: .userInitiated) {
-            release.applied = (try? Self.apply(wanted, to: AVAudioSession.sharedInstance())) != nil
+            release.applied = (try? Self.apply(wanted, from: held, to: AVAudioSession.sharedInstance())) != nil
             release.done.leave()
         }.value
         settle()
@@ -153,7 +167,19 @@ final class AudioSessionController {
     }
 
     private var wanted: Hold? {
-        recording || playing ? .voice : (keepAliveReasons.isEmpty ? nil : .silent)
+        Self.hold(recording: recording, playing: playing, reasons: keepAliveReasons, current: hold)
+    }
+
+    /// The configuration the session should be in.
+    static func hold(recording: Bool, playing: Bool, reasons: Set<KeepAliveReason>, current: Hold?) -> Hold? {
+        if recording { return .voice }
+        if playing {
+            // A reply keeps the configuration it started in, so the session
+            // does not switch under it when the app comes or goes.
+            if current == .voice || current == .spoken { return current }
+            return reasons.contains(.backgroundPlayback) ? .spoken : .voice
+        }
+        return reasons.isEmpty ? nil : .silent
     }
 
     private func update() throws {
@@ -162,7 +188,7 @@ final class AudioSessionController {
         guard wanted != hold else { return }
         if wanted != .silent { stopSilence() }
         do {
-            try Self.apply(wanted, to: AVAudioSession.sharedInstance())
+            try Self.apply(wanted, from: hold, to: AVAudioSession.sharedInstance())
         } catch {
             updateSilence()
             throw error
@@ -185,12 +211,20 @@ final class AudioSessionController {
         updateSilence()
     }
 
-    nonisolated private static func apply(_ hold: Hold?, to session: AVAudioSession) throws {
+    nonisolated private static func apply(_ hold: Hold?, from held: Hold?, to session: AVAudioSession) throws {
         switch hold {
         case .voice:
             try applyVoice(session)
         case .silent:
+            // Ducked audio comes back up only when the ducking session
+            // deactivates, not when its options change (RR-568).
+            if held == .voice || held == .spoken {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        case .spoken:
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             try session.setActive(true)
         case nil:
             try session.setActive(false, options: .notifyOthersOnDeactivation)

@@ -64,6 +64,64 @@ final class AppTests: XCTestCase {
                                 playbackModePreference: preference).playbackMode, .onDemand)
     }
 
+    /// RR-568: Background playback is off by default, turning it on forces
+    /// Auto-play, and choosing Queue turns it off.
+    @MainActor
+    func testBackgroundPlaybackDefaultsOffAndIsCoupledToAutoPlay() throws {
+        let suite = "com.relayrunner.remote.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func make() -> AppModel {
+            AppModel(remoteModePreference: RemoteModePreference(defaults: defaults),
+                     playbackModePreference: PlaybackModePreference(defaults: defaults),
+                     backgroundPlaybackPreference: BackgroundPlaybackPreference(defaults: defaults))
+        }
+        let model = make()
+        XCTAssertFalse(model.backgroundPlayback)
+
+        model.playbackMode = .onDemand
+        model.backgroundPlayback = true
+        XCTAssertEqual(model.playbackMode, .autoPlay, "turning it on forces Auto-play")
+        XCTAssertTrue(make().backgroundPlayback, "persisted")
+        XCTAssertEqual(make().playbackMode, .autoPlay)
+
+        model.playbackMode = .onDemand
+        XCTAssertFalse(model.backgroundPlayback, "choosing Queue turns it off")
+        XCTAssertFalse(make().backgroundPlayback)
+        XCTAssertEqual(make().playbackMode, .onDemand)
+
+        model.playbackMode = .autoPlay
+        XCTAssertFalse(model.backgroundPlayback, "choosing Auto-play leaves it as it was")
+
+        // Stored values that disagree resolve to off.
+        BackgroundPlaybackPreference(defaults: defaults).isOn = true
+        PlaybackModePreference(defaults: defaults).mode = .onDemand
+        XCTAssertFalse(make().backgroundPlayback)
+    }
+
+    /// RR-568: replies keep the configuration they started in, and one that
+    /// starts while Background playback holds the session ducks under `playback`.
+    @MainActor
+    func testAReplyAwayFromTheAppPlaysUnderTheSpokenHold() {
+        typealias Session = AudioSessionController
+        let speaking: Set<KeepAliveReason> = [.backgroundPlayback]
+        let notifying: Set<KeepAliveReason> = [.replyNotifications]
+        XCTAssertNil(Session.hold(recording: false, playing: false, reasons: [], current: nil))
+        XCTAssertEqual(Session.hold(recording: false, playing: false, reasons: speaking, current: nil), .silent)
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking, current: .silent), .spoken)
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking.union(notifying),
+                                    current: .silent), .spoken)
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: notifying, current: .silent), .voice)
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: nil), .voice,
+                       "in the app a reply plays as before")
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: speaking, current: .voice), .voice,
+                       "a reply playing when the app leaves keeps its configuration")
+        XCTAssertEqual(Session.hold(recording: false, playing: true, reasons: [], current: .spoken), .spoken,
+                       "and so does one playing when the app comes back")
+        XCTAssertEqual(Session.hold(recording: true, playing: true, reasons: speaking, current: .spoken), .voice)
+        XCTAssertEqual(Session.hold(recording: false, playing: false, reasons: speaking, current: .spoken), .silent)
+    }
+
     @MainActor
     func testMicrophoneDoesNotOpenWhileRemoteModeIsOff() throws {
         let store = KeychainStore(service: "com.relayrunner.remote.tests.\(UUID().uuidString)")
