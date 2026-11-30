@@ -190,9 +190,11 @@ final class AudioSessionController {
         do {
             try Self.apply(wanted, from: hold, to: AVAudioSession.sharedInstance())
         } catch {
+            LifecycleLog.note("audio session \(Self.name(wanted)) failed: \((error as NSError).code)")
             updateSilence()
             throw error
         }
+        LifecycleLog.note("audio session \(Self.name(hold)) to \(Self.name(wanted))")
         hold = wanted
         isActive = wanted != nil
         updateSilence()
@@ -224,8 +226,20 @@ final class AudioSessionController {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
         case .spoken:
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try session.setActive(true)
+            // iOS refuses to turn an active mixable session into a ducking one
+            // in the background ('!int', cannot interrupt others), but lets an
+            // inactive one activate ducking (RR-578, on device).
+            if held == .silent { try? session.setActive(false) }
+            do {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try session.setActive(true)
+            } catch {
+                // Keep the hold, so the app is not suspended: the reply plays
+                // mixed with other audio instead of ducking it.
+                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try? session.setActive(true)
+                throw error
+            }
         case nil:
             try session.setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -254,7 +268,15 @@ final class AudioSessionController {
             silenceSource = source
         }
         silence.prepare()
-        try? silence.start()
+        do {
+            try silence.start()
+        } catch {
+            LifecycleLog.note("silent hold failed to start: \((error as NSError).code)")
+        }
+    }
+
+    nonisolated static func name(_ hold: Hold?) -> String {
+        hold.map { "\($0)" } ?? "inactive"
     }
 
     private func stopSilence() {
@@ -277,10 +299,13 @@ final class AudioSessionController {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            LifecycleLog.note("audio interruption began: reason \(reason.map(String.init) ?? "none") hold \(Self.name(hold))")
             onInterruption?(.began)
         case .ended:
             let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: raw)
+            LifecycleLog.note("audio interruption ended: resume \(options.contains(.shouldResume))")
             onInterruption?(.ended(shouldResume: options.contains(.shouldResume)))
         @unknown default:
             break
@@ -290,6 +315,9 @@ final class AudioSessionController {
     private func handleRouteChange(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-        if reason == .oldDeviceUnavailable { onRouteLost?() }
+        if reason == .oldDeviceUnavailable {
+            LifecycleLog.note("audio route lost")
+            onRouteLost?()
+        }
     }
 }

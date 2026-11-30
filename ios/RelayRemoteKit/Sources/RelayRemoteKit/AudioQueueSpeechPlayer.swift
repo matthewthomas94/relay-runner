@@ -28,9 +28,18 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
     private var ended = false
     private var running = false
     private var enqueued = 0
+    /// RR-578: true inside `AudioFileStreamParseBytes`. Its callbacks must not
+    /// close the stream it is parsing: that crashed the parser (SIGSEGV in
+    /// `ADTSAudioStream::GeneratePackets`) when a reply's queue failed to
+    /// start in the background. An end asked for meanwhile waits here.
+    private var parsing = false
+    private var deferredEnd: AudioPlaybackEnd?
+    private let log: RemoteLogger
     private static let callbackQueue = DispatchQueue(label: "relay-remote.speech-audio")
 
-    public init() {}
+    public init(log: RemoteLogger = .system) {
+        self.log = log
+    }
 
     deinit {
         // Callbacks reach this object through an unretained pointer, so tear
@@ -59,11 +68,17 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
     }
 
     public func append(_ data: Data) {
-        guard let fileStream, !ended, !data.isEmpty else { return }
+        guard let fileStream, !ended, deferredEnd == nil, !data.isEmpty else { return }
+        parsing = true
         let status = data.withUnsafeBytes { bytes in
             AudioFileStreamParseBytes(fileStream, UInt32(bytes.count), bytes.baseAddress!, [])
         }
-        if status != noErr { finish(.failed) }
+        parsing = false
+        if let end = deferredEnd {
+            deferredEnd = nil
+            return finish(end)
+        }
+        if status != noErr { fail("parse", status) }
     }
 
     public func endStream() {
@@ -89,8 +104,9 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
         guard let audioQueue, enqueued > 0 else { return }
         if ended {
             drain(audioQueue)
-        } else if AudioQueueStart(audioQueue, nil) != noErr {
-            finish(.failed)
+        } else {
+            let status = AudioQueueStart(audioQueue, nil)
+            if status != noErr { fail("start", status) }
         }
     }
 
@@ -98,12 +114,24 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
 
     /// Plays what is queued, then stops; `queueRunningChanged` reports the end.
     private func drain(_ queue: AudioQueueRef) {
-        if !running, AudioQueueStart(queue, nil) != noErr { return finish(.failed) }
+        if !running {
+            let status = AudioQueueStart(queue, nil)
+            if status != noErr { return fail("start", status) }
+        }
         AudioQueueFlush(queue)
         AudioQueueStop(queue, false)
     }
 
+    private func fail(_ stage: String, _ status: OSStatus) {
+        log("speech audio failed: \(stage) \(status)")
+        finish(.failed)
+    }
+
     private func finish(_ end: AudioPlaybackEnd) {
+        if parsing {
+            if deferredEnd == nil { deferredEnd = end }
+            return
+        }
         if let audioQueue {
             AudioQueueRemovePropertyListener(audioQueue, kAudioQueueProperty_IsRunning, queueRunningChanged, nil)
             AudioQueueDispose(audioQueue, true)
@@ -122,18 +150,18 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
     }
 
     fileprivate func propertyChanged(_ property: AudioFileStreamPropertyID) {
-        guard property == kAudioFileStreamProperty_ReadyToProducePackets, audioQueue == nil,
+        guard property == kAudioFileStreamProperty_ReadyToProducePackets, audioQueue == nil, deferredEnd == nil,
               let fileStream else { return }
         var format = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        guard AudioFileStreamGetProperty(fileStream, kAudioFileStreamProperty_DataFormat, &size, &format) == noErr
-        else { return finish(.failed) }
+        let formatStatus = AudioFileStreamGetProperty(fileStream, kAudioFileStreamProperty_DataFormat, &size, &format)
+        guard formatStatus == noErr else { return fail("format", formatStatus) }
         var queue: AudioQueueRef?
         // Not the main queue: disposing from main waits for this queue to drain.
         let status = AudioQueueNewOutputWithDispatchQueue(&queue, &format, 0, Self.callbackQueue) { queue, buffer in
             AudioQueueFreeBuffer(queue, buffer)
         }
-        guard status == noErr, let queue else { return finish(.failed) }
+        guard status == noErr, let queue else { return fail("queue", status) }
         audioQueue = queue
         var cookieSize: UInt32 = 0
         if AudioFileStreamGetPropertyInfo(fileStream, kAudioFileStreamProperty_MagicCookieData, &cookieSize, nil) == noErr,
@@ -159,21 +187,23 @@ public final class AudioQueueSpeechPlayer: SpeechAudioPlaying {
 
     fileprivate func packetsReady(bytes: UInt32, packets: UInt32, data: UnsafeRawPointer,
                                   descriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?) {
-        guard let audioQueue, bytes > 0, packets > 0 else { return }
+        guard let audioQueue, deferredEnd == nil, bytes > 0, packets > 0 else { return }
         var buffer: AudioQueueBufferRef?
-        guard AudioQueueAllocateBufferWithPacketDescriptions(audioQueue, bytes, descriptions == nil ? 0 : packets,
-                                                             &buffer) == noErr,
-              let buffer else { return finish(.failed) }
+        let allocated = AudioQueueAllocateBufferWithPacketDescriptions(audioQueue, bytes,
+                                                                       descriptions == nil ? 0 : packets, &buffer)
+        guard allocated == noErr, let buffer else { return fail("buffer", allocated) }
         buffer.pointee.mAudioData.copyMemory(from: data, byteCount: Int(bytes))
         buffer.pointee.mAudioDataByteSize = bytes
         if let descriptions, let target = buffer.pointee.mPacketDescriptions {
             target.update(from: descriptions, count: Int(packets))
             buffer.pointee.mPacketDescriptionCount = packets
         }
-        guard AudioQueueEnqueueBuffer(audioQueue, buffer, 0, nil) == noErr else { return finish(.failed) }
+        let enqueuedStatus = AudioQueueEnqueueBuffer(audioQueue, buffer, 0, nil)
+        guard enqueuedStatus == noErr else { return fail("enqueue", enqueuedStatus) }
         enqueued += 1
         if !running, !isPaused {
-            guard AudioQueueStart(audioQueue, nil) == noErr else { return finish(.failed) }
+            let started = AudioQueueStart(audioQueue, nil)
+            guard started == noErr else { return fail("start", started) }
             running = true
         }
     }

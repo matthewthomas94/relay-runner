@@ -15,7 +15,8 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use super::audio::AudioPart;
 use super::protocol::{
@@ -64,6 +65,13 @@ pub enum Event {
 
 pub type Events = Arc<dyn Fn(Event) + Send + Sync>;
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+/// RR-578: how long a phone that disconnected in Remote mode stays the speech
+/// sink. A reply in that time waits in the replay buffer for the phone to come
+/// back (a Wi-Fi blip, a reconnect); once it ends without one the sink is
+/// detached and the Mac speaks, rather than replies waiting out the
+/// five-minute replay window for a phone that is gone.
+pub const SPEECH_GRACE_SECONDS: f64 = 15.0;
 
 /// A control action and the FIFO token it acts as.
 fn control_token(action: &str) -> &'static str {
@@ -138,6 +146,8 @@ struct SessionState {
 pub struct DeviceSession {
     pub device_id: String,
     clock: Clock,
+    /// `SPEECH_GRACE_SECONDS`, shorter in tests.
+    grace: f64,
     state: Mutex<SessionState>,
 }
 
@@ -148,10 +158,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DeviceSession {
-    fn new(device_id: &str, clock: Clock) -> Self {
+    fn new(device_id: &str, clock: Clock, grace: f64) -> Self {
         Self {
             device_id: device_id.to_string(),
             clock,
+            grace,
             state: Mutex::new(SessionState {
                 conn: None,
                 disconnected_at: None,
@@ -192,15 +203,25 @@ impl DeviceSession {
     /// frame is refused before it takes a seq.
     fn emit(&self, build: impl FnOnce(i64) -> Frame) -> Result<i64, FrameError> {
         let mut state = lock(&self.state);
+        self.emit_locked(&mut state, build)
+    }
+
+    fn emit_locked(
+        &self,
+        state: &mut SessionState,
+        build: impl FnOnce(i64) -> Frame,
+    ) -> Result<i64, FrameError> {
         let frame = build(state.seq.last + 1);
         proto::encode(&frame)?;
         let seq = state.seq.next();
         state.replay.record(frame.clone(), (self.clock)())?;
-        self.send_locked(&mut state, &frame);
+        self.send_locked(state, &frame);
         Ok(seq)
     }
 
-    /// Connected, or in Remote mode and disconnected within the replay window.
+    /// Connected, or in Remote mode and disconnected within the speech grace
+    /// period (RR-578). The replay window stays five minutes for everything
+    /// else the phone missed.
     pub fn routable(&self) -> bool {
         let state = lock(&self.state);
         if state.conn.is_some() {
@@ -209,7 +230,31 @@ impl DeviceSession {
         state.remote_mode
             && state
                 .disconnected_at
-                .is_some_and(|at| (self.clock)() - at <= proto::REPLAY_MAX_AGE)
+                .is_some_and(|at| (self.clock)() - at <= self.grace)
+    }
+
+    /// RR-578: the grace period of the disconnect at `at` ended. Unless the
+    /// phone came back, or left Remote mode, meanwhile, a `stop` goes into the
+    /// replay buffer, so a phone that returns later drops the replies the Mac
+    /// takes over instead of playing them a second time. True when it ended.
+    fn end_grace(&self, at: f64) -> bool {
+        let mut state = lock(&self.state);
+        if state.conn.is_some() || !state.remote_mode || state.disconnected_at != Some(at) {
+            return false;
+        }
+        let _ = self.emit_locked(&mut state, |seq| {
+            Frame::SpeechControl(proto::SpeechControl {
+                seq,
+                action: "stop".into(),
+                reason: Some("returned_to_mac".into()),
+                agent: None,
+            })
+        });
+        true
+    }
+
+    fn is_connected(&self) -> bool {
+        lock(&self.state).conn.is_some()
     }
 
     /// RR-534: `agent` names the agent the speech belongs to.
@@ -354,11 +399,14 @@ pub struct Server {
     closed: AtomicBool,
     next_connection: AtomicU64,
     sessions: Mutex<HashMap<String, Arc<DeviceSession>>>,
+    /// `SPEECH_GRACE_SECONDS` for sessions created from now on.
+    speech_grace: Mutex<f64>,
+    me: Weak<Server>,
 }
 
 impl Server {
     pub fn new(path: &Path, events: Events, clock: Clock) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             path: path.to_path_buf(),
             events,
             clock,
@@ -367,7 +415,15 @@ impl Server {
             closed: AtomicBool::new(false),
             next_connection: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
+            speech_grace: Mutex::new(SPEECH_GRACE_SECONDS),
+            me: me.clone(),
         })
+    }
+
+    /// Tests: a shorter speech grace period for sessions created afterwards.
+    #[cfg(test)]
+    fn set_speech_grace(&self, seconds: f64) {
+        *lock(&self.speech_grace) = seconds;
     }
 
     pub fn set_attached(&self, attached: bool) {
@@ -541,8 +597,8 @@ impl Server {
         Ok(())
     }
 
-    fn disconnected(&self, session: &DeviceSession, conn: &Connection) {
-        let remote_mode = {
+    fn disconnected(&self, session: &Arc<DeviceSession>, conn: &Connection) {
+        let (remote_mode, at) = {
             let mut state = lock(&session.state);
             match &state.conn {
                 Some(current) if current.id == conn.id => {
@@ -552,16 +608,51 @@ impl Server {
                 Some(_) => return, // Replaced by a newer connection for this device.
                 None => {}
             }
-            state.remote_mode
+            (state.remote_mode, state.disconnected_at)
         };
-        // In Remote mode the sink keeps buffering for the replay window. With
+        // In Remote mode the sink keeps buffering for the grace period. With
         // the mode off there is no sink, and the text mirror ends now.
         if !remote_mode {
             self.emit(Event::DetachMirror {
                 device_id: session.device_id.clone(),
             });
+        } else if let Some(at) = at {
+            self.schedule_grace_end(session, at);
         }
         self.post(session, "disconnected");
+    }
+
+    /// RR-578: once the grace period of this disconnect ends without the
+    /// phone back, detach its sink, so the speech service returns the replies
+    /// it did not play to the Mac's queue and speaks them now.
+    fn schedule_grace_end(&self, session: &Arc<DeviceSession>, at: f64) {
+        let server = self.me.clone();
+        let session = Arc::clone(session);
+        let spawned = std::thread::Builder::new()
+            .name("relay-remote-grace".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs_f64(session.grace.max(0.0)));
+                let Some(server) = server.upgrade() else {
+                    return;
+                };
+                if server.closed.load(Ordering::SeqCst) || !session.end_grace(at) {
+                    return;
+                }
+                server.emit(Event::DetachSink {
+                    device_id: session.device_id.clone(),
+                    reason: "grace_expired".into(),
+                });
+                // A phone that came back while the sink was being detached
+                // attached it first: attach it again so it stays the sink.
+                if session.is_connected() && lock(&session.state).remote_mode {
+                    server.emit(Event::AttachSink {
+                        device_id: session.device_id.clone(),
+                    });
+                }
+            });
+        if spawned.is_err() {
+            eprintln!("[relay_remote] Could not start the speech grace timer");
+        }
     }
 
     /// An `error` frame: through the session once there is one, otherwise
@@ -611,6 +702,7 @@ impl Server {
                     Arc::new(DeviceSession::new(
                         &hello.device_id,
                         Arc::clone(&self.clock),
+                        *lock(&self.speech_grace),
                     ))
                 }),
         );
@@ -885,6 +977,10 @@ mod tests {
 
     impl Harness {
         fn new(attached: bool) -> Self {
+            Self::with(attached, Arc::new(|| 0.0), SPEECH_GRACE_SECONDS)
+        }
+
+        fn with(attached: bool, clock: Clock, grace: f64) -> Self {
             let folder = tempfolder::Folder::new();
             let path = folder.0.join("remote.sock");
             let (sender, events) = mpsc::channel();
@@ -894,8 +990,9 @@ mod tests {
                 Arc::new(move |event| {
                     let _ = lock(&sender).send(event);
                 }),
-                Arc::new(|| 0.0),
+                clock,
             );
+            server.set_speech_grace(grace);
             server.set_attached(attached);
             server.start().unwrap();
             Self {
@@ -1164,6 +1261,101 @@ mod tests {
             again.line(),
             "{\"action\":\"stop\",\"reason\":\"superseded\",\"seq\":2,\"type\":\"speech_control\"}\n"
         );
+    }
+
+    fn disconnected_event() -> Event {
+        Event::Device {
+            state: "disconnected",
+            device_id: "D1".into(),
+            device_name: "iPhone".into(),
+        }
+    }
+
+    /// RR-578: a phone that does not come back within the grace period stops
+    /// being the sink, and on its return drops what the Mac took over.
+    #[test]
+    fn a_phone_gone_past_the_grace_period_is_detached_and_told_to_stop() {
+        let harness = Harness::with(true, Arc::new(|| 0.0), 0.05);
+        let mut device = harness.connect();
+        device.send(HELLO);
+        device.line();
+        harness.event();
+        harness.event();
+        let session = harness.server.session("D1").unwrap();
+        assert_eq!(
+            session.speech("final", "orchestrator", "one", Some(3), Some("phone"), None, None),
+            Ok(1)
+        );
+        device.line();
+        drop(device);
+        assert_eq!(harness.event(), disconnected_event());
+        assert_eq!(
+            harness.event(),
+            Event::DetachSink {
+                device_id: "D1".into(),
+                reason: "grace_expired".into()
+            }
+        );
+        let mut again = harness.connect();
+        again.send(&HELLO.replace("\"protocol\"", "\"resume_after_seq\":1,\"protocol\""));
+        again.line();
+        assert_eq!(
+            again.line(),
+            "{\"action\":\"stop\",\"reason\":\"returned_to_mac\",\"seq\":2,\"type\":\"speech_control\"}\n"
+        );
+        assert_eq!(
+            harness.event(),
+            Event::AttachSink {
+                device_id: "D1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_phone_back_within_the_grace_period_stays_the_sink() {
+        let harness = Harness::with(true, Arc::new(|| 0.0), 0.3);
+        let mut device = harness.connect();
+        device.send(HELLO);
+        device.line();
+        harness.event();
+        harness.event();
+        drop(device);
+        assert_eq!(harness.event(), disconnected_event());
+        let mut again = harness.connect();
+        again.send(&HELLO.replace("\"protocol\"", "\"resume_after_seq\":0,\"protocol\""));
+        again.line();
+        assert_eq!(
+            harness.event(),
+            Event::AttachSink {
+                device_id: "D1".into()
+            }
+        );
+        harness.event();
+        // Past the first disconnect's grace period: nothing is detached and
+        // no stop is sent.
+        assert!(harness.events.recv_timeout(Duration::from_millis(600)).is_err());
+        let session = harness.server.session("D1").unwrap();
+        assert_eq!(session.speech_control("stop", "superseded", None), Ok(1));
+    }
+
+    #[test]
+    fn a_phone_in_remote_mode_is_routable_only_through_the_grace_period() {
+        let now = Arc::new(Mutex::new(100.0));
+        let clock = Arc::clone(&now);
+        // Long enough that the timer stays out of the way of this check.
+        let harness = Harness::with(true, Arc::new(move || *lock(&clock)), 30.0);
+        let mut device = harness.connect();
+        device.send(HELLO);
+        device.line();
+        harness.event();
+        harness.event();
+        let session = harness.server.session("D1").unwrap();
+        drop(device);
+        assert_eq!(harness.event(), disconnected_event());
+        *lock(&now) = 129.0;
+        assert!(session.routable());
+        *lock(&now) = 131.0;
+        assert!(!session.routable());
     }
 
     #[test]
