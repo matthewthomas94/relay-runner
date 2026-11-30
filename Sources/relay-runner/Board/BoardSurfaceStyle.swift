@@ -23,6 +23,20 @@ enum BoardSurfaceLayout {
     }
 }
 
+/// RR-564: the Workspace columns' height. Docked it is the design height,
+/// `BoardSurfaceLayout.columnHeight`; a detached window grows and shrinks it
+/// with the window.
+private struct WorkspaceColumnHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = BoardSurfaceLayout.columnHeight
+}
+
+extension EnvironmentValues {
+    var workspaceColumnHeight: CGFloat {
+        get { self[WorkspaceColumnHeightKey.self] }
+        set { self[WorkspaceColumnHeightKey.self] = newValue }
+    }
+}
+
 enum BoardDarkSurfaceStyle {
     // Liquid glass, three levels. Background: the black shell that drops from
     // the notch. Surface: panels, neutral-2 at 50% over the shell's blur.

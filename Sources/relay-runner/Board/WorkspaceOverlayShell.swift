@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
@@ -37,6 +38,10 @@ final class WorkspaceViewModel {
     var updater: RelayUpdaterController?
     var isGeneralContext = true
     var contextPath: String?
+    /// RR-564: true while the Workspace is, or is about to become, a
+    /// standard window: from the moment it opens until it has docked back
+    /// under the notch. It fills the window and leads with window buttons.
+    var isDetached = false
 
     var availableTabs: [WorkspaceTab] {
         WorkspaceViewModel.availableTabs(
@@ -165,6 +170,15 @@ struct WorkspaceMenuBarStrip: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 4) {
+            if workspace.isDetached {
+                WorkspaceWindowControls()
+                    .frame(
+                        width: WorkspaceWindowControlsView.metrics.size.width,
+                        height: WorkspaceWindowControlsView.metrics.size.height
+                    )
+                    .padding(.trailing, WorkspaceWindowControlsView.metrics.trailingGap)
+                    .transition(.relayElement)
+            }
             RelaySwap(hasActiveSession) { hasActiveSession in
                 Image(TrayIconAsset.name(hasActiveSession: hasActiveSession), bundle: RelayRunnerResources.bundle)
                     .renderingMode(.original)
@@ -204,9 +218,193 @@ struct WorkspaceMenuBarStrip: View {
             .padding(WorkspaceNavigationStyle.listPadding)
         }
         .frame(height: BoardSurfaceLayout.navigationHeight)
+        // The window buttons bring their own title-bar inset from the edge.
+        .padding(.leading, workspace.isDetached ? 0 : Self.dockedLeadingInset)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.availableTabs)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.isDetached)
         .onTapGesture { }
+    }
+
+    static let dockedLeadingInset: CGFloat = 20
+}
+
+/// RR-564: the red, yellow and green buttons of the detached Workspace,
+/// leading its tab row. They are the window's own buttons, moved out of its
+/// hidden title bar, so close, minimise and full screen behave as in any
+/// Mac window.
+struct WorkspaceWindowControls: NSViewRepresentable {
+    func makeNSView(context: Context) -> WorkspaceWindowControlsView {
+        WorkspaceWindowControlsView()
+    }
+
+    func updateNSView(_ nsView: WorkspaceWindowControlsView, context: Context) {
+        nsView.adoptWindowButtons()
+    }
+}
+
+final class WorkspaceWindowControlsView: NSView {
+    /// A real title bar's button area. AppKit keeps laying its window
+    /// buttons out at their title-bar offsets inside whatever view holds
+    /// them, so this view takes the title bar's leading size and the tab row
+    /// centres it, which centres the buttons with the tabs.
+    struct Metrics {
+        let size: CGSize
+        let buttonSize: CGSize
+        let pitch: CGFloat
+        /// The tray icon keeps the gap the buttons keep from each other.
+        var trailingGap: CGFloat { max(0, pitch - buttonSize.width) + 4 }
+    }
+
+    /// Read from a real titled window, so the buttons keep the system's
+    /// size and spacing on every macOS release.
+    static let metrics: Metrics = {
+        let mask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: mask, backing: .buffered, defer: true)
+        guard let close = window.standardWindowButton(.closeButton),
+              let zoom = window.standardWindowButton(.zoomButton),
+              let minimize = window.standardWindowButton(.miniaturizeButton) else {
+            return Metrics(size: CGSize(width: 69, height: 28), buttonSize: CGSize(width: 14, height: 14), pitch: 20)
+        }
+        let titlebarHeight = close.superview?.frame.height ?? (close.frame.minY * 2 + close.frame.height)
+        return Metrics(
+            size: CGSize(width: zoom.frame.maxX, height: titlebarHeight),
+            buttonSize: close.frame.size,
+            pitch: minimize.frame.minX - close.frame.minX
+        )
+    }()
+
+    private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    private var trackingArea: NSTrackingArea?
+    private var mouseInside = false
+    private var observer: NSObjectProtocol?
+
+    init() {
+        super.init(frame: NSRect(origin: .zero, size: Self.metrics.size))
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        Self.metrics.size
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        guard let window else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: BoardOverlayPanel.windowButtonsDidChange,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.adoptWindowButtons()
+        }
+        adoptWindowButtons()
+    }
+
+    /// Moves the window's buttons here, once its title bar has them.
+    func adoptWindowButtons() {
+        guard let window, window.styleMask.contains(.titled) else { return }
+        for type in Self.buttonTypes {
+            guard let button = window.standardWindowButton(type) else { continue }
+            if button.superview !== self {
+                button.removeFromSuperview()
+                addSubview(button)
+            }
+            button.isHidden = false
+            button.alphaValue = 1
+            if type == .closeButton {
+                // The Workspace decides how a close hides it.
+                button.target = window
+                button.action = #selector(NSWindow.performClose(_:))
+            }
+        }
+        // Buttons from an earlier detach that AppKit has since replaced.
+        for case let button as NSButton in subviews
+        where !Self.buttonTypes.contains(where: { window.standardWindowButton($0) === button }) {
+            button.removeFromSuperview()
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setMouseInside(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setMouseInside(false)
+    }
+
+    /// AppKit asks a window button's superview whether the pointer is over
+    /// the group, to draw the close, minimise and zoom symbols together.
+    @objc func _mouseInGroup(_ button: NSButton) -> Bool {
+        mouseInside
+    }
+
+    private func setMouseInside(_ inside: Bool) {
+        guard mouseInside != inside else { return }
+        mouseInside = inside
+        subviews.forEach { $0.needsDisplay = true }
+    }
+}
+
+/// RR-564: the detached Workspace's top bar moves the window when dragged,
+/// and a double-click zooms or minimises it as the user's Dock setting says.
+struct WorkspaceWindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> WorkspaceWindowDragView {
+        WorkspaceWindowDragView()
+    }
+
+    func updateNSView(_ nsView: WorkspaceWindowDragView, context: Context) {}
+}
+
+final class WorkspaceWindowDragView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Only a detached window moves; docked, the click falls through.
+        window?.styleMask.contains(.titled) == true ? super.hitTest(point) : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        if event.clickCount == 2 {
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+            return
+        }
+        window.performDrag(with: event)
     }
 }
 

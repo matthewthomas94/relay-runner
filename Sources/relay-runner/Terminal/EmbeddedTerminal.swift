@@ -4304,6 +4304,7 @@ struct EmbeddedTerminalTab: View {
 
 struct WorkspaceTerminalPanel: View {
     @Bindable var appState: AppState
+    @Environment(\.workspaceColumnHeight) private var columnHeight
 
     var body: some View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
@@ -4335,6 +4336,6 @@ struct WorkspaceTerminalPanel: View {
             )
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
-        .frame(height: BoardSurfaceLayout.columnHeight, alignment: .top)
+        .frame(height: columnHeight, alignment: .top)
     }
 }

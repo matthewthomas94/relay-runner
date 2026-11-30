@@ -37,6 +37,7 @@ struct SettingsWindow: View {
 struct WorkspaceSettingsPanel: View {
     @Bindable var appState: AppState
     let onOpenExternalWindow: () -> Void
+    @Environment(\.workspaceColumnHeight) private var columnHeight
 
     init(
         appState: AppState,
@@ -52,7 +53,7 @@ struct WorkspaceSettingsPanel: View {
             style: .workspace,
             onOpenExternalWindow: onOpenExternalWindow
         )
-            .frame(maxWidth: WorkspaceSurfaceSizing.settingsMaxWidth, minHeight: BoardSurfaceLayout.columnHeight, maxHeight: BoardSurfaceLayout.columnHeight)
+            .frame(maxWidth: WorkspaceSurfaceSizing.settingsMaxWidth, minHeight: columnHeight, maxHeight: columnHeight)
             .environment(\.colorScheme, .dark)
     }
 }
