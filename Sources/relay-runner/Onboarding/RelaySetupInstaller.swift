@@ -151,16 +151,36 @@ final class RelaySetupInstaller {
     @ObservationIgnored
     private let isCLIInstalled: (GeneralConfig.AgentProvider) -> Bool
 
+    /// Blocking: whether setup is already complete, for a provider or for any
+    /// agent. RR-575: the base-Mac harness checks its own fake home here.
+    @ObservationIgnored
+    private let isReady: (GeneralConfig.AgentProvider?) -> Bool
+
+    /// The `relay-orchestrator` launcher and the environment it runs in.
+    @ObservationIgnored
+    private let scriptPath: () -> String?
+
+    @ObservationIgnored
+    private let scriptEnvironment: [String: String]
+
     init(
         incident: SetupIncident = .shared,
         voiceModel: VoiceModelDownload = .shared,
         providerCLI: ProviderCLIInstall = .shared,
-        isCLIInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { RelaySetupInstaller.cliInstalled(for: $0) }
+        isCLIInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { RelaySetupInstaller.cliInstalled(for: $0) },
+        isReady: @escaping (GeneralConfig.AgentProvider?) -> Bool = { provider in
+            provider.map { RelaySetupInstaller.alreadyInstalled(for: $0) } ?? RelaySetupInstaller.alreadyInstalled
+        },
+        scriptPath: @escaping () -> String? = RelaySetupInstaller.relayOrchestratorScriptPath,
+        scriptEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.incident = incident
         self.voiceModel = voiceModel
         self.providerCLI = providerCLI
         self.isCLIInstalled = isCLIInstalled
+        self.isReady = isReady
+        self.scriptPath = scriptPath
+        self.scriptEnvironment = scriptEnvironment
     }
 
     /// True when every runtime dependency a session needs is on disk:
@@ -262,19 +282,12 @@ final class RelaySetupInstaller {
         // RR-565: the check runs `launchctl`, a health request and a shell
         // lookup, so it stays off the main thread.
         status = .running(message: "Checking setup\u{2026}", progress: nil)
-        Self.checkInstalled(provider) { [weak self] alreadyReady in
-            self?.install(for: provider, alreadyReady: alreadyReady, previous: previous)
-        }
-    }
-
-    /// Answers on the main thread.
-    private static func checkInstalled(
-        _ provider: GeneralConfig.AgentProvider?,
-        completion: @escaping (Bool) -> Void
-    ) {
+        let isReady = isReady
         DispatchQueue.global(qos: .userInitiated).async {
-            let ready = provider.map { alreadyInstalled(for: $0) } ?? alreadyInstalled
-            DispatchQueue.main.async { completion(ready) }
+            let alreadyReady = isReady(provider)
+            DispatchQueue.main.async { [weak self] in
+                self?.install(for: provider, alreadyReady: alreadyReady, previous: previous)
+            }
         }
     }
 
@@ -442,7 +455,7 @@ final class RelaySetupInstaller {
         retryAttempt: Int,
         correlationID: String
     ) {
-        guard let scriptPath = relayOrchestratorScriptPath() else {
+        guard let scriptPath = scriptPath() else {
             let failure = SetupFailure(item: .setup, reason: .componentMissing)
             incident.fail(failure)
             status = .failed(message: Self.failureMessage(failure, provider: provider, incidentID: incidentID))
@@ -463,7 +476,7 @@ final class RelaySetupInstaller {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: scriptPath)
         proc.arguments = ["--install"]
-        var environment = ProcessInfo.processInfo.environment
+        var environment = scriptEnvironment
         environment["RELAY_APP_SESSION_ID"] = RelayDiagnostics.shared.appSessionID
         environment["RELAY_CORRELATION_ID"] = correlationID
         environment["RELAY_INCIDENT_ID"] = incidentID
@@ -490,9 +503,10 @@ final class RelaySetupInstaller {
             }
         }
 
+        let isReady = isReady
         proc.terminationHandler = { [weak self] proc in
             // The provider check is blocking, so it runs here, off the main thread.
-            let providerReady = provider.map { Self.alreadyInstalled(for: $0) } ?? true
+            let providerReady = provider == nil || isReady(provider)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.outputPipe?.fileHandleForReading.readabilityHandler = nil
@@ -663,7 +677,7 @@ final class RelaySetupInstaller {
     /// Resolve the orchestrator installer. Prefer the bundled copy at
     /// Contents/SharedSupport/scripts/relay-orchestrator; fall back to the
     /// repo's scripts/ dir for `swift run`-style local iteration.
-    private func relayOrchestratorScriptPath() -> String? {
+    static func relayOrchestratorScriptPath() -> String? {
         let fm = FileManager.default
         let bundled = Bundle.main.bundleURL
             .appendingPathComponent("Contents/SharedSupport/scripts/relay-orchestrator")

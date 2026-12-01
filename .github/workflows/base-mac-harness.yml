@@ -1,0 +1,78 @@
+name: Base Mac harness
+
+# RR-575: onboarding's first-run setup for Claude and for Codex on a simulated
+# Mac without developer tools. Fails when setup calls a developer-tool stub,
+# a setup failure message changes, or a download stops resuming.
+# docs/testing/base-mac-harness.md describes it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Package.swift"
+      - "Package.resolved"
+      - "rust/**"
+      - "scripts/**"
+      - "services/**"
+      - "tests/RelayRunnerTests/**"
+      - "tests/test_first_run_startup.py"
+      - ".github/workflows/base-mac-harness.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  base-mac:
+    name: First-run setup on a base Mac
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # As in build-dmg.yml: FluidAudio needs the Swift 6 toolchain of Xcode 16.
+      - name: Select Xcode version
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE_PATH" ]; then
+            echo "No Xcode 16.x found in /Applications:"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+          swift --version
+
+      - name: Cache Swift packages and test build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-tests-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-tests-
+
+      - name: Install pinned Rust toolchain
+        working-directory: rust
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+          cargo --version
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-harness-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-harness-
+
+      - name: Run the base-Mac harness
+        run: scripts/base-mac-harness

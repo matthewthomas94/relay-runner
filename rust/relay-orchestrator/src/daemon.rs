@@ -72,6 +72,14 @@ pub struct Paths {
     pub artifact_workflow_path: PathBuf,
 }
 
+/// RR-575: `RELAY_ORCHESTRATOR_PORT` replaces the configured port, so a test
+/// harness never asks for the installed daemon's. `0` picks a free port.
+fn port_override() -> Option<u16> {
+    std::env::var("RELAY_ORCHESTRATOR_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+}
+
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -742,6 +750,7 @@ impl Daemon {
             .and_then(Value::py_int)
             .unwrap_or(i64::from(DEFAULT_PORT));
         let port = u16::try_from(port).unwrap_or(DEFAULT_PORT);
+        let port = port_override().unwrap_or(port);
         let max_concurrent_workers = orchestrator
             .get("max_concurrent_workers")
             .filter(|value| value.truthy())

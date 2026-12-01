@@ -1,0 +1,32 @@
+#!/bin/bash
+# base-mac-harness -- run Relay Runner's first-run setup on a simulated base
+# Mac, for Claude and for Codex (RR-575).
+#
+# Usage:
+#   scripts/base-mac-harness [swift test options]
+#
+# Builds the orchestrator daemon and relay-rs, runs the launcher checks in
+# tests/test_first_run_startup.py, then BaseMacSetupHarnessTests: onboarding's
+# whole setup under a fake HOME, with Apple's developer-tool stubs first on
+# PATH, fault-injecting download servers and launchd skipped. It never touches
+# this Mac's Relay state, tools, launchd jobs or installed app.
+# docs/testing/base-mac-harness.md describes it.
+#
+# Environment:
+#   PYTHON               Python 3.10+ for the launcher checks (default python3)
+#   RELAY_BASE_MAC_KEEP  1 keeps each simulated Mac's folder for inspection
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+PYTHON="${PYTHON:-python3}"
+
+echo "==> Building the orchestrator daemon and relay-rs"
+(cd rust && cargo build --locked -p relay-orchestrator -p relay-rs)
+
+echo "==> Launcher checks"
+"$PYTHON" -m unittest tests.test_first_run_startup
+
+echo "==> First-run setup on a simulated base Mac (Claude and Codex)"
+RELAY_BASE_MAC_HARNESS_REQUIRED=1 swift test --filter BaseMacSetupHarnessTests "$@"
