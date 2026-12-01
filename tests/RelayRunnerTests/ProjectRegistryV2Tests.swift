@@ -27,6 +27,35 @@ final class ProjectRegistryV2Tests: XCTestCase {
         try runGit(["worktree", "add", "--detach", root.appendingPathComponent("worker").path, "HEAD"], in: directory)
     }
 
+    func testBuiltInGeneralTasksCommitsWithNoGitIdentityConfigured() throws {
+        // RR-573: a base Mac has no Git identity and may forbid guessing one.
+        let root = try makeTempDirectory(named: "built-in-no-identity")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gitconfig = root.appendingPathComponent("gitconfig")
+        let contents = "[user]\n\tuseConfigOnly = true\n"
+        try contents.write(to: gitconfig, atomically: true, encoding: .utf8)
+        let overrides = ["GIT_CONFIG_GLOBAL": gitconfig.path, "GIT_CONFIG_NOSYSTEM": "1"]
+        let cleared = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"]
+        let previous = (Array(overrides.keys) + cleared).map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        defer {
+            for (key, value) in previous {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        for (key, value) in overrides { setenv(key, value, 1) }
+        for key in cleared { unsetenv(key) }
+        let fixture = makeService(root: root, projectID: "general-tasks-id")
+
+        _ = try fixture.service.ensureGeneralTasksProject()
+
+        let relay = "Relay Runner <relay-runner@localhost>"
+        XCTAssertEqual(
+            try runGitOutput(["log", "-1", "--format=%an <%ae>|%cn <%ce>"], in: fixture.service.generalTasksDirectory),
+            "\(relay)|\(relay)\n"
+        )
+        XCTAssertEqual(try String(contentsOf: gitconfig, encoding: .utf8), contents)
+    }
+
     func testBuiltInGeneralTasksIsIdempotentAndPreservesOtherActiveProject() throws {
         let root = try makeTempDirectory(named: "built-in-preservation")
         defer { try? FileManager.default.removeItem(at: root) }

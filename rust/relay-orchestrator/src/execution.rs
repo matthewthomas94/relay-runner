@@ -915,7 +915,8 @@ Do not edit tickets directly. Do not push. The daemon merge path publishes `done
         }
 
         let message = format!("merge {ticket_id} worker run {run_id}");
-        let merge = git(&repo, &["merge", "--no-ff", &branch, "-m", &message])?;
+        let merge =
+            crate::dispatch::git_committing(&repo, &["merge", "--no-ff", &branch, "-m", &message])?;
         if merge.code != 0 {
             let _ = git(&repo, &["merge", "--abort"]);
             let mut reason = py_strip(if merge.stderr.is_empty() {

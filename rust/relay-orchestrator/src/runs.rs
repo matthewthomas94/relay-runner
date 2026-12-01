@@ -89,10 +89,15 @@ fn repo_argument(request: &Request) -> Outcome<PathBuf> {
 
 /// `subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)`.
 fn git(repo: &str, args: &[&str]) -> Outcome<Output> {
+    git_with(repo, args, &[])
+}
+
+fn git_with(repo: &str, args: &[&str], environment: &[(String, String)]) -> Outcome<Output> {
     relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(args)
+        .envs(environment.iter().map(|(key, value)| (key, value)))
         .output()
         .map_err(Failure::from)
 }
@@ -301,7 +306,9 @@ fn commit_ticket_authorship(repo: &str, pathspec: &str, message: &str) -> Outcom
             output_text(&add)
         )));
     }
-    let commit = git(repo, &["commit", "-m", message, "--", pathspec])?;
+    // Under the user's Git identity or else Relay's (RR-573).
+    let identity = relay_artifacts::git::identity_environment(Path::new(repo));
+    let commit = git_with(repo, &["commit", "-m", message, "--", pathspec], &identity)?;
     if !commit.status.success() {
         let _ = git(repo, &["restore", "--staged", "--worktree", "--", pathspec]);
         return Err(Failure::value(format!(
