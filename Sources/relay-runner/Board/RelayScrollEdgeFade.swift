@@ -22,6 +22,18 @@ enum RelayScrollEdgeFade {
     }
 }
 
+/// When a scroller that has just arrived is put back at its start. Programmatic
+/// and animated movement while it arrives is not the user scrolling, so only a
+/// drag, wheel or deceleration ends the rest.
+enum RelayScrollArrivalRest {
+    static let arrivalWindow: TimeInterval = 3
+    static let driftLimit: CGFloat = 8
+
+    static func shouldRest(offset: CGFloat, userHasScrolled: Bool, sinceArrival: TimeInterval) -> Bool {
+        !userHasScrolled && offset > 0.25 && offset < driftLimit && sinceArrival < arrivalWindow
+    }
+}
+
 /// Where a scroller sits along its axis: how far it has scrolled, and the
 /// lengths of its content and viewport.
 struct RelayScrollExtent: Equatable {
@@ -80,7 +92,7 @@ struct RelayFadingScrollView<Content: View>: View {
             .onScrollGeometryChange(for: RelayScrollExtent.self) { RelayScrollExtent($0, axis: axis) }
                 action: { _, extent in tracker.extent = extent }
             .mask(RelayTrackedScrollEdgeFadeMask(axis: axis, tracker: tracker))
-            .modifier(RelayScrollArrivalRest(axis: axis, tracker: tracker))
+            .modifier(RelayScrollArrivalRestModifier(axis: axis, tracker: tracker))
         } else {
             ScrollView(axis == .vertical ? .vertical : .horizontal, showsIndicators: false) {
                 content()
@@ -94,26 +106,26 @@ struct RelayFadingScrollView<Content: View>: View {
 /// Until someone scrolls it, a scroller that drifts that little while it
 /// arrives is put back at its start.
 @available(macOS 15.0, *)
-private struct RelayScrollArrivalRest: ViewModifier {
+private struct RelayScrollArrivalRestModifier: ViewModifier {
     let axis: Axis
     let tracker: RelayScrollTracker
     @State private var position = ScrollPosition(edge: .top)
     @State private var hasScrolled = false
     @State private var arrived = Date()
 
-    private static let arrivalWindow: TimeInterval = 3
-    private static let driftLimit: CGFloat = 8
-
     func body(content: Content) -> some View {
         content
             .scrollPosition($position)
             .onScrollPhaseChange { _, phase in
-                if phase != .idle { hasScrolled = true }
+                if phase == .interacting || phase == .decelerating { hasScrolled = true }
             }
             .onAppear { arrived = Date() }
             .onChange(of: tracker.extent.offset) { _, offset in
-                guard !hasScrolled, offset > 0.25, offset < Self.driftLimit,
-                      Date().timeIntervalSince(arrived) < Self.arrivalWindow else { return }
+                guard RelayScrollArrivalRest.shouldRest(
+                    offset: offset,
+                    userHasScrolled: hasScrolled,
+                    sinceArrival: Date().timeIntervalSince(arrived)
+                ) else { return }
                 position.scrollTo(edge: axis == .vertical ? .top : .leading)
             }
     }
