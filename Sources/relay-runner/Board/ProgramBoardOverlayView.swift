@@ -1901,9 +1901,11 @@ private struct ProgramProjectIconPicker: View {
             .padding(Self.padding)
         }
         .frame(width: Self.width, height: 236)
-        .background(BoardDarkSurfaceBackground(
-            cornerRadius: GraphicalTheme.radiusM, fill: BoardDarkSurfaceStyle.cardFill, floating: true
-        ))
+        // The same floating glass as every other menu.
+        .background(
+            BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, floating: true)
+                .graphicalShadow(.m)
+        )
         .onExitCommand(perform: dismiss)
         .animation(reduceMotion ? nil : RelayMotion.hover, value: hovered)
         .accessibilityElement(children: .contain)

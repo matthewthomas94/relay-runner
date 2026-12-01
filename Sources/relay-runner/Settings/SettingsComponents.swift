@@ -178,6 +178,13 @@ struct SettingsMenuPicker<Value: Hashable>: View {
         options.first { $0.value == selection }?.label ?? ""
     }
 
+    /// The secondary buttons' hover, so the closed field answers the pointer as they do.
+    private var hoverFillOpacity: Double {
+        SettingsActionPresentation.resolve(
+            isEnabled: isEnabled, isHovered: isHovered, isFocused: false, reduceMotion: reduceMotion
+        ).neutralFillOpacity
+    }
+
     var body: some View {
         Button { isPresented.toggle() } label: {
             HStack(spacing: 8) {
@@ -195,10 +202,15 @@ struct SettingsMenuPicker<Value: Hashable>: View {
             .frame(maxWidth: .infinity)
             .frame(height: GraphicalTheme.controlHeight)
             // Kit select: a black control on the panel, neutral-3 when disabled,
-            // with the accent focus ring while open or focused.
+            // with the accent focus ring while open or focused. Under the
+            // pointer it lightens with neutral-4, as a secondary button does.
             .background(
                 RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
                     .fill(isEnabled ? BoardDarkSurfaceStyle.contentFill : BoardDarkSurfaceStyle.cardFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                            .fill(GraphicalTheme.neutral4.opacity(hoverFillOpacity))
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
                             .strokeBorder(BoardDarkSurfaceStyle.selectStroke, lineWidth: 1)

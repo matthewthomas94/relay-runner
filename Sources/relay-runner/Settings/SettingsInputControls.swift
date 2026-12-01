@@ -78,12 +78,13 @@ struct SettingsMenuOptions<Value: Hashable>: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: min(284, contentHeight))
-            // Popovers are floating glass: radius s for a select, m for an action menu.
-            .background(BoardDarkSurfaceBackground(
-                cornerRadius: showsCheckmarks ? GraphicalTheme.radiusS : GraphicalTheme.radiusM,
-                fill: BoardDarkSurfaceStyle.cardFill,
-                floating: true
-            ))
+            // Menus are the app's floating glass, as dialogs are: the panel
+            // fill over the frosted desktop, the soft glass rim and the kit's
+            // medium elevation, which the presenter leaves room for.
+            .background(
+                BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, floating: true)
+                    .graphicalShadow(.m)
+            )
             .onAppear { focusedIndex = options.firstIndex { $0.value == selection } ?? options.indices.first }
             .onChange(of: focusedIndex) { _, index in
                 if let index { proxy.scrollTo(index) }

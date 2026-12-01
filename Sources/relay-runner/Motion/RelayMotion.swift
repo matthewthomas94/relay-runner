@@ -269,9 +269,15 @@ enum RelayLayerMotion {
     /// AppKit backing layers may anchor at a corner. Compensate so scaling
     /// preserves the visual center without changing their layout or anchor.
     static func centeredScale(_ scale: CGFloat, on layer: CALayer) -> CATransform3D {
+        self.scale(scale, about: CGPoint(x: 0.5, y: 0.5), on: layer)
+    }
+
+    /// Scales about `point`, a unit point of the layer's bounds in its
+    /// superlayer's orientation, so that point stays where it is.
+    static func scale(_ scale: CGFloat, about point: CGPoint, on layer: CALayer) -> CATransform3D {
         var transform = CATransform3DMakeScale(scale, scale, 1)
-        transform.m41 = layer.bounds.width * (0.5 - layer.anchorPoint.x) * (1 - scale)
-        transform.m42 = layer.bounds.height * (0.5 - layer.anchorPoint.y) * (1 - scale)
+        transform.m41 = layer.bounds.width * (point.x - layer.anchorPoint.x) * (1 - scale)
+        transform.m42 = layer.bounds.height * (point.y - layer.anchorPoint.y) * (1 - scale)
         return transform
     }
 
@@ -462,14 +468,20 @@ enum RelayWindowMotion {
     }
 
     /// Orders a window in by fading, expanding, and sharpening its content.
+    /// `origin` is the point the content grows from, such as the edge of a
+    /// menu that faces its trigger; it stays put while the rest expands.
     static func present(
         _ window: NSWindow,
         makeKey: Bool = true,
         style: RelayMotion.Style = .surface,
+        origin: UnitPoint = .center,
         completion: (() -> Void)? = nil
     ) {
         _ = nextGeneration(for: window)
-        let alreadyVisible = window.isVisible && window.alphaValue > 0.99
+        // A window still easing out is not at rest even while it is opaque:
+        // it turns around from where it is instead of keeping its exit.
+        let settling = window.contentView?.layer?.animation(forKey: "relayWindowScale") != nil
+        let alreadyVisible = window.isVisible && window.alphaValue > 0.99 && !settling
         guard !alreadyVisible else {
             if makeKey { window.makeKeyAndOrderFront(nil) } else { window.orderFront(nil) }
             completion?()
@@ -483,7 +495,7 @@ enum RelayWindowMotion {
 
         if let content = window.contentView {
             RelayLayerMotion.prepare(content)
-            animateContent(content, style: style, entering: true)
+            animateContent(content, style: style, origin: origin, entering: true)
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = RelayMotion.enterDuration
@@ -499,6 +511,7 @@ enum RelayWindowMotion {
     static func dismiss(
         _ window: NSWindow,
         style: RelayMotion.Style = .surface,
+        origin: UnitPoint = .center,
         completion: (() -> Void)? = nil
     ) {
         guard window.isVisible else {
@@ -509,7 +522,7 @@ enum RelayWindowMotion {
         let generation = nextGeneration(for: window)
         if let content = window.contentView {
             RelayLayerMotion.prepare(content)
-            animateContent(content, style: style, entering: false)
+            animateContent(content, style: style, origin: origin, entering: false)
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = RelayMotion.exitDuration
@@ -535,12 +548,19 @@ enum RelayWindowMotion {
     private static func animateContent(
         _ view: NSView,
         style: RelayMotion.Style,
+        origin: UnitPoint,
         entering: Bool
     ) {
         guard let layer = view.layer else { return }
         let reduceMotion = RelayLayerMotion.reduceMotion
         let keyPath = "filters.\(RelayLayerMotion.blurFilterName).inputRadius"
-        let hidden = RelayLayerMotion.centeredScale(style.scale(hidden: true, reduceMotion: reduceMotion), on: layer)
+        // UnitPoint runs top-down; the layer's y runs the superview's way.
+        let flipped = view.superview?.isFlipped ?? false
+        let hidden = RelayLayerMotion.scale(
+            style.scale(hidden: true, reduceMotion: reduceMotion),
+            about: CGPoint(x: origin.x, y: flipped ? origin.y : 1 - origin.y),
+            on: layer
+        )
         let targetTransform = entering ? CATransform3DIdentity : hidden
         let targetBlur = entering ? 0 : style.blur(hidden: true, reduceMotion: reduceMotion)
         let interrupting = layer.animation(forKey: "relayWindowScale") != nil
