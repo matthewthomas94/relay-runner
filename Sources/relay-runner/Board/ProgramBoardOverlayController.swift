@@ -1910,9 +1910,15 @@ final class ProgramBoardOverlayController {
     /// The docked surface on `screen`: its full width, as tall as the reveal
     /// opens, hanging from the top edge.
     static func dockedFrame(on screen: NSScreen) -> NSRect {
-        let plan = BoardRevealTransitionPlanner.plan(for: NotchStatusDisplayGeometry(screen: screen))
+        dockedFrame(for: NotchStatusDisplayGeometry(screen: screen))
+    }
+
+    /// `dockedFrame(on:)` for a display's geometry; a display without a
+    /// notch docks at its top centre through the same plan.
+    static func dockedFrame(for geometry: NotchStatusDisplayGeometry) -> NSRect {
+        let plan = BoardRevealTransitionPlanner.plan(for: geometry)
         return WorkspaceWindowPlacement.dockedFrame(
-            screenFrame: screen.frame,
+            screenFrame: geometry.frame,
             surfaceHeight: plan.expandedFrame.height
         )
     }
@@ -1942,16 +1948,23 @@ final class ProgramBoardOverlayController {
         return WorkspaceWindowPlacement.firstPlacement(docked: docked, visibleFrame: visibleFrame)
     }
 
-    /// Flies a detached window back under the notch of the built-in or main
-    /// display, then runs `completion` with the window docked there.
+    /// Flies a detached window back under the notch of the display the
+    /// pointer is on when the close starts (else the window's display, else
+    /// the built-in or main one), then runs `completion` with the window
+    /// docked there. The display is chosen once, so a deminiaturize or
+    /// full-screen exit before the flight cannot move the target.
     private func dockIfDetached(container: BoardRevealContainerView, completion: @escaping () -> Void) {
         guard let panel, panel.presentation == .detached else {
             completion()
             return
         }
+        let dockScreen = WorkspaceWindowPlacement.closeScreen(
+            pointer: NSEvent.mouseLocation,
+            windowScreen: panel.screen
+        )
         panel.dock(
             to: { [weak panel] in
-                WorkspaceWindowPlacement.dockScreen().map(Self.dockedFrame(on:)) ?? panel?.frame ?? .zero
+                dockScreen.map(Self.dockedFrame(on:)) ?? panel?.frame ?? .zero
             },
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             willFly: { [weak container, weak panel] _ in
@@ -1962,8 +1975,8 @@ final class ProgramBoardOverlayController {
         ) { [weak self, weak container] in
             guard let self, let container, self.revealContainer === container else { return }
             self.workspace.isDetached = false
-            if let screen = WorkspaceWindowPlacement.dockScreen() {
-                container.updatePlan(for: NotchStatusDisplayGeometry(screen: screen))
+            if let dockScreen {
+                container.updatePlan(for: NotchStatusDisplayGeometry(screen: dockScreen))
             }
             container.setDetached(false, animated: true)
             completion()
