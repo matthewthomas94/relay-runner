@@ -49,4 +49,19 @@ final class LogPrivacyTests: XCTestCase {
             XCTAssertFalse(log.contains(secret), "log leaked a secret")
         }
     }
+
+    func testTransportLogNamesTheEndpointsTriedAndTheOneThatOpened() async {
+        let capture = LogCapture()
+        let transport = FakeTransport(mac: FakeMac(), outcomes: [.fail(.unreachable), .connect])
+        let session = Fixtures.session(
+            transport: transport, clock: TestClock(), log: capture.logger,
+            endpoints: [.hostPort(host: "mac.tail1234.ts.net", port: 22), .hostPort(host: "100.101.102.103", port: 22)]
+        )
+        session.start()
+        await eventually { session.state == .connected }
+        let log = capture.text
+        XCTAssertTrue(log.contains("candidate failed: mac.tail1234.ts.net:22 unreachable"), log)
+        XCTAssertTrue(log.contains("channel open: 100.101.102.103:22"), log)
+        XCTAssertFalse(log.contains(Fixtures.hostPin))
+    }
 }

@@ -151,16 +151,83 @@ enum RelayRemoteHostInfo {
             }
     }
 
-    /// Bonjour name, then LAN addresses, then the Tailscale address.
-    static func hostCandidates() -> [String] {
+    /// Bonjour name, then LAN addresses, then the Mac's MagicDNS name (RR-584)
+    /// and its Tailscale address. The name follows the node through an
+    /// address change; the address stays as the fallback.
+    static func hostCandidates(
+        localHostName: String? = SCDynamicStoreCopyLocalHostName(nil) as String?,
+        interfaces: [Interface] = ipv4Interfaces(),
+        magicDNSName: @escaping @Sendable (String) -> String? = { reverseLookup(ipv4: $0) },
+        lookupTimeout: TimeInterval = 1
+    ) -> [String] {
         var candidates: [String] = []
-        if let local = SCDynamicStoreCopyLocalHostName(nil) as String? {
-            candidates.append("\(local).local")
+        if let localHostName {
+            candidates.append("\(localHostName).local")
         }
-        let interfaces = ipv4Interfaces()
         candidates += interfaces.filter { !$0.isTailscale }.map(\.address)
-        candidates += interfaces.filter(\.isTailscale).map(\.address)
+        let tailscale = interfaces.filter(\.isTailscale).map(\.address)
+        if let first = tailscale.first,
+           let name = boundedMagicDNSName(forTailscaleIPv4: first, source: magicDNSName, timeout: lookupTimeout) {
+            candidates.append(name)
+        }
+        candidates += tailscale
         return candidates
+    }
+
+    /// This Mac's MagicDNS name, or nil when Tailscale is down, MagicDNS is
+    /// off or the lookup fails or takes longer than `timeout`.
+    static func currentMagicDNSName(
+        interfaces: [InterfaceAddress] = interfaceAddresses(),
+        source: @escaping @Sendable (String) -> String? = { reverseLookup(ipv4: $0) },
+        timeout: TimeInterval = 1
+    ) -> String? {
+        guard let address = TailscaleState.tailscaleIPv4(interfaces) else { return nil }
+        return boundedMagicDNSName(forTailscaleIPv4: address, source: source, timeout: timeout)
+    }
+
+    private static func boundedMagicDNSName(
+        forTailscaleIPv4 address: String,
+        source: @escaping @Sendable (String) -> String?,
+        timeout: TimeInterval
+    ) -> String? {
+        let box = LookupBox()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.set(source(address))
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
+        return box.value.flatMap(normalizedMagicDNSName)
+    }
+
+    private final class LookupBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: String?
+        var value: String? { lock.withLock { stored } }
+        func set(_ value: String?) { lock.withLock { stored = value } }
+    }
+
+    /// Lowercased, trailing dot removed, and accepted only as a `.ts.net` name.
+    static func normalizedMagicDNSName(_ raw: String) -> String? {
+        var name = raw.lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        return name.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$"#, options: .regularExpression) == nil ? nil : name
+    }
+
+    /// The system resolver's reverse lookup of a Tailscale IPv4. With MagicDNS
+    /// on it returns the node's `.ts.net` name.
+    static func reverseLookup(ipv4 address: String) -> String? {
+        var socket = sockaddr_in()
+        socket.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        socket.sin_family = sa_family_t(AF_INET)
+        guard inet_pton(AF_INET, address, &socket.sin_addr) == 1 else { return nil }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let status = withUnsafePointer(to: &socket) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getnameinfo($0, socklen_t(MemoryLayout<sockaddr_in>.size), &host, socklen_t(host.count), nil, 0, NI_NAMEREQD)
+            }
+        }
+        return status == 0 ? String(cString: host) : nil
     }
 
     /// The `from=` ranges for a device restricted to home and Tailscale.

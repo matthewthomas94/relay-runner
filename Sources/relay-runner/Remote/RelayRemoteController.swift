@@ -50,6 +50,8 @@ final class RelayRemoteController {
         let restrictedToNetwork: Bool
         /// Its pairing code held this Mac's Tailscale address (RR-555).
         var pairedWithTailscale = false
+        /// Its pairing code also held this Mac's MagicDNS name (RR-584).
+        var pairedWithMagicDNS = false
     }
 
     private(set) var remoteLogin = RemoteLoginState.checking
@@ -93,7 +95,8 @@ final class RelayRemoteController {
                     name: names[key.deviceID] ?? key.deviceID,
                     fingerprint: key.publicKey.fingerprint,
                     restrictedToNetwork: key.restrictedToNetwork,
-                    pairedWithTailscale: withTailscale.contains(key.deviceID)
+                    pairedWithTailscale: withTailscale[key.deviceID] != nil,
+                    pairedWithMagicDNS: withTailscale[key.deviceID] == .name
                 )
             }
         } catch {
