@@ -162,6 +162,69 @@ final class RelayRemoteWorkspaceFeedTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
+    /// RR-585: a read that fails after a good one sends that list again,
+    /// marked stale, instead of an empty error list; the next good read is
+    /// fresh again.
+    func testATimeoutAfterAGoodLoadSendsTheLastStateMarkedStale() async throws {
+        let board = WorkspaceBoard(tickets: [("RR-1", "One", "in_progress"), ("RR-2", "Two", "backlog")])
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var hung = false
+            var isHung: Bool {
+                get { lock.withLock { hung } }
+                set { lock.withLock { hung = newValue } }
+            }
+        }
+        let gate = Gate()
+        var feed = RelayRemoteWorkspaceFeed(
+            projects: { self.projects },
+            fetchDashboard: { _ in
+                if gate.isHung { try await Task.sleep(nanoseconds: 60_000_000_000) }
+                return board.snapshot
+            },
+            fetchOwners: { [:] })
+        feed.timeout = 0.2
+        let good = await feed.load()
+        XCTAssertNil(good.stale)
+        XCTAssertEqual(good.tickets.map(\.id), ["RR-2", "RR-1"])
+
+        gate.isHung = true
+        let started = Date()
+        let stale = await feed.load()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the bounded wait still holds")
+        XCTAssertEqual(stale.stale, true)
+        XCTAssertNil(stale.error, "an older phone keeps its list instead of showing an error")
+        XCTAssertEqual(stale.tickets, good.tickets)
+        XCTAssertEqual(stale.projects, good.projects)
+        XCTAssertNoThrow(try FrameCodec.encode(.workspaceState(stale)))
+
+        let copy = feed
+        let alsoStale = await copy.load()
+        XCTAssertEqual(alsoStale.stale, true, "every copy of the feed shares the last list")
+
+        gate.isHung = false
+        let fresh = await feed.load()
+        XCTAssertNil(fresh.stale)
+        XCTAssertEqual(fresh.tickets, good.tickets)
+    }
+
+    /// RR-585: with no good read yet, a timeout is today's error.
+    func testATimeoutWithNoPriorLoadIsTheTimeoutError() async {
+        var hung = RelayRemoteWorkspaceFeed(
+            projects: { self.projects },
+            fetchDashboard: { _ in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return WorkspaceBoard(tickets: []).snapshot
+            },
+            fetchOwners: { [:] })
+        hung.timeout = 0.2
+        let state = await hung.load()
+        XCTAssertEqual(state.error, RelayRemoteWorkspaceFeed.timedOut)
+        XCTAssertNil(state.stale)
+        XCTAssertEqual(state.tickets, [])
+        XCTAssertEqual(state.projects.count, 2)
+    }
+
     // MARK: RR-551: one ticket's text
 
     /// A project directory holding real ticket files, and a feed that reads them.

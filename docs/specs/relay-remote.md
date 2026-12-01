@@ -174,6 +174,7 @@ The Mac runs up to four named agents, by slug `puck`, `isabella`, `george` and `
 - `tickets`: the open tickets the phone groups by lane: `id` (for example `RR-120`), `title`, `status` (`in_progress`, `queued` or `backlog`), `project_id` (an `id` from `projects`) and an optional owning `agent` slug.
 - `error`: optional, why the lists are empty when the Mac could not read them.
 - `truncated`: optional, `true` when the Mac held more open tickets than it sent.
+- `stale` (RR-585): optional, `true` when the Mac could not read the board just now and sent the last list it did read instead. Absent means the list is fresh. A stale list carries no `error`.
 
 Both lists are always present, even when empty. The feed is read-only: the phone cannot create, edit or dispatch a ticket.
 
@@ -183,7 +184,9 @@ Both lists are always present, even when empty. The feed is read-only: the phone
 
 **Pushes.** The `list` subscribes that phone's connection. While at least one phone is subscribed the Mac reads the board every 2 seconds and sends a fresh `workspace_state` to each subscriber whose last one differs, so a burst of changes is one push and an unchanged board sends none. The subscription ends when the phone disconnects; a phone that reconnects sends `list` again. The phone already accepts a `workspace_state` at any time.
 
-**Limits.** At most 200 tickets are sent, newest activity first, each title cut to 120 characters, and the frame is kept under 60 KB (the line limit is 64 KB), dropping the oldest tickets first; either cut sets `truncated`. The Mac answers within 8 seconds: a workspace service that is not running, does not answer or fails is an otherwise empty `workspace_state` whose `error` says so ("Relay Runner's workspace service is not running on this Mac.", "The Mac's workspace service did not answer in time." or "The Workspace could not be read on this Mac right now."), with `projects` still listed.
+**Limits.** At most 200 tickets are sent, newest activity first, each title cut to 120 characters, and the frame is kept under 60 KB (the line limit is 64 KB), dropping the oldest tickets first; either cut sets `truncated`. The Mac answers within 8 seconds: a workspace service that is not running, does not answer or fails is an otherwise empty `workspace_state` whose `error` says so ("Relay Runner's workspace service is not running on this Mac.", "The Mac's workspace service did not answer in time." or "The Workspace could not be read on this Mac right now."), with `projects` still listed. RR-585: that error is sent only while the Mac has never read the board since it started. Once a read has succeeded, a read that fails or times out sends the last list read again, with `stale: true` and no `error`, and the next good read sends a fresh list without `stale`.
+
+**Stale lists on the phone (RR-585).** The phone keeps showing a stale list's tickets with a small "Couldn’t refresh from your Mac." line and a Retry link above them, and shows the full-screen error with its Retry button only when it has never had a list. A Mac from before RR-585 still sends the empty `error` list after a good one; the phone keeps its last list in its place, marked stale. A phone from before RR-585 ignores `stale` and shows the list as it always has.
 
 **Privacy boundary.** Only the fields above leave the Mac. A ticket body, a description, a worker branch or activity line, a file path and a repository path are never sent, nor is the daemon's own error text, which can name a path. A Mac built before RR-535 answers every list with the RR-532 "not available" error and never pushes.
 

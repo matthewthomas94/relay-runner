@@ -274,6 +274,9 @@ pub struct WorkspaceState {
     pub error: Option<String>,
     /// RR-535: the Mac held more open tickets than it sent.
     pub truncated: Option<bool>,
+    /// RR-585: the Mac could not read the board just now and sent the last
+    /// list it did read.
+    pub stale: Option<bool>,
 }
 
 /// RR-551: the Mac's answer to `workspace_command` `get`: one ticket's text.
@@ -589,6 +592,7 @@ impl Frame {
                 out.insert("tickets", tickets);
                 opt(&mut out, "error", &f.error);
                 opt(&mut out, "truncated", &f.truncated);
+                opt(&mut out, "stale", &f.stale);
             }
             Frame::SettingsCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -846,6 +850,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     req("tickets", Objects(&TICKETS)),
                     opt("error", Str),
                     opt("truncated", Bool),
+                    opt("stale", Bool),
                 ]
             }
         }
@@ -1273,6 +1278,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             .unwrap_or_default(),
             error: os("error"),
             truncated: ob("truncated"),
+            stale: ob("stale"),
         }),
         "settings_command" => Frame::SettingsCommand(SettingsCommand {
             client_id: s("client_id"),
@@ -1721,6 +1727,12 @@ mod tests {
             panic!("expected workspace_state");
         };
         assert_eq!(truncated.truncated, Some(true));
+        assert_eq!(workspace.stale, None);
+        let Frame::WorkspaceState(stale) = named("frames_extended", "workspace_state_stale") else {
+            panic!("expected workspace_state");
+        };
+        assert_eq!(stale.stale, Some(true));
+        assert_eq!(stale.error, None);
         let Frame::SettingsState(unsupported) =
             named("frames_extended", "settings_state_unsupported")
         else {

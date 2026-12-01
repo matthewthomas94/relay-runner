@@ -496,18 +496,22 @@ public struct WorkspaceTicket: Codable, Equatable, Sendable {
 /// The Mac's answer to `workspace_command`. `error` says why the list is
 /// empty when the Mac could not read it. RR-543: `truncated` is true when the
 /// Mac left tickets out to keep the list short; absent means complete.
+/// RR-585: `stale` is true when the Mac could not read the board just now and
+/// sent the last list it did read instead; absent means fresh.
 public struct WorkspaceState: Codable, Equatable, Sendable {
     public var projects: [WorkspaceProject]
     public var tickets: [WorkspaceTicket]
     public var error: String?
     public var truncated: Bool?
+    public var stale: Bool?
 
     public init(projects: [WorkspaceProject], tickets: [WorkspaceTicket], error: String? = nil,
-                truncated: Bool? = nil) {
+                truncated: Bool? = nil, stale: Bool? = nil) {
         self.projects = projects
         self.tickets = tickets
         self.error = error
         self.truncated = truncated
+        self.stale = stale
     }
 }
 

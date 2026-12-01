@@ -83,6 +83,51 @@ final class WorkspaceListingTests: XCTestCase {
         session.stop()
     }
 
+    func testStaleFlag() {
+        XCTAssertFalse(WorkspaceListing(state).stale)
+        var kept = state
+        kept.stale = true
+        XCTAssertTrue(WorkspaceListing(kept).stale)
+        XCTAssertEqual(WorkspaceListing(kept).groups, WorkspaceListing(state).groups, "the tickets still show")
+    }
+
+    /// RR-585: an error after a good list keeps the list, marked stale; the
+    /// error stands only when there has never been a list.
+    func testAnErrorAfterAGoodListKeepsTheListMarkedStale() {
+        let error = WorkspaceState(projects: [], tickets: [], error: "The Mac's workspace service did not answer in time.")
+        XCTAssertEqual(SessionCore.workspace(error, keeping: nil), error, "a first load shows the error")
+        let kept = SessionCore.workspace(error, keeping: state)
+        XCTAssertEqual(kept.tickets, state.tickets)
+        XCTAssertEqual(kept.projects, state.projects)
+        XCTAssertNil(kept.error)
+        XCTAssertEqual(kept.stale, true)
+        XCTAssertEqual(SessionCore.workspace(error, keeping: error), error, "an error never becomes a list")
+        XCTAssertEqual(SessionCore.workspace(state, keeping: kept), state, "a good list replaces a stale one")
+        var macStale = state
+        macStale.stale = true
+        XCTAssertEqual(SessionCore.workspace(macStale, keeping: nil), macStale, "the Mac's own stale list is shown as sent")
+    }
+
+    func testAnErrorAfterAGoodListReachesTheSessionAsTheStaleList() async throws {
+        let mac = FakeMac()
+        mac.sessionRunning = false
+        mac.workspace = state
+        let session = Fixtures.session(transport: FakeTransport(mac: mac), clock: TestClock())
+        session.start()
+        await eventually { session.state == .connectedToApp }
+        session.requestWorkspace()
+        await eventually { session.workspace == state }
+        mac.workspace = WorkspaceState(projects: [], tickets: [], error: "The Mac's workspace service did not answer in time.")
+        session.requestWorkspace()
+        await eventually { session.workspace?.stale == true }
+        XCTAssertEqual(session.workspace?.tickets, state.tickets)
+        XCTAssertNil(session.workspace?.error)
+        mac.workspace = state
+        session.requestWorkspace()
+        await eventually { session.workspace == state }
+        session.stop()
+    }
+
     func testTruncatedRoundTripsAndAbsentMeansComplete() throws {
         let data = try JSONEncoder().encode(WorkspaceState(projects: [], tickets: [], truncated: true))
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceState.self, from: data).truncated, true)

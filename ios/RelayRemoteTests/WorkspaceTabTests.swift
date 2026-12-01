@@ -39,6 +39,31 @@ final class WorkspaceTabTests: XCTestCase {
         XCTAssertEqual(WorkspacePhase(WorkspaceFeed(sample: nil, isUnreachable: true), project: nil), .loading)
     }
 
+    /// RR-585: a list the Mac could not refresh still shows its tickets,
+    /// with the "couldn't refresh" note over them.
+    func testAStaleListKeepsItsTicketsUnderTheNote() {
+        let state = WorkspaceState(projects: projects, tickets: [ticket], stale: true)
+        guard case .list(let listing) = WorkspacePhase(WorkspaceFeed(sample: state), project: nil) else {
+            return XCTFail("a stale list is still a list")
+        }
+        XCTAssertTrue(listing.stale)
+        XCTAssertEqual(listing.groups.flatMap(\.tickets).map(\.id), ["RR-1"])
+    }
+
+    /// RR-585: the full-screen error shows only when no list ever loaded; an
+    /// error after a good list keeps that list, marked stale.
+    func testTheFullScreenErrorShowsOnlyOnAFirstLoad() {
+        let good = WorkspaceState(projects: projects, tickets: [ticket])
+        let failed = WorkspaceState(projects: projects, tickets: [], error: "The Mac's workspace service did not answer in time.")
+        XCTAssertEqual(WorkspacePhase(WorkspaceFeed(sample: SessionCore.workspace(failed, keeping: nil)), project: nil),
+                       .error("The Mac's workspace service did not answer in time."))
+        guard case .list(let listing) = WorkspacePhase(
+            WorkspaceFeed(sample: SessionCore.workspace(failed, keeping: good)), project: nil)
+        else { return XCTFail("the last list stays") }
+        XCTAssertTrue(listing.stale)
+        XCTAssertEqual(listing.groups.flatMap(\.tickets).map(\.id), ["RR-1"])
+    }
+
     func testTheSelectedProjectFilters() {
         let other = WorkspaceTicket(id: "X-1", title: "Other", status: .backlog, projectId: "q")
         let state = WorkspaceState(projects: projects + [WorkspaceProject(id: "q", name: "x")], tickets: [ticket, other])

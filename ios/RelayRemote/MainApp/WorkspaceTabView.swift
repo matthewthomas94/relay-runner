@@ -134,7 +134,8 @@ struct WorkspaceTabView: View {
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .list(let listing):
-            WorkspaceList(listing: listing, dimmed: feed.isUnreachable, open: { model.openTicket($0, from: $1) }) {
+            WorkspaceList(listing: listing, dimmed: feed.isUnreachable, open: { model.openTicket($0, from: $1) },
+                          retry: { feed.refresh() }) {
                 await refresh(feed)
             }
         }
@@ -162,6 +163,8 @@ private struct WorkspaceList: View {
     let listing: WorkspaceListing
     let dimmed: Bool
     let open: (WorkspaceTicket, CGRect?) -> Void
+    /// RR-585: asks the Mac again from the "couldn't refresh" note.
+    let retry: () -> Void
     let refresh: () async -> Void
     /// Each card's place on screen, for the modal to grow out of. A box, so
     /// scrolling writes to it without redrawing the list.
@@ -171,15 +174,35 @@ private struct WorkspaceList: View {
         var byID: [String: CGRect] = [:]
     }
 
+    /// RR-585: the Mac could not refresh the board, so these are the last
+    /// tickets it read. Not shown while the Mac is unreachable: its banner
+    /// already says so.
+    private var showsStaleNote: Bool { listing.stale && !dimmed }
+
+    @ViewBuilder private var staleNote: some View {
+        if showsStaleNote {
+            StaleNote(retry: retry)
+                .padding(.bottom, 20)
+                .transition(.relayRise)
+        }
+    }
+
     var body: some View {
         ScrollView {
             if listing.isEmpty {
-                Text("No open tickets")
-                    .relayTextStyle(.body).foregroundStyle(RelayColor.neutral7)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 120)
+                VStack(spacing: 0) {
+                    staleNote
+                        .padding(.horizontal, RelayMetrics.screenMargin)
+                        .padding(.top, 72)
+                    Text("No open tickets")
+                        .relayTextStyle(.body).foregroundStyle(RelayColor.neutral7)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 120)
+                }
+                .animation(RelayMotion.move, value: showsStaleNote)
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    staleNote
                     ForEach(listing.groups, id: \.status) { group in
                         (Text(group.status.heading).font(RelayTextStyle.section.font).foregroundStyle(RelayColor.neutral10)
                             + Text("  \(group.tickets.count)").font(RelayTextStyle.body.font).foregroundStyle(RelayColor.neutral7))
@@ -210,6 +233,7 @@ private struct WorkspaceList: View {
                 .padding(.bottom, ProjectTabStrip.reserved)
                 // Tickets arriving, leaving or moving lanes animate instead of jumping.
                 .animation(RelayMotion.move, value: listing.groups.map { $0.tickets.map(\.id) })
+                .animation(RelayMotion.move, value: showsStaleNote)
             }
         }
         .refreshable { await refresh() }
@@ -228,6 +252,36 @@ private struct WorkspaceList: View {
         .opacity(dimmed ? 0.3 : 1)
         .animation(RelayMotion.enter, value: dimmed)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// RR-585: one quiet line over the kept list when the Mac could not refresh
+/// it, with a Retry link that asks again.
+private struct StaleNote: View {
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Couldn’t refresh from your Mac.")
+                .foregroundStyle(RelayColor.neutral7)
+            Button("Retry", action: retry)
+                .buttonStyle(StaleNoteRetryStyle())
+        }
+        .relayTextStyle(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The note's Retry: an underlined caption with the shared press feedback and tap haptic.
+private struct StaleNoteRetryStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .underline()
+            .foregroundStyle(RelayColor.neutral10)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Rectangle())
+            .relayPressed(configuration.isPressed)
     }
 }
 
@@ -359,6 +413,7 @@ extension WorkspaceFeed {
         case "loading": return WorkspaceFeed(sample: nil)
         case "unreachable": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets), isUnreachable: true)
         case "truncated": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets, truncated: true))
+        case "stale": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets, stale: true))
         default: return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets))
         }
         #else

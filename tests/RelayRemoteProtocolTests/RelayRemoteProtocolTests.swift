@@ -180,6 +180,13 @@ final class RelayRemoteProtocolTests: XCTestCase {
             return XCTFail("expected workspace_state")
         }
         XCTAssertEqual(truncated.truncated, true)
+        XCTAssertNil(workspace.stale)
+        guard case .workspaceState(let stale) = try frame("workspace_state_stale", in: extended) else {
+            return XCTFail("expected workspace_state")
+        }
+        XCTAssertEqual(stale.stale, true, "RR-585: the last list, kept while the Mac cannot read the board")
+        XCTAssertNil(stale.error)
+        XCTAssertEqual(stale.tickets.map(\.id), ["RR-120"])
 
         guard case .settingsCommand(let set) = try frame("settings_command_set", in: extended) else {
             return XCTFail("expected settings_command")
