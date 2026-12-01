@@ -327,8 +327,8 @@ final class ProgramBoardStatusTests: XCTestCase {
         // A selected project shows as a filled row; there are no filter pills.
         XCTAssertFalse(contents.contains("Search projects"))
         XCTAssertFalse(contents.contains("ProgramProjectPill"))
-        XCTAssertTrue(card.contains("isVisible: isHovered && !isSelected"))
-        XCTAssertTrue(card.contains("shape.fill(isSelected ? BoardDarkSurfaceStyle.cardActiveFill : .clear)"))
+        // RR-587: hover takes the selected row's fill instead of a dot field.
+        XCTAssertTrue(card.contains("shape.fill(isSelected || isHovered ? BoardDarkSurfaceStyle.cardActiveFill : .clear)"))
         XCTAssertTrue(card.contains("AppTypography.font(.button)"))
         XCTAssertTrue(contents.contains("onToggleProject: model.toggleProject(path:)"))
     }
