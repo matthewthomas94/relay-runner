@@ -39,28 +39,6 @@ struct RelayRemoteSettingsTab: View {
 
     var body: some View {
         SettingsStack {
-            SettingsSection("Remote Login") {
-                RelaySwap(controller.remoteLogin, style: .text, alignment: .leading) { state in
-                    remoteLoginRow(RelayRemoteLoginPresentation.resolve(state))
-                }
-            }
-
-            SettingsSection("Tailscale") {
-                RelaySwap(controller.tailscale.state, style: .text, alignment: .leading) { state in
-                    tailscaleRow(TailscalePresentation.resolve(state))
-                }
-                ForEach(TailscalePresentation.repairHints(state: controller.tailscale.state, devices: controller.devices, magicDNSName: controller.tailscale.magicDNSName), id: \.self) { hint in
-                    SettingsRow {
-                        Text(hint)
-                            .font(AppTypography.font(.settingsDescription))
-                            .foregroundStyle(SettingsSurfaceColor.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .transition(.relayElement)
-                }
-            }
-
             SettingsSection("Pair a Device") {
                 RelaySwap(controller.phase, alignment: .topLeading) { phase in
                     pairingContent(phase)
@@ -88,6 +66,28 @@ struct RelayRemoteSettingsTab: View {
                 ForEach(controller.devices) { device in
                     deviceRow(device)
                         .transition(.relayElement)
+                }
+            }
+
+            SettingsSection("Remote Login") {
+                RelaySwap(controller.remoteLogin, style: .text, alignment: .leading) { state in
+                    remoteLoginRow(RelayRemoteLoginPresentation.resolve(state))
+                }
+            }
+
+            SettingsSection("Tailscale") {
+                RelaySwap(controller.tailscale.state, style: .text, alignment: .leading) { state in
+                    tailscaleRow(TailscalePresentation.resolve(state))
+                }
+                ForEach(TailscalePresentation.repairHints(state: controller.tailscale.state, devices: controller.devices, magicDNSName: controller.tailscale.magicDNSName), id: \.self) { hint in
+                    SettingsRow {
+                        Text(hint)
+                            .font(AppTypography.font(.settingsDescription))
+                            .foregroundStyle(SettingsSurfaceColor.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .transition(.relayElement)
                 }
             }
         }
@@ -122,11 +122,13 @@ struct RelayRemoteSettingsTab: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .transition(.relayText)
                 }
-                if !presentation.buttons.isEmpty {
-                    HStack(spacing: 8) {
-                        ForEach(presentation.buttons, id: \.self) { button in
-                            tailscaleButton(button)
-                        }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: SettingsLayout.labelControlSpacing)
+            if !presentation.buttons.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(presentation.buttons, id: \.self) { button in
+                        tailscaleButton(button)
                     }
                 }
             }
@@ -194,16 +196,16 @@ struct RelayRemoteSettingsTab: View {
 
     private func remoteLoginRow(_ presentation: RelayRemoteLoginPresentation) -> some View {
         SettingsRow {
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsRowLabel(presentation.title, description: presentation.description)
-                if presentation.showsSettingsLink {
-                    HStack(spacing: 8) {
-                        SettingsActionButton(title: "Open Sharing Settings", icon: .squareArrowOutUpRight) {
-                            NSWorkspace.shared.open(RemoteLoginProbe.systemSettingsURL)
-                        }
-                        SettingsActionButton(title: "Check Again", icon: .refreshCw) {
-                            Task { await controller.refresh() }
-                        }
+            SettingsRowLabel(presentation.title, description: presentation.description)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: SettingsLayout.labelControlSpacing)
+            if presentation.showsSettingsLink {
+                HStack(spacing: 8) {
+                    SettingsActionButton(title: "Open Sharing Settings", icon: .squareArrowOutUpRight) {
+                        NSWorkspace.shared.open(RemoteLoginProbe.systemSettingsURL)
+                    }
+                    SettingsActionButton(title: "Check Again", icon: .refreshCw) {
+                        Task { await controller.refresh() }
                     }
                 }
             }
@@ -263,10 +265,14 @@ struct RelayRemoteSettingsTab: View {
                             .foregroundStyle(SettingsSurfaceColor.secondaryText)
                             .monospacedDigit()
                     }
-                    SettingsActionButton(title: "Cancel", icon: .x) {
-                        controller.cancelPairing()
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        SettingsActionButton(title: "Cancel", icon: .x) {
+                            controller.cancelPairing()
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -289,6 +295,7 @@ struct RelayRemoteSettingsTab: View {
                 Toggle("Only from my home network and Tailscale", isOn: $controller.restrictToNetwork)
                     .font(AppTypography.font(.settingsDescription))
                 HStack(spacing: 8) {
+                    Spacer(minLength: 0)
                     SettingsActionButton(title: "Deny", icon: .x) {
                         controller.decide(allow: false)
                     }
