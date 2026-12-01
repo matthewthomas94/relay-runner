@@ -561,6 +561,7 @@ struct ProgramBoardOverlayView: View {
             }
 
             WorkspaceMenuBarStrip(workspace: workspace)
+            .frame(maxWidth: .infinity)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
             .blur(radius: backgroundBlurRadius)
             .allowsHitTesting(!dotMatrixPresentation.isVisible)
