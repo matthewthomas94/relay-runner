@@ -609,10 +609,32 @@ final class ProgramBoardOverlayController {
     @discardableResult
     func toggle(recognizedAt: CFTimeInterval? = nil) -> Bool {
         if isVisible {
+            // RR-586: a detached Workspace that is covered, minimised or on
+            // another Space comes forward; only an exposed one docks away.
+            if toggleExposureAction() == .raise {
+                bringDetachedWindowForward(activating: true)
+                return true
+            }
             hide(recognizedAt: recognizedAt)
             return true
         }
         return show(recognizedAt: recognizedAt)
+    }
+
+    private func toggleExposureAction() -> WorkspaceToggleExposure.Action {
+        guard let panel else { return .dock }
+        return WorkspaceToggleExposure.action(
+            isDetached: panel.presentation == .detached,
+            isMiniaturized: panel.isMiniaturized,
+            isOnActiveSpace: panel.isOnActiveSpace,
+            isFullScreen: panel.isFullScreen,
+            appIsActive: NSApp.isActive,
+            panelIsKeyOrMain: panel.isKeyWindow || panel.isMainWindow,
+            panelNumber: panel.windowNumber,
+            panelBounds: WorkspaceToggleExposure.listBounds(forFrame: panel.frame),
+            ownPID: ProcessInfo.processInfo.processIdentifier,
+            windows: WorkspaceToggleExposure.onScreenWindows()
+        )
     }
 
     @discardableResult
@@ -1971,12 +1993,18 @@ final class ProgramBoardOverlayController {
 
     /// A voice, remote or wheel request for a tab brings a detached window
     /// back in front, restoring it from the Dock.
-    private func bringDetachedWindowForward() {
+    private func bringDetachedWindowForward(activating: Bool = false) {
         guard isVisible, let panel, panel.presentation == .detached else { return }
         if panel.isMiniaturized {
             panel.deminiaturize(nil)
         }
         panel.orderFrontRegardless()
+        // RR-586: a toggle also takes the keyboard, so the next one reads
+        // the window as on top and docks it.
+        if activating {
+            if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func currentMouseScreen() -> NSScreen? {
