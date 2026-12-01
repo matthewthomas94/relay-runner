@@ -103,19 +103,10 @@ private struct SettingsContent: View {
             .padding(.bottom, AgentChatFeed.bottomFade)
         }
         .scrollIndicators(.hidden)
-        // The panel fades out at the top edge, as the Agents chat does. There is
-        // no fade at the bottom: it scrolls straight under the tab bar's glass
-        // (user, 2026-11-27).
-        .mask {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: AgentChatFeed.topFade)
-                Rectangle().fill(.black)
-            }
-            // The mask reaches under the bars, so the list shows through
-            // their glass instead of stopping at their edge.
-            .ignoresSafeArea(edges: .bottom)
-        }
+        // No mask over the scroll view (RR-601): masking pushed the whole
+        // scrolling glass panel through an offscreen pass every frame. The top
+        // edge fades under `StatusBarScrim`; the bottom scrolls straight under
+        // the tab bar's glass (user, 2026-11-27).
         .defaultScrollAnchor(LaunchOptions.current.scrollsToBottom ? .bottom : .top)
         .task {
             settings.start()
