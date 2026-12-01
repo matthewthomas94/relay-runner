@@ -566,6 +566,181 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(starts(), 2)
     }
 
+    // MARK: - Entrances (RR-589)
+
+    /// The rows that rise in between two feeds. The feed animates on
+    /// `AgentChatFeed.entranceKey`, so the entrance fires only when the key
+    /// changes, and SwiftUI's `ForEach` inserts, with the entrance
+    /// transition, exactly the identities the old feed did not have.
+    private func risingIn(_ before: [ChatMessage], _ after: [ChatMessage],
+                          file: StaticString = #filePath, line: UInt = #line) -> [String] {
+        let known = Set(before.map(\.id))
+        let joined = after.filter { !known.contains($0.id) }
+        XCTAssertEqual(AgentChatFeed.entranceKey(before) != AgentChatFeed.entranceKey(after), !joined.isEmpty,
+                       "the entrance fires when, and only when, a row joins", file: file, line: line)
+        return joined.map(\.text)
+    }
+
+    private func feed(_ agents: AgentsModel, _ voice: VoiceSnapshot = VoiceSnapshot()) -> [ChatMessage] {
+        AgentsScreenState(agents: agents, voice: voice, talkMode: .hold).feed
+    }
+
+    /// Reports `agent` running and ready, so a spoken message goes at once.
+    private func reportReady(_ agent: String, _ session: RemoteSession, _ mac: ScriptedConnection,
+                             _ agents: AgentsModel) async {
+        mac.deliver(.sessionState(SessionState(appRunning: true, session: .ready, activeAgent: agent,
+                                               runningAgents: [agent],
+                                               agents: [AgentStatus(agent: agent, running: true, state: .ready)])))
+        await eventually { session.agents.first?.running == true }
+        agents.update(MacSessionStatus(session))
+    }
+
+    func testATypedMessageRisesInOnce() async throws {
+        let agents = model()
+        agents.select("puck")
+        let (session, _) = try await connect(agents)
+        agents.receive(speech(1, "Morning.", agent: "puck"))
+        let before = feed(agents)
+        XCTAssertTrue(agents.send("Cut a release"))
+        let sent = feed(agents)
+        XCTAssertEqual(risingIn(before, sent), ["Cut a release"])
+        agents.receive(speech(2, "On it.", agent: "puck"))
+        XCTAssertEqual(risingIn(sent, feed(agents)), ["On it."], "the typed message does not rise in again")
+        withExtendedLifetime(session) {}
+    }
+
+    func testASpokenMessageSentAtOnceRisesInOnce() async throws {
+        let agents = model()
+        agents.select("puck")
+        let (session, mac) = try await connect(agents)
+        await reportReady("puck", session, mac, agents)
+        let before = feed(agents)
+        agents.sendSpoken("Cut a release", to: "puck")
+        let after = feed(agents)
+        XCTAssertEqual(risingIn(before, after), ["Cut a release"])
+        XCTAssertNil(after.last?.pending, "sent at once, never shown waiting")
+    }
+
+    func testASpokenMessageThatWaitsRisesInOnceAndStaysWhenSent() async throws {
+        let agents = model()
+        agents.select("puck")
+        let before = feed(agents)
+        agents.sendSpoken("Cut a release", to: "puck")
+        let waiting = feed(agents)
+        XCTAssertEqual(risingIn(before, waiting), ["Cut a release"], "the waiting row rises in when it appears")
+        XCTAssertEqual(waiting.last?.pending, true)
+
+        let (session, mac) = try await connect(agents)
+        await reportReady("puck", session, mac, agents)
+        let sent = feed(agents)
+        XCTAssertNil(sent.last?.pending)
+        XCTAssertEqual(risingIn(waiting, sent), [], "sending it neither re-inserts nor moves the row")
+        XCTAssertEqual(AgentChatFeed.entranceKey(sent), AgentChatFeed.entranceKey(waiting))
+    }
+
+    func testAQueuedReplyRisesInWhileAnotherWaits() {
+        let agents = model()
+        agents.select("george")
+        agents.receive(speech(6, "George one", agent: "george"))
+        let oneWaiting = VoiceSnapshot(waitingSeqs: [6])
+        let before = feed(agents, oneWaiting)
+        agents.receive(speech(7, "George two", agent: "george"))
+        let twoWaiting = VoiceSnapshot(waitingSeqs: [6, 7])
+        XCTAssertEqual(risingIn(before, feed(agents, twoWaiting)), ["George two"])
+        XCTAssertEqual(AgentsScreenState(agents: agents, voice: twoWaiting, talkMode: .hold).waiting?.seq, 7,
+                       "the beam moves to the new reply, which still rises in")
+    }
+
+    func testAReplyRisesInWhileAnotherIsSpeaking() {
+        let agents = model()
+        agents.select("george")
+        agents.receive(speech(6, "George one", agent: "george"))
+        let speaking = VoiceSnapshot(playingSeq: 6)
+        let before = feed(agents, speaking)
+        agents.receive(speech(7, "George two", agent: "george"))
+        XCTAssertEqual(risingIn(before, feed(agents, speaking)), ["George two"])
+        // The first reply finishing and the new one starting only swap captions.
+        XCTAssertEqual(risingIn(feed(agents, speaking), feed(agents, VoiceSnapshot(playingSeq: 7))), [])
+    }
+
+    func testAStatusRowRisesIn() {
+        let agents = model()
+        agents.select("george")
+        agents.receive(speech(6, "Writing the ticket.", agent: "george"))
+        let before = feed(agents)
+        agents.receive(.status(Status(seq: 7, text: "Created RR-589 in relay-runner", agent: "george")))
+        XCTAssertEqual(risingIn(before, feed(agents)), ["Created RR-589 in relay-runner"])
+    }
+
+    func testAReconnectReplayRaisesOnlyItsNewRows() {
+        let agents = model()
+        agents.select("george")
+        agents.receive(speech(1, "Before the drop.", agent: "george"))
+        let before = feed(agents)
+        // `resume_after_seq` replays from the last acknowledged frame, which
+        // the chat already holds.
+        for frame in [speech(1, "Before the drop.", agent: "george"), speech(2, "One.", agent: "george"),
+                      .status(Status(seq: 3, text: "Created RR-590 in relay-runner", agent: "george")),
+                      speech(4, "Three.", agent: "george")] {
+            agents.receive(frame)
+        }
+        XCTAssertEqual(risingIn(before, feed(agents)), ["One.", "Created RR-590 in relay-runner", "Three."],
+                       "the replayed row already there stays still")
+    }
+
+    func testAnAppendToAFullChatRisesIn() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let full = (0..<ChatStore.limit).map { ChatMessage(role: .agent, text: "Old \($0)", date: start, seq: $0 + 1) }
+        ChatStore(directory: directory).save(full, for: "george")
+        let agents = model()
+        agents.select("george")
+        let before = feed(agents)
+        XCTAssertEqual(before.count, ChatStore.limit)
+
+        agents.receive(speech(1000, "New at the cap.", agent: "george"))
+        let after = feed(agents)
+        XCTAssertEqual(after.count, before.count, "the count does not change: keying on it never animated")
+        XCTAssertEqual(risingIn(before, after), ["New at the cap."])
+        XCTAssertFalse(after.contains { $0.id == before.first?.id }, "the oldest row leaves")
+
+        agents.receive(speech(1001, "And another.", agent: "george"))
+        XCTAssertEqual(risingIn(after, feed(agents)), ["And another."])
+    }
+
+    func testAnAppendWhileHistoryIsHeldRisesInWithoutShiftingTheRest() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        for total in [ChatStore.limit, 100] {
+            let chat = (0..<total).map { ChatMessage(role: .agent, text: "Old \($0)", date: start, seq: $0 + 1) }
+            // As `AgentChatFeed.init` holds them.
+            let held = max(0, chat.count - AgentChatFeed.page)
+            let shown = Array(AgentChatFeed.shown(chat, held: held))
+            XCTAssertEqual(shown.count, AgentChatFeed.page)
+
+            let grown = ChatStore.capped(chat + [ChatMessage(role: .agent, text: "New", date: start, seq: 5000)])
+            let shownAfter = Array(AgentChatFeed.shown(grown, held: held))
+            XCTAssertEqual(risingIn(shown, shownAfter), ["New"], "\(total) rows")
+            XCTAssertEqual(Array(shownAfter.dropLast().map(\.id).suffix(AgentChatFeed.page - 1)),
+                           Array(shown.map(\.id).suffix(AgentChatFeed.page - 1)),
+                           "the rows above keep their identities and order, \(total) rows")
+        }
+    }
+
+    func testARelaunchedChatIsAlreadyInPlace() {
+        let agents = model()
+        agents.select("george")
+        agents.receive(speech(1, "Saved.", agent: "george"))
+        agents.receive(.status(Status(seq: 2, text: "Created RR-589 in relay-runner", agent: "george")))
+        let relaunched = model()
+        XCTAssertEqual(AgentChatFeed.entranceKey(feed(relaunched)), AgentChatFeed.entranceKey(feed(agents)),
+                       "the same identities after a relaunch, so nothing rises in")
+    }
+
+    func testRowsJoiningAwayFromTheAppDoNotRiseInLate() {
+        XCTAssertNotNil(AgentChatFeed.entrance(.active))
+        XCTAssertNil(AgentChatFeed.entrance(.inactive))
+        XCTAssertNil(AgentChatFeed.entrance(.background))
+    }
+
     func testSampleScreensBuild() {
         for sample in AgentsSample.allCases {
             let state = sample.state

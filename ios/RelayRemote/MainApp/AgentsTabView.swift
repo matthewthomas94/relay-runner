@@ -13,6 +13,8 @@ struct AgentsTabView: View {
         #if DEBUG
         if launch.agentsSample == "play-demo" {
             AgentsPlayDemo()
+        } else if launch.agentsSample == "capped-demo" || launch.agentsSample == "queued-demo" {
+            AgentsEntranceDemo(queued: launch.agentsSample == "queued-demo")
         } else if launch.agentsSample == "talk-demo" {
             AgentsTalkDemo(state: AgentsSample.ready.state)
         } else if let sample = launch.agentsSample.flatMap(AgentsSample.init(rawValue:)) {
@@ -152,6 +154,58 @@ private struct AgentsTalkDemo: View {
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
+    }
+}
+
+/// Debug (`--agents-sample=capped-demo` or `queued-demo`, RR-589): a full
+/// chat, `ChatStore.limit` rows, taking new rows on a loop so their entrance
+/// can be recorded. capped-demo takes a typed message and its reply;
+/// queued-demo takes replies in Queue mode, each arriving while the one
+/// before waits for Play.
+private struct AgentsEntranceDemo: View {
+    @State private var state: AgentsScreenState
+    let queued: Bool
+
+    init(queued: Bool) {
+        self.queued = queued
+        var state = AgentsSample.ready.state
+        state.waiting = nil
+        let start = Date.now.addingTimeInterval(-3600)
+        state.feed = (0..<ChatStore.limit).map { index in
+            index.isMultiple(of: 2)
+                ? ChatMessage(role: .user, text: "Earlier request \(index / 2 + 1).", date: start)
+                : ChatMessage(role: .agent, text: "Done. That one is merged and the build is in Applications.",
+                              date: start, seq: index)
+        }
+        _state = State(initialValue: state)
+    }
+
+    var body: some View {
+        AgentsScreen(state: state)
+            .task {
+                var seq = 1000
+                var waiting: [Int] = []
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !queued {
+                        append(ChatMessage(role: .user, text: "Cut a release once that is merged.", date: .now))
+                        try? await Task.sleep(for: .seconds(1.5))
+                    }
+                    seq += 1
+                    append(ChatMessage(role: .agent, text: queued
+                                           ? "Reply \(seq - 1000) is waiting for Play."
+                                           : "Merged. 0.8.2 is building and goes in Applications when it’s done.",
+                                       date: .now, seq: seq))
+                    if queued {
+                        waiting = Array((waiting + [seq]).suffix(3))
+                        state.waiting = .init(seq: seq, skipping: Set(waiting.dropLast()))
+                    }
+                }
+            }
+    }
+
+    private func append(_ message: ChatMessage) {
+        state.feed = ChatStore.capped(state.feed + [message])
     }
 }
 
