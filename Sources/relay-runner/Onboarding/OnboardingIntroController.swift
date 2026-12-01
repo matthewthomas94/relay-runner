@@ -31,6 +31,8 @@ struct OnboardingIntroCompletionPlan: Equatable {
 
 enum OnboardingIntroPolicy {
     static let notchLabel = "Getting started"
+    /// RR-583: the detached window's name in Mission Control and the Window menu.
+    static let windowTitle = "Set up Relay Runner"
 
     static func shouldPlayAutomaticIntro(
         hasOnboarded: Bool,
@@ -107,9 +109,14 @@ protocol OnboardingIntroPresenting: AnyObject {
                          recordingActions: OnboardingTutorialRecordingActions?,
                          skipAction: (() -> Void)?)
     func dismiss(completion: @escaping () -> Void)
+    /// RR-583: the detached window's red button.
+    func setWindowCloseHandler(_ handler: @escaping () -> Void)
 }
 
 extension OnboardingIntroPresenting {
+    /// Presenters without a window ignore it.
+    func setWindowCloseHandler(_ handler: @escaping () -> Void) {}
+
     /// Presenters without a Finish later button ignore it.
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void,
@@ -718,6 +725,11 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
     private var cinematicCompletion: (() -> Void)?
     private var cinematicHandoffInProgress = false
     private var lastPromptText = ""
+    private var windowCloseHandler: (() -> Void)?
+    /// Set by the red button, so the dismiss it leads to hides the window at
+    /// once, as the Workspace's does, rather than flying it to the notch.
+    private var closesImmediately = false
+    private var isDismissing = false
 
     deinit {
         timelineTimer?.invalidate()
@@ -760,9 +772,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         }
 
         if surface.didCreate {
-            DispatchQueue.main.async { [weak container = surface.container] in
-                container?.animateReveal(completion: startTimeline)
-            }
+            reveal(surface.container, completion: startTimeline)
         } else {
             startTimeline()
         }
@@ -798,9 +808,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = presentation.prompt
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,
@@ -821,9 +829,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = prompt
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
@@ -849,9 +855,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = prompt
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
@@ -885,9 +889,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = prompt
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentAgentLoginTerminal(_ login: any ProviderLoginRunning,
@@ -909,9 +911,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = prompt
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentWorkspacePrompt(currentPath: String,
@@ -931,9 +931,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         lastPromptText = OnboardingIntroPromptCopy.workspace
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func presentTutorial(_ presentation: OnboardingTutorialPresentation,
@@ -964,9 +962,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         )
 
         guard surface.didCreate else { return }
-        DispatchQueue.main.async { [weak container = surface.container] in
-            container?.animateReveal {}
-        }
+        reveal(surface.container)
     }
 
     func dismiss(completion: @escaping () -> Void) {
@@ -976,6 +972,9 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
 
         let panel = panel
         let container = revealContainer
+        let closesImmediately = closesImmediately
+        self.closesImmediately = false
+        isDismissing = true
 
         let complete: () -> Void = { [weak self, weak panel] in
             self?.rootView?.stopAnimations()
@@ -984,14 +983,63 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
             self?.panel = nil
             self?.revealContainer = nil
             self?.rootView = nil
+            self?.isDismissing = false
             completion()
         }
 
-        if let container {
-            container.animateDismiss(completion: complete)
-        } else {
+        guard let panel, let container else {
             complete()
+            return
         }
+        if closesImmediately {
+            panel.closeImmediately(completion: complete)
+            return
+        }
+        // RR-583: like the Workspace, a detached window flies back under the
+        // notch, then closes into it.
+        panel.dockRevealedSurface(container) { [weak self] in
+            self?.rootView?.chromeModel.isDetached = false
+            container.animateDismiss(completion: complete)
+        }
+    }
+
+    func setWindowCloseHandler(_ handler: @escaping () -> Void) {
+        windowCloseHandler = handler
+    }
+
+    private func requestWindowClose() {
+        guard let windowCloseHandler, !isDismissing else { return }
+        closesImmediately = true
+        windowCloseHandler()
+        // A handler that does not dismiss leaves the next close animated.
+        if !isDismissing { closesImmediately = false }
+    }
+
+    /// RR-583: the surface reveals from the notch as the Workspace does, then
+    /// drops out of it into the same detached window.
+    private func reveal(_ container: BoardRevealContainerView, completion: @escaping () -> Void = {}) {
+        DispatchQueue.main.async { [weak self, weak container] in
+            container?.animateReveal(
+                firstMotion: {},
+                surfaceExpanded: { self?.detachAfterReveal() },
+                completion: completion
+            )
+        }
+    }
+
+    private func detachAfterReveal() {
+        guard !isDismissing,
+              let panel, panel.presentation == .docked,
+              let container = revealContainer, panel.contentView === container else { return }
+        panel.detachRevealedSurface(
+            container,
+            to: panel.detachTarget(fallbackScreen: Self.currentMouseScreen())
+        )
+        // A standard window now, so it comes forward with Relay Runner.
+        if !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func ensureSurface() -> (rootView: OnboardingIntroRootView, container: BoardRevealContainerView, didCreate: Bool) {
@@ -1004,17 +1052,21 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         // every presentation keeps SwiftUI button hit-testing reliable after
         // earlier onboarding panels have been dismissed for System Settings.
         p.keyEligible = true
+        p.title = OnboardingIntroPolicy.windowTitle
+        p.closeRequestHandler = { [weak self] in self?.requestWindowClose() }
         let screen = Self.currentMouseScreen() ?? NSScreen.main
+        // RR-583: the Workspace's docked surface, which detaches into its
+        // window once the reveal has opened.
         if let screen {
-            p.reframe(to: screen)
+            p.reframeDocked(to: BoardOverlayPanel.dockedFrame(on: screen))
         }
         let contentFrame = NSRect(origin: .zero, size: p.frame.size)
         let displayGeometry = screen.map(NotchStatusDisplayGeometry.init(screen:))
             ?? NotchStatusDisplayGeometry(screenFrame: p.frame)
-        let revealPlan = BoardRevealTransitionPlanner.plan(for: displayGeometry)
         let rootView = OnboardingIntroRootView(frame: contentFrame)
         rootView.autoresizingMask = [.width, .height]
-        rootView.layoutFrame = revealPlan.expandedFrame
+        // Laid out as a window from the start, as the Workspace's content is.
+        rootView.chromeModel.isDetached = true
 
         let container = BoardRevealContainerView(
             frame: contentFrame,
@@ -1023,6 +1075,8 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
             startsLoading: false
         )
         container.autoresizingMask = [.width, .height]
+        // Laid out once, now, at the size it detaches to.
+        container.holdContentSize(p.detachTarget(fallbackScreen: screen).size)
 
         p.contentView = container
         p.orderFrontRegardless()
@@ -1134,6 +1188,15 @@ final class OnboardingIntroRootView: NSView {
     private let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     private let skipModel = OnboardingSkipButtonModel()
     private let skipHost: NSHostingView<OnboardingSkipButton>
+    /// RR-583: the detached window's buttons and drag bar.
+    let chromeModel = DetachedWindowChromeModel()
+    private let chromeHost: NSHostingView<DetachedWindowChrome>
+
+    /// Where step content lays out: `layoutFrame` when one is given, else
+    /// the whole view, which is the surface filling the window.
+    private var surfaceFrame: NSRect {
+        layoutFrame.isEmpty ? bounds : layoutFrame
+    }
 
     override var isFlipped: Bool { true }
 
@@ -1144,11 +1207,14 @@ final class OnboardingIntroRootView: NSView {
 
     override init(frame frameRect: NSRect) {
         skipHost = NSHostingView(rootView: OnboardingSkipButton(model: skipModel))
+        chromeHost = NSHostingView(rootView: DetachedWindowChrome(model: chromeModel))
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         setAccessibilityElement(true)
         setAccessibilityLabel("Relay Runner setup is getting started")
+        chromeHost.safeAreaRegions = []
+        addSubview(chromeHost)
         addSubview(skipHost)
     }
 
@@ -1159,7 +1225,7 @@ final class OnboardingIntroRootView: NSView {
     func showCinematic() {
         let view = OnboardingIntroCinematicView(frame: bounds)
         view.autoresizingMask = [.width, .height]
-        view.layoutFrame = layoutFrame
+        view.layoutFrame = surfaceFrame
         view.timelineFrame = timelineFrame
         cinematicView = view
         runtimeModel = nil
@@ -1314,7 +1380,7 @@ final class OnboardingIntroRootView: NSView {
             )
         )
         view.autoresizingMask = [.width, .height]
-        view.layoutFrame = layoutFrame
+        view.layoutFrame = surfaceFrame
         cinematicView = nil
         replaceContent(with: view, policy: OnboardingPromptPhase.tutorial.transitionPolicy)
     }
@@ -1337,7 +1403,7 @@ final class OnboardingIntroRootView: NSView {
 
     /// Pinned to the bottom-right corner of the revealed surface.
     private func layoutSkipButton() {
-        let surface = layoutFrame.isEmpty ? bounds : layoutFrame
+        let surface = surfaceFrame
         let size = OnboardingSkipButton.hostSize
         let inset = OnboardingSkipButton.cornerInset
         skipHost.frame = NSRect(
@@ -1348,11 +1414,17 @@ final class OnboardingIntroRootView: NSView {
         )
     }
 
-    /// Step content is added as it arrives, so the button is raised above it.
+    /// Step content is added as it arrives, so the window chrome and the
+    /// button are raised above it.
     private func keepSkipButtonOnTop() {
-        guard subviews.last !== skipHost else { return }
+        guard subviews.suffix(2) != [chromeHost, skipHost] else { return }
+        addSubview(chromeHost, positioned: .above, relativeTo: nil)
         addSubview(skipHost, positioned: .above, relativeTo: nil)
         layoutSkipButton()
+    }
+
+    private func layoutChrome() {
+        chromeHost.frame = NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: DetachedWindowChrome.height)
     }
 
     private func showPrompt(
@@ -1376,7 +1448,7 @@ final class OnboardingIntroRootView: NSView {
             completion: completion
         )
         view.autoresizingMask = [.width, .height]
-        view.layoutFrame = layoutFrame
+        view.layoutFrame = surfaceFrame
         replaceContent(with: view, policy: .immediate)
     }
 
@@ -1437,12 +1509,14 @@ final class OnboardingIntroRootView: NSView {
 
     private func applyLayout(to view: NSView?) {
         layoutSkipButton()
+        layoutChrome()
+        let surface = surfaceFrame
         if let view = view as? OnboardingIntroCinematicView {
-            view.layoutFrame = layoutFrame
+            view.layoutFrame = surface
         } else if let view = view as? OnboardingIntroPromptSurfaceView {
-            view.layoutFrame = layoutFrame
+            view.layoutFrame = surface
         } else if let view = view as? OnboardingIntroHostedSurfaceView {
-            view.layoutFrame = layoutFrame
+            view.layoutFrame = surface
         }
     }
 }

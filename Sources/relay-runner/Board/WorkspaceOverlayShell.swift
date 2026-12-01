@@ -386,6 +386,39 @@ final class WorkspaceWindowDragView: NSView {
     }
 }
 
+/// RR-583: whether a surface without the Workspace's tabs (onboarding) is,
+/// or is about to become, a detached window.
+@Observable
+final class DetachedWindowChromeModel {
+    var isDetached = false
+}
+
+/// RR-583: the detached Workspace's top bar for a surface without tabs: the
+/// same window buttons, in the same place, over the same drag area.
+struct DetachedWindowChrome: View {
+    let model: DetachedWindowChromeModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let height = WorkspaceWindowPlacement.topBarHeight + BoardSurfaceLayout.navigationTopPadding
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.isDetached {
+                WorkspaceWindowDragArea()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.height)
+                WorkspaceWindowControls()
+                    .frame(height: BoardSurfaceLayout.navigationHeight)
+                    .padding(.leading, WorkspaceWindowControls.metrics.leadingPadding)
+                    .padding(.top, BoardSurfaceLayout.navigationTopPadding)
+                    .transition(.relayElement)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isDetached)
+    }
+}
+
 /// "Update available" sits just before the clock at the strip's far end,
 /// once Sparkle finds a newer release.
 struct WorkspaceMenuBarUpdateButton: View {
