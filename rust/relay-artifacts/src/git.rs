@@ -6,7 +6,10 @@
 //! Relay's, never Apple's `/usr/bin/git` launcher on a Mac without the
 //! developer tools (RR-569, `resolve`).
 
+mod identity;
 mod resolve;
+
+pub use identity::{RELAY_EMAIL, RELAY_NAME, identity_environment, identity_from};
 
 pub use resolve::{
     APPLE_GIT_LAUNCHER, BUNDLED_IN_CONTENTS, EXTRA_DIRECTORIES, Host, MINIMUM_VERSION, Resolved,
@@ -41,10 +44,10 @@ pub fn environment(additions: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         environment.retain(|(existing, _)| existing != key);
         environment.push((key.into(), value.into()));
     };
-    set("GIT_AUTHOR_NAME", "Relay Runner");
-    set("GIT_AUTHOR_EMAIL", "relay-runner@localhost");
-    set("GIT_COMMITTER_NAME", "Relay Runner");
-    set("GIT_COMMITTER_EMAIL", "relay-runner@localhost");
+    set("GIT_AUTHOR_NAME", RELAY_NAME);
+    set("GIT_AUTHOR_EMAIL", RELAY_EMAIL);
+    set("GIT_COMMITTER_NAME", RELAY_NAME);
+    set("GIT_COMMITTER_EMAIL", RELAY_EMAIL);
     set("LC_ALL", "C");
     for (key, value) in additions {
         set(key, value);

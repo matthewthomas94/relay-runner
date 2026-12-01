@@ -701,6 +701,11 @@ fn start_process(
     for (key, value) in relay_artifacts::git::child_environment() {
         builder.env(key, value);
     }
+    // Their commits carry the user's Git identity, or Relay's on a Mac with
+    // none, so they never stop at Git's identity prompt (RR-573).
+    for (key, value) in relay_artifacts::git::identity_environment(Path::new(cwd)) {
+        builder.env(key, value);
+    }
     for (key, value) in overrides {
         builder.env(key, value);
     }
