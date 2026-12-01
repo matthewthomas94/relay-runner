@@ -349,7 +349,7 @@ struct SessionWheelView: View {
                                            arcWidth: lowEnd - fillFrom)
         return ZStack {
             controlBackground(shape, presentation: presentation)
-            // Hovering or dragging shimmers the fill with the Settings sidebar's dots.
+            // Hovering or dragging shimmers the fill with the skeleton loader's dots.
             if fillLength > 2 {
                 fillShape.fill(SettingsSlider.fillColor(contrast: contrast, isEnabled: enabled))
                     .background(FluxDotsBackground(

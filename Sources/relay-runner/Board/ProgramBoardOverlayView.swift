@@ -1714,7 +1714,7 @@ private struct ProgramAddProjectMenu: View {
 }
 
 /// A project in the Projects panel, styled like a Settings category: no fill
-/// at rest, shimmering dots on hover, and a solid fill while it filters the
+/// at rest, the active action fill on hover, and a solid fill while it filters the
 /// board. Several rows can be selected at once.
 private struct ProgramProjectCard: View {
     let item: ProgramStatusItem
@@ -1774,14 +1774,9 @@ private struct ProgramProjectCard: View {
             .frame(maxWidth: .infinity, minHeight: ProgramBoardLayout.projectRowHeight, alignment: .leading)
             .background {
                 ZStack {
-                    // Hover fills the row with the skeleton loader's
-                    // shimmering dots; a selected row has a solid fill.
-                    FluxDotsBackground(
-                        cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius,
-                        style: .standard,
-                        isVisible: isHovered && !isSelected
-                    )
-                    shape.fill(isSelected ? BoardDarkSurfaceStyle.cardActiveFill : .clear)
+                    // Hover lifts the row to the same active action fill a
+                    // selected row has and the Workspace tabs share.
+                    shape.fill(isSelected || isHovered ? BoardDarkSurfaceStyle.cardActiveFill : .clear)
                     shape.fill(Color.white.opacity(presentation.fillOverlayOpacity))
                 }
             }

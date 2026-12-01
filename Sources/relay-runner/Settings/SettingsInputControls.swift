@@ -56,12 +56,13 @@ struct SettingsMenuOptions<Value: Hashable>: View {
                             .foregroundStyle(SettingsSurfaceColor.primaryText)
                             .padding(.horizontal, GraphicalTheme.spaceS)
                             .frame(height: rowHeight)
-                            // The highlighted option shimmers like a hovered project row.
-                            .background(FluxDotsBackground(
-                                cornerRadius: GraphicalTheme.radiusXS,
-                                style: .standard,
-                                isVisible: focusedIndex == index
-                            ))
+                            // The highlighted option lifts to the active action fill,
+                            // as a hovered project row does.
+                            .background {
+                                RoundedRectangle(cornerRadius: GraphicalTheme.radiusXS, style: .continuous)
+                                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                                    .opacity(focusedIndex == index ? 1 : 0)
+                            }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -132,11 +133,17 @@ private struct SettingsSwitch: View {
     @FocusState private var isFocused: Bool
 
     /// Kit switch: neutral-4 track, neutral-10 when on, neutral-3 when disabled.
-    /// Slightly translucent so the hover dots behind it still read.
+    /// Hovering lifts it: neutral-5 off, and the primary action's hover
+    /// opacity on.
     private var trackFill: Color {
         guard isEnabled else { return GraphicalTheme.neutral3 }
-        if configuration.isOn { return GraphicalTheme.neutral10.opacity(GraphicalTheme.fillThroughDotsOpacity) }
-        return GraphicalTheme.neutral4.opacity(GraphicalTheme.fillThroughDotsOpacity)
+        if configuration.isOn {
+            return isHovered
+                ? BoardDarkSurfaceStyle.primaryActionHoverFill
+                : GraphicalTheme.neutral10.opacity(GraphicalTheme.fillThroughDotsOpacity)
+        }
+        return (isHovered ? GraphicalTheme.neutral5 : GraphicalTheme.neutral4)
+            .opacity(GraphicalTheme.fillThroughDotsOpacity)
     }
 
     /// Kit thumb: black, neutral-6 when disabled.
@@ -149,11 +156,6 @@ private struct SettingsSwitch: View {
             HStack(spacing: 8) {
                 Capsule()
                     .fill(trackFill)
-                    .background(FluxDotsBackground(
-                        cornerRadius: SettingsSwitchMetrics.trackSize.height / 2,
-                        style: .standard,
-                        isVisible: isHovered
-                    ))
                     .overlay {
                         Capsule().strokeBorder(
                             SettingsSurfaceColor.focusRing.opacity(isFocused ? 1 : 0),
@@ -291,9 +293,10 @@ struct SettingsSlider: View {
     /// Keeps the thumb clear of the rounded ends.
     static let thumbInset: CGFloat = 8
 
-    /// The value fill: the kit's neutral-10 indicator, neutral-5 when disabled,
-    /// translucent so the hover dots behind it still read.
-    static func fillColor(contrast: ColorSchemeContrast, isEnabled: Bool = true) -> Color {
+    /// The value fill: the kit's neutral-10 indicator, neutral-5 when disabled.
+    /// Hovering or dragging lifts it to the primary action's hover opacity.
+    static func fillColor(contrast: ColorSchemeContrast, isEnabled: Bool = true, isActive: Bool = false) -> Color {
+        if isEnabled && isActive && contrast != .increased { return BoardDarkSurfaceStyle.primaryActionHoverFill }
         let opacity = contrast == .increased ? 1 : GraphicalTheme.fillThroughDotsOpacity
         return (isEnabled ? GraphicalTheme.neutral10 : GraphicalTheme.neutral5).opacity(opacity)
     }
@@ -333,12 +336,7 @@ struct SettingsSlider: View {
             ZStack {
                 ProgramBoardInteractiveBackground(shape: .custom(AnyShape(shape)), presentation: presentation,
                                                   disabled: !isEnabled, usesCardStyle: true)
-                shape.fill(Self.fillColor(contrast: contrast, isEnabled: isEnabled))
-                    .background(FluxDotsBackground(
-                        cornerRadius: SharedActionButtonMetrics.cornerRadius,
-                        style: .standard,
-                        isVisible: isEnabled && (isHovered || isDragging)
-                    ))
+                shape.fill(Self.fillColor(contrast: contrast, isEnabled: isEnabled, isActive: isHovered || isDragging))
                     .mask(alignment: .leading) {
                         Rectangle().frame(width: fraction >= 1 ? width : thumb)
                     }

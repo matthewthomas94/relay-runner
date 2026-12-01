@@ -524,13 +524,12 @@ private struct SettingsCategoryButton: View {
             .frame(maxWidth: .infinity, minHeight: ProgramBoardLayout.projectRowHeight, alignment: .leading)
             .background {
                 ZStack {
-                    // Hover fills the row with the skeleton loader's
-                    // shimmering dots; a selected row keeps its solid fill.
-                    FluxDotsBackground(
-                        cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius,
-                        style: .standard,
-                        isVisible: isHovered && !selected
-                    )
+                    // Hover lifts the row to the active action fill, as a
+                    // project row and a Workspace tab do; a selected row keeps
+                    // the fill the sidebar glides under it.
+                    RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                        .opacity(isHovered && !selected ? 1 : 0)
                     RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius, style: .continuous)
                         .fill(Color.white.opacity(presentation.fillOverlayOpacity))
                 }
