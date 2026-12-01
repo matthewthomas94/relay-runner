@@ -251,6 +251,7 @@ private struct WorkspaceList: View {
             }
         }
         .refreshable { await refresh() }
+        .scrollIndicators(.hidden)
         // The list fades out at its top edge, as the Agents chat does. Tickets
         // pass straight under the project tabs' glass (user, 2026-11-27).
         .mask {
