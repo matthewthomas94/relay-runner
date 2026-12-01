@@ -95,10 +95,9 @@ enum ProgramBoardLayout {
     }
 }
 
-enum ProgramWorkspaceDotMatrixStyle {
+enum ProgramWorkspaceModalBackdropStyle {
     static let backdropOpacity: Double = 0.55
     static let backgroundBlurRadius: CGFloat = 6
-    static let intensity: Double = 1
     static let layerZIndex: Double = 2.5
     static let modalContentZIndex: Double = 3
     static let allowsHitTesting = false
@@ -120,7 +119,7 @@ enum ProgramWorkspaceModalMotion {
         .programBoardLeaving(panelStyle, replacing: replacing)
     }
 
-    /// The full-bleed dot-matrix backdrop only fades.
+    /// The full-bleed dim behind a modal only fades.
     static var backdropTransition: AnyTransition {
         .asymmetric(
             insertion: .opacity.animation(RelayMotion.enter),
@@ -164,7 +163,7 @@ enum ProgramWorkspaceModalKind: Equatable {
     case dialog
 }
 
-struct ProgramWorkspaceDotMatrixPresentation: Equatable {
+struct ProgramWorkspaceModalPresentation: Equatable {
     let modalKind: ProgramWorkspaceModalKind
     let isVisible: Bool
     let surfaceHeight: CGFloat
@@ -182,7 +181,7 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         showsDialog: Bool = false,
         viewportHeight: CGFloat,
         fillsViewport: Bool = false
-    ) -> ProgramWorkspaceDotMatrixPresentation {
+    ) -> ProgramWorkspaceModalPresentation {
         let modalKind: ProgramWorkspaceModalKind
         if showsHistory {
             modalKind = .history
@@ -199,16 +198,16 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         } else {
             modalKind = .none
         }
-        return ProgramWorkspaceDotMatrixPresentation(
+        return ProgramWorkspaceModalPresentation(
             modalKind: modalKind,
             isVisible: modalKind != .none,
             surfaceHeight: fillsViewport
                 ? max(0, viewportHeight)
                 : min(max(0, viewportHeight), ProgramBoardBackdropStyle.backdropHeight),
-            backdropOpacity: ProgramWorkspaceDotMatrixStyle.backdropOpacity,
-            allowsHitTesting: ProgramWorkspaceDotMatrixStyle.allowsHitTesting,
-            layerZIndex: ProgramWorkspaceDotMatrixStyle.layerZIndex,
-            modalContentZIndex: ProgramWorkspaceDotMatrixStyle.modalContentZIndex
+            backdropOpacity: ProgramWorkspaceModalBackdropStyle.backdropOpacity,
+            allowsHitTesting: ProgramWorkspaceModalBackdropStyle.allowsHitTesting,
+            layerZIndex: ProgramWorkspaceModalBackdropStyle.layerZIndex,
+            modalContentZIndex: ProgramWorkspaceModalBackdropStyle.modalContentZIndex
         )
     }
 }
@@ -519,7 +518,7 @@ struct ProgramBoardOverlayView: View {
             width: viewportSize.width,
             height: surfaceHeight
         )
-        let dotMatrixPresentation = ProgramWorkspaceDotMatrixPresentation.resolve(
+        let modalPresentation = ProgramWorkspaceModalPresentation.resolve(
             showsTicketDetail: model.selectedTicketDetail != nil
                 || model.historyTicketModal != nil
                 || model.noteBodyModal != nil,
@@ -530,8 +529,8 @@ struct ProgramBoardOverlayView: View {
             viewportHeight: viewportSize.height,
             fillsViewport: workspace.isDetached
         )
-        let backgroundBlurRadius = dotMatrixPresentation.isVisible
-            ? ProgramWorkspaceDotMatrixStyle.backgroundBlurRadius
+        let backgroundBlurRadius = modalPresentation.isVisible
+            ? ProgramWorkspaceModalBackdropStyle.backgroundBlurRadius
             : 0
         // A modal that replaces another (ticket detail to edit and back)
         // waits for it to leave; one opening over the board arrives at once.
@@ -547,7 +546,7 @@ struct ProgramBoardOverlayView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { value in
-                    if dotMatrixPresentation.isVisible {
+                    if modalPresentation.isVisible {
                         dismissActiveModal()
                     } else if !workspace.isDetached,
                               !ProgramBoardBackdropStyle.contains(value.location, viewportSize: viewportSize) {
@@ -567,12 +566,12 @@ struct ProgramBoardOverlayView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
             .blur(radius: backgroundBlurRadius)
-            .allowsHitTesting(!dotMatrixPresentation.isVisible)
+            .allowsHitTesting(!modalPresentation.isVisible)
             .zIndex(2)
 
             HStack(spacing: 12) {
                 WorkspaceMenuBarUpdateButton(updater: workspace.updater)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
             }
             .frame(height: BoardSurfaceLayout.navigationHeight)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
@@ -593,7 +592,7 @@ struct ProgramBoardOverlayView: View {
                     .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
                     .transition(.programBoardLeaving(.surface, replacing: true))
                 } else if workspace.selectedTab == .systemSettings, let settingsContent {
                     VStack(spacing: 0) {
@@ -604,7 +603,7 @@ struct ProgramBoardOverlayView: View {
                     .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
                     .transition(.programBoardLeaving(.surface, replacing: true))
                 } else if workspace.selectedTab == .history {
                     historyTab
@@ -660,7 +659,7 @@ struct ProgramBoardOverlayView: View {
                         alignment: contentPresentation.fillsWorkspace ? .center : .top
                     )
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
                     .id(contentPresentation)
                     .transition(.programBoardLeaving(.surface, replacing: true))
                 }
@@ -670,11 +669,11 @@ struct ProgramBoardOverlayView: View {
 
             ProgramDragPreviewLayer(model: model)
                 .blur(radius: backgroundBlurRadius)
-                .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                .allowsHitTesting(!modalPresentation.isVisible)
 
-            if dotMatrixPresentation.isVisible {
-                ProgramWorkspaceDotMatrixLayer(presentation: dotMatrixPresentation)
-                    .zIndex(dotMatrixPresentation.layerZIndex)
+            if modalPresentation.isVisible {
+                ProgramWorkspaceModalDimLayer(presentation: modalPresentation)
+                    .zIndex(modalPresentation.layerZIndex)
                     .transition(ProgramWorkspaceModalMotion.backdropTransition)
             }
 
@@ -807,13 +806,13 @@ struct ProgramBoardOverlayView: View {
             model.closeViewedDetail()
             onWorkspaceTabChange(tab)
         }
-        .onChange(of: dotMatrixPresentation.modalKind, initial: true) { _, kind in
+        .onChange(of: modalPresentation.modalKind, initial: true) { _, kind in
             presentedModalKind = kind
         }
         .onPreferenceChange(ProgramColumnFramesKey.self) { model.columnFrames = $0 }
         .animation(
             ProgramWorkspaceModalMotion.animation(reduceMotion: reduceMotion),
-            value: dotMatrixPresentation.modalKind
+            value: modalPresentation.modalKind
         )
     }
 
@@ -878,144 +877,19 @@ private struct ProgramBoardBackdropShape: Shape {
     }
 }
 
-private struct ProgramWorkspaceDotMatrixLayer: View {
-    let presentation: ProgramWorkspaceDotMatrixPresentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// The dim over the board while a modal is open. The board behind it is
+/// blurred separately.
+private struct ProgramWorkspaceModalDimLayer: View {
+    let presentation: ProgramWorkspaceModalPresentation
 
     var body: some View {
-        ZStack {
-            ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
-                .fill(Color.black.opacity(presentation.backdropOpacity))
-
-            ProgramWorkspaceDotMatrixView(reduceMotion: reduceMotion)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: presentation.surfaceHeight)
-        .clipShape(
-            ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
-        )
-        .allowsHitTesting(presentation.allowsHitTesting)
-        .accessibilityHidden(true)
+        ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
+            .fill(Color.black.opacity(presentation.backdropOpacity))
+            .frame(maxWidth: .infinity)
+            .frame(height: presentation.surfaceHeight)
+            .allowsHitTesting(presentation.allowsHitTesting)
+            .accessibilityHidden(true)
     }
-}
-
-private struct ProgramWorkspaceDotMatrixView: NSViewRepresentable {
-    let reduceMotion: Bool
-
-    func makeNSView(context: Context) -> WorkspaceDotMatrixHostView {
-        WorkspaceDotMatrixHostView(reduceMotion: reduceMotion)
-    }
-
-    func updateNSView(_ nsView: WorkspaceDotMatrixHostView, context: Context) {
-        nsView.update(reduceMotion: reduceMotion)
-    }
-
-    static func dismantleNSView(_ nsView: WorkspaceDotMatrixHostView, coordinator: ()) {
-        nsView.stop()
-    }
-}
-
-/// The modal backdrop's dot matrix. The particle renderer lays out the
-/// dots and their colour; they shimmer as the skeleton loaders do, one shape
-/// layer per snake position animated by Core Animation, with each snake's
-/// head at the dots' full colour.
-final class WorkspaceDotMatrixHostView: NSView {
-    private let grid = ParticleFieldRenderer(coverage: .fullBounds)
-    private let phaseLayers = (0..<DotColumnSnakeAnimation.phases).map { _ in CAShapeLayer() }
-    private var laidOutSize: CGSize = .zero
-    private var reduceMotion: Bool
-    private var isStopped = false
-
-    /// Lifts the snake's head to opacity 1, so lit dots keep the design colour.
-    static let shimmerScale: Float = 1 / DotColumnSnakeAnimation.levels[0]
-
-    override var isFlipped: Bool { true }
-
-    init(reduceMotion: Bool) {
-        self.reduceMotion = reduceMotion
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.masksToBounds = true
-        let color = ParticleFieldRenderer.Theme.workspace.baseHighlight
-        let fill = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [color.r, color.g, color.b, 1])
-        for phaseLayer in phaseLayers {
-            phaseLayer.fillColor = fill
-            phaseLayer.actions = ["path": NSNull(), "bounds": NSNull(), "position": NSNull()]
-            layer?.addSublayer(phaseLayer)
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func layout() {
-        super.layout()
-        guard bounds.size != laidOutSize else { return }
-        laidOutSize = bounds.size
-        let paths = phaseLayers.map { _ in CGMutablePath() }
-        let height = bounds.height
-        for dot in grid.restingDots(for: .workspace, size: bounds.size) {
-            // The renderer's grid is y-up; this view is flipped.
-            let center = CGPoint(x: dot.center.x, y: height - dot.center.y)
-            let phase = DotColumnSnakeAnimation.position(column: dot.column, row: dot.row)
-            paths[phase].addEllipse(in: CGRect(x: center.x - dot.radius, y: center.y - dot.radius,
-                                               width: dot.radius * 2, height: dot.radius * 2))
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (phaseLayer, path) in zip(phaseLayers, paths) {
-            phaseLayer.frame = bounds
-            phaseLayer.path = path
-        }
-        CATransaction.commit()
-        applyShimmer()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsLayout = true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    func update(reduceMotion: Bool) {
-        self.reduceMotion = reduceMotion
-        isStopped = false
-        applyShimmer()
-    }
-
-    func stop() {
-        isStopped = true
-        for phaseLayer in phaseLayers {
-            phaseLayer.removeAnimation(forKey: SkeletonLoaderView.shimmerKey)
-        }
-    }
-
-    private func applyShimmer() {
-        guard !isStopped else { return }
-        if reduceMotion {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for (phase, phaseLayer) in phaseLayers.enumerated() {
-                phaseLayer.removeAnimation(forKey: SkeletonLoaderView.shimmerKey)
-                phaseLayer.opacity = min(1, DotColumnSnakeAnimation.restingOpacity(forPhase: phase) * Self.shimmerScale)
-            }
-            CATransaction.commit()
-        } else {
-            DotColumnSnakeAnimation.run(on: phaseLayers, scale: Self.shimmerScale)
-        }
-    }
-
-    var isAnimationRunning: Bool {
-        phaseLayers.contains { $0.animation(forKey: SkeletonLoaderView.shimmerKey) != nil }
-    }
-
-    /// The dots each snake position draws, for tests.
-    var shimmerLayers: [CAShapeLayer] { phaseLayers }
 }
 
 private struct ProgramBoardModalLayer<Content: View>: View {
@@ -1043,7 +917,7 @@ private struct ProgramBoardModalLayer<Content: View>: View {
         .frame(height: availableHeight
             ?? BoardSurfaceLayout.columnTopPadding + columnHeight + ProgramBoardBackdropStyle.bottomPadding)
         .frame(maxHeight: .infinity, alignment: .top)
-        .zIndex(ProgramWorkspaceDotMatrixStyle.modalContentZIndex)
+        .zIndex(ProgramWorkspaceModalBackdropStyle.modalContentZIndex)
     }
 }
 
@@ -5081,7 +4955,7 @@ private struct ProgramBoardColumnChrome: ViewModifier {
 
     static func shadowColor(for theme: ParticleFieldRenderer.Theme?) -> Color {
         switch theme {
-        case .idle, .stt, .tts, .workspace, nil:
+        case .idle, .stt, .tts, nil:
             return Color.black.opacity(BoardDarkSurfaceStyle.shadowOpacity)
         }
     }

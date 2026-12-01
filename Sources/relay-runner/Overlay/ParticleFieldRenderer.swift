@@ -11,13 +11,12 @@ final class ParticleFieldRenderer {
         case idle   // white orb
         case stt    // yellow/amber
         case tts    // blue/purple
-        case workspace  // modal backdrop, Graphical neutral-2
 
         var baseHue: CGFloat {
             switch self {
             case .stt: return 0.04    // deeper blood orange
             case .tts: return 0.68    // blue-purple
-            case .idle, .workspace: return 0
+            case .idle: return 0
             }
         }
 
@@ -25,7 +24,7 @@ final class ParticleFieldRenderer {
             switch self {
             case .stt: return 0.95
             case .tts: return 0.80
-            case .idle, .workspace: return 0
+            case .idle: return 0
             }
         }
 
@@ -34,7 +33,7 @@ final class ParticleFieldRenderer {
             switch self {
             case .stt: return 0.32
             case .tts: return 0.44
-            case .idle, .workspace: return 1
+            case .idle: return 1
             }
         }
 
@@ -46,20 +45,18 @@ final class ParticleFieldRenderer {
             case .idle: return (1, 1, 1)
             case .stt: return (1.000, 0.965, 0.900)
             case .tts: return (0.992, 0.918, 0.859)
-            case .workspace: return (0x0c / 255.0, 0x0f / 255.0, 0x13 / 255.0)
             }
         }
     }
 
     enum Coverage {
         case lowerScreen
-        case fullBounds
         case agentOrb
 
         var boundsFraction: CGFloat {
             switch self {
             case .lowerScreen: return 0.44
-            case .fullBounds, .agentOrb: return 1
+            case .agentOrb: return 1
             }
         }
     }
@@ -260,21 +257,20 @@ final class ParticleFieldRenderer {
 
     func transition(to theme: Theme?, reduceMotion: Bool = false,
                     now: CFTimeInterval = CACurrentMediaTime()) {
-        let resolvedReduceMotion = reduceMotion || theme == .workspace
-        guard theme != currentTheme || resolvedReduceMotion != self.reduceMotion else { return }
+        guard theme != currentTheme || reduceMotion != self.reduceMotion else { return }
         if coverage == .agentOrb, theme != currentTheme {
             previousOrbColor = displayedOrbColor
             orbColorStartedAt = now
         }
         if coverage != .agentOrb, let currentTheme, let theme, currentTheme != theme,
-           !resolvedReduceMotion {
+           !reduceMotion {
             previousTheme = currentTheme
             themeChangedAt = now
         } else if theme != currentTheme {
             previousTheme = nil
         }
         currentTheme = theme
-        self.reduceMotion = resolvedReduceMotion
+        self.reduceMotion = reduceMotion
         applyPresentation()
 
         guard theme != nil else {
@@ -284,7 +280,7 @@ final class ParticleFieldRenderer {
             return
         }
 
-        if resolvedReduceMotion {
+        if reduceMotion {
             stopAnimation()
             renderFrame(at: now)
         } else {
@@ -458,10 +454,7 @@ final class ParticleFieldRenderer {
             let radius = dot.baseRadius * radiusScale
             guard radius > 0.1 else { continue }
 
-            // Preserve the exact design color for the static workspace matrix.
-            let baseAlpha = theme == .workspace
-                ? dot.baseAlpha
-                : dot.baseAlpha * (1.0 + wave * 0.1)
+            let baseAlpha = dot.baseAlpha * (1.0 + wave * 0.1)
             let alpha = baseAlpha * alphaScale
             guard baseAlpha > 0.02, alpha > 0.002 else { continue }
 
@@ -624,21 +617,6 @@ final class ParticleFieldRenderer {
         return CGFloat(wave1 + wave2 + wave3) / 1.7
     }
 
-    /// A still field's dots as drawn at rest, for layers that animate them
-    /// on the GPU instead: centres in the bitmap's y-up space, the grid
-    /// column and row, and the radius after the resting wave.
-    func restingDots(for theme: Theme, size: CGSize)
-        -> [(center: CGPoint, column: Int, row: Int, radius: CGFloat)] {
-        buildDotGrid(theme: theme, size: size).compactMap { dot in
-            let radius = dot.baseRadius * (1.0 + Self.wave(x: dot.x, y: dot.y, elapsed: 0) * 0.2)
-            guard radius > 0.1, dot.baseAlpha > 0.02 else { return nil }
-            return (CGPoint(x: dot.x, y: dot.y),
-                    Int((dot.x - spacing / 2) / spacing),
-                    Int((dot.y - spacing / 2) / spacing),
-                    radius)
-        }
-    }
-
     private func buildDotGrid(theme: Theme, size: CGSize) -> [Dot] {
         let fieldHeight = min(
             size.height,
@@ -649,9 +627,6 @@ final class ParticleFieldRenderer {
 
         let centerX = size.width / 2
         let sigma = size.width * 0.45
-        let workspaceCenterY = fieldHeight / 2
-        let workspaceSigmaX = max(1, size.width * 0.30)
-        let workspaceSigmaY = max(1, fieldHeight * 0.30)
 
         var result: [Dot] = []
         result.reserveCapacity(cols * rows)
@@ -665,27 +640,14 @@ final class ParticleFieldRenderer {
                 let y = CGFloat(row) * spacing + spacing / 2
 
                 let verticalT = CGFloat(row) / CGFloat(max(1, rows - 1))
-                let combined: CGFloat
-                if theme == .workspace {
-                    let dx = x - centerX
-                    let dy = y - workspaceCenterY
-                    let horizontalFactor = exp(
-                        -(dx * dx) / (2 * workspaceSigmaX * workspaceSigmaX)
-                    )
-                    let verticalFactor = exp(
-                        -(dy * dy) / (2 * workspaceSigmaY * workspaceSigmaY)
-                    )
-                    combined = horizontalFactor * verticalFactor
-                } else {
-                    let verticalFactor = pow(1.0 - verticalT, 1.6)
-                    let dx = x - centerX
-                    let horizontalFactor = exp(-(dx * dx) / (2 * sigma * sigma))
-                    combined = verticalFactor * horizontalFactor
-                }
+                let verticalFactor = pow(1.0 - verticalT, 1.6)
+                let dx = x - centerX
+                let horizontalFactor = exp(-(dx * dx) / (2 * sigma * sigma))
+                let combined = verticalFactor * horizontalFactor
                 guard combined > 0.02 else { continue }
 
                 let dotRadius = minDotRadius + (maxDotRadius - minDotRadius) * combined
-                let dotAlpha = theme == .workspace ? 1.0 : 0.2 + 0.6 * combined
+                let dotAlpha = 0.2 + 0.6 * combined
 
                 // Per-dot color variation
                 seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -696,7 +658,7 @@ final class ParticleFieldRenderer {
                 let r3 = CGFloat(seed >> 33) / CGFloat(UInt32.max)
 
                 var cr: CGFloat = 0, cg: CGFloat = 0, cb: CGFloat = 0, ca: CGFloat = 0
-                if theme == .workspace || theme == .idle {
+                if theme == .idle {
                     let color = theme.baseHighlight
                     cr = color.r
                     cg = color.g

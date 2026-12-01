@@ -129,6 +129,11 @@ final class BoardOverlayScrollContainer: NSView {
 
     private func setup() {
         wantsLayer = true
+        // Every scroll step moves the hosted content, which AppKit reports
+        // as a safe-area change. Followed, it schedules an update that
+        // re-lays out the whole Workspace once a frame (RR-599). The content
+        // pads itself, so it ignores the safe area.
+        hostingView.safeAreaRegions = []
         hostingView.onLayout = { [weak self] in
             guard let self, !self.isPerformingLayout else { return }
             self.layoutDocument()
