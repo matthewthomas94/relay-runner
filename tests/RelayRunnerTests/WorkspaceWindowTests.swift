@@ -103,6 +103,56 @@ final class WorkspaceWindowTests: XCTestCase {
         XCTAssertNil(WorkspaceWindowPlacement.dockScreenIndex(builtInFlags: []))
     }
 
+    func testCloseDocksToThePointersDisplayThenTheWindowsThenTheDockDisplay() {
+        let frames = [
+            CGRect(x: 0, y: 0, width: 1512, height: 982),
+            CGRect(x: 1512, y: 0, width: 2560, height: 1440),
+        ]
+        XCTAssertEqual(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: 2000, y: 700), in: frames), 1)
+        XCTAssertEqual(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: 10, y: 10), in: frames), 0)
+        XCTAssertNil(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: -50, y: 10), in: frames))
+
+        // The pointer wins over the window and the built-in display.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: 1, windowIndex: 0, builtInFlags: [true, false]),
+            1
+        )
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: 0, windowIndex: 1, builtInFlags: [false, true]),
+            0
+        )
+        // With no pointer display the window's display is next.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: 1, builtInFlags: [true, false]),
+            1
+        )
+        // With neither, the built-in display, else the main one.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: [false, true]),
+            1
+        )
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: [false, false]),
+            0
+        )
+        XCTAssertNil(WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: []))
+    }
+
+    func testDockedFrameOnADisplayWithoutANotchHangsFromItsTopCentre() {
+        let external = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let geometry = NotchStatusDisplayGeometry(screenFrame: external)
+        let plan = BoardRevealTransitionPlanner.plan(for: geometry)
+
+        let docked = ProgramBoardOverlayController.dockedFrame(for: geometry)
+
+        XCTAssertEqual(docked.minX, external.minX)
+        XCTAssertEqual(docked.width, external.width)
+        XCTAssertEqual(docked.maxY, external.maxY)
+        XCTAssertEqual(docked.height, plan.expandedFrame.height)
+        // The pull-in lands on the display's centre, as there is no notch.
+        XCTAssertEqual(plan.compactFrame.midX, external.width / 2, accuracy: 0.5)
+    }
+
     // MARK: Close paths
 
     func testToggleDocksAndAnimatesWhileTheWindowButtonAndShortcutHideAtOnce() {

@@ -63,6 +63,30 @@ enum WorkspaceWindowPlacement {
     static func dockScreen(_ screens: [NSScreen] = NSScreen.screens) -> NSScreen? {
         dockScreenIndex(builtInFlags: screens.map(\.isBuiltIn)).map { screens[$0] }
     }
+
+    /// The index of the first of `screenFrames` that holds `point`.
+    static func screenIndex(containing point: CGPoint, in screenFrames: [CGRect]) -> Int? {
+        screenFrames.firstIndex { $0.contains(point) }
+    }
+
+    /// The display a close flies back to: the one under the pointer when the
+    /// close starts, else the one the window is on, else `dockScreenIndex`.
+    static func closeScreenIndex(pointerIndex: Int?, windowIndex: Int?, builtInFlags: [Bool]) -> Int? {
+        pointerIndex ?? windowIndex ?? dockScreenIndex(builtInFlags: builtInFlags)
+    }
+
+    /// `closeScreenIndex` for the attached displays.
+    static func closeScreen(
+        pointer: CGPoint,
+        windowScreen: NSScreen?,
+        screens: [NSScreen] = NSScreen.screens
+    ) -> NSScreen? {
+        closeScreenIndex(
+            pointerIndex: screenIndex(containing: pointer, in: screens.map(\.frame)),
+            windowIndex: windowScreen.flatMap { window in screens.firstIndex { $0 == window } },
+            builtInFlags: screens.map(\.isBuiltIn)
+        ).map { screens[$0] }
+    }
 }
 
 /// How a request to close the Workspace plays out.
