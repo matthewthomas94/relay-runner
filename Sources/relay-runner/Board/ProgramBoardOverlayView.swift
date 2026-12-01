@@ -1179,7 +1179,7 @@ private struct ProgramButtonCursor: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func programButtonCursor(enabled: Bool = true) -> some View {
         modifier(ProgramButtonCursor(enabled: enabled))
     }
@@ -2800,7 +2800,6 @@ private struct ProgramNoteDetailPanel: View {
     let onRetry: () -> Void
     let onMetadataRetry: () -> Void
     let onDelete: () -> Void
-    @State private var confirmsDelete = false
     let recoveryOffer: MeetingNoteRecoveryOffer?
     let recoveryInFlight: Bool
     let recoveryErrorMessage: String?
@@ -2832,12 +2831,6 @@ private struct ProgramNoteDetailPanel: View {
 
     var body: some View {
         content.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .graphicalAlert(
-            "Delete this note?",
-            isPresented: $confirmsDelete,
-            message: "This removes the note from your library.",
-            actions: [GraphicalDialogAction("Delete", role: .destructive, action: onDelete)]
-        )
     }
 
     private var content: some View {
@@ -2855,14 +2848,11 @@ private struct ProgramNoteDetailPanel: View {
             }
 
             HStack(alignment: .center, spacing: 8) {
-                ProgramDetailActionButton(
-                    icon: .trash, title: "Delete",
+                ConfirmDeleteButton(
                     disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
                     help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
-                    destructive: true
-                ) {
-                    confirmsDelete = true
-                }
+                    action: onDelete
+                )
                 ProgramDetailActionButton(
                     icon: .copy, title: "Copy note",
                     disabled: !detail.canCopyNote,
@@ -3119,18 +3109,6 @@ struct ProgramTicketDetailPanel: View {
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .lineLimit(2)
                     }
-                    Text(detail.projectName)
-                        .font(AppTypography.font(.label))
-                        .foregroundStyle(ProgramBoardStyle.secondaryText)
-                        .lineLimit(1)
-                    if let projectPath = detail.identity?.projectPath {
-                        Text(projectPath)
-                            .font(AppTypography.monospacedFont(size: 10, weight: .regular))
-                            .foregroundStyle(ProgramBoardStyle.mutedText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .transition(.relayText)
-                    }
                 }
                 Spacer(minLength: 0)
                 ProgramIconButton(icon: .x, help: "Close details", action: onClose)
@@ -3148,12 +3126,9 @@ struct ProgramTicketDetailPanel: View {
                     }
                     .transition(.relayElement)
                 }
-                ProgramDetailActionButton(
-                    icon: .trash,
-                    title: "Delete",
+                ConfirmDeleteButton(
                     disabled: deleteRequest == nil,
-                    help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket",
-                    destructive: true
+                    help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
                 ) {
                     if let deleteRequest {
                         onDelete(deleteRequest)
@@ -3187,7 +3162,7 @@ struct ProgramTicketDetailPanel: View {
 
             BoardOverlayScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ProgramDetailMetadata(rows: metadataRows)
+                    ProgramDetailMetadata(rows: detail.metadataRows)
                     ProgramDetailSection(
                         title: "Description",
                         text: detail.description ?? "No description in the ticket file."
@@ -3238,49 +3213,6 @@ struct ProgramTicketDetailPanel: View {
             runID: detail.ticket?.runId,
             spikeReport: detail.spikeReport
         ).isVisible
-    }
-
-    private var metadataRows: [ProgramDetailRow] {
-        var rows: [ProgramDetailRow] = []
-        append("Status", detail.item.status ?? detail.ticket?.status.rawValue, to: &rows)
-        append("Priority", detail.item.priority ?? detail.ticket?.priority.rawValue, to: &rows)
-        append("Execution mode", detail.item.executionMode ?? detail.ticket?.executionMode.rawValue, to: &rows)
-        append("Ticket state", detail.item.ticketState, to: &rows)
-        append("Run state", detail.item.runState, to: &rows)
-        append("Run ID", detail.item.runID.map { "run \($0)" }, to: &rows, prettify: false)
-        append("Attempt", detail.item.attempt, to: &rows, prettify: false)
-        append("Branch", detail.item.branch, to: &rows, prettify: false)
-        append("Provider", detail.item.provider, to: &rows, prettify: false)
-        append("Worker model", detail.item.workerModel, to: &rows, prettify: false)
-        append("Worker effort", detail.item.workerEffort, to: &rows)
-        append("Sizing rationale", detail.item.workerSizingRationale, to: &rows, prettify: false)
-        append("Provider notes", detail.item.workerProviderNotes, to: &rows, prettify: false)
-        if !detail.item.dependsOn.isEmpty {
-            rows.append(ProgramDetailRow(label: "Depends on", value: detail.item.dependsOn.joined(separator: ", ")))
-        } else if let ticket = detail.ticket, !ticket.dependsOn.isEmpty {
-            rows.append(ProgramDetailRow(label: "Depends on", value: ticket.dependsOn.joined(separator: ", ")))
-        }
-        if !detail.item.blockedBy.isEmpty {
-            rows.append(ProgramDetailRow(label: "Waiting on", value: detail.item.blockedBy.joined(separator: ", ")))
-        }
-        append("Activity", detail.item.activity, to: &rows, prettify: false)
-        append("Last error", detail.item.visibleLastError, to: &rows, prettify: false)
-        if detail.ticket?.canceled == true {
-            rows.append(ProgramDetailRow(label: "Canceled", value: "Yes"))
-        }
-        return rows
-    }
-
-    private func append(
-        _ label: String,
-        _ value: String?,
-        to rows: inout [ProgramDetailRow],
-        prettify: Bool = true
-    ) {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-            return
-        }
-        rows.append(ProgramDetailRow(label: label, value: prettify ? value.displayLabel : value))
     }
 
     private func revealTicket() {
@@ -3635,10 +3567,36 @@ private struct ProgramTicketImageFailure: View {
     }
 }
 
-private struct ProgramDetailRow: Identifiable {
+struct ProgramDetailRow: Identifiable, Equatable {
     let label: String
     let value: String
     var id: String { label }
+}
+
+extension ProgramTicketDetail {
+    /// RR-593: the only fields the ticket modal shows, in order. Everything
+    /// else stays in the ticket file for agents.
+    static let metadataLabels = [
+        "Status", "Priority", "Ticket state", "Branch", "Provider", "Worker effort", "Activity",
+    ]
+
+    var metadataRows: [ProgramDetailRow] {
+        let values: [(String, String?, Bool)] = [
+            ("Status", item.status ?? ticket?.status.rawValue, true),
+            ("Priority", item.priority ?? ticket?.priority.rawValue, true),
+            ("Ticket state", item.ticketState, true),
+            ("Branch", item.branch, false),
+            ("Provider", item.provider, false),
+            ("Worker effort", item.workerEffort, true),
+            ("Activity", item.activity, false),
+        ]
+        return values.compactMap { label, value, prettify in
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+                return nil
+            }
+            return ProgramDetailRow(label: label, value: prettify ? value.displayLabel : value)
+        }
+    }
 }
 
 /// Two equal columns filled row by row. Each cell keeps its identity, so a
@@ -4021,11 +3979,7 @@ private struct ProgramTicketEditModal: View {
                     .foregroundStyle(ProgramBoardStyle.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                ProgramIconButton(
-                    icon: .trash,
-                    help: "Delete ticket",
-                    iconColor: ProgramBoardStyle.red
-                ) {
+                ConfirmDeleteButton(disabled: false, help: "Delete ticket") {
                     onDelete(deleteRequest)
                 }
                 ProgramIconButton(icon: .x, help: "Cancel edit", action: onCancel)
