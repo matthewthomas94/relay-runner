@@ -310,4 +310,94 @@ final class WorkspaceWindowTests: XCTestCase {
         }
         XCTAssertTrue(condition(), "Timed out waiting until \(label)")
     }
+
+    // MARK: RR-586 toggle exposure
+
+    private typealias Exposure = WorkspaceToggleExposure
+    private let ownPID: Int32 = 100
+    private let panelBounds = CGRect(x: 100, y: 100, width: 1000, height: 600)
+
+    private func window(
+        _ number: Int, pid: Int32 = 200, layer: Int = 0, alpha: Double = 1, _ bounds: CGRect
+    ) -> Exposure.ListedWindow {
+        Exposure.ListedWindow(number: number, ownerPID: pid, layer: layer, alpha: alpha, bounds: bounds)
+    }
+
+    private func exposureAction(
+        detached: Bool = true,
+        miniaturized: Bool = false,
+        onActiveSpace: Bool = true,
+        fullScreen: Bool = false,
+        appActive: Bool = false,
+        keyOrMain: Bool = false,
+        windows: [Exposure.ListedWindow]
+    ) -> Exposure.Action {
+        Exposure.action(
+            isDetached: detached,
+            isMiniaturized: miniaturized,
+            isOnActiveSpace: onActiveSpace,
+            isFullScreen: fullScreen,
+            appIsActive: appActive,
+            panelIsKeyOrMain: keyOrMain,
+            panelNumber: 1,
+            panelBounds: panelBounds,
+            ownPID: ownPID,
+            windows: windows
+        )
+    }
+
+    func testExposedWithNoOverlapDocks() {
+        let other = window(2, CGRect(x: 1200, y: 0, width: 300, height: 300))
+        XCTAssertEqual(exposureAction(windows: [other, window(1, panelBounds)]), .dock)
+    }
+
+    func testCoveredByAHigherWindowRaises() {
+        let cover = window(2, CGRect(x: 0, y: 0, width: 800, height: 500))
+        XCTAssertEqual(exposureAction(windows: [cover, window(1, panelBounds)]), .raise)
+    }
+
+    func testOverlapByALowerWindowDocks() {
+        let behind = window(2, CGRect(x: 0, y: 0, width: 2000, height: 1000))
+        XCTAssertEqual(exposureAction(windows: [window(1, panelBounds), behind]), .dock)
+    }
+
+    func testMinimisedPanelRaises() {
+        XCTAssertEqual(exposureAction(miniaturized: true, windows: []), .raise)
+    }
+
+    func testInactiveAppWithNoOverlapDocks() {
+        XCTAssertEqual(
+            exposureAction(appActive: false, keyOrMain: false, windows: [window(1, panelBounds)]),
+            .dock
+        )
+    }
+
+    func testActiveKeyPanelDocksEvenWithAnOverlappingWindowListed() {
+        let cover = window(2, CGRect(x: 0, y: 0, width: 800, height: 500))
+        XCTAssertEqual(
+            exposureAction(appActive: true, keyOrMain: true, windows: [cover, window(1, panelBounds)]),
+            .dock
+        )
+    }
+
+    func testOwnDockAndSliverWindowsDoNotCover() {
+        let windows = [
+            window(2, pid: ownPID, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(3, layer: 20, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(4, alpha: 0, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(5, CGRect(x: 0, y: 0, width: 105, height: 105)),
+            window(1, panelBounds),
+        ]
+        XCTAssertEqual(exposureAction(windows: windows), .dock)
+    }
+
+    func testPanelMissingFromTheOnScreenListOrOnAnotherSpaceRaises() {
+        XCTAssertEqual(exposureAction(windows: []), .raise)
+        XCTAssertEqual(exposureAction(onActiveSpace: false, windows: [window(1, panelBounds)]), .raise)
+        XCTAssertEqual(exposureAction(fullScreen: true, windows: [window(1, panelBounds)]), .raise)
+    }
+
+    func testDockedPanelAlwaysDocks() {
+        XCTAssertEqual(exposureAction(detached: false, windows: []), .dock)
+    }
 }

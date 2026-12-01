@@ -3674,10 +3674,10 @@ final class AppState {
     @discardableResult
     func toggleBoard(recognizedAt: CFTimeInterval? = nil) -> Bool {
         // RR-566: an open Workspace always closes, whatever setup state
-        // arrived while it was open.
+        // arrived while it was open. RR-586: a covered detached window
+        // comes forward instead of closing.
         if programBoardOverlay.isVisible {
-            programBoardOverlay.hide(recognizedAt: recognizedAt)
-            return true
+            return programBoardOverlay.toggle(recognizedAt: recognizedAt)
         }
         guard allowsAppShellAccess else { return false }
         return programBoardOverlay.toggle(recognizedAt: recognizedAt)
