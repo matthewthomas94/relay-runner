@@ -35,6 +35,10 @@ struct GlassTabBar: View {
     /// panels' glass in one `GlassEffectContainer`, so the dock's glass can
     /// melt into it (RR-552). The bar then draws only its tabs.
     var morph: Namespace.ID?
+    /// RR-602: how far a tab edge swipe has carried the pill off the
+    /// selected tab, in tabs (positive to the right), so it glides along
+    /// with the finger.
+    var shift: Double = 0
     @Namespace private var pill
 
     static let morphID = "tabBar"
@@ -86,9 +90,26 @@ struct GlassTabBar: View {
                     .modifier(RelayGlassSurface(glass: .selected,
                                                 shape: RoundedRectangle(cornerRadius: Self.pillRadius, style: .continuous)))
                     .matchedGeometryEffect(id: "pill", in: pill)
+                    .modifier(PillShift(shift: shift))
             }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// The pill `shift` of its own widths along the bar (`GlassTabBar.shift`).
+/// On a commit the pill's move to the new tab and its shift back to zero
+/// run on one animation, so it carries on from where the finger left it.
+private struct PillShift: ViewModifier, Animatable {
+    var shift: Double
+
+    var animatableData: Double {
+        get { shift }
+        set { shift = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.visualEffect { pill, geometry in pill.offset(x: shift * geometry.size.width) }
     }
 }
 
