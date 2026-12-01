@@ -505,20 +505,17 @@ struct WorkspaceNavigationButton: View {
             .frame(height: WorkspaceNavigationStyle.controlHeight - 2 * WorkspaceNavigationStyle.verticalPadding)
             .padding(.horizontal, WorkspaceNavigationStyle.horizontalPadding)
             .padding(.vertical, WorkspaceNavigationStyle.verticalPadding)
-            // Hover fills the item with the skeleton loader's shimmering
-            // dots. The selected fill is drawn by the strip so it can glide
-            // between tabs.
+            // Hover lifts the item to the active action fill. The selected
+            // fill is drawn by the strip so it can glide between tabs.
             .background {
-                FluxDotsBackground(
-                    cornerRadius: WorkspaceNavigationStyle.cornerRadius,
-                    style: .standard,
-                    isVisible: isHovered && !selected
-                )
+                RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                    .opacity(isHovered && !selected ? 1 : 0)
             }
             .contentShape(
                 RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
             )
-            .animation(RelayMotion.hover, value: isHovered)
+            .animation(reduceMotion ? nil : RelayMotion.hover, value: isHovered)
             .animation(RelayMotion.hover, value: isFocused)
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: selected)
         }

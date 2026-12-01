@@ -3632,7 +3632,7 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertLessThan(label.lowerBound, arrow.lowerBound)
         XCTAssertTrue(body.contains(".buttonStyle(.graphicalPress)"))
         XCTAssertTrue(body.contains("alignment: .bottomTrailing"))
-        // Hover matches the Workspace tabs.
+        // Hover shimmers with the skeleton loader's dots.
         XCTAssertTrue(body.contains("FluxDotsBackground("))
         XCTAssertTrue(body.contains(".onHover { isHovered = $0 }"))
     }

@@ -329,13 +329,11 @@ private struct SettingsSegmentButton: View {
                 .frame(maxWidth: .infinity, minHeight: SharedActionButtonMetrics.controlHeight)
                 .background {
                     // The picker draws the selection so it can glide; hovering
-                    // it shimmers with the Settings sidebar's dots.
-                    FluxDotsBackground(
-                        cornerRadius: GraphicalTheme.radiusS,
-                        style: .standard,
-                        isVisible: isSelected && isHovered
-                    )
-                    .padding(selectionInset)
+                    // it lifts that highlight to the hover fill.
+                    RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.hoverFill)
+                        .opacity(isSelected && isHovered ? 1 : 0)
+                        .padding(selectionInset)
                 }
                 .contentShape(shape)
         }
