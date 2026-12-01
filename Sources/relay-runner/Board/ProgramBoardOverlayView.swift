@@ -484,6 +484,7 @@ struct ProgramBoardOverlayView: View {
                     onRetry: { onNoteOpen(detail.item) },
                     onMetadataRetry: { onNoteMetadataRetry(detail.item) },
                     onDelete: { onNoteDelete(detail.item) },
+                    onViewNote: { model.viewedNoteID = detail.item.id },
                     recoveryOffer: model.selectedNoteRecoveryOffer,
                     recoveryInFlight: model.noteRecoveryInFlight,
                     recoveryErrorMessage: model.noteRecoveryErrorMessage,
@@ -519,7 +520,9 @@ struct ProgramBoardOverlayView: View {
             height: surfaceHeight
         )
         let dotMatrixPresentation = ProgramWorkspaceDotMatrixPresentation.resolve(
-            showsTicketDetail: model.selectedTicketDetail != nil,
+            showsTicketDetail: model.selectedTicketDetail != nil
+                || model.historyTicketModal != nil
+                || model.noteBodyModal != nil,
             showsCreateTicket: model.creating != nil,
             showsEditTicket: model.editing != nil,
             showsSpikeFollowup: model.spikeFollowupBatch != nil,
@@ -696,6 +699,39 @@ struct ProgramBoardOverlayView: View {
                 .transition(modalTransition)
             }
 
+            if let detail = model.historyTicketModal {
+                ProgramBoardModalLayer(
+                    onDismiss: { model.closeViewedDetail() },
+                    availableHeight: detailSurfaceSize.height
+                ) {
+                    ProgramTicketDetailPanel(
+                        detail: detail,
+                        theme: model.theme,
+                        onClose: { model.closeViewedDetail() },
+                        onEdit: {},
+                        onDelete: { _ in },
+                        onSpikeFollowup: {},
+                        panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
+                    )
+                }
+                .transition(modalTransition)
+            }
+
+            if let detail = model.noteBodyModal {
+                ProgramBoardModalLayer(
+                    onDismiss: { model.closeViewedDetail() },
+                    availableHeight: detailSurfaceSize.height
+                ) {
+                    ProgramNoteBodyPanel(
+                        detail: detail,
+                        theme: model.theme,
+                        onClose: { model.closeViewedDetail() },
+                        panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
+                    )
+                }
+                .transition(modalTransition)
+            }
+
             if let draft = model.creating {
                 ProgramBoardModalLayer(onDismiss: onCreateCancel) {
                     ProgramTicketCreateModal(
@@ -767,6 +803,8 @@ struct ProgramBoardOverlayView: View {
         )
         .ignoresSafeArea(edges: .top)
         .onChange(of: workspace.selectedTab) { _, tab in
+            // RR-595: View ticket and View note belong to the tab that opened them.
+            model.closeViewedDetail()
             onWorkspaceTabChange(tab)
         }
         .onChange(of: dotMatrixPresentation.modalKind, initial: true) { _, kind in
@@ -780,7 +818,9 @@ struct ProgramBoardOverlayView: View {
     }
 
     private func dismissActiveModal() {
-        if model.editing != nil {
+        if model.closeViewedDetail() {
+            return
+        } else if model.editing != nil {
             onEditCancel()
         } else if model.creating != nil {
             onCreateCancel()
@@ -2803,6 +2843,8 @@ private struct ProgramNoteDetailPanel: View {
     let onRetry: () -> Void
     let onMetadataRetry: () -> Void
     let onDelete: () -> Void
+    /// RR-595: opens the note's full text over the Workspace.
+    let onViewNote: () -> Void
     let recoveryOffer: MeetingNoteRecoveryOffer?
     let recoveryInFlight: Bool
     let recoveryErrorMessage: String?
@@ -2839,11 +2881,24 @@ private struct ProgramNoteDetailPanel: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     RelaySwap(detail.item.title, style: .text, alignment: .leading) { title in
                         Text(title)
                             .font(AppTypography.font(.screenTitle))
                             .foregroundStyle(ProgramBoardStyle.primaryText)
+                    }
+                    // RR-595: the summary sits under the title, with no heading
+                    // and no scroll box of its own; View note shows all of it.
+                    if let summary = detail.item.card.metadata?.summary {
+                        RelaySwap(summary, style: .text, alignment: .leading) { summary in
+                            Text(summary)
+                                .font(AppTypography.font(.label))
+                                .foregroundStyle(ProgramBoardStyle.secondaryText)
+                                .lineLimit(Self.summaryLineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .transition(.relayElement)
                     }
                 }
                 Spacer(minLength: 0)
@@ -2851,6 +2906,13 @@ private struct ProgramNoteDetailPanel: View {
             }
 
             HStack(alignment: .center, spacing: 8) {
+                ProgramDetailActionButton(
+                    icon: .notebookText, title: "View note",
+                    disabled: !detail.canViewNote,
+                    help: detail.canViewNote ? "View full note" : "No note text yet"
+                ) {
+                    onViewNote()
+                }
                 ConfirmDeleteButton(
                     disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
                     help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
@@ -3012,11 +3074,6 @@ private struct ProgramNoteDetailPanel: View {
                     .transition(.relayElement)
             }
 
-            // RR-549: the summary stays pinned above the chat thread.
-            if let summary = detail.item.card.metadata?.summary {
-                NoteChatPinnedSummary(text: summary)
-                    .transition(.relayElement)
-            }
             if detail.isLoading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -3038,6 +3095,9 @@ private struct ProgramNoteDetailPanel: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: motionState)
     }
+
+    /// A long summary stops here; View note shows the rest.
+    private static let summaryLineLimit = 5
 
     /// Everything that inserts or removes a control, notice or the summary above the chat.
     private var motionState: [AnyHashable] {
@@ -3071,6 +3131,47 @@ private struct ProgramNoteDetailPanel: View {
             return "This note could not be saved locally. Free space or restore project access, then press Stop again."
         }
         return "Recording could not continue. Press Stop to preserve any recoverable transcript."
+    }
+}
+
+/// RR-595: an open note's full text, over the Workspace as a ticket's
+/// details are, so the note pane keeps one scroll view.
+private struct ProgramNoteBodyPanel: View {
+    let detail: ProgramBoardNoteDetail
+    let theme: ParticleFieldRenderer.Theme?
+    let onClose: () -> Void
+    var panelSize: CGSize? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail.item.code)
+                        .font(AppTypography.monospacedFont(size: 12, weight: .semibold))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .lineLimit(1)
+                    Text(detail.item.title)
+                        .font(AppTypography.font(.screenTitle))
+                        .foregroundStyle(ProgramBoardStyle.primaryText)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                ProgramIconButton(icon: .x, help: "Close note", action: onClose)
+            }
+
+            BoardOverlayScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let summary = detail.item.card.metadata?.summary, !summary.isEmpty {
+                        ProgramDetailSection(title: "Summary", text: summary)
+                    }
+                    ProgramDetailSection(
+                        title: "Transcript",
+                        text: detail.transcript.flatMap { $0.isEmpty ? nil : $0 } ?? "No transcript yet."
+                    )
+                }
+            }
+        }
+        .programTicketPanelChrome(theme: theme, size: panelSize)
     }
 }
 
@@ -3117,44 +3218,48 @@ struct ProgramTicketDetailPanel: View {
                 ProgramIconButton(icon: .x, help: "Close details", action: onClose)
             }
 
-            HStack(alignment: .center, spacing: 8) {
-                if detail.item.showsProgramBoardEditButton {
-                    ProgramEditCapsuleButton(
-                        presentation: ProgramEditButtonPresentation.resolve(
-                            isEnabled: detail.ticket != nil,
-                            help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
-                        )
+            // RR-595: an archived ticket from History has no file or board
+            // place to act on; History's own pane restores or reopens it.
+            if !detail.isArchived {
+                HStack(alignment: .center, spacing: 8) {
+                    if detail.item.showsProgramBoardEditButton {
+                        ProgramEditCapsuleButton(
+                            presentation: ProgramEditButtonPresentation.resolve(
+                                isEnabled: detail.ticket != nil,
+                                help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
+                            )
+                        ) {
+                            onEdit()
+                        }
+                        .transition(.relayElement)
+                    }
+                    ConfirmDeleteButton(
+                        disabled: deleteRequest == nil,
+                        help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
                     ) {
-                        onEdit()
+                        if let deleteRequest {
+                            onDelete(deleteRequest)
+                        }
                     }
-                    .transition(.relayElement)
-                }
-                ConfirmDeleteButton(
-                    disabled: deleteRequest == nil,
-                    help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
-                ) {
-                    if let deleteRequest {
-                        onDelete(deleteRequest)
-                    }
-                }
-                ProgramDetailActionButton(
-                    icon: .folder,
-                    title: "Reveal in Finder",
-                    disabled: detail.ticket == nil,
-                    help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
-                ) {
-                    revealTicket()
-                }
-                if canProposeSpikeFollowups {
                     ProgramDetailActionButton(
-                        icon: .gitBranch,
-                        title: "Follow-ups",
-                        disabled: false,
-                        help: "Propose follow-ups"
+                        icon: .folder,
+                        title: "Reveal in Finder",
+                        disabled: detail.ticket == nil,
+                        help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
                     ) {
-                        onSpikeFollowup()
+                        revealTicket()
                     }
-                    .transition(.relayElement)
+                    if canProposeSpikeFollowups {
+                        ProgramDetailActionButton(
+                            icon: .gitBranch,
+                            title: "Follow-ups",
+                            disabled: false,
+                            help: "Propose follow-ups"
+                        ) {
+                            onSpikeFollowup()
+                        }
+                        .transition(.relayElement)
+                    }
                 }
             }
 
@@ -3680,23 +3785,6 @@ private struct ProgramDetailMetadata: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// RR-549: the note summary, pinned above the chat; a long one scrolls on its own.
-private struct NoteChatPinnedSummary: View {
-    let text: String
-
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            section
-            RelayFadingScrollView { section }
-        }
-        .frame(maxHeight: 180, alignment: .top)
-    }
-
-    private var section: some View {
-        ProgramDetailSection(title: "Summary", text: text)
     }
 }
 

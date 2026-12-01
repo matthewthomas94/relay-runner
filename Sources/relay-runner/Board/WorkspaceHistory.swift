@@ -175,6 +175,8 @@ final class WorkspaceHistoryViewModel {
     var selectedCard: ArtifactHistoryCard?
     var detail: ArtifactHistoryDetailResponse?
     var dependencies: ArtifactDependencySummary?
+    /// RR-595: the open ticket shown in the ticket modal by View ticket.
+    var viewedTicket: ProgramTicketDetail?
     var isLoading = false
     /// False until the first history fetch finishes, so History shows a
     /// skeleton rather than an empty list while it loads.
@@ -194,6 +196,24 @@ final class WorkspaceHistoryViewModel {
     /// repository's when no ticket is open.
     var chatScope: WorkspaceHistoryChatScope {
         WorkspaceHistoryChatScope(repoPath: repoPath, artifactID: selectedCard?.artifactID)
+    }
+
+    /// RR-595: View ticket. Does nothing until the ticket's text has loaded.
+    func viewTicket() {
+        viewedTicket = ticketDetail
+    }
+
+    /// RR-595: the open ticket as the board's ticket modal shows it. Nil
+    /// until its verified text has loaded on this Mac.
+    var ticketDetail: ProgramTicketDetail? {
+        guard let card = selectedCard, let markdown = detail?.markdown else { return nil }
+        return ProgramTicketDetail.archived(
+            markdown: markdown,
+            ticketID: card.ticketID,
+            projectName: projectName,
+            projectPath: repoPath,
+            waitingOn: dependencies?.dependencies.filter { !$0.satisfied }.map(\.ticketID) ?? []
+        )
     }
 
     func refresh() async {
@@ -236,6 +256,7 @@ final class WorkspaceHistoryViewModel {
         selectedCard = nil
         detail = nil
         dependencies = nil
+        viewedTicket = nil
         detailErrorMessage = nil
     }
 
@@ -243,6 +264,7 @@ final class WorkspaceHistoryViewModel {
         selectedCard = card
         detail = nil
         dependencies = nil
+        viewedTicket = nil
         isLoading = true
         detailErrorMessage = nil
         do {
@@ -290,6 +312,7 @@ final class WorkspaceHistoryViewModel {
             selectedCard = nil
             detail = nil
             dependencies = nil
+            viewedTicket = nil
             await refresh()
         } catch {
             detailErrorMessage = Self.message(for: error)
