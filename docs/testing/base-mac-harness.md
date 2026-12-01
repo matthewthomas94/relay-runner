@@ -55,4 +55,4 @@ The harness drives `scripts/relay-orchestrator` through these switches. They are
 
 - Codex is never run for real: the Codex facts come from the code and its public installer. Claude Code's real installer and signature check aren't run either.
 - macOS dialogs, the GUI, sign-in and the speech models fetched by FluidAudio are out of scope; the harness exercises the setup code paths, not the onboarding screens.
-- It runs on a Mac with Xcode installed and hides it. A clean macOS virtual machine remains the final check before a release.
+- It runs on a Mac with Xcode installed and hides it. A clean macOS virtual machine remains the final check before a release: see [Clean-VM release check](../release-updates.md#clean-vm-release-check).
