@@ -9,7 +9,7 @@ import Foundation
 // running; otherwise the app's session-control socket, which reports the
 // session and starts or stops one. While attached to the bridge, the phone's
 // app commands (`session_command`, and RR-532's `workspace_command` and
-// `settings_command`) go to the app socket instead. With neither socket
+// `settings_command`, and RR-588's `media_ack`) go to the app socket instead. With neither socket
 // listening the helper reports `session_state` with `app_running: false`.
 
 let maxLineBytes = 64 * 1024
@@ -165,8 +165,11 @@ guard writeAll(sock, identifyLine) else {
     fail("bridge_unavailable", "Relay Runner closed the connection", exitCode: 1)
 }
 
-/// Phone frames the app answers rather than the voice bridge.
-let appCommandTypes: Set<String> = ["session_command", "workspace_command", "settings_command"]
+/// Phone frames the app answers rather than the voice bridge. RR-588: the
+/// app serves the media agents send the phone, so the phone's `media_ack`
+/// goes there too; the app's `media` and `media_chunk` frames come back on
+/// the control socket and are interleaved with the bridge's speech below.
+let appCommandTypes: Set<String> = ["session_command", "workspace_command", "settings_command", "media_ack"]
 
 /// The app's session-control socket beside the bridge, opened by the first
 /// app command so its replies always follow the bridge's `welcome`.

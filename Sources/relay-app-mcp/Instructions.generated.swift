@@ -30,13 +30,14 @@ For anything in Relay Runner itself — its status, the Workspace, Notetaker, Te
 - **Starting an agent.** `start_session` needs `agent`: Puck, Isabella, George or Sky (`puck`, `isabella`, `george`, `sky`). A session never starts without the user choosing which agent it is, so when the user has not said, ask them which agent before calling; `app_status` lists which agents are running. A call without `agent` is refused.
 - **Destructive tools.** `end_session` and `relay_remote_unpair` refuse without `confirm: true`; pass it only when the user asked for that effect.
 - **Pairing.** `relay_remote_begin_pairing` shows the QR code on Settings > Relay Remote for the user to scan; its one-time key and token never leave the code. Poll `relay_remote_pending_approval`, then approve only a device the user expects with `relay_remote_approve` (`restrict_to_network: true` is "Only from my home network and Tailscale") or decline it with `relay_remote_deny`.
+- **Media to the phone.** `relay_remote_send_media` puts one image, GIF or video in front of the user on the Relay Remote iPhone app, in your conversation there, with an optional caption. When the user is away from the Mac on the phone, use it to show your work: a screenshot of a change, or the mp4 `mcp__relay-vision__record` returned. It takes PNG, JPEG, HEIC and GIF up to 20 MB and MP4 or MOV in H.264 or HEVC up to 100 MB, from the home or temporary folders, and removes GPS from images. `delivered` means the phone has it; `queued` means no phone took it yet, and it goes out when the phone next connects.
 - **App not running.** When a tool reports that Relay Runner is not running, tell the user; do not fall back to screen control to operate the app.
 
 Every successful Relay App call pulses ActionGlow like every other Relay tool.
 
 ## Naming notes
 
-- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, keep_awake, set_working_on. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control-<uid>.sock`, one per macOS account).
+- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, relay_remote_send_media, keep_awake, set_working_on. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control-<uid>.sock`, one per macOS account).
 - **Relay Desktop** = the *accessibility-tree* feature and its MCP tool family (`mcp__relay-desktop__*`): snapshot, find, act, press, get, wait, list_apps, list_windows, focus_window, launch, status. Backed by the bundled agent-desktop CLI, run inside Relay Runner.app.
 - **Relay Actions** = the *physical* screen-manipulation feature and its MCP tool family (`mcp__relay-actions__*`): click, type, scroll, key, list_windows, frontmost_app.
 - **Relay Vision** = the screen-*observation* feature and its MCP tool family (`mcp__relay-vision__*`): screenshot, record. Split out of Relay Actions in RR-10.
@@ -54,6 +55,7 @@ Relay App (`mcp__relay-app__*`) is first-party control of Relay Runner itself ov
 - `start_session` needs `agent` (puck, isabella, george or sky); if the user has not said which agent, ask them first.
 - `end_session` and `relay_remote_unpair` need `confirm: true`; pass it only when the user asked for that effect.
 - Pairing: `relay_remote_begin_pairing` shows the QR code on Settings > Relay Remote (its key and token stay in the code), `relay_remote_pending_approval` reports the phone, then `relay_remote_approve` (`restrict_to_network: true` = home network and Tailscale only) or `relay_remote_deny`. Approve only a device the user expects.
+- `relay_remote_send_media` sends the user one image, GIF or video (a screenshot, a relay-vision recording) on the Relay Remote iPhone app, in your conversation, with an optional caption; use it when the user is on the phone. `queued` means it goes out when the phone next connects.
 - If Relay Runner is not running, say so instead of falling back to screen control. Never `mcp__computer-use__*`.
 """#
 }

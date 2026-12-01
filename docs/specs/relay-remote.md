@@ -96,6 +96,8 @@ phone -> Mac
 {"type":"settings_command","client_id":"...","action":"get"}
 {"type":"settings_command","client_id":"...","action":"set","model":"sonnet","speech_speed_percent":150}
 {"type":"ack","seq":44,"played":true}
+{"type":"media_ack","media_id":"...","received":false,"next_part":17}
+{"type":"media_ack","media_id":"...","received":true}
 {"type":"ping","t":1761124443}
 
 Mac -> phone
@@ -116,10 +118,13 @@ Mac -> phone
 {"type":"workspace_state","projects":[{"id":"...","name":"relay-runner"}],"tickets":[{"id":"RR-120","title":"...","status":"in_progress","project_id":"...","agent":"puck"},{"id":"RR-121","title":"...","status":"queued","project_id":"..."}],"truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-120","title":"...","status":"in_progress","agent":"puck","markdown":"## Description\n\n...","truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-999","error":"That ticket no longer exists."}
+{"type":"media","seq":3,"media_id":"...","agent":"puck","kind":"video","mime":"video/mp4","filename":"notch-animation.mp4","byte_size":1843311,"sha256":"3a6e...c8b7","caption":"The new notch animation.","width":1920,"height":1080,"duration_ms":4033}
+{"type":"media_chunk","media_id":"...","part":0,"parts":76,"data":"AAAAIGZ0eXBpc29t..."}
+{"type":"media_chunk","media_id":"...","part":75,"parts":76,"data":"...","last":true}
 {"type":"settings_state","speech_speed_percent":130,"provider":"claude","model":"opus","effort":"medium","sizing":"orchestrator_decides","model_options":[{"value":"opus","label":"Opus"}],"effort_options":[{"value":"medium","label":"Medium"}],"sizing_options":[{"value":"orchestrator_decides","label":"Orchestrator decides"}]}
 ```
 
-Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields; `invalid.json` holds the refusals of both. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
+Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields, `frames_media.json` RR-588's media frames; `invalid.json` holds the refusals of all three. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
 
 - `accepted` is the phone's receipt that an utterance entered the intent inbox, the remote equivalent of the notch's visual receipt. The phone shows it; it does not speak it.
 - `speech` mirrors `SpeechIntent` from `services/speech_coordinator.py`: the same `kind` values (`handoff`, `progress`, `clarification`, `final`, `fallback`, `control`) and `source` values (`messenger`, `orchestrator`, `lifecycle`, `completion`, `fallback`). With `audio: true` the Mac's voice for that text follows in `speech_audio` frames and the phone plays it; with `audio: false`, or no `audio` key, the phone speaks the text with its own synthesizer. Either way the phone answers `ack` with `played` once the frame has played, so the coordinator's realization record and played coverage stay truthful.
@@ -137,6 +142,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 - `SSH_ORIGINAL_COMMAND` is ignored except for an allow-listed `status` subcommand that returns one `status` frame and exits, used by the phone's connection check.
 - `session_command` and `session_state` (RR-456) are described under [Session control](#session-control). Neither carries a `seq` or is replayed. Protocol version 1 is unchanged: both decoders ignore unknown keys, the phone logs an unknown frame type and continues, and the helper hands `session_command` to the app, so a voice bridge never receives it.
 - RR-532 adds [agent addressing and per-agent state](#agents), the [Workspace feed](#workspace-feed) and [settings](#settings). Every addition is an optional field or a new frame type, so protocol version 1 is unchanged and a peer that sends none of them behaves exactly as before.
+- RR-588 adds [media from agents](#media-from-agents): `media`, `media_chunk` and `media_ack`, new frame types only, so protocol version 1 is unchanged.
 
 ### Which side serves each command
 
@@ -146,6 +152,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 | `session_command` | App, `/tmp/relay_session_control-<uid>.sock` (`RelaySessionControl.swift`) | `session_state` |
 | `workspace_command` (RR-532) | App, `RelayRemoteWorkspaceFeed.swift` | `workspace_state`; RR-551: `get` is answered with `workspace_ticket` |
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
+| `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked |
 
 The app serves the Workspace and settings because it owns the project registry, the boards and the configuration; the bridge sees none of them. `relay-remote-shell` sends all three app commands to the session-control socket, opening it beside an attached bridge on the first one, and answers `app_unavailable` when the app is not running. None of them carries a `seq` or is replayed; `client_id` is checked as a UUID. On a session-control channel the app also ignores `utterance` and `control` frames, as it always has: there is no bridge to take them.
 
@@ -222,6 +229,33 @@ Both lists are always present, even when empty. The feed is read-only: the phone
 
 **Push.** While a phone is connected, the Mac sends an unsolicited `settings_state` whenever one of these values or option lists changes from a source other than that phone's own `set` (for example the Mac's Settings window or Relay App). The first check after startup only records a baseline.
 
+### Media from agents
+
+RR-588. An agent (Puck, Isabella, George or Sky) can put an image, GIF or video in front of the user on the phone, for example a screenshot of a change or a `relay-vision` recording of an animation, with Relay App's `relay_remote_send_media` tool.
+
+**The tool.** `relay_remote_send_media` takes `path` (one local file), an optional `caption` (at most 500 characters) and an optional `agent`, which `relay-app-mcp` fills with the calling session's agent (`RELAY_SESSION_AGENT`) when it is left out; the phone shows the item in that agent's conversation. It answers `status` `delivered` (a phone confirmed the file with a matching checksum), `sending` (a phone is pulling it, and it stays on the Mac until confirmed) or `queued` (no phone took it yet), with the item's `media_id`, `kind`, `filename` and `byte_size`, or refuses with a sentence saying why. With a phone connected it waits up to 15 seconds for the receipt before answering `sending`, or `queued` when the phone never asked for it (a phone built before RR-588).
+
+- **Accepted types**, read from the file's own bytes, never its name: PNG, JPEG, HEIC and GIF images up to 20 MB, and MP4 or MOV video whose first video track is H.264 or HEVC, up to 100 MB. Anything else is refused naming the supported types; a file over its limit is refused with its size. Nothing is transcoded.
+- **Privacy.** Only the one regular file named is sent. A directory, a missing file, a relative path and anything that resolves (symlinks included) outside the user's home folder and the temporary folders (`NSTemporaryDirectory()`, `/tmp`) are refused. GPS is removed from PNG, JPEG and HEIC images before sending (`CGImageDestinationCopyImageSource` with `kCGImageMetadataShouldExcludeGPS`, which keeps a JPEG's pixels as they were; ImageIO re-encodes without the GPS dictionary when the lossless copy is not possible). GIFs and videos are sent unchanged. The user's own file is never modified. Logs name the media id, kind and size, never the contents.
+
+**Which side serves it.** The app, on the session-control channel, not the voice bridge. A phone always has a session-control channel: it is the whole channel when no session runs, and beside a bridge `relay-remote-shell` opens it on the phone's first app command, which every phone sends right after `welcome`. The bridge, by contrast, exists only while a session runs, so it could not reach a phone that has only the app. The helper routes the phone's `media_ack` to the app like the other app commands, and copies the app's `media` and `media_chunk` lines to the phone beside the bridge's frames. The bridge's codec knows the three types so the twins agree on the vectors, and its server answers a stray `media_ack` with `unexpected_frame`.
+
+**Frames.**
+
+- `media`, Mac to phone: `seq`, `media_id` (a UUID), `agent` (optional: absent is the focused agent, as on every agent-tagged frame), `kind` (`image`, `gif` or `video`), `mime`, `filename`, `byte_size` (1 to 104,857,600), `sha256` (64 lowercase hex digits), and optional `caption`, `width`, `height` (the size as shown) and `duration_ms` (videos). `seq` is the app's own media counter, in the order agents sent them, not the bridge's speech seq: `media` is never replayed by the bridge, takes no `ack`, and does not move `resume_after_seq`.
+- `media_chunk`, Mac to phone: `media_id`, `part` (from 0), `parts`, `data` (base64 of at most 24 KiB, so at most 32 KiB on the wire and each line well under the 64 KiB limit), and `last: true` on the final part. `parts` is `byte_size` divided by 24 KiB, rounded up.
+- `media_ack`, phone to Mac: `media_id`, `received`, and optional `reason` and `next_part`. `received: true`: the whole file arrived and its SHA-256 matches. `received: false` with `next_part`: the phone holds every part before it and asks for the rest, which is how it answers a `media` header (0 for a new item), acknowledges each chunk, resumes after a reconnect and retries (0 again). `received: false` with a `reason` and no `next_part`: the phone gave up on it (`checksum_mismatch`, `write_failed`).
+
+**Delivery.** The phone pulls. The app offers every waiting item with a `media` header when a phone's helper identifies on the session-control socket, and offers a new item to every phone connected at that moment. It sends chunks only in answer to `media_ack` and keeps at most 4 chunks (`RelayRemoteProtocol.mediaWindow`, 96 KiB of file, about 128 KiB on the wire) ahead of the phone's last `next_part`, so a 100 MB video never has more than that queued in front of the next `speech` or `speech_audio` line. The helper also takes the bridge's lines first on every turn of its copy loop, so speech overtakes chunks already on their way. A phone that does not know `media` never asks, and nothing beyond the header is sent to it.
+
+**Outbox.** Each item waits on the Mac in `~/Library/Application Support/relay-runner/remote-media/outbox/<media_id>/` (the prepared file and its header) until a phone confirms it, for 24 hours, across app restarts. When adding an item would take the outbox past 500 MB, the oldest items are removed first. An item confirmed by one phone leaves the outbox; another phone that was still pulling it stops getting chunks.
+
+**Resume.** Transfer state lives with the phone: its partial file holds the parts so far. A phone that reconnects mid-transfer is offered the item again and answers with the first part it lacks, so the transfer continues from there. A chunk for a part it did not ask for is ignored, or, past a gap, answered with the part it needs. The Mac's window state is per connection, so a resume starts a fresh window.
+
+**On the phone.** `RemoteSession` answers headers and chunks itself through `MediaInbox`, which assembles each file in the app's caches (`Library/Caches/RelayRemoteMedia`), hashing as chunks arrive, and keeps finished files up to 500 MB, removing the oldest first. Chunks never reach `onInbound` or the frame record; a header does, and the Agents tab files it as a `media` message in the sending agent's chat, in order with its replies, once per `media_id`. The bubble shows a quiet "Receiving … %" line while chunks arrive, a sized thumbnail for an image, a GIF animating inline in a `UIImageView` (Core Animation, outside the chat's view graph; with Reduce Motion its first frame and a Play badge), or a video's poster frame and duration. A failed item reads "Couldn't receive this …" with Retry, which sends `media_ack` `next_part: 0`. Tapping a received item opens a full-screen viewer: pinch and double-tap zoom for images and GIFs, AVKit playback for videos, Share, and Save to Photos with add-only Photos access (`NSPhotoLibraryAddUsageDescription`). An item whose file the cache has since removed reads "No longer on this phone."
+
+**Older peers.** A phone built before RR-588 logs the unknown `media` type and continues; it never sends `media_ack`, so the Mac sends it no chunks and the tool answers `queued`. A Mac built before RR-588 never sends `media`, and the new phone sends `media_ack` only in answer to one.
+
 ### Kit client API
 
 `ios/RelayRemoteKit` exposes the RR-532 frames to the iPhone app (RR-540, RR-543 and RR-544 build on these names):
@@ -233,6 +267,7 @@ Both lists are always present, even when empty. The feed is read-only: the phone
 - RR-551: `RemoteSession.requestWorkspaceTicket(projectID:ticketID:)` asks for one ticket's text; the reply lands in `workspaceTickets` (keyed by `SessionCore.ticketKey`) and stays until `forgetWorkspaceTicket(projectID:ticketID:)`. `ticketUnsupported` is set by a Mac that rejects `get`. `WorkspaceTicketReading` turns the tapped row, the latest list and the reply into the modal's header and body states, and `MarkdownBlocks.parse` splits a body into headings, paragraphs, lists (with task items) and code blocks.
 - `RemoteSession.requestSettings()` and `updateSettings(speechSpeedPercent:model:effort:sizing:)` read and change settings; the answer lands in `settings`, and a refusal's reason in `settingsError`, cleared by the next settings command.
 - `send(sessionCommand: .start, projectID: nil, agent:)` starts in the general-tasks project.
+- RR-588: `RemoteSession.media` holds each received item's state (`ReceivedMedia`: receiving with its parts, ready with its file, or failed), and `retryMedia(_:)` asks the Mac to send a failed one again.
 
 Each returns false when no channel is up, so a request the user made earlier is not sent later; they work on a bridge channel and on a session-control channel alike.
 

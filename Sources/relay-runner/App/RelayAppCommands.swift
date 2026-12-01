@@ -96,7 +96,7 @@ final class RelayAppCommands {
         "list_projects", "select_project", "start_session", "end_session",
         "relay_remote_devices", "relay_remote_unpair", "relay_remote_begin_pairing",
         "relay_remote_pending_approval", "relay_remote_approve", "relay_remote_deny",
-        "keep_awake", "set_working_on",
+        "keep_awake", "set_working_on", "relay_remote_send_media",
     ]
 
     static let settingsPages: [String: SettingsCategory] = [
@@ -111,13 +111,17 @@ final class RelayAppCommands {
     private let host: RelayAppCommandHost
     private let session: RelaySessionControl
     private let remote: RelayRemoteController
+    /// RR-588: the outbox `relay_remote_send_media` puts media in.
+    private let media: RelayRemoteMedia?
     /// How long a pairing step may take to settle before its state is reported.
     var settleTimeout: TimeInterval = 10
 
-    init(host: RelayAppCommandHost, session: RelaySessionControl, remote: RelayRemoteController) {
+    init(host: RelayAppCommandHost, session: RelaySessionControl, remote: RelayRemoteController,
+         media: RelayRemoteMedia? = nil) {
         self.host = host
         self.session = session
         self.remote = remote
+        self.media = media
     }
 
     /// One `app_command` line: `{"type":"app_command","id":…,"command":…,"arguments":{…}}`.
@@ -243,6 +247,9 @@ final class RelayAppCommands {
             }
             if let failure = host.setWorkingOn(agent, description) { throw RelayAppCommandError(failure) }
             return ["agent": agent.slug, "working_on": description]
+        case "relay_remote_send_media":
+            try a.only(["path", "caption", "agent"])
+            return try await sendMedia(a)
         case "keep_awake":
             try a.only(["on"])
             guard let on = try a.bool("on") else { throw RelayAppCommandError("keep_awake needs on: true or false.") }
@@ -388,6 +395,43 @@ final class RelayAppCommands {
         }
     }
 
+    /// RR-588: one image, GIF or video for the paired phone, shown in `agent`'s
+    /// conversation (the calling session's, which relay-app-mcp fills in).
+    private func sendMedia(_ a: Arguments) async throws -> [String: Any] {
+        let path = try a.requiredString("path")
+        let caption = try a.optionalText("caption")
+        var agent: SessionAgent?
+        if let given = try a.string("agent") {
+            guard let known = SessionAgent(choice: given) else {
+                throw RelayAppCommandError("Unknown agent '\(given)'. Choose Puck, Isabella, George or Sky.")
+            }
+            agent = known
+        }
+        guard let media else { throw RelayAppCommandError("Sending media to Relay Remote is not available.") }
+        let sent: RelayRemoteMedia.Sent
+        do {
+            sent = try await media.send(path: path, caption: caption, agent: agent?.slug)
+        } catch let refusal as RelayRemoteMediaFile.Refusal {
+            throw RelayAppCommandError(refusal.message)
+        }
+        let message: String
+        switch sent.delivery {
+        case .delivered: message = "The phone has it and shows it in the conversation."
+        case .sending: message = "The phone is receiving it. It stays on this Mac until the phone confirms it."
+        case .queued: message = "No phone has taken it yet. It waits on this Mac for up to 24 hours and goes out when the phone next connects."
+        }
+        var result: [String: Any] = [
+            "status": sent.delivery.rawValue,
+            "media_id": sent.header.mediaId,
+            "kind": sent.header.kind.rawValue,
+            "filename": sent.header.filename,
+            "byte_size": sent.header.byteSize,
+            "message": message,
+        ]
+        if let agent { result["agent"] = agent.slug }
+        return result
+    }
+
     // MARK: Keep Awake
 
     private func keepAwake(on: Bool) throws -> [String: Any] {
@@ -528,6 +572,13 @@ private struct Arguments {
         guard let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RelayAppCommandError("\(key) must be a non-empty string.")
         }
+        return text
+    }
+
+    /// A string that may be empty; nil when absent.
+    func optionalText(_ key: String) throws -> String? {
+        guard let value = values[key] else { return nil }
+        guard let text = value as? String else { throw RelayAppCommandError("\(key) must be a string.") }
         return text
     }
 

@@ -5041,11 +5041,14 @@ final class AppState {
         // RR-459: the same socket carries Relay App's commands.
         let controlHost = remoteSessionControlHost()
         let control = RelaySessionControl(host: controlHost)
+        // RR-588: images, GIFs and videos agents send the phone wait here.
+        let media = RelayRemoteMedia()
         let commands = MainActor.assumeIsolated {
-            RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared)
+            RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
+                             media: media)
         }
         let sessionControl = RelaySessionControlServer(
-            control: control, commands: commands, workspace: .live(projects: controlHost.projects))
+            control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media)
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl

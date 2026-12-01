@@ -109,6 +109,12 @@ final class AgentsModel {
             file(ChatMessage(role: .agent, text: speech.text, date: now(), seq: speech.seq), to: owner(of: speech.agent))
         case .status(let status):
             file(ChatMessage(role: .status, text: status.text, date: now(), seq: status.seq), to: owner(of: status.agent))
+        case .media(let header):
+            // RR-588: shown in order with the agent's replies; the Mac offers
+            // an item again on every connection until the phone has it.
+            let agent = owner(of: header.agent)
+            guard !(chats[agent] ?? []).contains(where: { $0.media?.id == header.mediaId }) else { return }
+            file(ChatMessage(role: .media, text: header.caption ?? "", date: now(), media: ChatMedia(header)), to: agent)
         case .sessionState(let state):
             activeAgent = state.session == .ready || state.session == .starting ? state.activeAgent : nil
         default:
@@ -150,7 +156,7 @@ final class AgentsModel {
         chats[agent] = chat
         store.save(chat, for: agent)
         if let seq = message.seq { seqOwners[seq] = agent }
-        if message.role == .agent, agent != selected { marked.insert(agent) }
+        if message.role == .agent || message.role == .media, agent != selected { marked.insert(agent) }
     }
 
     // MARK: - Sending

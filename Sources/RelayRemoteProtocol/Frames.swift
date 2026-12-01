@@ -15,6 +15,16 @@ public enum RelayRemoteProtocol {
     public static let uploadChunkBytes = 24 * 1024
     /// The Mac reports progress after this many pieces.
     public static let uploadAckPieces = 16
+    /// RR-588: the largest image or GIF an agent sends the phone.
+    public static let maxMediaImageBytes = 20 * 1024 * 1024
+    /// RR-588: the largest video an agent sends the phone, and the largest
+    /// `byte_size` a `media` frame can name.
+    public static let maxMediaVideoBytes = 100 * 1024 * 1024
+    /// RR-588: raw bytes in one `media_chunk`; base64 makes it 32 KiB on the wire.
+    public static let mediaChunkBytes = 24 * 1024
+    /// RR-588: chunks the Mac sends ahead of the phone's last `media_ack`, so a
+    /// long transfer never queues more than this in front of the next `speech`.
+    public static let mediaWindow = 4
     /// RR-532: the agent slugs an `agent` field names, in the Mac's table order.
     /// The codecs accept any string so a later agent does not break an older
     /// peer; the Mac refuses or ignores a slug it does not know.
@@ -127,6 +137,92 @@ public struct UploadResult: Codable, Equatable, Sendable {
         self.received = received
         self.path = path
         self.error = error
+    }
+}
+
+// MARK: - Media from the agent (RR-588)
+
+/// What a `media` frame carries.
+public enum MediaKind: String, Codable, Sendable {
+    case image, gif, video
+}
+
+/// An image, GIF or video an agent sends the phone (RR-588). The app serves it
+/// on the session-control channel; its bytes follow in `media_chunk` frames
+/// once the phone asks for them with `media_ack`. `seq` is the Mac's own media
+/// counter, in the order the agents sent them, not the voice bridge's seq.
+public struct Media: Codable, Equatable, Sendable {
+    public var seq: Int
+    /// A UUID naming the item; every chunk and ack carries it.
+    public var mediaId: String
+    /// The agent whose conversation shows it, by slug. Absent: the focused agent.
+    public var agent: String?
+    public var kind: MediaKind
+    public var mime: String
+    public var filename: String
+    public var byteSize: Int
+    /// Lowercase hex SHA-256 of the whole file.
+    public var sha256: String
+    public var caption: String?
+    public var width: Int?
+    public var height: Int?
+    public var durationMs: Int?
+
+    public init(seq: Int, mediaId: String, agent: String? = nil, kind: MediaKind, mime: String, filename: String,
+                byteSize: Int, sha256: String, caption: String? = nil, width: Int? = nil, height: Int? = nil,
+                durationMs: Int? = nil) {
+        self.seq = seq
+        self.mediaId = mediaId
+        self.agent = agent
+        self.kind = kind
+        self.mime = mime
+        self.filename = filename
+        self.byteSize = byteSize
+        self.sha256 = sha256
+        self.caption = caption
+        self.width = width
+        self.height = height
+        self.durationMs = durationMs
+    }
+
+    /// How many `media_chunk` frames carry `byteSize` bytes.
+    public var parts: Int { max(1, (byteSize + RelayRemoteProtocol.mediaChunkBytes - 1) / RelayRemoteProtocol.mediaChunkBytes) }
+}
+
+/// One slice of a `media` item's bytes, `part` from 0 to `parts - 1`. `data`
+/// is base64 of at most `mediaChunkBytes`; the final part carries `last: true`.
+public struct MediaChunk: Codable, Equatable, Sendable {
+    public var mediaId: String
+    public var part: Int
+    public var parts: Int
+    public var data: String
+    public var last: Bool?
+
+    public init(mediaId: String, part: Int, parts: Int, data: String, last: Bool? = nil) {
+        self.mediaId = mediaId
+        self.part = part
+        self.parts = parts
+        self.data = data
+        self.last = last
+    }
+}
+
+/// The phone's answer about a `media` item. `received: true`: the whole file
+/// arrived and its SHA-256 matches. `received: false` with `next_part`: the
+/// phone holds every part before it and asks for the rest (a pull, a resume
+/// after a reconnect, or a retry from 0). `received: false` with `reason` and
+/// no `next_part`: the phone gave up on it, for example on a checksum mismatch.
+public struct MediaAck: Codable, Equatable, Sendable {
+    public var mediaId: String
+    public var received: Bool
+    public var reason: String?
+    public var nextPart: Int?
+
+    public init(mediaId: String, received: Bool, reason: String? = nil, nextPart: Int? = nil) {
+        self.mediaId = mediaId
+        self.received = received
+        self.reason = reason
+        self.nextPart = nextPart
     }
 }
 
@@ -666,6 +762,9 @@ public enum Frame: Equatable, Sendable {
     case settingsState(SettingsState)
     case fileUpload(FileUpload)
     case uploadResult(UploadResult)
+    case media(Media)
+    case mediaChunk(MediaChunk)
+    case mediaAck(MediaAck)
 
     public var typeName: String {
         switch self {
@@ -692,13 +791,16 @@ public enum Frame: Equatable, Sendable {
         case .settingsState: return "settings_state"
         case .fileUpload: return "file_upload"
         case .uploadResult: return "upload_result"
+        case .media: return "media"
+        case .mediaChunk: return "media_chunk"
+        case .mediaAck: return "media_ack"
         }
     }
 
     public var direction: FrameDirection {
         switch self {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
-             .settingsCommand, .fileUpload: return .phoneToMac
+             .settingsCommand, .fileUpload, .mediaAck: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -715,6 +817,7 @@ public enum Frame: Equatable, Sendable {
         case .speechAudio(let f): return f.agent
         case .speechControl(let f): return f.agent
         case .status(let f): return f.agent
+        case .media(let f): return f.agent
         default: return nil
         }
     }
@@ -761,6 +864,9 @@ extension Frame: Codable {
         case .settingsState(let f): try f.encode(to: encoder)
         case .fileUpload(let f): try f.encode(to: encoder)
         case .uploadResult(let f): try f.encode(to: encoder)
+        case .media(let f): try f.encode(to: encoder)
+        case .mediaChunk(let f): try f.encode(to: encoder)
+        case .mediaAck(let f): try f.encode(to: encoder)
         }
     }
 
@@ -791,6 +897,9 @@ extension Frame: Codable {
         case "settings_state": self = .settingsState(try SettingsState(from: decoder))
         case "file_upload": self = .fileUpload(try FileUpload(from: decoder))
         case "upload_result": self = .uploadResult(try UploadResult(from: decoder))
+        case "media": self = .media(try Media(from: decoder))
+        case "media_chunk": self = .mediaChunk(try MediaChunk(from: decoder))
+        case "media_ack": self = .mediaAck(try MediaAck(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }
