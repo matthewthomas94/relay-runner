@@ -265,10 +265,14 @@ struct RelayRemoteSettingsTab: View {
                             .foregroundStyle(SettingsSurfaceColor.secondaryText)
                             .monospacedDigit()
                     }
-                    SettingsActionButton(title: "Cancel", icon: .x) {
-                        controller.cancelPairing()
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        SettingsActionButton(title: "Cancel", icon: .x) {
+                            controller.cancelPairing()
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -291,6 +295,7 @@ struct RelayRemoteSettingsTab: View {
                 Toggle("Only from my home network and Tailscale", isOn: $controller.restrictToNetwork)
                     .font(AppTypography.font(.settingsDescription))
                 HStack(spacing: 8) {
+                    Spacer(minLength: 0)
                     SettingsActionButton(title: "Deny", icon: .x) {
                         controller.decide(allow: false)
                     }
