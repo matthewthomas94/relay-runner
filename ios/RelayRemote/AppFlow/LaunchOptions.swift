@@ -19,6 +19,7 @@ import Foundation
 ///   tab's ticket modal on sample data (add `--workspace-sample=unreachable` for the banner),
 /// - `--sample-settings` fills the Settings tab with sample data, unpaired,
 /// - `--cycle-tabs=<seconds>` switches between the tabs on its own (RR-552, recording the glass morphs),
+/// - `--edge-swipes=<seconds>` plays scripted edge swipes between the tabs (RR-602),
 /// - `--sample-glow=<listening|playing|cycle>` shows a state glow behind every screen, or
 ///   raises and sinks them in turn (RR-553, recording the glows on each tab),
 /// - `--scroll-bottom` opens scrolling screens at their end,
@@ -46,6 +47,7 @@ struct LaunchOptions: Equatable {
     var scriptedMacDropAfter: Double?
     var scriptedMacVoiced = false
     var cycleTabsEvery: Double?
+    var edgeSwipesEvery: Double?
     /// Debug: switches the sample agent every so many seconds, or opens and
     /// closes the sample ticket, to record those transitions.
     var cycleAgentsEvery: Double?
@@ -74,6 +76,7 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--scripted-mac", in: argument) { scriptedMacReplyEvery = Double(value) }
             if let value = Self.value(of: "--scripted-mac-drop", in: argument) { scriptedMacDropAfter = Double(value) }
             if let value = Self.value(of: "--cycle-tabs", in: argument) { cycleTabsEvery = Double(value) }
+            if let value = Self.value(of: "--edge-swipes", in: argument) { edgeSwipesEvery = Double(value) }
             if let value = Self.value(of: "--cycle-agents", in: argument) { cycleAgentsEvery = Double(value) }
             if let value = Self.value(of: "--cycle-ticket", in: argument) { cycleTicketEvery = Double(value) }
             if let value = Self.value(of: "--sample-glow", in: argument) { sampleGlow = value }
