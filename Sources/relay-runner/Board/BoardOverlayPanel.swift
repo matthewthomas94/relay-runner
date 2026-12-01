@@ -218,6 +218,85 @@ final class BoardOverlayPanel: NSWindow {
         prepareForDocking(finish)
     }
 
+    // MARK: RR-583 shared reveal-to-window sequence
+
+    /// The docked surface on `screen`: its full width, as tall as the reveal
+    /// opens, hanging from the top edge.
+    static func dockedFrame(on screen: NSScreen) -> NSRect {
+        dockedFrame(for: NotchStatusDisplayGeometry(screen: screen))
+    }
+
+    /// `dockedFrame(on:)` for a display's geometry; a display without a
+    /// notch docks at its top centre through the same plan.
+    static func dockedFrame(for geometry: NotchStatusDisplayGeometry) -> NSRect {
+        let plan = BoardRevealTransitionPlanner.plan(for: geometry)
+        return WorkspaceWindowPlacement.dockedFrame(
+            screenFrame: geometry.frame,
+            surfaceHeight: plan.expandedFrame.height
+        )
+    }
+
+    /// Where a docked window goes when it detaches: always the default,
+    /// just below the notch at the docked size, however it was last sized.
+    func detachTarget(fallbackScreen: NSScreen?) -> NSRect {
+        let docked = frame
+        let visibleFrame = (screen ?? fallbackScreen)?.visibleFrame ?? docked
+        return WorkspaceWindowPlacement.firstPlacement(docked: docked, visibleFrame: visibleFrame)
+    }
+
+    /// Drops a revealed surface out of the notch into its window. The
+    /// Workspace and onboarding both detach through here.
+    func detachRevealedSurface(_ container: BoardRevealContainerView, to target: NSRect) {
+        container.setDetached(true, animated: true)
+        container.holdContentSize(target.size)
+        detach(
+            to: target,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ) { [weak container] in
+            container?.releaseContentSize()
+        }
+    }
+
+    /// Flies a detached window back under the notch of the display the
+    /// pointer is on when the close starts (else the window's display, else
+    /// the built-in or main one) and gives `container` its docked look there,
+    /// then runs `completion`. The display is chosen once, so a
+    /// deminiaturize or full-screen exit before the flight cannot move the
+    /// target. `isCurrent` lets the owner drop a container it has replaced
+    /// meanwhile. A docked window completes at once.
+    func dockRevealedSurface(
+        _ container: BoardRevealContainerView,
+        isCurrent: @escaping () -> Bool = { true },
+        completion: @escaping () -> Void
+    ) {
+        guard presentation == .detached else {
+            completion()
+            return
+        }
+        let dockScreen = WorkspaceWindowPlacement.closeScreen(
+            pointer: NSEvent.mouseLocation,
+            windowScreen: screen
+        )
+        dock(
+            to: { [weak self] in
+                dockScreen.map(Self.dockedFrame(on:)) ?? self?.frame ?? .zero
+            },
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            willFly: { [weak container, weak self] _ in
+                // The content keeps its layout through the flight and the
+                // close that hides it; the next open lays it out again.
+                if let self { container?.holdContentSize(self.frame.size) }
+            }
+        ) { [weak container] in
+            guard let container, isCurrent() else { return }
+            if let dockScreen {
+                container.updatePlan(for: NotchStatusDisplayGeometry(screen: dockScreen))
+            }
+            container.setDetached(false, animated: true)
+            completion()
+        }
+    }
+
     private func prepareForDocking(_ completion: @escaping () -> Void) {
         let notification: Notification.Name
         switch WorkspaceDockPreparation.resolve(isMiniaturized: isMiniaturized, isFullScreen: isFullScreen) {

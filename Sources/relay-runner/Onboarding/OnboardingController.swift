@@ -49,7 +49,18 @@ final class OnboardingController {
 
     static let currentArchitectureVersion = "2"
 
-    private var introController: (any OnboardingIntroPresenting)?
+    private var introController: (any OnboardingIntroPresenting)? {
+        didSet {
+            // RR-583: the detached window's red button closes setup for
+            // now, as Finish later does; the menu bar and notch
+            // reopen it at the first unfinished item.
+            guard let introController, introController !== oldValue else { return }
+            introController.setWindowCloseHandler { [weak self, weak introController] in
+                guard let self, let introController, self.introController === introController else { return }
+                self.finishLater()
+            }
+        }
+    }
     private var dismissingIntroController: (any OnboardingIntroPresenting)?
     let presentation: OnboardingPresentationState
     private let flagURLs: OnboardingFlagURLs

@@ -1910,42 +1910,26 @@ final class ProgramBoardOverlayController {
     /// The docked surface on `screen`: its full width, as tall as the reveal
     /// opens, hanging from the top edge.
     static func dockedFrame(on screen: NSScreen) -> NSRect {
-        dockedFrame(for: NotchStatusDisplayGeometry(screen: screen))
+        BoardOverlayPanel.dockedFrame(on: screen)
     }
 
     /// `dockedFrame(on:)` for a display's geometry; a display without a
     /// notch docks at its top centre through the same plan.
     static func dockedFrame(for geometry: NotchStatusDisplayGeometry) -> NSRect {
-        let plan = BoardRevealTransitionPlanner.plan(for: geometry)
-        return WorkspaceWindowPlacement.dockedFrame(
-            screenFrame: geometry.frame,
-            surfaceHeight: plan.expandedFrame.height
-        )
+        BoardOverlayPanel.dockedFrame(for: geometry)
     }
 
     private func detachAfterReveal(generation: Int) {
         guard generation == revealGeneration, isVisible,
               let panel, panel.presentation == .docked,
               let container = revealContainer, panel.contentView === container else { return }
-        let target = detachTarget(for: panel)
         workspace.isDetached = true
-        container.setDetached(true, animated: true)
-        container.holdContentSize(target.size)
-        panel.detach(
-            to: target,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        ) { [weak container] in
-            container?.releaseContentSize()
-        }
+        panel.detachRevealedSurface(container, to: detachTarget(for: panel))
         updatePanelKeyEligibility()
     }
 
-    /// Where a docked window goes when it detaches: always the default,
-    /// just below the notch at the docked size, however it was last sized.
     private func detachTarget(for panel: BoardOverlayPanel) -> NSRect {
-        let docked = panel.frame
-        let visibleFrame = (panel.screen ?? currentMouseScreen())?.visibleFrame ?? docked
-        return WorkspaceWindowPlacement.firstPlacement(docked: docked, visibleFrame: visibleFrame)
+        panel.detachTarget(fallbackScreen: currentMouseScreen())
     }
 
     /// Flies a detached window back under the notch of the display the
@@ -1958,27 +1942,14 @@ final class ProgramBoardOverlayController {
             completion()
             return
         }
-        let dockScreen = WorkspaceWindowPlacement.closeScreen(
-            pointer: NSEvent.mouseLocation,
-            windowScreen: panel.screen
-        )
-        panel.dock(
-            to: { [weak panel] in
-                dockScreen.map(Self.dockedFrame(on:)) ?? panel?.frame ?? .zero
-            },
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            willFly: { [weak container, weak panel] _ in
-                // The content keeps its layout through the flight and the
-                // close that hides it; the next open lays it out again.
-                if let panel { container?.holdContentSize(panel.frame.size) }
+        panel.dockRevealedSurface(
+            container,
+            isCurrent: { [weak self, weak container] in
+                guard let self, let container else { return false }
+                return self.revealContainer === container
             }
-        ) { [weak self, weak container] in
-            guard let self, let container, self.revealContainer === container else { return }
-            self.workspace.isDetached = false
-            if let dockScreen {
-                container.updatePlan(for: NotchStatusDisplayGeometry(screen: dockScreen))
-            }
-            container.setDetached(false, animated: true)
+        ) { [weak self] in
+            self?.workspace.isDetached = false
             completion()
         }
     }

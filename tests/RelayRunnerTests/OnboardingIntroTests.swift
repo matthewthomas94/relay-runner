@@ -2179,6 +2179,143 @@ final class OnboardingIntroTests: XCTestCase {
         wait(for: [dismissalCompleted], timeout: 3)
     }
 
+    /// RR-583: onboarding and the tutorial present in the Workspace's
+    /// detached window: revealed in the docked surface under the notch, then
+    /// dropped into the same window, which docks back into the notch to close.
+    func testOnboardingRequestsTheWorkspaceDetachedWindowPresentation() throws {
+        let application = NSApplication.shared
+        let existingWindows = Set(application.windows.map(ObjectIdentifier.init))
+        let intro = OnboardingIntroController()
+        intro.presentTutorial(
+            OnboardingTutorialPresentation(screen: .workspace, reduceMotion: false, message: nil),
+            retryAction: {}
+        )
+
+        let panel = try XCTUnwrap(
+            application.windows.compactMap { $0 as? BoardOverlayPanel }.first {
+                !existingWindows.contains(ObjectIdentifier($0)) && $0.isVisible
+            }
+        )
+        defer { panel.orderOut(nil) }
+        let screen = try XCTUnwrap(panel.screen ?? NSScreen.main)
+        let docked = BoardOverlayPanel.dockedFrame(on: screen)
+        XCTAssertEqual(panel.presentation, .docked)
+        XCTAssertEqual(panel.frame, docked, "The reveal plays in the Workspace's docked surface")
+        XCTAssertTrue(panel.contentView is BoardRevealContainerView)
+
+        waitUntil("detached") { panel.presentation == .detached && !panel.isAnimatingFrame }
+        XCTAssertEqual(
+            panel.frame,
+            WorkspaceWindowPlacement.firstPlacement(docked: docked, visibleFrame: screen.visibleFrame),
+            "It drops to the Workspace's first window frame"
+        )
+        XCTAssertTrue(panel.styleMask.isSuperset(of: [.titled, .closable, .miniaturizable, .resizable]))
+        XCTAssertEqual(panel.level, .normal)
+        XCTAssertEqual(panel.title, OnboardingIntroPolicy.windowTitle)
+
+        let dismissed = expectation(description: "Dismissed")
+        // RR-582: the close flies back to the pointer's display.
+        let closeScreen = WorkspaceWindowPlacement.closeScreen(
+            pointer: NSEvent.mouseLocation,
+            windowScreen: panel.screen
+        )
+        intro.dismiss {
+            XCTAssertFalse(panel.isVisible)
+            dismissed.fulfill()
+        }
+        waitUntil("docked") { panel.presentation == .docked }
+        if let dockScreen = closeScreen {
+            XCTAssertEqual(panel.frame, BoardOverlayPanel.dockedFrame(on: dockScreen),
+                           "It flies back under the notch before it closes")
+        }
+        wait(for: [dismissed], timeout: 5)
+    }
+
+    func testDetachedOnboardingRedButtonClosesSetupAtOnce() throws {
+        let application = NSApplication.shared
+        let existingWindows = Set(application.windows.map(ObjectIdentifier.init))
+        let intro = OnboardingIntroController()
+        var closeRequests = 0
+        intro.setWindowCloseHandler {
+            closeRequests += 1
+            intro.dismiss {}
+        }
+        intro.presentTutorial(
+            OnboardingTutorialPresentation(screen: .intro, reduceMotion: false, message: nil),
+            retryAction: {}
+        )
+        let panel = try XCTUnwrap(
+            application.windows.compactMap { $0 as? BoardOverlayPanel }.first {
+                !existingWindows.contains(ObjectIdentifier($0)) && $0.isVisible
+            }
+        )
+        defer { panel.orderOut(nil) }
+        waitUntil("detached") { panel.presentation == .detached && !panel.isAnimatingFrame }
+
+        panel.performClose(nil)
+        XCTAssertEqual(closeRequests, 1)
+        XCTAssertFalse(panel.isVisible, "Like the Workspace's, the red button hides the window at once")
+        XCTAssertEqual(panel.presentation, .docked)
+        XCTAssertNil(panel.contentView)
+    }
+
+    func testOnboardingWindowCloseFinishesSetupLaterForBothProviders() throws {
+        for provider in [GeneralConfig.AgentProvider.codex, .claude] {
+            OnboardingResumeState.clear()
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+            let intro = CapturingIntroPresenter()
+            var notchOverrideStates: [Bool] = []
+            let controller = OnboardingController(
+                permissions: PermissionsManager(),
+                flagURLs: flagURLs,
+                setOnboardingNotchOverrideActive: { notchOverrideStates.append($0) },
+                permissionStatus: { _ in .granted },
+                makeIntroController: { intro },
+                makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
+                runtimeAlreadyInstalled: { _ in false },
+                isAgentAuthenticated: { _ in false },
+                runtimePollInterval: 0.01,
+                introAdvanceDelay: 0,
+                loginPromptDwell: 0,
+                reduceMotion: { true }
+            )
+
+            controller.showIfNeeded()
+            provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
+            waitForMainQueue(after: 0.05)
+            XCTAssertEqual(intro.loginPrompts.last?.signedIn, false, provider.rawValue)
+
+            var dismissed = 0
+            intro.onDismiss = { dismissed += 1 }
+            intro.performWindowClose()
+
+            XCTAssertEqual(dismissed, 1, provider.rawValue)
+            XCTAssertEqual(notchOverrideStates.last, false, provider.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), provider.rawValue)
+            XCTAssertTrue(
+                OnboardingController.sharedOnboardingInProgress(flagURLs: flagURLs, usesProjectRegistryV2: false),
+                "Closing the window leaves setup to finish later"
+            )
+            XCTAssertEqual(OnboardingResumeState.load()?.step, .agentLogin, provider.rawValue)
+
+            intro.performWindowClose()
+            XCTAssertEqual(dismissed, 1, "A closed setup ignores a stale close")
+        }
+    }
+
+    private func waitUntil(_ label: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting until \(label)")
+    }
+
     func testOnboardingControllerDoesNotConstructSettingsHostedOnboarding() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -2488,15 +2625,18 @@ final class OnboardingIntroTests: XCTestCase {
             DispatchQueue.main.asyncAfter(
                 deadline: .now() + OnboardingFlowMotion.surfaceTransitionDuration * 2 + 0.2
             ) {
-                // The corner Skip button (RR-514) stays above every page.
+                // The corner Skip button (RR-514) and the detached window's
+                // buttons (RR-583) stay above every page.
                 let isSkip: (NSView) -> Bool = { $0 is NSHostingView<OnboardingSkipButton> }
-                XCTAssertTrue(root.subviews.last(where: { !isSkip($0) }) === queued)
+                let isOverlay: (NSView) -> Bool = { isSkip($0) || $0 is NSHostingView<DetachedWindowChrome> }
+                XCTAssertTrue(root.subviews.last(where: { !isOverlay($0) }) === queued)
                 XCTAssertTrue(root.subviews.last.map(isSkip) == true)
+                XCTAssertTrue(root.subviews.dropLast().last is NSHostingView<DetachedWindowChrome>)
                 XCTAssertEqual(queued.alphaValue, 1, accuracy: 0.001)
 
                 let final = NSView(frame: root.bounds)
                 root.replaceContent(with: final, policy: .immediate)
-                XCTAssertTrue(root.subviews.last(where: { !isSkip($0) }) === final)
+                XCTAssertTrue(root.subviews.last(where: { !isOverlay($0) }) === final)
                 XCTAssertTrue(root.subviews.last.map(isSkip) == true)
                 completed.fulfill()
             }
@@ -3990,6 +4130,17 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
     func dismiss(completion: @escaping () -> Void) {
         onDismiss?()
         completion()
+    }
+
+    private var windowCloseHandler: (() -> Void)?
+
+    func setWindowCloseHandler(_ handler: @escaping () -> Void) {
+        windowCloseHandler = handler
+    }
+
+    /// The detached window's red button.
+    func performWindowClose() {
+        windowCloseHandler?()
     }
 
     func completeCinematic() {
