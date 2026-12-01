@@ -415,6 +415,9 @@ final class AppModel {
             agents.sendSpoken(text, to: agent ?? agents.selected)
         }
         voice.onListeningChange = { TalkControlState.setTalking($0) }
+        // RR-603: the Workspace loads with the connection, so the tab opens on
+        // its list instead of waiting for a request it sends itself.
+        session.requestWorkspace()
         if isForeground { session.start() }
         observeStatus(of: session)
         startPhononIfChosen()
