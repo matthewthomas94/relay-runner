@@ -18,8 +18,11 @@ struct WorkspaceFeed {
             return
         }
         workspace = session.workspace
-        isUnreachable = MacSessionStatus(session).phase == .unreachable
-        appUnavailable = session.appUnavailable
+        // RR-603: only once the connection grace has passed with no channel, so
+        // connecting on launch or on return to the foreground shows the
+        // skeleton (or the kept list), not the banner.
+        isUnreachable = session.isOutage && !session.appUnavailable
+        appUnavailable = session.appUnavailable || session.workspaceUnavailable
         refresh = { session.requestWorkspace() }
         retryConnection = { session.retryNow() }
     }
@@ -71,6 +74,8 @@ struct WorkspaceTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// RR-603: when the tab opened without a list, for the first-load log.
+    @State private var openedAt: Date?
 
     private var feed: WorkspaceFeed { sample ?? WorkspaceFeed(session: model.session) }
 
@@ -103,12 +108,21 @@ struct WorkspaceTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Drawn by `MainTabView`, above the ticket modal and its scrim.
         .floatingBanner(feed.isUnreachable ? Self.unreachableBanner(feed) : nil)
-        .onAppear { if sample == nil { feed.refresh() } }
+        .onAppear {
+            guard sample == nil else { return }
+            openedAt = phase.kind == 1 ? nil : Date()
+            if openedAt == nil { LifecycleLog.note("workspace: list shown on open") }
+            // RR-603: with no channel yet the session keeps the ask and sends it
+            // once connected, and again after every reconnect.
+            feed.refresh()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, sample == nil { feed.refresh() }
         }
-        .onChange(of: model.session?.state) { _, state in
-            if state == .connected || state == .connectedToApp, sample == nil { feed.refresh() }
+        .onChange(of: phase.kind) { _, kind in
+            guard kind == 1, let opened = openedAt else { return }
+            openedAt = nil
+            LifecycleLog.note("workspace: list \(Int(Date().timeIntervalSince(opened) * 1000)) ms after the tab opened")
         }
     }
 

@@ -554,7 +554,11 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private func serveWorkspace(to client: Client) {
         client.workspaceSubscribed = true
         Task { [self] in
+            let started = Date()
             let state = await workspace?.load() ?? RelayRemoteWorkspaceFeed.unavailable
+            // RR-603: how long the phone's ask took to read, to tell a slow board from a slow link.
+            NSLog("[RelayRemoteWorkspace] answered in %ld ms%@", Int(Date().timeIntervalSince(started) * 1000),
+                  state.error == nil ? (state.stale == true ? " (stale)" : "") : " (error)")
             let line = try? FrameCodec.encode(.workspaceState(state))
             queue.async { [self] in
                 guard clients[ObjectIdentifier(client)] === client, let line else { return }

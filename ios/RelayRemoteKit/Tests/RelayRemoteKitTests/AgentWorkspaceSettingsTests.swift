@@ -113,6 +113,87 @@ final class AgentWorkspaceSettingsTests: XCTestCase {
         }
     }
 
+    /// RR-603: a Workspace asked for before the channel is up goes out as soon
+    /// as it is established, and again on every reconnect so the Mac keeps pushing.
+    func testAWorkspaceAskedForBeforeConnectingIsSentOnceConnectedAndAfterEachReconnect() async throws {
+        for sessionRunning in [true, false] {
+            let mac = FakeMac()
+            mac.sessionRunning = sessionRunning
+            mac.workspace = WorkspaceState(projects: [WorkspaceProject(id: "p-relay", name: "relay-runner")], tickets: [])
+            let clock = TestClock()
+            let transport = FakeTransport(mac: mac, outcomes: [.fail(.unreachable), .connect])
+            let session = Fixtures.session(transport: transport, clock: clock)
+            XCTAssertFalse(session.requestWorkspace(), "no channel yet")
+            session.start()
+            await eventually { session.workspace != nil }
+            XCTAssertEqual(mac.workspaceCommands.map(\.action), [.list])
+            XCTAssertEqual(session.workspace, mac.workspace)
+
+            mac.dropConnection()
+            await eventually { mac.workspaceCommands.count == 2 }
+            XCTAssertEqual(mac.workspaceCommands.map(\.action), [.list, .list])
+            session.stop()
+        }
+    }
+
+    /// RR-603: a list request the helper answers with `app_unavailable` is asked
+    /// again and the list arrives, without reporting the Workspace unavailable;
+    /// one that keeps being refused is reported.
+    func testARefusedWorkspaceRequestIsAskedAgain() async throws {
+        let mac = FakeMac()
+        mac.workspace = WorkspaceState(projects: [WorkspaceProject(id: "p-relay", name: "relay-runner")], tickets: [])
+        mac.workspaceRefusals = 1
+        let clock = TestClock()
+        clock.workspaceRetriesReturn = true
+        let session = Fixtures.session(transport: FakeTransport(mac: mac), clock: clock)
+        session.start()
+        await eventually { session.state == .connected }
+        XCTAssertTrue(session.requestWorkspace())
+        await eventually { session.workspace != nil }
+        XCTAssertEqual(mac.workspaceCommands.count, 2)
+        XCTAssertFalse(session.workspaceUnavailable)
+
+        mac.workspaceRefusals = 10
+        XCTAssertTrue(session.requestWorkspace())
+        await eventually { session.workspaceUnavailable }
+        XCTAssertEqual(mac.workspaceCommands.count, 3 + SessionTiming().workspaceRetries)
+        mac.workspaceRefusals = 0
+        XCTAssertTrue(session.requestWorkspace())
+        XCTAssertFalse(session.workspaceUnavailable, "a new request clears it")
+        session.stop()
+    }
+
+    /// RR-603: a connect that fails once and then lands is not an outage; only
+    /// the grace running out with no channel is, and a connection clears it.
+    func testAnOutageIsReportedOnlyAfterTheGrace() async throws {
+        let clock = TestClock()
+        clock.holdBackoff = true
+        let transport = FakeTransport(mac: FakeMac(), outcomes: [.fail(.unreachable), .connect])
+        let session = Fixtures.session(transport: transport, clock: clock)
+        session.start()
+        await eventually { if case .waiting = session.state { true } else { false } }
+        XCTAssertFalse(session.isOutage, "a first attempt that fails is still within the grace")
+        XCTAssertEqual(MacSessionStatus(session).phase, .unreachable, "the raw phase is unchanged")
+
+        clock.graceElapses = true
+        session.stop()
+        clock.holdBackoff = false
+        transport.script([.fail(.unreachable)])
+        session.start()
+        await eventually { session.isOutage }
+        transport.script([.connect])
+        session.retryNow()
+        await eventually { session.state == .connected }
+        XCTAssertFalse(session.isOutage)
+        session.stop()
+
+        let refused = Fixtures.session(transport: FakeTransport(mac: FakeMac(), outcomes: [.fail(.hostKeyMismatch)]),
+                                       clock: TestClock())
+        refused.start()
+        await eventually { refused.state == .failed(.hostKeyMismatch) }
+        XCTAssertTrue(refused.isOutage, "a refusal is final, so no grace")
+    }
+
     /// RR-551: `get` carries the ids, the reply is kept by ticket until it is
     /// forgotten, and a Mac that rejects the action is reported as one that
     /// predates ticket text.

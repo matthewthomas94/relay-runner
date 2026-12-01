@@ -50,6 +50,9 @@ final class FakeMac: @unchecked Sendable {
     /// RR-532: the app's answer to each `settings_command`.
     var settingsReply: (SettingsCommand) -> SettingsState = { _ in SettingsState() }
     private(set) var workspaceCommands: [WorkspaceCommand] = []
+    /// RR-603: how many more list requests the helper answers with
+    /// `app_unavailable`, as when it cannot reach Relay Runner beside a bridge.
+    var workspaceRefusals = 0
     private(set) var settingsCommands: [SettingsCommand] = []
 
     var isConnected: Bool { lock.withLock { connection != nil } }
@@ -123,6 +126,11 @@ final class FakeMac: @unchecked Sendable {
                 } else {
                     connection.deliver(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
                 }
+                return
+            }
+            if workspaceRefusals > 0 {
+                workspaceRefusals -= 1
+                connection.deliver(.error(ErrorFrame(code: "app_unavailable", message: "Relay Runner is not running")))
                 return
             }
             connection.deliver(.workspaceState(workspace))
@@ -341,6 +349,10 @@ final class TestClock: @unchecked Sendable {
     private(set) var backoffDelays: [Double] = []
     var holdBackoff = false
     var pingSleepsReturn = false
+    /// RR-603: the connection grace runs out at once; otherwise it never does.
+    var graceElapses = false
+    /// RR-603: a refused Workspace request is asked again at once; otherwise never.
+    var workspaceRetriesReturn = false
 
     var now: Double { lock.withLock { current } }
 
@@ -360,6 +372,10 @@ final class TestClock: @unchecked Sendable {
                     }
                     if hold { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
                 case .ping where lock.withLock({ pingSleepsReturn }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .grace where lock.withLock({ graceElapses }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .workspaceRetry where lock.withLock({ workspaceRetriesReturn }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 default:
                     try await Task.sleep(nanoseconds: 3_600_000_000_000)
