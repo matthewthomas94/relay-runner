@@ -291,6 +291,70 @@ final class BoardRevealTransitionTests: XCTestCase {
                       "Closed back to the notch, ready to open again")
     }
 
+    /// RR-596: content still fading out is cropped at the lifting surface's
+    /// edge, and the content itself never moves or resizes with the clip.
+    func testContentIsCroppedToTheSurfaceOnEveryFrameOfTheClose() throws {
+        let frame = CGRect(x: 0, y: 0, width: 1_200, height: 700)
+        let content = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        let panel = BoardOverlayPanel()
+        panel.setFrame(frame, display: false)
+        let container = BoardRevealContainerView(
+            frame: CGRect(origin: .zero, size: frame.size),
+            contentView: content,
+            displayGeometry: NotchStatusDisplayGeometry(screenFrame: frame),
+            startsLoading: false
+        )
+        panel.contentView = container
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        container.layoutSubtreeIfNeeded()
+
+        let contentContainer = try XCTUnwrap(content.superview)
+        let clip = try XCTUnwrap(contentContainer.superview)
+        XCTAssertTrue(clip.superview === container)
+        XCTAssertEqual(clip.layer?.masksToBounds, true)
+        let plan = BoardRevealTransitionPlanner.plan(for: frame)
+        XCTAssertEqual(clip.frame, plan.compactFrame, "Closed, the clip is the notch surface")
+
+        let revealed = expectation(description: "Revealed")
+        container.animateReveal { revealed.fulfill() }
+        wait(for: [revealed], timeout: 5)
+        waitForAnimations(BoardRevealTransitionTiming.contentRevealDuration + 0.1)
+        XCTAssertEqual(clip.frame, plan.expandedFrame, "Open, the clip is the whole surface")
+        XCTAssertEqual(clip.layer?.cornerRadius, 0, "At rest the clip is a plain rectangle")
+
+        func contentFrameInContainer() -> CGRect {
+            contentContainer.convert(contentContainer.bounds, to: container)
+        }
+        let restingContentFrame = contentFrameInContainer()
+        XCTAssertEqual(restingContentFrame, CGRect(origin: .zero, size: frame.size))
+
+        var croppedWhileVisible = false
+        var samples: [(clip: CGRect, content: CGRect)] = []
+        let sampler = Timer(timeInterval: 1.0 / 120.0, repeats: true) { _ in
+            let opacity = contentContainer.layer?.presentation()?.opacity ?? 0
+            if !contentContainer.isHidden, opacity > 0.01,
+               clip.frame.height < plan.expandedFrame.height - 1 {
+                croppedWhileVisible = true
+            }
+            samples.append((clip.frame, contentFrameInContainer()))
+        }
+        RunLoop.main.add(sampler, forMode: .common)
+        let dismissed = expectation(description: "Dismissed")
+        container.animateDismiss { dismissed.fulfill() }
+        wait(for: [dismissed], timeout: BoardRevealTransitionTiming.dismissAnimationDuration + 2)
+        sampler.invalidate()
+
+        XCTAssertFalse(samples.isEmpty)
+        for sample in samples {
+            XCTAssertEqual(sample.content, restingContentFrame, "The clip never moves the content")
+        }
+        if !RelayLayerMotion.reduceMotion {
+            XCTAssertTrue(croppedWhileVisible, "The surface crops content that is still fading out")
+            XCTAssertEqual(clip.frame, plan.compactFrame, "The clip closes with the surface")
+        }
+    }
+
     private func makeRevealPanel(startsLoading: Bool) -> (BoardOverlayPanel, BoardRevealContainerView) {
         let frame = CGRect(x: 0, y: 0, width: 1_200, height: 700)
         let panel = BoardOverlayPanel()
