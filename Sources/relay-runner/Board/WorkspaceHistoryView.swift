@@ -231,7 +231,7 @@ struct WorkspaceHistoryView: View {
                         .foregroundStyle(ProgramBoardStyle.secondaryText)
                 }
                 Text(card.title)
-                    .font(AppTypography.font(.ticketTitle))
+                    .font(AppTypography.font(.button))
                     .foregroundStyle(ProgramBoardStyle.primaryText)
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)

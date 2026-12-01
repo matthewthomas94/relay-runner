@@ -2733,7 +2733,7 @@ private struct ProgramWorkCard: View {
             .frame(minHeight: ProgramIssuePill.height)
 
             Text(title)
-                .font(AppTypography.font(.ticketTitle))
+                .font(AppTypography.font(.button))
                 .foregroundStyle(ProgramBoardStyle.primaryText)
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
