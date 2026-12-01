@@ -2086,7 +2086,7 @@ private struct ProgramNoteCard: View {
                 }
                 RelaySwap(item.title, style: .text, alignment: .leading) { title in
                     Text(title)
-                        .font(AppTypography.font(.ticketTitle))
+                        .font(AppTypography.font(.button))
                         .foregroundStyle(ProgramBoardStyle.primaryText)
                         .lineLimit(2)
                 }
@@ -4787,9 +4787,13 @@ struct ProgramSessionPrimaryButton: View {
         Button(action: activate) {
             HStack(alignment: .center, spacing: 0) {
                 RelaySwap(presentation.title, style: .text, alignment: .center) { title in
-                    Text(title)
-                        .font(AppTypography.font(.primaryButton))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        LucideImage(presentation.icon, size: 14)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(AppTypography.font(.primaryButton))
+                            .lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, SharedActionButtonMetrics.horizontalPadding)
                 .frame(height: SharedActionButtonMetrics.controlHeight)
