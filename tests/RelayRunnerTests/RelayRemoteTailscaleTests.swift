@@ -100,8 +100,30 @@ final class RelayRemoteTailscaleTests: XCTestCase {
             ["Pair Old iPhone again so it can reach this Mac away from home."]
         )
         for state: TailscaleState in [.checking, .notInstalled, .notRunning, .notConnected] {
-            XCTAssertEqual(TailscalePresentation.repairHints(state: state, devices: [old, new]), [], "\(state)")
+            XCTAssertEqual(TailscalePresentation.repairHints(state: state, devices: [old, new], magicDNSName: "mac.tail1.ts.net"), [], "\(state)")
         }
+    }
+
+    func testRepairHintForACodeWithAnAddressButNoMagicDNSName() {
+        let connected = TailscaleState.connected(address: "100.64.0.1", loginItem: .on)
+        let missing = RelayRemoteController.Device(id: "a", name: "Missing", fingerprint: "SHA256:a", restrictedToNetwork: false)
+        let addressOnly = RelayRemoteController.Device(
+            id: "b", name: "Address", fingerprint: "SHA256:b", restrictedToNetwork: false, pairedWithTailscale: true
+        )
+        let named = RelayRemoteController.Device(
+            id: "c", name: "Named", fingerprint: "SHA256:c", restrictedToNetwork: false,
+            pairedWithTailscale: true, pairedWithMagicDNS: true
+        )
+        let again = { (name: String) -> String in "Pair \(name) again so it can reach this Mac away from home." }
+        XCTAssertEqual(
+            TailscalePresentation.repairHints(state: connected, devices: [missing, addressOnly, named], magicDNSName: "mac.tail1.ts.net"),
+            [again("Missing"), again("Address")]
+        )
+        // MagicDNS off: no name to carry, so an address-only device gets no hint.
+        XCTAssertEqual(
+            TailscalePresentation.repairHints(state: connected, devices: [missing, addressOnly, named]),
+            [again("Missing")]
+        )
     }
 
     func testPairingHostsWithATailscaleAddressAreRecognised() {
@@ -114,11 +136,86 @@ final class RelayRemoteTailscaleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: support) }
         var environment = RelayRemoteEnvironment.live
         environment.supportDirectory = support
-        RelayRemoteTailscaleDevices.set("phone-1", pairedWithTailscale: true, environment: environment)
-        RelayRemoteTailscaleDevices.set("phone-2", pairedWithTailscale: true, environment: environment)
-        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), ["phone-1", "phone-2"])
-        RelayRemoteTailscaleDevices.set("phone-1", pairedWithTailscale: false, environment: environment)
-        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), ["phone-2"])
+        RelayRemoteTailscaleDevices.set("phone-1", kind: .address, environment: environment)
+        RelayRemoteTailscaleDevices.set("phone-2", kind: .name, environment: environment)
+        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), ["phone-1": .address, "phone-2": .name])
+        RelayRemoteTailscaleDevices.set("phone-1", kind: nil, environment: environment)
+        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), ["phone-2": .name])
+    }
+
+    func testARecordInTheEarlierArrayFormatLoadsAsAddressOnly() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("rrts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        var environment = RelayRemoteEnvironment.live
+        environment.supportDirectory = support
+        try Data(#"["phone-1","phone-2"]"#.utf8).write(to: RelayRemoteTailscaleDevices.url(environment: environment))
+        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), ["phone-1": .address, "phone-2": .address])
+        RelayRemoteTailscaleDevices.set("phone-3", kind: .name, environment: environment)
+        XCTAssertEqual(
+            RelayRemoteTailscaleDevices.load(environment: environment),
+            ["phone-1": .address, "phone-2": .address, "phone-3": .name]
+        )
+    }
+
+    func testUnpairingClearsTheDevicesRecord() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("rrts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        var environment = RelayRemoteEnvironment.live
+        environment.supportDirectory = support
+        environment.home = support
+        RelayRemoteTailscaleDevices.set("phone-1", kind: .name, environment: environment)
+        try RelayRemoteDevices.unpair(deviceID: "phone-1", environment: environment)
+        XCTAssertEqual(RelayRemoteTailscaleDevices.load(environment: environment), [:])
+    }
+
+    func testThePairingCodeKindIsNameThenAddressThenNone() {
+        typealias Devices = RelayRemoteTailscaleDevices
+        XCTAssertEqual(Devices.kind(of: ["mac.local", "192.168.1.5", "mac.tail1.ts.net", "100.101.2.3"]), .name)
+        XCTAssertEqual(Devices.kind(of: ["mac.local", "192.168.1.5", "100.101.2.3"]), .address)
+        XCTAssertNil(Devices.kind(of: ["mac.local", "192.168.1.5"]))
+    }
+
+    // MARK: Pairing host list
+
+    private typealias Interface = RelayRemoteHostInfo.Interface
+    private let lanInterface = Interface(address: "192.168.1.5", cidr: "192.168.1.0/24", isTailscale: false)
+    private let tailscaleInterface = Interface(address: "100.101.2.3", cidr: "100.64.0.0/10", isTailscale: true)
+
+    private func hosts(
+        _ interfaces: [Interface]? = nil,
+        timeout: TimeInterval = 1,
+        name: @escaping @Sendable (String) -> String?
+    ) -> [String] {
+        RelayRemoteHostInfo.hostCandidates(
+            localHostName: "Mac", interfaces: interfaces ?? [lanInterface, tailscaleInterface], magicDNSName: name, lookupTimeout: timeout
+        )
+    }
+
+    func testTheMagicDNSNameSitsDirectlyBeforeTheTailscaleAddress() {
+        XCTAssertEqual(
+            hosts { _ in "Mac.Tail1234.ts.net." },
+            ["Mac.local", "192.168.1.5", "mac.tail1234.ts.net", "100.101.2.3"]
+        )
+    }
+
+    func testWithoutAMagicDNSNameTheHostListIsUnchanged() {
+        let today = ["Mac.local", "192.168.1.5", "100.101.2.3"]
+        XCTAssertEqual(hosts { _ in nil }, today, "MagicDNS off or lookup failed")
+        XCTAssertEqual(hosts { _ in "mac.example.com" }, today, "not a .ts.net name")
+        XCTAssertEqual(hosts { _ in "-bad name.ts.net" }, today, "invalid characters")
+        XCTAssertEqual(hosts { _ in ".ts.net" }, today, "no host label")
+        XCTAssertEqual(hosts([lanInterface]) { _ in "mac.tail1.ts.net" }, ["Mac.local", "192.168.1.5"], "Tailscale not connected")
+    }
+
+    func testAStalledNameSourceDelaysThePairingCodeByAtMostAboutASecond() {
+        let started = Date()
+        let result = hosts(timeout: 0.3) { _ in
+            Thread.sleep(forTimeInterval: 3)
+            return "mac.tail1.ts.net"
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertEqual(result, ["Mac.local", "192.168.1.5", "100.101.2.3"])
     }
 
     // MARK: Installer signature

@@ -114,10 +114,15 @@ struct TailscalePresentation: Equatable {
     }
 
     /// Devices to pair again: only once Tailscale is connected, and only those
-    /// whose pairing code held no Tailscale address.
-    static func repairHints(state: TailscaleState, devices: [RelayRemoteController.Device]) -> [String] {
+    /// whose pairing code held no Tailscale address, or held no MagicDNS name
+    /// while this Mac has one (RR-584).
+    static func repairHints(
+        state: TailscaleState,
+        devices: [RelayRemoteController.Device],
+        magicDNSName: String? = nil
+    ) -> [String] {
         guard state.isConnected else { return [] }
-        return devices.filter { !$0.pairedWithTailscale }.map {
+        return devices.filter { !$0.pairedWithTailscale || (magicDNSName != nil && !$0.pairedWithMagicDNS) }.map {
             "Pair \($0.name) again so it can reach this Mac away from home."
         }
     }
@@ -141,29 +146,52 @@ enum TailscalePackageSignature {
     }
 }
 
-/// Persistent record of which paired devices received a Tailscale address
-/// in their pairing code. Devices paired before RR-555 are absent, so they
-/// get the re-pair hint once Tailscale is connected.
+/// Persistent record of what Tailscale host each paired device's pairing code
+/// carried. Devices paired before RR-555 are absent, so they get the re-pair
+/// hint once Tailscale is connected. The file is a JSON object of device id to
+/// kind; the earlier format, an array of device ids, loads as `.address`.
 enum RelayRemoteTailscaleDevices {
+    enum Kind: String {
+        /// A Tailscale IPv4 address, no MagicDNS name.
+        case address
+        /// The MagicDNS name and the Tailscale IPv4 address.
+        case name
+    }
+
     static func url(environment: RelayRemoteEnvironment) -> URL {
         environment.supportDirectory.appendingPathComponent("relay-remote-tailscale-devices.json")
     }
 
-    static func load(environment: RelayRemoteEnvironment) -> Set<String> {
-        guard let data = FileManager.default.contents(atPath: url(environment: environment).path),
-              let ids = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return Set(ids)
+    static func load(environment: RelayRemoteEnvironment) -> [String: Kind] {
+        guard let data = FileManager.default.contents(atPath: url(environment: environment).path) else { return [:] }
+        if let entries = try? JSONDecoder().decode([String: String].self, from: data) {
+            return entries.compactMapValues(Kind.init(rawValue:))
+        }
+        if let ids = try? JSONDecoder().decode([String].self, from: data) {
+            return Dictionary(uniqueKeysWithValues: ids.map { ($0, Kind.address) })
+        }
+        return [:]
     }
 
-    static func set(_ deviceID: String, pairedWithTailscale: Bool, environment: RelayRemoteEnvironment) {
-        var ids = load(environment: environment)
-        if pairedWithTailscale { ids.insert(deviceID) } else { ids.remove(deviceID) }
+    /// A nil `kind` removes the device's entry.
+    static func set(_ deviceID: String, kind: Kind?, environment: RelayRemoteEnvironment) {
+        var entries = load(environment: environment)
+        entries[deviceID] = kind
         do {
             try FileManager.default.createDirectory(at: environment.supportDirectory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(ids.sorted()).write(to: url(environment: environment), options: .atomic)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try encoder.encode(entries.mapValues(\.rawValue)).write(to: url(environment: environment), options: .atomic)
         } catch {
             environment.log("tailscale device record update failed: \(error.localizedDescription)")
         }
+    }
+
+    /// What a pairing code's host list carries: a MagicDNS name, a Tailscale
+    /// IPv4 address, or neither.
+    static func kind(of hosts: [String]) -> Kind? {
+        if hosts.contains(where: { RelayRemoteHostInfo.normalizedMagicDNSName($0) != nil }) { return .name }
+        return includesTailscale(hosts) ? .address : nil
     }
 
     /// Whether a pairing code's host list holds a Tailscale IPv4 address.
@@ -196,6 +224,8 @@ final class TailscaleSetup {
     private(set) var state = TailscaleState.checking
     private(set) var install = InstallStatus.idle
     private(set) var loginItemError: String?
+    /// This Mac's MagicDNS name while Tailscale is connected and has one.
+    private(set) var magicDNSName: String?
 
     func refresh() async {
         let appURL = Self.appURL()
@@ -206,6 +236,7 @@ final class TailscaleSetup {
             loginItem = await TailscaleLoginItem.status(appPath: appURL.path)
         }
         state = TailscaleState.resolve(appInstalled: appURL != nil, appRunning: running, interfaces: interfaces, loginItem: loginItem)
+        magicDNSName = await Task.detached { RelayRemoteHostInfo.currentMagicDNSName(interfaces: interfaces) }.value
     }
 
     func openTailscale() {

@@ -49,7 +49,7 @@ struct RelayRemoteSettingsTab: View {
                 RelaySwap(controller.tailscale.state, style: .text, alignment: .leading) { state in
                     tailscaleRow(TailscalePresentation.resolve(state))
                 }
-                ForEach(TailscalePresentation.repairHints(state: controller.tailscale.state, devices: controller.devices), id: \.self) { hint in
+                ForEach(TailscalePresentation.repairHints(state: controller.tailscale.state, devices: controller.devices, magicDNSName: controller.tailscale.magicDNSName), id: \.self) { hint in
                     SettingsRow {
                         Text(hint)
                             .font(AppTypography.font(.settingsDescription))

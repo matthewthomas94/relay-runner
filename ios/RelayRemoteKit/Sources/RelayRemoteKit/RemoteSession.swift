@@ -586,19 +586,27 @@ public final class RemoteSession {
             defer { RelayPerf.end("ConnectSSH", ssh) }
             do {
                 let connection = try await transport.connect(to: endpoint, credentials: configuration.credentials)
-                log("channel open")
+                log("channel open: \(Self.describe(endpoint))")
                 return connection
             } catch RemoteFailure.authenticationRejected {
                 keyRejected = true
-                log("candidate refused: \(RemoteFailure.authenticationRejected.code)")
+                log("candidate refused: \(Self.describe(endpoint)) \(RemoteFailure.authenticationRejected.code)")
             } catch let failure as RemoteFailure where failure.isTerminal {
                 throw failure
             } catch {
                 lastFailure = error
+                log("candidate failed: \(Self.describe(endpoint)) \((error as? RemoteFailure)?.code ?? "error")")
             }
         }
         if keyRejected { throw RemoteFailure.authenticationRejected }
         throw lastFailure
+    }
+
+    /// Host and port only, for the transport log: the address a connection
+    /// was tried on, never any key material.
+    private static func describe(_ endpoint: NWEndpoint) -> String {
+        if case .hostPort(let host, let port) = endpoint { return "\(host):\(port)" }
+        return "\(endpoint)"
     }
 
     private func startPinger(_ connection: RemoteConnection) -> Task<Void, Error> {
