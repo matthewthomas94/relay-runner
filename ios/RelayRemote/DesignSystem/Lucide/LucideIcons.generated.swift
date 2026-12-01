@@ -16,6 +16,7 @@ enum LucideIcon: String, CaseIterable {
     case chevronDown = "chevron-down"
     case chevronRight = "chevron-right"
     case clipboardPaste = "clipboard-paste"
+    case download = "download"
     case file = "file"
     case keyRound = "key-round"
     case laptop = "laptop"
@@ -27,6 +28,7 @@ enum LucideIcon: String, CaseIterable {
     case refreshCw = "refresh-cw"
     case rotateCcw = "rotate-ccw"
     case settings = "settings"
+    case share = "share"
     case speech = "speech"
     case square = "square"
     case squareKanban = "square-kanban"
@@ -88,6 +90,12 @@ enum LucideIcon: String, CaseIterable {
                 .path("m17 18 4-4-4-4"),
                 .path("M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"),
                 .rect(x: 8, y: 2, width: 8, height: 4, rx: 1),
+            ]
+        case .download:
+            return [
+                .path("M12 15V3"),
+                .path("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"),
+                .path("m7 10 5 5 5-5"),
             ]
         case .file:
             return [
@@ -154,6 +162,12 @@ enum LucideIcon: String, CaseIterable {
             return [
                 .path("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"),
                 .circle(cx: 12, cy: 12, r: 3),
+            ]
+        case .share:
+            return [
+                .path("M12 2v13"),
+                .path("m16 6-4-4-4 4"),
+                .path("M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"),
             ]
         case .speech:
             return [

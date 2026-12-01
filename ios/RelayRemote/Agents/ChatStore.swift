@@ -1,5 +1,6 @@
 import Foundation
 import RelayRemoteKit
+import RelayRemoteProtocol
 
 /// One line of an agent's chat (RR-540).
 struct ChatMessage: Codable, Equatable, Identifiable {
@@ -10,6 +11,8 @@ struct ChatMessage: Codable, Equatable, Identifiable {
         case agent
         /// A `status` frame, such as a ticket the agent created.
         case status
+        /// RR-588: an image, GIF or video the agent sent; `text` is its caption.
+        case media
     }
 
     var id = UUID()
@@ -22,6 +25,34 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var files: [String]?
     /// RR-557: a spoken message still waiting for the Mac or its agent; never stored.
     var pending: Bool?
+    /// RR-588: what a `media` message shows; the file itself is in the
+    /// session's media cache under `id`.
+    var media: ChatMedia?
+}
+
+/// The part of a `media` frame the chat keeps (RR-588).
+struct ChatMedia: Codable, Equatable {
+    let id: String
+    let kind: MediaKind
+    let filename: String
+    var width: Int?
+    var height: Int?
+    var durationMs: Int?
+
+    init(_ header: Media) {
+        id = header.mediaId
+        kind = header.kind
+        filename = header.filename
+        width = header.width
+        height = header.height
+        durationMs = header.durationMs
+    }
+
+    /// Width over height, 4:3 when the Mac did not say.
+    var aspectRatio: CGFloat {
+        guard let width, let height, width > 0, height > 0 else { return 4 / 3 }
+        return CGFloat(width) / CGFloat(height)
+    }
 }
 
 /// Each agent's chat on disk: one JSON file per agent under Application

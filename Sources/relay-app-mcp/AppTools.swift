@@ -68,6 +68,8 @@ struct AppTool: MCPTool {
     /// The tool acts for the calling agent: `agent` is the session's own
     /// (`sessionAgent`), never an argument the caller chooses.
     var forSessionAgent = false
+    /// RR-588: an `agent` the caller leaves out is the session's own.
+    var defaultsToSessionAgent = false
     var sessionAgent: String? = nil
     let client: AppControlClient
 
@@ -93,6 +95,8 @@ struct AppTool: MCPTool {
             guard let agent = sessionAgent, !agent.isEmpty else {
                 throw MCPToolError(message: "\(name) works only in an agent session Relay Runner started.")
             }
+            arguments["agent"] = agent
+        } else if defaultsToSessionAgent, arguments["agent"] == nil, let agent = sessionAgent, !agent.isEmpty {
             arguments["agent"] = agent
         }
         let result = try client.call(name, arguments: arguments)
@@ -219,6 +223,19 @@ enum AppTools {
                 properties: ["description": ["type": "string", "maxLength": workingOnLimit]],
                 required: ["description"],
                 forSessionAgent: true,
+                sessionAgent: sessionAgent,
+                client: client
+            ),
+            AppTool(
+                name: "relay_remote_send_media",
+                description: "Send the user one image, GIF or video on the Relay Remote iPhone app, shown in your conversation there with an optional caption: a screenshot of a change, a relay-vision recording of an animation, a design capture. Use it when the user is away from the Mac on the phone. Accepts PNG, JPEG, HEIC and GIF images up to 20 MB and MP4 or MOV video in H.264 or HEVC up to 100 MB, from the user's home or temporary folders; GPS is removed from images. Returns status delivered (the phone has it), sending (the phone is receiving it) or queued (no phone took it yet; it waits up to 24 hours and goes out when the phone next connects). Anything else is refused with the reason.",
+                properties: [
+                    "path": ["type": "string", "description": "Absolute path of one file, e.g. the mp4 relay-vision record returned."],
+                    "caption": ["type": "string", "maxLength": 500, "description": "Optional short text shown under it."],
+                    "agent": ["type": "string", "description": "The conversation it appears in: puck, isabella, george or sky. Defaults to this session's agent."],
+                ],
+                required: ["path"],
+                defaultsToSessionAgent: true,
                 sessionAgent: sessionAgent,
                 client: client
             ),

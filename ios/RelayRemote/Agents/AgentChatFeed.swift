@@ -201,6 +201,11 @@ struct AgentChatFeed: View {
             }
             .padding(.trailing, 51)
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .media:
+            // RR-588: an image, GIF or video the agent sent, its caption under it.
+            if let media = message.media {
+                MediaBubble(media: media, caption: message.text, meta: "\(name) · \(Self.time(message.date))")
+            }
         case .status:
             HStack(spacing: 10) {
                 LucideImage(.ticket, size: 18)
@@ -245,7 +250,7 @@ struct AgentChatFeed: View {
 
 /// A chat surface's glass (radius 16): Liquid Glass tinted with the Figma
 /// fill, applied to the content itself so the text always draws above it.
-private struct FeedGlass: ViewModifier {
+struct FeedGlass: ViewModifier {
     var glass: RelayGlass = .panel
 
     func body(content: Content) -> some View {

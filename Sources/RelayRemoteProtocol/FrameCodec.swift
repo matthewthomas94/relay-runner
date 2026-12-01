@@ -82,8 +82,28 @@ public enum FrameCodec {
             guard f.data.utf8.count <= (RelayRemoteProtocol.uploadChunkBytes / 3) * 4 else { throw FrameError.invalidField("data") }
         case .speechAudio(let f):
             guard f.data.utf8.count <= RelayRemoteProtocol.maxAudioDataBytes else { throw FrameError.invalidField("data") }
+        case .media(let f):
+            try requireMediaID(f.mediaId)
+            guard (1...RelayRemoteProtocol.maxMediaVideoBytes).contains(f.byteSize) else {
+                throw FrameError.invalidField("byte_size")
+            }
+            guard f.sha256.utf8.count == 64, f.sha256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
+                throw FrameError.invalidField("sha256")
+            }
+        case .mediaChunk(let f):
+            try requireMediaID(f.mediaId)
+            guard f.parts > 0 else { throw FrameError.invalidField("parts") }
+            guard (0..<f.parts).contains(f.part) else { throw FrameError.invalidField("part") }
+            guard f.data.utf8.count <= RelayRemoteProtocol.maxAudioDataBytes else { throw FrameError.invalidField("data") }
+        case .mediaAck(let f):
+            try requireMediaID(f.mediaId)
+            if let next = f.nextPart, next < 0 { throw FrameError.invalidField("next_part") }
         default: break
         }
+    }
+
+    private static func requireMediaID(_ value: String) throws {
+        guard UUID(uuidString: value) != nil else { throw FrameError.invalidField("media_id") }
     }
 
     private static func requireUUID(_ value: String) throws {

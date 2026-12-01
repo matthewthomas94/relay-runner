@@ -135,6 +135,9 @@ public final class RemoteSession {
     /// RR-532: every agent's state from the Mac's latest `session_state`, in
     /// table order; empty from a Mac that does not report it.
     public var agents: [AgentStatus] { macSession?.agents ?? [] }
+    /// RR-588: the images, GIFs and videos the agents sent, by media id, as
+    /// the chat shows them. Progress moves in whole percent.
+    public private(set) var media: [String: ReceivedMedia] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -161,6 +164,8 @@ public final class RemoteSession {
     /// Pieces sent ahead of the Mac's last progress report.
     public static let uploadWindow = 2 * RelayRemoteProtocol.uploadAckPieces
 
+    /// RR-588: where the Mac's media is assembled and kept.
+    @ObservationIgnored private let mediaInbox: MediaInbox
     @ObservationIgnored private let configuration: SessionConfiguration
     @ObservationIgnored private let transport: RemoteTransport
     @ObservationIgnored private let endpoints: EndpointProvider
@@ -179,7 +184,9 @@ public final class RemoteSession {
     @ObservationIgnored private var workspaceLoad: OSSignpostIntervalState?
 
     public init(configuration: SessionConfiguration, transport: RemoteTransport, endpoints: EndpointProvider,
-                environment: SessionEnvironment = .live, log: RemoteLogger = .system) {
+                environment: SessionEnvironment = .live, log: RemoteLogger = .system, mediaInbox: MediaInbox = .standard) {
+        self.mediaInbox = mediaInbox
+        self.media = mediaInbox.items
         self.configuration = configuration
         self.transport = transport
         self.endpoints = endpoints
@@ -287,6 +294,50 @@ public final class RemoteSession {
         let jobs = uploads.values
         uploads.removeAll()
         for job in jobs { job.continuation.resume(throwing: failure) }
+    }
+
+    /// RR-588: Retry on media that failed: the Mac sends it again from the
+    /// start. False when no channel is up or the item is not waiting for it.
+    @discardableResult
+    public func retryMedia(_ id: String) -> Bool {
+        guard let connection, let ack = mediaInbox.retry(id) else { return false }
+        transmit(.mediaAck(ack), on: connection)
+        publishMedia(id)
+        return true
+    }
+
+    private func receiveMedia(_ frame: Frame, on connection: RemoteConnection) {
+        let ack: MediaAck?
+        let id: String
+        switch frame {
+        case .media(let header):
+            ack = mediaInbox.receive(header)
+            id = header.mediaId
+        case .mediaChunk(let chunk):
+            ack = mediaInbox.receive(chunk)
+            id = chunk.mediaId
+        default:
+            return
+        }
+        if let ack { transmit(.mediaAck(ack), on: connection) }
+        publishMedia(id)
+    }
+
+    /// Copies an item's state for the chat when it changed by a visible
+    /// amount, so a long transfer does not redraw the chat for every chunk.
+    private func publishMedia(_ id: String) {
+        let current = mediaInbox.items[id]
+        if let current, let shown = media[id], case .receiving = current.phase, case .receiving = shown.phase,
+           Int(current.progress * 100) == Int(shown.progress * 100) {
+            return
+        }
+        if current != media[id] {
+            if current?.phase == .ready || media.count != mediaInbox.items.count {
+                media = mediaInbox.items
+            } else {
+                media[id] = current
+            }
+        }
     }
 
     /// Sends a control frame (stop, interrupt, cancel, play, replay) with a
@@ -505,6 +556,13 @@ public final class RemoteSession {
                 receive(result)
                 continue
             }
+            // RR-588: chunks are answered here and never recorded; a header
+            // also reaches `onInbound` so the chat can show it.
+            if case .mediaChunk = frame {
+                receiveMedia(frame, on: connection)
+                continue
+            }
+            if case .media = frame { receiveMedia(frame, on: connection) }
             if case .error(let error) = frame, ["unknown_type", "unexpected_frame"].contains(error.code) {
                 failUploads(.unsupported)
             }

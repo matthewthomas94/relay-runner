@@ -54,6 +54,8 @@ private struct LiveAgentsScreen: View {
                      actions: actions(playing: agents.agent(ofSeq: snapshot.playingSeq)
                                         ?? agents.activities.first { $0.value == .playing }?.key))
             .onChange(of: MacSessionStatus(session), initial: true) { _, status in agents.update(status) }
+            // RR-588: the chat's images, GIFs and videos come from the session's cache.
+            .environment(\.mediaSource, MediaSource(item: { session.media[$0] }, retry: { session.retryMedia($0) }))
             // RR-559: this screen is where the user talks, so the speech model
             // loads when it comes up, and again when the composer takes focus.
             .onAppear { model.isVoiceSurfaceShown = true }
