@@ -371,8 +371,7 @@ struct WorkStyleMenu: View {
     }
 
     var body: some View {
-        RelayDropdown(label: Self.title(style), options: Self.styles, selection: style,
+        RelayDropdown(title: "Work style", label: Self.title(style), options: Self.styles, selection: style,
                       heading: "\(agentName)’s work style", choose: choose)
-            .accessibilityLabel("Work style")
     }
 }

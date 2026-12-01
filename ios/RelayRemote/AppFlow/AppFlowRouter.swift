@@ -36,11 +36,11 @@ struct AppFlowRouter: View {
             }
         }
         .animation(RelayMotion.pageEnter, value: stage)
+        // RR-600: an open dropdown's menu floats over every screen.
+        .relayDropdownHost()
         .environment(\.micLevel, model.voice?.micLevel)
         .preferredColorScheme(.dark)
         .onAppear(perform: start)
-        // Testing: Settings › Redo onboarding walks it again from the splash.
-        .onChange(of: model.onboardingReplayRequests) { stage = .splash }
         .onChange(of: model.paired != nil) { wasPaired, isPaired in
             // Forget this Mac: the app can do nothing until it pairs again.
             if wasPaired, !isPaired, stage == .app { stage = .pairing }
@@ -84,20 +84,15 @@ struct AppFlowRouter: View {
 
     private func advance() {
         guard let current = stage else { return }
-        if current == .tutorial {
-            progress.isFinished = true
-            progress.isReplaying = false
-        }
-        var next = AppFlow.stage(after: current, onboardingFinished: progress.isFinished)
-        // A replay keeps the pairing, so it goes from permissions to the tutorial.
-        if next == .pairing, progress.isReplaying, model.paired != nil { next = .tutorial }
+        if current == .tutorial { progress.isFinished = true }
+        let next = AppFlow.stage(after: current, onboardingFinished: progress.isFinished)
         guard next == .permissions else {
             stage = next
             return
         }
         let flow = PermissionsFlowModel()
         Task {
-            await flow.load(startingAt: launch.permissionStep, everyStep: progress.isReplaying)
+            await flow.load(startingAt: launch.permissionStep)
             permissions = flow
             stage = .permissions
         }

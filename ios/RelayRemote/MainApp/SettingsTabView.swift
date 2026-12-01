@@ -49,8 +49,10 @@ private enum SettingsSample {
             transport: NoTransport(), endpoints: StaticEndpoints([]))
         let state = SettingsState(
             speechSpeedPercent: 100, provider: "claude", model: "opus", effort: "medium", sizing: "orchestrator",
-            modelOptions: [SettingOption(value: "opus", label: "Opus")],
-            effortOptions: [SettingOption(value: "medium", label: "Medium")],
+            modelOptions: [SettingOption(value: "opus", label: "Opus"), SettingOption(value: "sonnet", label: "Sonnet"),
+                           SettingOption(value: "haiku", label: "Haiku")],
+            effortOptions: [SettingOption(value: "low", label: "Low"), SettingOption(value: "medium", label: "Medium"),
+                            SettingOption(value: "high", label: "High"), SettingOption(value: "xhigh", label: "Extra high")],
             sizingOptions: [SettingOption(value: "orchestrator", label: "Orchestrator decides")])
         return (session, mac, state)
     }
@@ -70,7 +72,6 @@ private struct SettingsContent: View {
     @State private var notificationsDenied = false
     @State private var confirmingStop = false
     @State private var confirmingForget = false
-    @State private var confirmingRedo = false
 
     init(model: AppModel, session: RemoteSession, mac: PairedMac, preview: SettingsState? = nil) {
         self.model = model
@@ -90,7 +91,6 @@ private struct SettingsContent: View {
                 orchestrator
                 macSection
                 pairing
-                testing
             }
             .padding(.top, 18)
             .padding(.bottom, 22)
@@ -130,11 +130,6 @@ private struct SettingsContent: View {
             Button("Forget this Mac", role: .destructive) { model.forget() }
         } message: {
             Text("You will pair this iPhone again to use it.")
-        }
-        .confirmationDialog("Redo onboarding?", isPresented: $confirmingRedo, titleVisibility: .visible) {
-            Button("Redo onboarding") { model.redoOnboarding() }
-        } message: {
-            Text("Every step shows again. Your Mac stays paired.")
         }
     }
 
@@ -367,27 +362,6 @@ private struct SettingsContent: View {
         }
     }
 
-    // MARK: Testing
-
-    /// For testing the app: walk onboarding again. iOS does not let an app
-    /// revoke its own permissions, so to see the real system prompts again,
-    /// delete the app and reinstall it.
-    private var testing: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SettingsSection("Testing") {
-                SettingsRow(isLast: true) {
-                    Button { confirmingRedo = true } label: {
-                        Text("Redo onboarding").relayTextStyle(.body).foregroundStyle(RelayColor.neutral10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.relayPlain)
-                }
-            }
-            Text("iOS keeps granted permissions until the app is deleted.")
-                .relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
-        }
-    }
-
     /// `SHA256:` and the first and last characters of the Mac's key.
     private var fingerprintLine: String {
         guard let fingerprint = mac.hostKeyFingerprints.first else { return "Unknown" }
@@ -549,9 +523,8 @@ private struct ChoiceRow: View {
     }
 
     private var menu: some View {
-        RelayDropdown(label: label, options: options.map { ($0.value, $0.label) }, selection: value,
+        RelayDropdown(title: title, label: label, options: options.map { ($0.value, $0.label) }, selection: value,
                       choose: choose)
-            .accessibilityLabel(title)
             .disabled(!isEnabled || options.isEmpty)
             .opacity(isEnabled ? 1 : 0.4)
     }

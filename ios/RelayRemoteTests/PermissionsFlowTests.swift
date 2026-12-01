@@ -62,8 +62,8 @@ final class PermissionsFlowTests: XCTestCase {
         client.statuses = [.microphone: .granted, .notifications: .denied]
         let (model, _, cleanup) = try makeModel(client)
         defer { cleanup() }
-        // A replay walks every step; answered ones raise no prompt.
-        await model.load(everyStep: true)
+        // Forced to the first step, every step shows; answered ones raise no prompt.
+        await model.load(startingAt: .microphone)
         var titles: [String] = []
         while model.current != nil {
             titles.append(model.actionTitle)

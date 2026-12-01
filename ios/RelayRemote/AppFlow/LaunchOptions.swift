@@ -18,6 +18,8 @@ import Foundation
 /// - `--ticket-sample=<short|long|loading|error|truncated|unsupported|done>` opens the Workspace
 ///   tab's ticket modal on sample data (add `--workspace-sample=unreachable` for the banner),
 /// - `--sample-settings` fills the Settings tab with sample data, unpaired,
+/// - `--open-dropdown=<title>` opens the dropdown with that title (such as
+///   `Model`) once it shows (RR-600, screenshots of the open menu),
 /// - `--cycle-tabs=<seconds>` switches between the tabs on its own (RR-552, recording the glass morphs),
 /// - `--edge-swipes=<seconds>` plays scripted edge swipes between the tabs (RR-602),
 /// - `--sample-glow=<listening|playing|cycle>` shows a state glow behind every screen, or
@@ -53,6 +55,7 @@ struct LaunchOptions: Equatable {
     var cycleAgentsEvery: Double?
     var cycleTicketEvery: Double?
     var sampleGlow: String?
+    var openDropdown: String?
 
     init(arguments: [String]) {
         for argument in arguments {
@@ -80,6 +83,7 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--cycle-agents", in: argument) { cycleAgentsEvery = Double(value) }
             if let value = Self.value(of: "--cycle-ticket", in: argument) { cycleTicketEvery = Double(value) }
             if let value = Self.value(of: "--sample-glow", in: argument) { sampleGlow = value }
+            if let value = Self.value(of: "--open-dropdown", in: argument) { openDropdown = value }
         }
     }
 
