@@ -147,6 +147,10 @@ struct WorkspaceMenuBarStrip: View {
                     .padding(.trailing, WorkspaceWindowControls.metrics.trailingGap)
                     .transition(.relayElement)
             }
+            // Equal flexible space either side centres the tabs; when the
+            // window is too narrow it collapses and the tabs sit right of
+            // the window buttons.
+            Spacer(minLength: 0)
             HStack(spacing: GraphicalTheme.spaceXXS) {
                 ForEach(workspace.availableTabs) { tab in
                     WorkspaceTabButton(
@@ -174,16 +178,27 @@ struct WorkspaceMenuBarStrip: View {
                 }
             }
             .padding(WorkspaceNavigationStyle.listPadding)
+            .onTapGesture { }
+            Spacer(minLength: 0)
+            if workspace.isDetached {
+                // Mirrors the window buttons so the tabs centre in the window.
+                Color.clear
+                    .frame(width: WorkspaceWindowControls.metrics.size.width
+                        + WorkspaceWindowControls.metrics.trailingGap, height: 1)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(height: BoardSurfaceLayout.navigationHeight)
         // The window buttons sit as far from the left edge as from the top.
         .padding(.leading, workspace.isDetached
             ? WorkspaceWindowControls.metrics.leadingPadding
             : Self.dockedLeadingInset)
+        .padding(.trailing, workspace.isDetached
+            ? WorkspaceWindowControls.metrics.leadingPadding
+            : Self.dockedLeadingInset)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.availableTabs)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.isDetached)
-        .onTapGesture { }
     }
 
     static let dockedLeadingInset: CGFloat = 20
@@ -453,6 +468,7 @@ private struct WorkspaceTabButton: View {
             selected: selected,
             accessibilityLabel: "\(tab.title) tab",
             help: selected ? "" : "Open \(tab.title.lowercased()) tab",
+            usesDotHover: true,
             action: action
         )
     }
@@ -464,6 +480,7 @@ struct WorkspaceNavigationButton: View {
     let selected: Bool
     let accessibilityLabel: String
     let help: String
+    let usesDotHover: Bool
     let action: () -> Void
     @State private var isHovered = false
     @FocusState private var isFocused: Bool
@@ -475,6 +492,7 @@ struct WorkspaceNavigationButton: View {
         selected: Bool = false,
         accessibilityLabel: String? = nil,
         help: String? = nil,
+        usesDotHover: Bool = false,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -482,6 +500,7 @@ struct WorkspaceNavigationButton: View {
         self.selected = selected
         self.accessibilityLabel = accessibilityLabel ?? title
         self.help = help ?? ""
+        self.usesDotHover = usesDotHover
         self.action = action
     }
 
@@ -505,12 +524,21 @@ struct WorkspaceNavigationButton: View {
             .frame(height: WorkspaceNavigationStyle.controlHeight - 2 * WorkspaceNavigationStyle.verticalPadding)
             .padding(.horizontal, WorkspaceNavigationStyle.horizontalPadding)
             .padding(.vertical, WorkspaceNavigationStyle.verticalPadding)
-            // Hover lifts the item to the active action fill. The selected
+            // Hover lifts the item to the active action fill (top tabs: dots). The selected
             // fill is drawn by the strip so it can glide between tabs.
             .background {
-                RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
-                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
-                    .opacity(isHovered && !selected ? 1 : 0)
+                if usesDotHover {
+                    // The top tabs alone keep the shimmering dots.
+                    FluxDotsBackground(
+                        cornerRadius: WorkspaceNavigationStyle.cornerRadius,
+                        style: .standard,
+                        isVisible: isHovered && !selected
+                    )
+                } else {
+                    RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                        .opacity(isHovered && !selected ? 1 : 0)
+                }
             }
             .contentShape(
                 RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
