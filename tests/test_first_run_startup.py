@@ -332,6 +332,81 @@ class FirstRunStartupTests(unittest.TestCase):
         self.assertFalse(seen["bridge_ran"], "--install-service must not run relay-bridge setup")
         self.assertIn("daemon loaded via launchctl bootstrap", result.stdout)
 
+    def test_harness_overrides_run_the_daemon_without_launchd(self):
+        """RR-575: the base-Mac harness installs under its own LaunchAgent
+        label and port, and with launchd skipped never calls launchctl."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts, fake_bin, home = (root / name for name in ("scripts", "bin", "home"))
+            for directory in (scripts, fake_bin, home):
+                directory.mkdir()
+            launcher = scripts / "relay-orchestrator"
+            shutil.copy2(ROOT / "scripts" / "relay-orchestrator", launcher)
+            self.write_executable(scripts / "relay-bridge", "#!/bin/bash\nexit 0\n")
+            self.fake_daemon(
+                root,
+                '#!/bin/bash\nprintf "%s" "$RELAY_ORCHESTRATOR_PORT" > "$RELAY_ORCHESTRATOR_PORT_FILE"\n'
+                "for _ in $(seq 1 300); do sleep 0.1; done\n",
+            )
+            launchctl_log = root / "launchctl.log"
+            self.write_executable(fake_bin / "launchctl", f'#!/bin/bash\necho "$*" >> "{launchctl_log}"\nexit 1\n')
+            self.write_executable(fake_bin / "curl", "#!/bin/bash\nexit 0\n")
+            label = "com.relay.orchestrator.harness-test"
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "RELAY_ORCHESTRATOR_SKIP_LAUNCHD": "1",
+                "RELAY_ORCHESTRATOR_LAUNCHD_LABEL": label,
+                "RELAY_ORCHESTRATOR_PORT": "4321",
+                "RELAY_ORCHESTRATOR_PORT_FILE": str(root / "orchestrator.port"),
+                "RELAY_ORCHESTRATOR_ERR_FILE": str(root / "orchestrator.err"),
+                "RELAY_ORCHESTRATOR_LOG_FILE": str(root / "orchestrator.log"),
+                "RELAY_DIAGNOSTICS_DIR": str(root / "diagnostics"),
+            }
+
+            def run(*arguments: str, **extra: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [str(launcher), *arguments], env={**env, **extra}, text=True, capture_output=True, check=False
+                )
+
+            pid_file = home / f"Library/Application Support/relay-runner/orchestrator/{label}.pid"
+            installed = run("--install")
+            try:
+                self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+                self.assertFalse(launchctl_log.exists(), launchctl_log.read_text() if launchctl_log.exists() else "")
+                plist = (home / f"Library/LaunchAgents/{label}.plist").read_text()
+                self.assertIn(f"<string>{label}</string>", plist)
+                self.assertIn("<key>RELAY_ORCHESTRATOR_PORT</key>\n        <string>4321</string>", plist)
+                self.assertFalse((home / "Library/LaunchAgents/com.relay.orchestrator.plist").exists())
+                self.assertEqual((root / "orchestrator.port").read_text(), "4321")
+                pid = int(pid_file.read_text())
+                os.kill(pid, 0)
+                self.assertIn("Launchd job: loaded", run("--status").stdout)
+
+                self.assertEqual(run("--stop").returncode, 0)
+                self.assertFalse(pid_file.exists())
+                with self.assertRaises(ProcessLookupError):
+                    for _ in range(50):
+                        os.kill(pid, 0)
+                        subprocess.run(["/bin/sleep", "0.1"], check=False)
+                self.assertFalse(launchctl_log.exists())
+
+                # A stale pid file naming another program never stops it.
+                other = subprocess.Popen(["/bin/sleep", "30"])
+                self.addCleanup(other.wait)
+                self.addCleanup(other.kill)
+                pid_file.write_text(str(other.pid))
+                self.assertIn("Launchd job: not-loaded", run("--status").stdout)
+                run("--stop")
+                self.assertIsNone(other.poll())
+            finally:
+                run("--stop")
+
+            refused = run("--status", RELAY_ORCHESTRATOR_LAUNCHD_LABEL="bad label/../x")
+            self.assertEqual(refused.returncode, 64)
+            self.assertIn("is not a launchd label", refused.stderr)
+
     def test_workspace_repairs_the_service_without_running_setup(self):
         source = (ROOT / "Sources" / "relay-runner" / "Board" / "OrchestratorClient.swift").read_text()
 

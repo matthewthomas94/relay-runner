@@ -669,6 +669,7 @@ installed copy. Each is unset by default and the defaults are unchanged.
 | `RELAY_ORCHESTRATOR_DATA_ROOT` | `~/Library/Application Support/relay-runner/orchestrator` | the databases, `runs.json`, default workspaces; its parent is the state root (registry, notes, personal storage) |
 | `RELAY_ORCHESTRATOR_RUNTIME_DIR` | `/tmp` | the port file, `voice_command_state.json`, `voice_command_authorizations.json`, `relay-sessions/`, `voice_state.sock`, `voice_bridge.sock`, `relay_recovery_*.json`. In the default `/tmp` the port file and the two sockets carry the account's uid (`relay_orchestrator-<uid>.port`, RR-574) so two accounts on one Mac never share them; an explicit runtime folder keeps the plain names |
 | `RELAY_ORCHESTRATOR_PORT_FILE` | `/tmp/relay_orchestrator-<uid>.port`, or `<runtime dir>/relay_orchestrator.port` | the port file alone |
+| `RELAY_ORCHESTRATOR_PORT` | `[orchestrator] port`, else 7634 | the port the daemon asks for; `0` picks a free one (RR-575) |
 | `BRIDGE_CONTROL_SOCK` | `/tmp/voice_bridge-<uid>.sock`, or `<runtime dir>/voice_bridge.sock` | the bridge control socket alone |
 | `RELAY_DIAGNOSTICS_DIR` | the app's diagnostics directory | support diagnostics |
 
