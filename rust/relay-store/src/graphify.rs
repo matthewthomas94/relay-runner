@@ -8,7 +8,7 @@
 //! runs operations in autocommit, [`GraphifyStore::transaction`] runs them in
 //! one `BEGIN … COMMIT`, and both hand the operations a [`Graph`].
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -225,11 +225,49 @@ impl GraphifyStore {
         Ok(destination.to_path_buf())
     }
 
+    /// RR-585: the graph's content identity, each table's row count and
+    /// newest `updated_at`. Every insert, update and delete by any writer
+    /// moves it, as every write stamps `updated_at` with the time. Unlike the
+    /// files' stat, SQLite's WAL checkpoint, which the last connection to
+    /// close runs, leaves it alone.
+    pub fn content_state(&self) -> Result<GraphContentState> {
+        let connection = self.lock();
+        let table = |name: &str| -> Result<(i64, Option<u64>)> {
+            Ok(connection.query_row(
+                &format!("SELECT count(*), max(updated_at) FROM {name}"),
+                [],
+                |row| {
+                    let newest: Option<f64> = row.get(1)?;
+                    Ok((row.get(0)?, newest.map(f64::to_bits)))
+                },
+            )?)
+        };
+        Ok(GraphContentState {
+            nodes: table("graph_nodes")?,
+            edges: table("graph_edges")?,
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// RR-585: decoded nodes by id, each with its kind and the `updated_at` it
+/// was decoded at, for [`Graph::nodes_cached`].
+#[derive(Clone, Debug, Default)]
+pub struct NodeCache {
+    nodes: HashMap<String, (String, Option<u64>, Dict)>,
+}
+
+/// [`GraphifyStore::content_state`]: `(rows, newest updated_at bits)` of
+/// the node and edge tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphContentState {
+    pub nodes: (i64, Option<u64>),
+    pub edges: (i64, Option<u64>),
 }
 
 /// The graph operations, on the store's connection.
@@ -311,6 +349,64 @@ impl Graph<'_> {
         )?
         .map(|row| node_from_row(&row, ""))
         .transpose()
+    }
+
+    /// RR-585: [`Graph::nodes`] of one kind, decoding only the nodes written
+    /// since `cache` decoded them. Every write stamps `updated_at`, so an
+    /// unchanged stamp is an unchanged node.
+    pub fn nodes_cached(&self, kind: &str, cache: &mut NodeCache) -> Result<Vec<Dict>> {
+        let rows = sql::rows(
+            self.connection,
+            "SELECT * FROM graph_nodes WHERE kind = ? ORDER BY kind, stable_key",
+            &[text(kind)],
+        )?;
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id = sql::field_str(row, "id").to_string();
+            let stamp = match row.get("updated_at") {
+                Some(Value::Float(at)) => Some(at.to_bits()),
+                Some(Value::Int(at)) => Some((*at as f64).to_bits()),
+                _ => None,
+            };
+            let node = match cache.nodes.get(&id) {
+                Some((_, cached, node)) if stamp.is_some() && *cached == stamp => node.clone(),
+                _ => {
+                    let node = node_from_row(row, "")?;
+                    cache
+                        .nodes
+                        .insert(id.clone(), (kind.to_string(), stamp, node.clone()));
+                    node
+                }
+            };
+            seen.insert(id);
+            nodes.push(node);
+        }
+        cache
+            .nodes
+            .retain(|id, (cached_kind, _, _)| cached_kind != kind || seen.contains(id));
+        Ok(nodes)
+    }
+
+    /// RR-585: how many nodes of `kind` belong to `project_id`, without
+    /// decoding them.
+    pub fn count_nodes(&self, kind: &str, project_id: &str) -> Result<i64> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM graph_nodes WHERE kind = ? AND project_id = ?",
+            [kind, project_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// RR-585: every node of `kind` as `(id, project_id, stable_key)`,
+    /// without decoding the bodies.
+    pub fn node_keys(&self, kind: &str) -> Result<Vec<(String, Option<String>, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, project_id, stable_key FROM graph_nodes WHERE kind = ?")?;
+        let rows =
+            statement.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn delete_node(&self, node_id: &str) -> Result<bool> {
@@ -1012,6 +1108,81 @@ pub fn fts_query(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RR-585: the content identity survives the WAL checkpoint that closing
+    /// the last connection runs, which moves the graph file's stat, and
+    /// moves with every write.
+    #[test]
+    fn content_state_ignores_checkpoints_and_follows_writes() {
+        let root = std::env::temp_dir().join(format!("relay-graph-content-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("graphify.db");
+        let stat = || {
+            ["", "-wal"].map(|suffix| {
+                let mut name = path.clone().into_os_string();
+                name.push(suffix);
+                fs::metadata(&name)
+                    .ok()
+                    .map(|metadata| (metadata.len(), metadata.modified().ok()))
+            })
+        };
+        let store = GraphifyStore::open(&path).unwrap();
+        let empty = store.content_state().unwrap();
+        let upsert = |store: &GraphifyStore, state: &str| {
+            let mut body = Dict::new();
+            body.insert("state", state);
+            store
+                .transaction(|graph| {
+                    graph.upsert_node(
+                        NODE_PROJECT,
+                        "p1",
+                        None,
+                        Some("P1"),
+                        None,
+                        Some("project:p1"),
+                    )?;
+                    graph.upsert_node(
+                        NODE_TICKET,
+                        "p1:T-1",
+                        Some("project:p1"),
+                        None,
+                        Some(&body),
+                        None,
+                    )?;
+                    graph.upsert_edge("ticket:p1:T-1", "project:p1", EDGE_BELONGS_TO, None)?;
+                    Ok(())
+                })
+                .unwrap();
+        };
+        upsert(&store, "Running");
+        let written = store.content_state().unwrap();
+        assert_ne!(written, empty);
+        let before_close = stat();
+        drop(store);
+        assert_ne!(
+            stat(),
+            before_close,
+            "closing checkpoints the WAL into the file"
+        );
+
+        let store = GraphifyStore::open(&path).unwrap();
+        assert_eq!(store.content_state().unwrap(), written);
+        upsert(&store, "Running");
+        assert_eq!(
+            store.content_state().unwrap(),
+            written,
+            "an unchanged upsert writes nothing"
+        );
+        upsert(&store, "Blocked");
+        let updated = store.content_state().unwrap();
+        assert_ne!(updated, written);
+        store
+            .with(|graph| graph.delete_node("ticket:p1:T-1"))
+            .unwrap();
+        assert_ne!(store.content_state().unwrap(), updated);
+        drop(store);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn graph_round_trip_in_memory() {

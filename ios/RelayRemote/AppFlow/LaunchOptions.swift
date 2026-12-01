@@ -9,7 +9,7 @@ import Foundation
 /// - `--tab=<agents|workspace|settings>` opens the app on a tab,
 /// - `--permission-step=<microphone|localNetwork|camera|notifications>` opens the
 ///   permissions stage on that step even if it was already decided,
-/// - `--workspace-sample=<list|empty|error|unreachable|truncated>` fills the Workspace tab
+/// - `--workspace-sample=<list|empty|error|unreachable|truncated|stale>` fills the Workspace tab
 ///   with sample data instead of the Mac's,
 /// - `--agents-sample=<ready|holding|playing|not-running|unreachable|long-draft>`
 ///   shows the Agents tab with sample data in one of its states (RR-540),

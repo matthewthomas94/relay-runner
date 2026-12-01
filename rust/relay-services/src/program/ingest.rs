@@ -86,12 +86,33 @@ impl Counts {
 /// `ingest_registered_projects`: build the program graph in one transaction
 /// and return the counts.
 pub fn ingest_registered_projects(store: &GraphifyStore, options: &IngestOptions) -> Result<Dict> {
+    ingest_registered_projects_tracking(store, options, &mut RunRows::new())
+}
+
+/// RR-585: each run's row as the last ingest of a graph read it, by run
+/// stable key.
+pub type RunRows = HashMap<String, String>;
+
+/// [`ingest_registered_projects`] that also skips a run of a reused project
+/// whose row is unchanged in `run_rows`, which must be what the ingest that
+/// left this graph read. On success `run_rows` holds this ingest's rows.
+pub fn ingest_registered_projects_tracking(
+    store: &GraphifyStore,
+    options: &IngestOptions,
+    run_rows: &mut RunRows,
+) -> Result<Dict> {
     let unchanged = if options.index_files {
         BTreeSet::new()
     } else {
         options.unchanged_repo_paths.clone()
     };
-    super::in_transaction(store, |graph| ingest(graph, options, &unchanged))
+    let mut current = RunRows::new();
+    let counts = super::in_transaction(store, |graph| {
+        current.clear();
+        ingest(graph, options, &unchanged, run_rows, &mut current)
+    })?;
+    *run_rows = current;
+    Ok(counts)
 }
 
 /// A file's `(st_ino, st_size, st_mtime_ns, st_ctime_ns)`, or `None`.
@@ -305,6 +326,8 @@ fn ingest(
     graph: &Graph<'_>,
     options: &IngestOptions,
     unchanged: &BTreeSet<String>,
+    previous_rows: &RunRows,
+    current_rows: &mut RunRows,
 ) -> Result<Dict> {
     let registry = load_registry(&options.registry_path);
     let registry_v2 = json::py_eq(&get(&registry, "schema_version"), &Value::Int(2));
@@ -365,20 +388,14 @@ fn ingest(
         if unchanged.contains(&repo_path)
             && let Some(reused) = graph.find_node(NODE_PROJECT, &project_key(&repo_path))?
         {
-            // Same registry record, refs and board files as last time.
-            let mut ticket_nodes = HashMap::new();
-            for node in graph.nodes(Some(NODE_TICKET), Some(&get(&reused, "id").py_str()))? {
-                let ticket_id = dict_or_empty(&node, "body")
-                    .get("ticket_id")
-                    .cloned()
-                    .unwrap_or(Value::Null)
-                    .py_str();
-                ticket_nodes.insert(ticket_id, node);
-            }
+            // Same registry record, refs and board files as last time. RR-585:
+            // its tickets are not decoded; a run that needs one looks it up.
             counts.add("projects", 1);
-            counts.add("tickets", ticket_nodes.len() as i64);
+            counts.add(
+                "tickets",
+                graph.count_nodes(NODE_TICKET, &get(&reused, "id").py_str())?,
+            );
             set_project(&mut projects_by_repo, &repo_path, reused);
-            tickets_by_repo.insert(repo_path.clone(), ticket_nodes);
             reused_repo_paths.insert(repo_path);
             continue;
         }
@@ -582,6 +599,7 @@ fn ingest(
     }
 
     let mut seen_run_stable_keys: HashSet<String> = HashSet::new();
+    let mut providers: HashMap<String, Dict> = HashMap::new();
     let runs = match &options.runs_db_path {
         Some(path) => read_runs(path),
         None => Vec::new(),
@@ -598,22 +616,39 @@ fn ingest(
             continue;
         };
         let project_id = get(&project, "id").py_str();
-        if options.runs_unchanged && reused_repo_paths.contains(&repo_path) {
+        let stable_key = run_key(&get(run, "id"));
+        let row = json::dumps_compact_sorted(&Value::Dict(run.clone()));
+        if reused_repo_paths.contains(&repo_path)
+            && (options.runs_unchanged || previous_rows.get(&stable_key) == Some(&row))
+        {
             // Neither the run nor the tickets its program state reads moved.
-            seen_run_stable_keys.insert(run_key(&get(run, "id")));
+            // RR-585: while workers run, only their own rows move.
+            seen_run_stable_keys.insert(stable_key.clone());
+            current_rows.insert(stable_key, row);
             counts.add("runs", 1);
             continue;
         }
 
         let ticket_id = json::py_strip(&str_or_empty(run.get("ticket_id"))).to_string();
-        let ticket_node = tickets_by_repo
-            .get(&repo_path)
-            .and_then(|nodes| nodes.get(&ticket_id))
-            .cloned();
+        let ticket_node = match tickets_by_repo.get(&repo_path) {
+            Some(nodes) => nodes.get(&ticket_id).cloned(),
+            None if reused_repo_paths.contains(&repo_path) => {
+                graph.find_node(NODE_TICKET, &ticket_key(&repo_path, &ticket_id))?
+            }
+            None => None,
+        };
         let (provider_key, provider_source) = provider_for_run(run)?;
         let mut provider_node = None;
         if let Some(provider_key) = &provider_key {
-            provider_node = Some(upsert_provider(graph, provider_key)?);
+            let node = match providers.get(provider_key) {
+                Some(node) => node.clone(),
+                None => {
+                    let node = upsert_provider(graph, provider_key)?;
+                    providers.insert(provider_key.clone(), node.clone());
+                    node
+                }
+            };
+            provider_node = Some(node);
             counts.add("providers", 1);
         }
 
@@ -680,6 +715,7 @@ fn ingest(
         )?;
         let run_node_id = get(&run_node, "id").py_str();
         seen_run_stable_keys.insert(get(&run_node, "stable_key").py_str());
+        current_rows.insert(stable_key, row);
         counts.add("runs", 1);
         graph.upsert_edge(&run_node_id, &project_id, EDGE_BELONGS_TO, None)?;
         graph.upsert_edge(&project_id, &run_node_id, EDGE_CONTAINS, None)?;
@@ -706,13 +742,12 @@ fn ingest(
             .map(|(_, project)| get(project, "id").py_str())
             .collect();
         let mut deleted = 0;
-        for node in graph.nodes(Some(NODE_RUN), None)? {
-            let belongs =
-                matches!(node.get("project_id"), Some(Value::Str(id)) if project_ids.contains(id));
-            if !belongs || seen_run_stable_keys.contains(&get(&node, "stable_key").py_str()) {
+        for (id, project_id, stable_key) in graph.node_keys(NODE_RUN)? {
+            let belongs = project_id.is_some_and(|id| project_ids.contains(&id));
+            if !belongs || seen_run_stable_keys.contains(&stable_key) {
                 continue;
             }
-            if graph.delete_node(&get(&node, "id").py_str())? {
+            if graph.delete_node(&id)? {
                 deleted += 1;
             }
         }

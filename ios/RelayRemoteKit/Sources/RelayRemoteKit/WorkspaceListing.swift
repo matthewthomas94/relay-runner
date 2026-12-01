@@ -21,6 +21,8 @@ public struct WorkspaceListing: Equatable, Sendable {
     public let groups: [Group]
     public let tabs: [ProjectTab]
     public let truncated: Bool
+    /// RR-585: the Mac could not refresh the board, so this is its last list.
+    public let stale: Bool
     private let projectNames: [String: String]
 
     public var isEmpty: Bool { groups.isEmpty }
@@ -41,6 +43,7 @@ public struct WorkspaceListing: Equatable, Sendable {
                            count: state.tickets.filter { $0.projectId == project.id }.count)
             }
         truncated = state.truncated == true
+        stale = state.stale == true
         projectNames = Dictionary(state.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
