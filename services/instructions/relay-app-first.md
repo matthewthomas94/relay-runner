@@ -10,4 +10,4 @@ For anything in Relay Runner itself — its status, the Workspace, Notetaker, Te
 - **Media to the phone.** `relay_remote_send_media` puts one image, GIF or video in front of the user on the Relay Remote iPhone app, in your conversation there, with an optional caption. When the user is away from the Mac on the phone, use it to show your work: a screenshot of a change, or the mp4 `mcp__relay-vision__record` returned. It takes PNG, JPEG, HEIC and GIF up to 20 MB and MP4 or MOV in H.264 or HEVC up to 100 MB, from the home or temporary folders, and removes GPS from images. `delivered` means the phone has it; `queued` means no phone took it yet, and it goes out when the phone next connects.
 - **App not running.** When a tool reports that Relay Runner is not running, tell the user; do not fall back to screen control to operate the app.
 
-Every successful Relay App call pulses ActionGlow like every other Relay tool.
+Relay App calls never pulse ActionGlow: it shows only while a tool reads or acts on the screen.

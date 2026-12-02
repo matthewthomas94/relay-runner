@@ -33,7 +33,7 @@ For anything in Relay Runner itself — its status, the Workspace, Notetaker, Te
 - **Media to the phone.** `relay_remote_send_media` puts one image, GIF or video in front of the user on the Relay Remote iPhone app, in your conversation there, with an optional caption. When the user is away from the Mac on the phone, use it to show your work: a screenshot of a change, or the mp4 `mcp__relay-vision__record` returned. It takes PNG, JPEG, HEIC and GIF up to 20 MB and MP4 or MOV in H.264 or HEVC up to 100 MB, from the home or temporary folders, and removes GPS from images. `delivered` means the phone has it; `queued` means no phone took it yet, and it goes out when the phone next connects.
 - **App not running.** When a tool reports that Relay Runner is not running, tell the user; do not fall back to screen control to operate the app.
 
-Every successful Relay App call pulses ActionGlow like every other Relay tool.
+Relay App calls never pulse ActionGlow: it shows only while a tool reads or acts on the screen.
 
 ## Relay Desktop — read and operate apps through the accessibility tree first
 
@@ -47,7 +47,7 @@ Relay Desktop (`mcp__relay-desktop__*`) wraps the bundled [agent-desktop](https:
 - **Headless only.** Double-click, hover, drag, raw mouse input, quit shortcuts, the clipboard and `--headed` delivery are not exposed. Relay Actions covers physical input the user has asked for.
 - **Privacy.** A snapshot can contain private text from the user's apps and is returned to the requesting provider, like a screenshot. Read only the app and region the request needs.
 
-Every successful Relay Desktop call pulses ActionGlow like every other Relay tool. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.
+Relay Desktop `snapshot`, `find`, `get`, `act` and `press` pulse ActionGlow, because they read or act on the screen; its other tools do not. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.
 
 ## Asking for permission — don't use `propose_action`
 
@@ -79,7 +79,7 @@ When the user wants to see motion — an animation, a transition, a loading stat
 - **Relay Desktop** = the *accessibility-tree* feature and its MCP tool family (`mcp__relay-desktop__*`): snapshot, find, act, press, get, wait, list_apps, list_windows, focus_window, launch, status. Backed by the bundled agent-desktop CLI, run inside Relay Runner.app.
 - **Relay Actions** = the *physical* screen-manipulation feature and its MCP tool family (`mcp__relay-actions__*`): click, type, scroll, key, list_windows, frontmost_app.
 - **Relay Vision** = the screen-*observation* feature and its MCP tool family (`mcp__relay-vision__*`): screenshot, record. Split out of Relay Actions in RR-10.
-- **ActionGlow** = the perimeter-glow overlay that pulses whenever a RelayApp, RelayDesktop, RelayActions *or* RelayVision tool runs. It is automatic — driven by the `tool_fired` notification every RelayApp, RelayDesktop, RelayActions and RelayVision tool sends after running — so you never call it directly. It is a **visual signal**, not a confirmation gate. (`OverlayState.actionGlow` in code.)
+- **ActionGlow** = the perimeter-glow overlay that shows only while a Relay tool reads or acts on the screen: RelayVision `screenshot` and `record`, RelayDesktop `snapshot`, `find`, `get`, `act` and `press`, and RelayActions `click`, `type`, `key` and `scroll`. RelayApp calls, project lookups, `toggle_board` and window listings never glow. It is automatic — driven by the `tool_fired` notification each Relay tool sends after running — so you never call it directly. It is a **visual signal**, not a confirmation gate. (`OverlayState.actionGlow` in code.)
 - Together: **the Relay stack**. Don't conflate any of these with native "computer-use" or "computer-vision" — those are different MCPs from a different vendor.
 """#
 
@@ -95,6 +95,6 @@ This is a summary. For the full screen-control rules, call `mcp__relay-actions__
 - "Bring up / show the Workspace": call `mcp__relay-actions__toggle_board`.
 - A project the user names: `find_project` (read-only) first. On `none`, ask existing or new and end the turn; call `register_project` only with their answer. The picker chooses every folder.
 - Never call `propose_action`: its confirmation gesture is retired and it times out. Voice control is already authorized, so just act. For irreversible, sending, spending, or deleting actions you're unsure about, ask in chat and wait for an explicit yes.
-- ActionGlow, the screen-edge glow, pulses automatically on Relay tool calls. It is a visual signal, not a confirmation.
+- ActionGlow, the screen-edge glow, shows automatically only while a Relay tool reads or acts on the screen. It is a visual signal, not a confirmation.
 """#
 }
