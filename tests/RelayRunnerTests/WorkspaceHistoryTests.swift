@@ -169,6 +169,74 @@ final class WorkspaceHistoryTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "List error", "Closing a ticket leaves the list's error alone")
     }
 
+    func testViewTicketOpensTheArchivedTicketInTheTicketModal() throws {
+        let model = WorkspaceHistoryViewModel(repoPath: "/tmp/repo", projectName: "repo", projectScopeToken: nil)
+        let card = ArtifactHistoryCard(
+            artifactID: "ticket-a", ticketID: "RR-7", title: "Archived", status: "done",
+            activityAt: "2026-11-26T00:00:00Z", state: "archived", attachmentCount: 0, attachmentBytes: 0
+        )
+        model.selectedCard = card
+        model.viewTicket()
+        XCTAssertNil(model.viewedTicket, "Nothing to view before the ticket text loads")
+
+        let markdown = """
+        ---
+        id: RR-7
+        title: Archived ticket
+        status: done
+        priority: high
+        depends_on: [RR-5, RR-6]
+        run_id: 12
+        canceled: false
+        ---
+
+        ## Description
+
+        What it did.
+
+        ## Acceptance criteria
+
+        - It works.
+        """
+        model.detail = try JSONDecoder().decode(ArtifactHistoryDetailResponse.self, from: Data("""
+        {"availability":"available","card":null,"markdown_base64":"\(Data(markdown.utf8).base64EncodedString())","attachments":[],"recovery":null,"materialized":false}
+        """.utf8))
+        model.dependencies = try JSONDecoder().decode(ArtifactDependencySummary.self, from: Data("""
+        {"ticket_id":"RR-7","satisfied":false,"dependencies":[{"ticket_id":"RR-5","satisfied":true,"availability":"available","recovery":null},{"ticket_id":"RR-6","satisfied":false,"availability":"not_found","recovery":null}]}
+        """.utf8))
+        model.viewTicket()
+
+        let detail = try XCTUnwrap(model.viewedTicket)
+        XCTAssertTrue(detail.isArchived)
+        XCTAssertNil(detail.ticketPath, "An archived ticket has no file on this Mac")
+        XCTAssertEqual(detail.identity?.ticketID, "RR-7")
+        XCTAssertEqual(detail.identity?.projectPath, "/tmp/repo")
+        XCTAssertEqual(detail.title, "Archived ticket")
+        XCTAssertEqual(detail.description, "What it did.")
+        XCTAssertEqual(detail.acceptanceCriteria, "- It works.")
+        XCTAssertEqual(detail.item.status, "done")
+        XCTAssertEqual(detail.item.dependsOn, ["RR-5", "RR-6"])
+        XCTAssertEqual(detail.item.blockedBy, ["RR-6"])
+        XCTAssertNil(detail.unavailableMessage)
+
+        model.close()
+        XCTAssertNil(model.viewedTicket, "Closing the ticket closes its modal")
+    }
+
+    func testHistoryDetailHasOneScrollViewAndAViewTicketButton() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Board")
+        let view = try String(contentsOf: root.appendingPathComponent("WorkspaceHistoryView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(view.range(of: "private func historyDetail("))
+        let end = try XCTUnwrap(view.range(of: "private func messageStrip("))
+        let detail = String(view[start.upperBound..<end.lowerBound])
+        XCTAssertTrue(detail.contains("title: \"View ticket\""))
+        XCTAssertFalse(detail.contains("ScrollView"), "The chat is the pane's only scroll view")
+        XCTAssertFalse(detail.contains("monospacedFont"), "No raw ticket text in the pane")
+        XCTAssertTrue(detail.contains("NoteChatPanel("))
+    }
+
     func testHistoryDetailUsesTheNotesDetailControls() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

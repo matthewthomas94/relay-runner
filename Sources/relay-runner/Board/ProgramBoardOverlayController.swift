@@ -575,7 +575,9 @@ final class ProgramBoardOverlayController {
                    terminalHasFocus: terminalHasFocusProvider()
                ) {
                 let action: () -> Void
-                if model.editing != nil {
+                if model.historyTicketModal != nil || model.noteBodyModal != nil {
+                    action = { [weak self] in self?.model.closeViewedDetail() }
+                } else if model.editing != nil {
                     action = { [weak self] in self?.cancelEdit() }
                 } else if model.creating != nil {
                     action = { [weak self] in self?.cancelCreate() }

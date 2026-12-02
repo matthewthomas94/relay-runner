@@ -264,11 +264,13 @@ struct WorkspaceHistoryView: View {
     }
 
     /// Laid out like an open note: title and close button, a row of actions,
-    /// notices, then the ticket in a scroll view.
+    /// notices, then the chat as the pane's one scroll view. RR-595: the
+    /// ticket itself opens in the board's ticket modal from View ticket.
     private func historyDetail(_ card: ArtifactHistoryCard) -> some View {
         let detail = model.detail
         let available = detail?.availability == "available"
         let busy = model.isLoading
+        let viewable = detail?.markdown != nil
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -286,6 +288,13 @@ struct WorkspaceHistoryView: View {
             }
 
             HStack(alignment: .center, spacing: 8) {
+                ProgramDetailActionButton(
+                    icon: .fileText, title: "View ticket",
+                    disabled: !viewable,
+                    help: viewable ? "View ticket details" : "Ticket not open"
+                ) {
+                    model.viewTicket()
+                }
                 ProgramDetailActionButton(
                     icon: .rotateCcw, title: "Restore",
                     disabled: !available || busy,
@@ -337,33 +346,15 @@ struct WorkspaceHistoryView: View {
                     .transition(.relayElement)
             }
 
-            BoardOverlayScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if detail == nil, model.detailErrorMessage == nil {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Opening ticket…")
-                                .font(AppTypography.font(.supporting))
-                                .foregroundStyle(ProgramBoardStyle.mutedText)
-                        }
-                        .transition(.relayReplacing(.element))
-                    } else if let markdown = detail?.markdown {
-                        Text(markdown)
-                            .font(AppTypography.monospacedFont(size: 12, weight: .regular))
-                            .foregroundStyle(ProgramBoardStyle.secondaryText)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.relayText)
-                    }
-                    dependencySummary
-                    attachmentSummary
+            if detail == nil, model.detailErrorMessage == nil {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Opening ticket…")
+                        .font(AppTypography.font(.supporting))
+                        .foregroundStyle(ProgramBoardStyle.mutedText)
                 }
+                .transition(.relayReplacing(.element))
             }
-            // RR-550: the ticket stays above the chat, as a note's summary
-            // does; a long one scrolls on its own.
-            .frame(minHeight: 120, maxHeight: 280, alignment: .top)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.detail)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.dependencies)
 
             NoteChatPanel(
                 chat: chat,
@@ -376,64 +367,9 @@ struct WorkspaceHistoryView: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.detailErrorMessage)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: detail?.availability)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: detail == nil)
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder
-    private var dependencySummary: some View {
-        if let dependencies = model.dependencies {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Dependencies")
-                    .font(AppTypography.font(.cardHeading))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                if dependencies.dependencies.isEmpty {
-                    Text("No dependencies")
-                        .font(AppTypography.font(.metadata))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
-                        .transition(.relayReplacing(.text))
-                }
-                ForEach(dependencies.dependencies) { dependency in
-                    HStack(alignment: .firstTextBaseline) {
-                        LucideImage(dependency.satisfied ? .circleCheck : .triangleExclamationPoint, size: 12)
-                            .foregroundStyle(dependency.satisfied ? ProgramBoardStyle.green : ProgramBoardStyle.red)
-                        Text(dependency.ticketID)
-                        Text(dependency.availability.replacingOccurrences(of: "_", with: " ").capitalized)
-                            .foregroundStyle(ProgramBoardStyle.mutedText)
-                    }
-                    .font(AppTypography.font(.metadata))
-                    .accessibilityElement(children: .combine)
-                    .transition(.relayElement)
-                }
-            }
-            .transition(.relayElement)
-        }
-    }
-
-    @ViewBuilder
-    private var attachmentSummary: some View {
-        if let attachments = model.detail?.attachments, !attachments.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Attachments")
-                    .font(AppTypography.font(.cardHeading))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                ForEach(attachments) { attachment in
-                    HStack {
-                        LucideImage(.paperclip, size: 12)
-                        Text(attachment.displayName)
-                        Spacer()
-                        if let size = attachment.size { Text(formatBytes(size)) }
-                    }
-                    .font(AppTypography.font(.metadata))
-                    .foregroundStyle(ProgramBoardStyle.secondaryText)
-                    .transition(.relayElement)
-                }
-                Text("Available after verified detail retrieval; viewing does not restore files.")
-                    .font(AppTypography.font(.caption))
-                    .foregroundStyle(ProgramBoardStyle.mutedText)
-            }
-            .transition(.relayElement)
-        }
     }
 
     private func messageStrip(_ message: String, warning: Bool) -> some View {
@@ -455,10 +391,6 @@ struct WorkspaceHistoryView: View {
         case "not_found": "This historical ticket is missing from the verified archive catalog."
         default: "Historical detail is unavailable."
         }
-    }
-
-    private func formatBytes(_ bytes: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
 

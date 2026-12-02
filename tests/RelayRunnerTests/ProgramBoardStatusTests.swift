@@ -371,7 +371,9 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertTrue(contents.contains("ProgramBoardBackdropStyle.backdropHeight"))
         XCTAssertTrue(contents.contains("ProgramBoardBackdropShape("))
         let modalLayerReferences = contents.components(separatedBy: "ProgramBoardModalLayer").count - 1
-        XCTAssertEqual(modalLayerReferences - 1, 4) // Exclude the generic type declaration; History is a tab.
+        // Exclude the generic type declaration; History is a tab. RR-595 adds
+        // History's View ticket and the Note taker's View note.
+        XCTAssertEqual(modalLayerReferences - 1, 6)
         XCTAssertTrue(contents.contains("ProgramTicketPanelStyle.width"))
         XCTAssertTrue(contents.contains("ProgramTicketPanelStyle.height"))
 
@@ -1758,6 +1760,54 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertEqual(model.visibleNotes.count, 1)
         model.noteQuery = "unmatched"
         XCTAssertTrue(model.visibleNotes.isEmpty)
+    }
+
+    @MainActor
+    func testViewNoteBelongsToTheOpenNote() {
+        let first = noteItem(id: "RR-N1", number: 1, projectName: "p", path: "/repo/p")
+        let second = noteItem(id: "RR-N2", number: 2, projectName: "p", path: "/repo/p")
+        let model = ProgramBoardViewModel(fetchDashboard: { .empty() })
+        model.beginNoteDetail(first)
+        XCTAssertFalse(model.selectedNoteDetail?.canViewNote ?? true, "Nothing to view while the note loads")
+        model.selectedNoteDetail = ProgramBoardNoteDetail(
+            item: first, transcript: "Hello", isLoading: false, errorMessage: nil
+        )
+        XCTAssertTrue(model.selectedNoteDetail?.canViewNote ?? false)
+
+        model.viewedNoteID = first.id
+        XCTAssertEqual(model.noteBodyModal?.transcript, "Hello")
+        // A refresh of the same note keeps View note open.
+        model.selectedNoteDetail = ProgramBoardNoteDetail(
+            item: first, transcript: "Hello again", isLoading: false, errorMessage: nil
+        )
+        XCTAssertEqual(model.noteBodyModal?.transcript, "Hello again")
+        XCTAssertTrue(model.closeViewedDetail())
+        XCTAssertNil(model.noteBodyModal)
+        XCTAssertFalse(model.closeViewedDetail(), "Nothing left to close")
+
+        model.viewedNoteID = first.id
+        model.beginNoteDetail(second)
+        XCTAssertNil(model.viewedNoteID, "Opening another note closes View note")
+        model.beginNoteDetail(first)
+        XCTAssertNil(model.noteBodyModal, "Reopening a note does not reopen View note")
+    }
+
+    func testNoteDetailShowsTheSummaryUnderItsTitleAndOneScrollView() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
+        let board = try String(contentsOf: root, encoding: .utf8)
+        let start = try XCTUnwrap(board.range(of: "private struct ProgramNoteDetailPanel: View {"))
+        let end = try XCTUnwrap(board.range(of: "/// Everything that inserts or removes a control", range: start.upperBound..<board.endIndex))
+        let panel = String(board[start.upperBound..<end.lowerBound])
+        XCTAssertFalse(panel.contains("\"Summary\""), "No separate Summary heading")
+        XCTAssertFalse(panel.contains("ScrollView"), "The chat is the pane's only scroll view")
+        XCTAssertTrue(panel.contains("title: \"View note\""))
+        let title = try XCTUnwrap(panel.range(of: "RelaySwap(detail.item.title"))
+        let summary = try XCTUnwrap(panel.range(of: "metadata?.summary"))
+        let actions = try XCTUnwrap(panel.range(of: "ProgramDetailActionButton("))
+        XCTAssertTrue(title.lowerBound < summary.lowerBound && summary.lowerBound < actions.lowerBound,
+                      "The summary sits directly under the title, above the actions")
     }
 
     @MainActor
