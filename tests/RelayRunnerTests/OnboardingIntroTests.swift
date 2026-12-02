@@ -2613,7 +2613,7 @@ final class OnboardingIntroTests: XCTestCase {
             root.replaceContent(with: outgoing, policy: .immediate)
 
             var incoming: NSView? = NSView(frame: root.bounds)
-            weak let weakIncoming = incoming
+            weak var weakIncoming = incoming
             root.replaceContent(with: incoming!, policy: .fadeBlur)
             incoming = nil
 
