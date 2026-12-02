@@ -291,8 +291,9 @@ final class BoardRevealTransitionTests: XCTestCase {
                       "Closed back to the notch, ready to open again")
     }
 
-    /// RR-596: content still fading out is cropped at the lifting surface's
-    /// edge, and the content itself never moves or resizes with the clip.
+    /// RR-596: on every frame of the close the content is clipped to the
+    /// surface's shape, so content still fading out is cropped at its edge,
+    /// and the content itself never moves or resizes with the clip.
     func testContentIsCroppedToTheSurfaceOnEveryFrameOfTheClose() throws {
         let frame = CGRect(x: 0, y: 0, width: 1_200, height: 700)
         let content = NSView(frame: CGRect(origin: .zero, size: frame.size))
@@ -329,15 +330,16 @@ final class BoardRevealTransitionTests: XCTestCase {
         let restingContentFrame = contentFrameInContainer()
         XCTAssertEqual(restingContentFrame, CGRect(origin: .zero, size: frame.size))
 
-        var croppedWhileVisible = false
-        var samples: [(clip: CGRect, content: CGRect)] = []
+        // The surface draws through its mask's path, so on every frame the
+        // clip must be that shape's frame.
+        let surfaceMask = try XCTUnwrap(container.subviews.first?.layer?.mask as? CAShapeLayer)
+        var samples: [(clip: CGRect, surface: CGRect, content: CGRect)] = []
         let sampler = Timer(timeInterval: 1.0 / 120.0, repeats: true) { _ in
-            let opacity = contentContainer.layer?.presentation()?.opacity ?? 0
-            if !contentContainer.isHidden, opacity > 0.01,
-               clip.frame.height < plan.expandedFrame.height - 1 {
-                croppedWhileVisible = true
-            }
-            samples.append((clip.frame, contentFrameInContainer()))
+            samples.append((
+                clip.frame,
+                surfaceMask.path?.boundingBoxOfPath ?? .null,
+                contentFrameInContainer()
+            ))
         }
         RunLoop.main.add(sampler, forMode: .common)
         let dismissed = expectation(description: "Dismissed")
@@ -349,8 +351,21 @@ final class BoardRevealTransitionTests: XCTestCase {
         for sample in samples {
             XCTAssertEqual(sample.content, restingContentFrame, "The clip never moves the content")
         }
+        // While it lifts, the surface is a rounded-bottom rectangle filling
+        // the mask's path, which the clip must match exactly.
+        let lifting = samples.filter {
+            $0.surface.height > plan.fullWidthFrame.height + 1
+                && $0.surface.height < plan.expandedFrame.height - 1
+        }
+        for sample in lifting {
+            XCTAssertEqual(sample.clip.minX, sample.surface.minX, accuracy: 0.01)
+            XCTAssertEqual(sample.clip.minY, sample.surface.minY, accuracy: 0.01)
+            XCTAssertEqual(sample.clip.width, sample.surface.width, accuracy: 0.01)
+            XCTAssertEqual(sample.clip.height, sample.surface.height, accuracy: 0.01,
+                           "The content is cropped at the lifting surface's edge")
+        }
         if !RelayLayerMotion.reduceMotion {
-            XCTAssertTrue(croppedWhileVisible, "The surface crops content that is still fading out")
+            XCTAssertFalse(lifting.isEmpty, "Sampled the surface as it lifts")
             XCTAssertEqual(clip.frame, plan.compactFrame, "The clip closes with the surface")
         }
     }
