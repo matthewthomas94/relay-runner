@@ -95,10 +95,9 @@ enum ProgramBoardLayout {
     }
 }
 
-enum ProgramWorkspaceDotMatrixStyle {
+enum ProgramWorkspaceModalBackdropStyle {
     static let backdropOpacity: Double = 0.55
     static let backgroundBlurRadius: CGFloat = 6
-    static let intensity: Double = 1
     static let layerZIndex: Double = 2.5
     static let modalContentZIndex: Double = 3
     static let allowsHitTesting = false
@@ -120,7 +119,7 @@ enum ProgramWorkspaceModalMotion {
         .programBoardLeaving(panelStyle, replacing: replacing)
     }
 
-    /// The full-bleed dot-matrix backdrop only fades.
+    /// The full-bleed dim behind a modal only fades.
     static var backdropTransition: AnyTransition {
         .asymmetric(
             insertion: .opacity.animation(RelayMotion.enter),
@@ -141,6 +140,13 @@ private struct ProgramBoardLeavingTransition: Transition {
 }
 
 private extension AnyTransition {
+    /// Workspace tab pages blur and shrink out while the new page blurs and
+    /// grows in at once, with no rest between them, so a switch answers
+    /// straight away and the screen never flashes empty.
+    static var workspaceTabPage: AnyTransition {
+        programBoardLeaving(.surface)
+    }
+
     /// Pass `replacing` for a view that takes the place of one leaving, such
     /// as a page keyed by selection: it arrives only once the outgoing view
     /// has finished its exit.
@@ -164,7 +170,7 @@ enum ProgramWorkspaceModalKind: Equatable {
     case dialog
 }
 
-struct ProgramWorkspaceDotMatrixPresentation: Equatable {
+struct ProgramWorkspaceModalPresentation: Equatable {
     let modalKind: ProgramWorkspaceModalKind
     let isVisible: Bool
     let surfaceHeight: CGFloat
@@ -182,7 +188,7 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         showsDialog: Bool = false,
         viewportHeight: CGFloat,
         fillsViewport: Bool = false
-    ) -> ProgramWorkspaceDotMatrixPresentation {
+    ) -> ProgramWorkspaceModalPresentation {
         let modalKind: ProgramWorkspaceModalKind
         if showsHistory {
             modalKind = .history
@@ -199,16 +205,16 @@ struct ProgramWorkspaceDotMatrixPresentation: Equatable {
         } else {
             modalKind = .none
         }
-        return ProgramWorkspaceDotMatrixPresentation(
+        return ProgramWorkspaceModalPresentation(
             modalKind: modalKind,
             isVisible: modalKind != .none,
             surfaceHeight: fillsViewport
                 ? max(0, viewportHeight)
                 : min(max(0, viewportHeight), ProgramBoardBackdropStyle.backdropHeight),
-            backdropOpacity: ProgramWorkspaceDotMatrixStyle.backdropOpacity,
-            allowsHitTesting: ProgramWorkspaceDotMatrixStyle.allowsHitTesting,
-            layerZIndex: ProgramWorkspaceDotMatrixStyle.layerZIndex,
-            modalContentZIndex: ProgramWorkspaceDotMatrixStyle.modalContentZIndex
+            backdropOpacity: ProgramWorkspaceModalBackdropStyle.backdropOpacity,
+            allowsHitTesting: ProgramWorkspaceModalBackdropStyle.allowsHitTesting,
+            layerZIndex: ProgramWorkspaceModalBackdropStyle.layerZIndex,
+            modalContentZIndex: ProgramWorkspaceModalBackdropStyle.modalContentZIndex
         )
     }
 }
@@ -332,7 +338,6 @@ struct ProgramBoardOverlayView: View {
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.history?.repoPath)
         .onAppear(perform: onHistoryStart)
         .onChange(of: model.selectedProjectPath) { _, _ in onHistoryStart() }
-        .onDisappear(perform: onHistoryClose)
     }
 
     private var notesLibrary: some View {
@@ -455,7 +460,7 @@ struct ProgramBoardOverlayView: View {
                 // Starting is the page's primary action; Stop steps back to secondary.
                 SettingsActionButton(
                     title: note.title,
-                    icon: nil,
+                    icon: note.icon,
                     prominence: ownsNote ? .secondary : .primary,
                     isEnabled: ownsNote || ProgramNoteControlPolicy.canStart(
                         selectedProjectPath: model.selectedSessionProjectPath
@@ -484,6 +489,7 @@ struct ProgramBoardOverlayView: View {
                     onRetry: { onNoteOpen(detail.item) },
                     onMetadataRetry: { onNoteMetadataRetry(detail.item) },
                     onDelete: { onNoteDelete(detail.item) },
+                    onViewNote: { model.viewedNoteID = detail.item.id },
                     recoveryOffer: model.selectedNoteRecoveryOffer,
                     recoveryInFlight: model.noteRecoveryInFlight,
                     recoveryErrorMessage: model.noteRecoveryErrorMessage,
@@ -518,8 +524,10 @@ struct ProgramBoardOverlayView: View {
             width: viewportSize.width,
             height: surfaceHeight
         )
-        let dotMatrixPresentation = ProgramWorkspaceDotMatrixPresentation.resolve(
-            showsTicketDetail: model.selectedTicketDetail != nil,
+        let modalPresentation = ProgramWorkspaceModalPresentation.resolve(
+            showsTicketDetail: model.selectedTicketDetail != nil
+                || model.historyTicketModal != nil
+                || model.noteBodyModal != nil,
             showsCreateTicket: model.creating != nil,
             showsEditTicket: model.editing != nil,
             showsSpikeFollowup: model.spikeFollowupBatch != nil,
@@ -527,8 +535,8 @@ struct ProgramBoardOverlayView: View {
             viewportHeight: viewportSize.height,
             fillsViewport: workspace.isDetached
         )
-        let backgroundBlurRadius = dotMatrixPresentation.isVisible
-            ? ProgramWorkspaceDotMatrixStyle.backgroundBlurRadius
+        let backgroundBlurRadius = modalPresentation.isVisible
+            ? ProgramWorkspaceModalBackdropStyle.backgroundBlurRadius
             : 0
         // A modal that replaces another (ticket detail to edit and back)
         // waits for it to leave; one opening over the board arrives at once.
@@ -544,7 +552,7 @@ struct ProgramBoardOverlayView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { value in
-                    if dotMatrixPresentation.isVisible {
+                    if modalPresentation.isVisible {
                         dismissActiveModal()
                     } else if !workspace.isDetached,
                               !ProgramBoardBackdropStyle.contains(value.location, viewportSize: viewportSize) {
@@ -561,14 +569,15 @@ struct ProgramBoardOverlayView: View {
             }
 
             WorkspaceMenuBarStrip(workspace: workspace)
+            .frame(maxWidth: .infinity)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
             .blur(radius: backgroundBlurRadius)
-            .allowsHitTesting(!dotMatrixPresentation.isVisible)
+            .allowsHitTesting(!modalPresentation.isVisible)
             .zIndex(2)
 
             HStack(spacing: 12) {
                 WorkspaceMenuBarUpdateButton(updater: workspace.updater)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
             }
             .frame(height: BoardSurfaceLayout.navigationHeight)
             .padding(.top, BoardSurfaceLayout.navigationTopPadding)
@@ -577,7 +586,8 @@ struct ProgramBoardOverlayView: View {
             .blur(radius: backgroundBlurRadius)
             .zIndex(2)
 
-            // Tabs, and the Workspace states within the work tab, swap as pages.
+            // Tabs, and the Workspace states within the work tab, swap as pages:
+            // the old page blurs out as the new one blurs in, with no gap.
             ZStack(alignment: .topLeading) {
                 if workspace.selectedTab == .terminal,
                    let terminalContent = terminalContent(workspace.isGeneralContext ? nil : workspace.contextPath) {
@@ -589,8 +599,8 @@ struct ProgramBoardOverlayView: View {
                     .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .allowsHitTesting(!modalPresentation.isVisible)
+                    .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .systemSettings, let settingsContent {
                     VStack(spacing: 0) {
                         settingsContent
@@ -600,22 +610,22 @@ struct ProgramBoardOverlayView: View {
                     .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .allowsHitTesting(!modalPresentation.isVisible)
+                    .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .history {
                     historyTab
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
                         .frame(height: surfaceHeight)
-                        .transition(.programBoardLeaving(.surface, replacing: true))
+                        .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .notes {
                     notesLibrary
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
                         .frame(height: surfaceHeight)
-                        .transition(.programBoardLeaving(.surface, replacing: true))
+                        .transition(.workspaceTabPage)
                 } else if workspace.showsWorkTab {
                     let contentPresentation = boardContentPresentation
                     VStack(spacing: 0) {
@@ -656,9 +666,9 @@ struct ProgramBoardOverlayView: View {
                         alignment: contentPresentation.fillsWorkspace ? .center : .top
                     )
                     .blur(radius: backgroundBlurRadius)
-                    .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                    .allowsHitTesting(!modalPresentation.isVisible)
                     .id(contentPresentation)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .transition(.workspaceTabPage)
                 }
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
@@ -666,11 +676,11 @@ struct ProgramBoardOverlayView: View {
 
             ProgramDragPreviewLayer(model: model)
                 .blur(radius: backgroundBlurRadius)
-                .allowsHitTesting(!dotMatrixPresentation.isVisible)
+                .allowsHitTesting(!modalPresentation.isVisible)
 
-            if dotMatrixPresentation.isVisible {
-                ProgramWorkspaceDotMatrixLayer(presentation: dotMatrixPresentation)
-                    .zIndex(dotMatrixPresentation.layerZIndex)
+            if modalPresentation.isVisible {
+                ProgramWorkspaceModalDimLayer(presentation: modalPresentation)
+                    .zIndex(modalPresentation.layerZIndex)
                     .transition(ProgramWorkspaceModalMotion.backdropTransition)
             }
 
@@ -689,6 +699,39 @@ struct ProgramBoardOverlayView: View {
                         onEdit: { onEditStart(detail) },
                         onDelete: onDelete,
                         onSpikeFollowup: { onSpikeFollowupStart(detail) },
+                        panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
+                    )
+                }
+                .transition(modalTransition)
+            }
+
+            if let detail = model.historyTicketModal {
+                ProgramBoardModalLayer(
+                    onDismiss: { model.closeViewedDetail() },
+                    availableHeight: detailSurfaceSize.height
+                ) {
+                    ProgramTicketDetailPanel(
+                        detail: detail,
+                        theme: model.theme,
+                        onClose: { model.closeViewedDetail() },
+                        onEdit: {},
+                        onDelete: { _ in },
+                        onSpikeFollowup: {},
+                        panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
+                    )
+                }
+                .transition(modalTransition)
+            }
+
+            if let detail = model.noteBodyModal {
+                ProgramBoardModalLayer(
+                    onDismiss: { model.closeViewedDetail() },
+                    availableHeight: detailSurfaceSize.height
+                ) {
+                    ProgramNoteBodyPanel(
+                        detail: detail,
+                        theme: model.theme,
+                        onClose: { model.closeViewedDetail() },
                         panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
                     )
                 }
@@ -766,20 +809,24 @@ struct ProgramBoardOverlayView: View {
         )
         .ignoresSafeArea(edges: .top)
         .onChange(of: workspace.selectedTab) { _, tab in
+            // RR-595: View ticket and View note belong to the tab that opened them.
+            model.closeViewedDetail()
             onWorkspaceTabChange(tab)
         }
-        .onChange(of: dotMatrixPresentation.modalKind, initial: true) { _, kind in
+        .onChange(of: modalPresentation.modalKind, initial: true) { _, kind in
             presentedModalKind = kind
         }
         .onPreferenceChange(ProgramColumnFramesKey.self) { model.columnFrames = $0 }
         .animation(
             ProgramWorkspaceModalMotion.animation(reduceMotion: reduceMotion),
-            value: dotMatrixPresentation.modalKind
+            value: modalPresentation.modalKind
         )
     }
 
     private func dismissActiveModal() {
-        if model.editing != nil {
+        if model.closeViewedDetail() {
+            return
+        } else if model.editing != nil {
             onEditCancel()
         } else if model.creating != nil {
             onCreateCancel()
@@ -837,144 +884,19 @@ private struct ProgramBoardBackdropShape: Shape {
     }
 }
 
-private struct ProgramWorkspaceDotMatrixLayer: View {
-    let presentation: ProgramWorkspaceDotMatrixPresentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// The dim over the board while a modal is open. The board behind it is
+/// blurred separately.
+private struct ProgramWorkspaceModalDimLayer: View {
+    let presentation: ProgramWorkspaceModalPresentation
 
     var body: some View {
-        ZStack {
-            ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
-                .fill(Color.black.opacity(presentation.backdropOpacity))
-
-            ProgramWorkspaceDotMatrixView(reduceMotion: reduceMotion)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: presentation.surfaceHeight)
-        .clipShape(
-            ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
-        )
-        .allowsHitTesting(presentation.allowsHitTesting)
-        .accessibilityHidden(true)
+        ProgramBoardBackdropShape(cornerRadius: ProgramBoardBackdropStyle.bottomCornerRadius)
+            .fill(Color.black.opacity(presentation.backdropOpacity))
+            .frame(maxWidth: .infinity)
+            .frame(height: presentation.surfaceHeight)
+            .allowsHitTesting(presentation.allowsHitTesting)
+            .accessibilityHidden(true)
     }
-}
-
-private struct ProgramWorkspaceDotMatrixView: NSViewRepresentable {
-    let reduceMotion: Bool
-
-    func makeNSView(context: Context) -> WorkspaceDotMatrixHostView {
-        WorkspaceDotMatrixHostView(reduceMotion: reduceMotion)
-    }
-
-    func updateNSView(_ nsView: WorkspaceDotMatrixHostView, context: Context) {
-        nsView.update(reduceMotion: reduceMotion)
-    }
-
-    static func dismantleNSView(_ nsView: WorkspaceDotMatrixHostView, coordinator: ()) {
-        nsView.stop()
-    }
-}
-
-/// The modal backdrop's dot matrix. The particle renderer lays out the
-/// dots and their colour; they shimmer as the skeleton loaders do, one shape
-/// layer per snake position animated by Core Animation, with each snake's
-/// head at the dots' full colour.
-final class WorkspaceDotMatrixHostView: NSView {
-    private let grid = ParticleFieldRenderer(coverage: .fullBounds)
-    private let phaseLayers = (0..<DotColumnSnakeAnimation.phases).map { _ in CAShapeLayer() }
-    private var laidOutSize: CGSize = .zero
-    private var reduceMotion: Bool
-    private var isStopped = false
-
-    /// Lifts the snake's head to opacity 1, so lit dots keep the design colour.
-    static let shimmerScale: Float = 1 / DotColumnSnakeAnimation.levels[0]
-
-    override var isFlipped: Bool { true }
-
-    init(reduceMotion: Bool) {
-        self.reduceMotion = reduceMotion
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.masksToBounds = true
-        let color = ParticleFieldRenderer.Theme.workspace.baseHighlight
-        let fill = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [color.r, color.g, color.b, 1])
-        for phaseLayer in phaseLayers {
-            phaseLayer.fillColor = fill
-            phaseLayer.actions = ["path": NSNull(), "bounds": NSNull(), "position": NSNull()]
-            layer?.addSublayer(phaseLayer)
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func layout() {
-        super.layout()
-        guard bounds.size != laidOutSize else { return }
-        laidOutSize = bounds.size
-        let paths = phaseLayers.map { _ in CGMutablePath() }
-        let height = bounds.height
-        for dot in grid.restingDots(for: .workspace, size: bounds.size) {
-            // The renderer's grid is y-up; this view is flipped.
-            let center = CGPoint(x: dot.center.x, y: height - dot.center.y)
-            let phase = DotColumnSnakeAnimation.position(column: dot.column, row: dot.row)
-            paths[phase].addEllipse(in: CGRect(x: center.x - dot.radius, y: center.y - dot.radius,
-                                               width: dot.radius * 2, height: dot.radius * 2))
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (phaseLayer, path) in zip(phaseLayers, paths) {
-            phaseLayer.frame = bounds
-            phaseLayer.path = path
-        }
-        CATransaction.commit()
-        applyShimmer()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsLayout = true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    func update(reduceMotion: Bool) {
-        self.reduceMotion = reduceMotion
-        isStopped = false
-        applyShimmer()
-    }
-
-    func stop() {
-        isStopped = true
-        for phaseLayer in phaseLayers {
-            phaseLayer.removeAnimation(forKey: SkeletonLoaderView.shimmerKey)
-        }
-    }
-
-    private func applyShimmer() {
-        guard !isStopped else { return }
-        if reduceMotion {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for (phase, phaseLayer) in phaseLayers.enumerated() {
-                phaseLayer.removeAnimation(forKey: SkeletonLoaderView.shimmerKey)
-                phaseLayer.opacity = min(1, DotColumnSnakeAnimation.restingOpacity(forPhase: phase) * Self.shimmerScale)
-            }
-            CATransaction.commit()
-        } else {
-            DotColumnSnakeAnimation.run(on: phaseLayers, scale: Self.shimmerScale)
-        }
-    }
-
-    var isAnimationRunning: Bool {
-        phaseLayers.contains { $0.animation(forKey: SkeletonLoaderView.shimmerKey) != nil }
-    }
-
-    /// The dots each snake position draws, for tests.
-    var shimmerLayers: [CAShapeLayer] { phaseLayers }
 }
 
 private struct ProgramBoardModalLayer<Content: View>: View {
@@ -1002,7 +924,7 @@ private struct ProgramBoardModalLayer<Content: View>: View {
         .frame(height: availableHeight
             ?? BoardSurfaceLayout.columnTopPadding + columnHeight + ProgramBoardBackdropStyle.bottomPadding)
         .frame(maxHeight: .infinity, alignment: .top)
-        .zIndex(ProgramWorkspaceDotMatrixStyle.modalContentZIndex)
+        .zIndex(ProgramWorkspaceModalBackdropStyle.modalContentZIndex)
     }
 }
 
@@ -1179,7 +1101,7 @@ private struct ProgramButtonCursor: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func programButtonCursor(enabled: Bool = true) -> some View {
         modifier(ProgramButtonCursor(enabled: enabled))
     }
@@ -1714,7 +1636,7 @@ private struct ProgramAddProjectMenu: View {
 }
 
 /// A project in the Projects panel, styled like a Settings category: no fill
-/// at rest, shimmering dots on hover, and a solid fill while it filters the
+/// at rest, the active action fill on hover, and a solid fill while it filters the
 /// board. Several rows can be selected at once.
 private struct ProgramProjectCard: View {
     let item: ProgramStatusItem
@@ -1774,14 +1696,9 @@ private struct ProgramProjectCard: View {
             .frame(maxWidth: .infinity, minHeight: ProgramBoardLayout.projectRowHeight, alignment: .leading)
             .background {
                 ZStack {
-                    // Hover fills the row with the skeleton loader's
-                    // shimmering dots; a selected row has a solid fill.
-                    FluxDotsBackground(
-                        cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius,
-                        style: .standard,
-                        isVisible: isHovered && !isSelected
-                    )
-                    shape.fill(isSelected ? BoardDarkSurfaceStyle.cardActiveFill : .clear)
+                    // Hover lifts the row to the same active action fill a
+                    // selected row has and the Workspace tabs share.
+                    shape.fill(isSelected || isHovered ? BoardDarkSurfaceStyle.cardActiveFill : .clear)
                     shape.fill(Color.white.opacity(presentation.fillOverlayOpacity))
                 }
             }
@@ -1906,9 +1823,11 @@ private struct ProgramProjectIconPicker: View {
             .padding(Self.padding)
         }
         .frame(width: Self.width, height: 236)
-        .background(BoardDarkSurfaceBackground(
-            cornerRadius: GraphicalTheme.radiusM, fill: BoardDarkSurfaceStyle.cardFill, floating: true
-        ))
+        // The same floating glass as every other menu.
+        .background(
+            BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, floating: true)
+                .graphicalShadow(.m)
+        )
         .onExitCommand(perform: dismiss)
         .animation(reduceMotion ? nil : RelayMotion.hover, value: hovered)
         .accessibilityElement(children: .contain)
@@ -2089,7 +2008,7 @@ private struct ProgramNoteCard: View {
                 }
                 RelaySwap(item.title, style: .text, alignment: .leading) { title in
                     Text(title)
-                        .font(AppTypography.font(.ticketTitle))
+                        .font(AppTypography.font(.button))
                         .foregroundStyle(ProgramBoardStyle.primaryText)
                         .lineLimit(2)
                 }
@@ -2736,7 +2655,7 @@ private struct ProgramWorkCard: View {
             .frame(minHeight: ProgramIssuePill.height)
 
             Text(title)
-                .font(AppTypography.font(.ticketTitle))
+                .font(AppTypography.font(.button))
                 .foregroundStyle(ProgramBoardStyle.primaryText)
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
@@ -2805,7 +2724,8 @@ private struct ProgramNoteDetailPanel: View {
     let onRetry: () -> Void
     let onMetadataRetry: () -> Void
     let onDelete: () -> Void
-    @State private var confirmsDelete = false
+    /// RR-595: opens the note's full text over the Workspace.
+    let onViewNote: () -> Void
     let recoveryOffer: MeetingNoteRecoveryOffer?
     let recoveryInFlight: Bool
     let recoveryErrorMessage: String?
@@ -2837,22 +2757,29 @@ private struct ProgramNoteDetailPanel: View {
 
     var body: some View {
         content.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .graphicalAlert(
-            "Delete this note?",
-            isPresented: $confirmsDelete,
-            message: "This removes the note from your library.",
-            actions: [GraphicalDialogAction("Delete", role: .destructive, action: onDelete)]
-        )
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     RelaySwap(detail.item.title, style: .text, alignment: .leading) { title in
                         Text(title)
                             .font(AppTypography.font(.screenTitle))
                             .foregroundStyle(ProgramBoardStyle.primaryText)
+                    }
+                    // RR-595: the summary sits under the title, with no heading
+                    // and no scroll box of its own; View note shows all of it.
+                    if let summary = detail.item.card.metadata?.summary {
+                        RelaySwap(summary, style: .text, alignment: .leading) { summary in
+                            Text(summary)
+                                .font(AppTypography.font(.label))
+                                .foregroundStyle(ProgramBoardStyle.secondaryText)
+                                .lineLimit(Self.summaryLineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .transition(.relayElement)
                     }
                 }
                 Spacer(minLength: 0)
@@ -2861,13 +2788,17 @@ private struct ProgramNoteDetailPanel: View {
 
             HStack(alignment: .center, spacing: 8) {
                 ProgramDetailActionButton(
-                    icon: .trash, title: "Delete",
+                    icon: .notebookText, title: "View note",
+                    disabled: !detail.canViewNote,
+                    help: detail.canViewNote ? "View full note" : "No note text yet"
+                ) {
+                    onViewNote()
+                }
+                ConfirmDeleteButton(
                     disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
                     help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
-                    destructive: true
-                ) {
-                    confirmsDelete = true
-                }
+                    action: onDelete
+                )
                 ProgramDetailActionButton(
                     icon: .copy, title: "Copy note",
                     disabled: !detail.canCopyNote,
@@ -3024,32 +2955,29 @@ private struct ProgramNoteDetailPanel: View {
                     .transition(.relayElement)
             }
 
-            // RR-549: the summary stays pinned above the chat thread.
-            if let summary = detail.item.card.metadata?.summary {
-                NoteChatPinnedSummary(text: summary)
-                    .transition(.relayElement)
-            }
-            if detail.isLoading {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Opening note…")
-                        .font(AppTypography.font(.supporting))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
+            // RR-604: while the note opens, a skeleton of its chat stands in.
+            ZStack {
+                if detail.isLoading {
+                    SkeletonLoader(layout: .chat, label: "Opening note")
+                        .transition(.dotDisintegrateReplacing)
+                } else {
+                    NoteChatPanel(
+                        chat: chat,
+                        scope: .note(noteID: detail.item.card.noteID, projectPath: detail.item.projectPath),
+                        placeholder: "Ask about this note",
+                        hintTitle: "Ask about this note",
+                        hintDetail: "Answers draw on its summary and transcript."
+                    )
+                    .transition(.relayAfterDots(.surface))
                 }
-                .transition(.relayReplacing(.element))
             }
-
-            NoteChatPanel(
-                chat: chat,
-                scope: .note(noteID: detail.item.card.noteID, projectPath: detail.item.projectPath),
-                placeholder: "Ask about this note",
-                hintTitle: "Ask about this note",
-                hintDetail: "Answers draw on its summary and transcript."
-            )
             .frame(maxHeight: .infinity)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: motionState)
     }
+
+    /// A long summary stops here; View note shows the rest.
+    private static let summaryLineLimit = 5
 
     /// Everything that inserts or removes a control, notice or the summary above the chat.
     private var motionState: [AnyHashable] {
@@ -3083,6 +3011,47 @@ private struct ProgramNoteDetailPanel: View {
             return "This note could not be saved locally. Free space or restore project access, then press Stop again."
         }
         return "Recording could not continue. Press Stop to preserve any recoverable transcript."
+    }
+}
+
+/// RR-595: an open note's full text, over the Workspace as a ticket's
+/// details are, so the note pane keeps one scroll view.
+private struct ProgramNoteBodyPanel: View {
+    let detail: ProgramBoardNoteDetail
+    let theme: ParticleFieldRenderer.Theme?
+    let onClose: () -> Void
+    var panelSize: CGSize? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail.item.code)
+                        .font(AppTypography.monospacedFont(size: 12, weight: .semibold))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .lineLimit(1)
+                    Text(detail.item.title)
+                        .font(AppTypography.font(.screenTitle))
+                        .foregroundStyle(ProgramBoardStyle.primaryText)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                ProgramIconButton(icon: .x, help: "Close note", action: onClose)
+            }
+
+            BoardOverlayScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let summary = detail.item.card.metadata?.summary, !summary.isEmpty {
+                        ProgramDetailSection(title: "Summary", text: summary)
+                    }
+                    ProgramDetailSection(
+                        title: "Transcript",
+                        text: detail.transcript.flatMap { $0.isEmpty ? nil : $0 } ?? "No transcript yet."
+                    )
+                }
+            }
+        }
+        .programTicketPanelChrome(theme: theme, size: panelSize)
     }
 }
 
@@ -3124,64 +3093,53 @@ struct ProgramTicketDetailPanel: View {
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .lineLimit(2)
                     }
-                    Text(detail.projectName)
-                        .font(AppTypography.font(.label))
-                        .foregroundStyle(ProgramBoardStyle.secondaryText)
-                        .lineLimit(1)
-                    if let projectPath = detail.identity?.projectPath {
-                        Text(projectPath)
-                            .font(AppTypography.monospacedFont(size: 10, weight: .regular))
-                            .foregroundStyle(ProgramBoardStyle.mutedText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .transition(.relayText)
-                    }
                 }
                 Spacer(minLength: 0)
                 ProgramIconButton(icon: .x, help: "Close details", action: onClose)
             }
 
-            HStack(alignment: .center, spacing: 8) {
-                if detail.item.showsProgramBoardEditButton {
-                    ProgramEditCapsuleButton(
-                        presentation: ProgramEditButtonPresentation.resolve(
-                            isEnabled: detail.ticket != nil,
-                            help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
-                        )
+            // RR-595: an archived ticket from History has no file or board
+            // place to act on; History's own pane restores or reopens it.
+            if !detail.isArchived {
+                HStack(alignment: .center, spacing: 8) {
+                    if detail.item.showsProgramBoardEditButton {
+                        ProgramEditCapsuleButton(
+                            presentation: ProgramEditButtonPresentation.resolve(
+                                isEnabled: detail.ticket != nil,
+                                help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
+                            )
+                        ) {
+                            onEdit()
+                        }
+                        .transition(.relayElement)
+                    }
+                    ConfirmDeleteButton(
+                        disabled: deleteRequest == nil,
+                        help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
                     ) {
-                        onEdit()
+                        if let deleteRequest {
+                            onDelete(deleteRequest)
+                        }
                     }
-                    .transition(.relayElement)
-                }
-                ProgramDetailActionButton(
-                    icon: .trash,
-                    title: "Delete",
-                    disabled: deleteRequest == nil,
-                    help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket",
-                    destructive: true
-                ) {
-                    if let deleteRequest {
-                        onDelete(deleteRequest)
-                    }
-                }
-                ProgramDetailActionButton(
-                    icon: .folder,
-                    title: "Reveal in Finder",
-                    disabled: detail.ticket == nil,
-                    help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
-                ) {
-                    revealTicket()
-                }
-                if canProposeSpikeFollowups {
                     ProgramDetailActionButton(
-                        icon: .gitBranch,
-                        title: "Follow-ups",
-                        disabled: false,
-                        help: "Propose follow-ups"
+                        icon: .folder,
+                        title: "Reveal in Finder",
+                        disabled: detail.ticket == nil,
+                        help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
                     ) {
-                        onSpikeFollowup()
+                        revealTicket()
                     }
-                    .transition(.relayElement)
+                    if canProposeSpikeFollowups {
+                        ProgramDetailActionButton(
+                            icon: .gitBranch,
+                            title: "Follow-ups",
+                            disabled: false,
+                            help: "Propose follow-ups"
+                        ) {
+                            onSpikeFollowup()
+                        }
+                        .transition(.relayElement)
+                    }
                 }
             }
 
@@ -3192,7 +3150,7 @@ struct ProgramTicketDetailPanel: View {
 
             BoardOverlayScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ProgramDetailMetadata(rows: metadataRows)
+                    ProgramDetailMetadata(rows: detail.metadataRows)
                     ProgramDetailSection(
                         title: "Description",
                         text: detail.description ?? "No description in the ticket file."
@@ -3243,49 +3201,6 @@ struct ProgramTicketDetailPanel: View {
             runID: detail.ticket?.runId,
             spikeReport: detail.spikeReport
         ).isVisible
-    }
-
-    private var metadataRows: [ProgramDetailRow] {
-        var rows: [ProgramDetailRow] = []
-        append("Status", detail.item.status ?? detail.ticket?.status.rawValue, to: &rows)
-        append("Priority", detail.item.priority ?? detail.ticket?.priority.rawValue, to: &rows)
-        append("Execution mode", detail.item.executionMode ?? detail.ticket?.executionMode.rawValue, to: &rows)
-        append("Ticket state", detail.item.ticketState, to: &rows)
-        append("Run state", detail.item.runState, to: &rows)
-        append("Run ID", detail.item.runID.map { "run \($0)" }, to: &rows, prettify: false)
-        append("Attempt", detail.item.attempt, to: &rows, prettify: false)
-        append("Branch", detail.item.branch, to: &rows, prettify: false)
-        append("Provider", detail.item.provider, to: &rows, prettify: false)
-        append("Worker model", detail.item.workerModel, to: &rows, prettify: false)
-        append("Worker effort", detail.item.workerEffort, to: &rows)
-        append("Sizing rationale", detail.item.workerSizingRationale, to: &rows, prettify: false)
-        append("Provider notes", detail.item.workerProviderNotes, to: &rows, prettify: false)
-        if !detail.item.dependsOn.isEmpty {
-            rows.append(ProgramDetailRow(label: "Depends on", value: detail.item.dependsOn.joined(separator: ", ")))
-        } else if let ticket = detail.ticket, !ticket.dependsOn.isEmpty {
-            rows.append(ProgramDetailRow(label: "Depends on", value: ticket.dependsOn.joined(separator: ", ")))
-        }
-        if !detail.item.blockedBy.isEmpty {
-            rows.append(ProgramDetailRow(label: "Waiting on", value: detail.item.blockedBy.joined(separator: ", ")))
-        }
-        append("Activity", detail.item.activity, to: &rows, prettify: false)
-        append("Last error", detail.item.visibleLastError, to: &rows, prettify: false)
-        if detail.ticket?.canceled == true {
-            rows.append(ProgramDetailRow(label: "Canceled", value: "Yes"))
-        }
-        return rows
-    }
-
-    private func append(
-        _ label: String,
-        _ value: String?,
-        to rows: inout [ProgramDetailRow],
-        prettify: Bool = true
-    ) {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-            return
-        }
-        rows.append(ProgramDetailRow(label: label, value: prettify ? value.displayLabel : value))
     }
 
     private func revealTicket() {
@@ -3640,10 +3555,36 @@ private struct ProgramTicketImageFailure: View {
     }
 }
 
-private struct ProgramDetailRow: Identifiable {
+struct ProgramDetailRow: Identifiable, Equatable {
     let label: String
     let value: String
     var id: String { label }
+}
+
+extension ProgramTicketDetail {
+    /// RR-593: the only fields the ticket modal shows, in order. Everything
+    /// else stays in the ticket file for agents.
+    static let metadataLabels = [
+        "Status", "Priority", "Ticket state", "Branch", "Provider", "Worker effort", "Activity",
+    ]
+
+    var metadataRows: [ProgramDetailRow] {
+        let values: [(String, String?, Bool)] = [
+            ("Status", item.status ?? ticket?.status.rawValue, true),
+            ("Priority", item.priority ?? ticket?.priority.rawValue, true),
+            ("Ticket state", item.ticketState, true),
+            ("Branch", item.branch, false),
+            ("Provider", item.provider, false),
+            ("Worker effort", item.workerEffort, true),
+            ("Activity", item.activity, false),
+        ]
+        return values.compactMap { label, value, prettify in
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+                return nil
+            }
+            return ProgramDetailRow(label: label, value: prettify ? value.displayLabel : value)
+        }
+    }
 }
 
 /// Two equal columns filled row by row. Each cell keeps its identity, so a
@@ -3724,23 +3665,6 @@ private struct ProgramDetailMetadata: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// RR-549: the note summary, pinned above the chat; a long one scrolls on its own.
-private struct NoteChatPinnedSummary: View {
-    let text: String
-
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            section
-            RelayFadingScrollView { section }
-        }
-        .frame(maxHeight: 180, alignment: .top)
-    }
-
-    private var section: some View {
-        ProgramDetailSection(title: "Summary", text: text)
     }
 }
 
@@ -4026,11 +3950,7 @@ private struct ProgramTicketEditModal: View {
                     .foregroundStyle(ProgramBoardStyle.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                ProgramIconButton(
-                    icon: .trash,
-                    help: "Delete ticket",
-                    iconColor: ProgramBoardStyle.red
-                ) {
+                ConfirmDeleteButton(disabled: false, help: "Delete ticket") {
                     onDelete(deleteRequest)
                 }
                 ProgramIconButton(icon: .x, help: "Cancel edit", action: onCancel)
@@ -4733,6 +4653,8 @@ enum ProgramNoteControlPolicy {
 struct ProgramNoteToolbarPresentation: Equatable {
     let title: String
     let help: String
+    /// Start Notetaker leads with the microphone, as the wheel's note slot does.
+    var icon: LucideIcon? = nil
 
     static func resolve(phase: MeetingNoteCoordinatorPhase) -> ProgramNoteToolbarPresentation {
         if phase == .cancelling {
@@ -4748,7 +4670,8 @@ struct ProgramNoteToolbarPresentation: Equatable {
             )
             : ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
-                help: "Record new note"
+                help: "Record new note",
+                icon: .mic
             )
     }
 }
@@ -4790,9 +4713,13 @@ struct ProgramSessionPrimaryButton: View {
         Button(action: activate) {
             HStack(alignment: .center, spacing: 0) {
                 RelaySwap(presentation.title, style: .text, alignment: .center) { title in
-                    Text(title)
-                        .font(AppTypography.font(.primaryButton))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        LucideImage(presentation.icon, size: 14)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(AppTypography.font(.primaryButton))
+                            .lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, SharedActionButtonMetrics.horizontalPadding)
                 .frame(height: SharedActionButtonMetrics.controlHeight)
@@ -5037,7 +4964,7 @@ private struct ProgramBoardColumnChrome: ViewModifier {
 
     static func shadowColor(for theme: ParticleFieldRenderer.Theme?) -> Color {
         switch theme {
-        case .idle, .stt, .tts, .workspace, nil:
+        case .idle, .stt, .tts, nil:
             return Color.black.opacity(BoardDarkSurfaceStyle.shadowOpacity)
         }
     }

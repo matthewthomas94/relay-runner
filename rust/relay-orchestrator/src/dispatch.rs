@@ -172,10 +172,29 @@ pub struct GitOutput {
 
 /// `_git(repo, *args, check=False)`.
 pub fn git(repo: &Path, arguments: &[&str]) -> Outcome<GitOutput> {
+    git_with(repo, arguments, &[])
+}
+
+/// [`git`] for a command that commits, under the user's Git identity or
+/// else Relay's, so it works on a Mac with none configured (RR-573).
+pub fn git_committing(repo: &Path, arguments: &[&str]) -> Outcome<GitOutput> {
+    git_with(
+        repo,
+        arguments,
+        &relay_artifacts::git::identity_environment(repo),
+    )
+}
+
+fn git_with(
+    repo: &Path,
+    arguments: &[&str],
+    environment: &[(String, String)],
+) -> Outcome<GitOutput> {
     let output = relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(arguments)
+        .envs(environment.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .output()?;
     Ok(GitOutput {

@@ -112,14 +112,20 @@ def load_plan(role: str, identifier: str | None) -> dict:
     return {}
 
 
+# A plan's `inherit_identity` commits under the identity the daemon gave the
+# worker (RR-573), as an agent running `git` itself does.
+INHERIT_IDENTITY = False
+
+
 def git(*arguments: str, cwd: str | None = None) -> str:
-    environment = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Scripted Worker",
-        "GIT_AUTHOR_EMAIL": "worker@contract.invalid",
-        "GIT_COMMITTER_NAME": "Scripted Worker",
-        "GIT_COMMITTER_EMAIL": "worker@contract.invalid",
-    }
+    environment = dict(os.environ)
+    if not INHERIT_IDENTITY:
+        environment.update({
+            "GIT_AUTHOR_NAME": "Scripted Worker",
+            "GIT_AUTHOR_EMAIL": "worker@contract.invalid",
+            "GIT_COMMITTER_NAME": "Scripted Worker",
+            "GIT_COMMITTER_EMAIL": "worker@contract.invalid",
+        })
     result = subprocess.run(
         ["git", *arguments], cwd=cwd, env=environment, capture_output=True, text=True
     )
@@ -415,9 +421,11 @@ def wait_for_hold(plan: dict) -> None:
 
 
 def run_worker(provider: str, argv: list[str]) -> int:
+    global INHERIT_IDENTITY
     prompt = sys.stdin.read()
     role, identifier = classify(prompt)
     plan = load_plan(role, identifier)
+    INHERIT_IDENTITY = bool(plan.get("inherit_identity"))
     record({
         "event": "launch", "provider": provider, "argv": argv, "cwd": os.getcwd(),
         "role": role, "id": identifier, "pid": os.getpid(),

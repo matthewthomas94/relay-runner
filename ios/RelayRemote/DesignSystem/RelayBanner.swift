@@ -18,6 +18,9 @@ struct RelayBanner: Equatable, Identifiable {
     var message: String?
     /// Error banners draw their icon in the error colour.
     var isError = false
+    /// Draws shimmering skeleton dots in the icon's place, for a banner that
+    /// says work is under way (RR-604: no spinners).
+    var isBusy = false
     var action: Action?
     /// A text link under the message, such as Get Tailscale (RR-555).
     var link: Action?
@@ -31,8 +34,15 @@ struct RelayBannerView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            LucideImage(banner.icon, size: 24)
-                .foregroundStyle(banner.isError ? RelayColor.error : RelayColor.neutral10)
+            if banner.isBusy {
+                SkeletonField {
+                    Color.clear.frame(width: 24, height: 24).skeletonBone(radius: 6)
+                }
+                .accessibilityHidden(true)
+            } else {
+                LucideImage(banner.icon, size: 24)
+                    .foregroundStyle(banner.isError ? RelayColor.error : RelayColor.neutral10)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(banner.title)
                     .relayTextStyle(.body)

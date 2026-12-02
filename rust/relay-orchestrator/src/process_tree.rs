@@ -335,16 +335,23 @@ mod tests {
             .unwrap();
         let pid = root.id() as libc::pid_t;
         let mut tree = ProcessTree::new(pid);
+        let left_group = |tree: &ProcessTree| {
+            tree.survivors()
+                .iter()
+                .filter(|identity| info(identity.pid).is_some_and(|live| live.pgid != pid))
+                .count()
+        };
+        // The perl child is tracked before it calls setsid, so also wait
+        // for it to leave the group.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while tree.survivors().len() < 2 && std::time::Instant::now() < deadline {
+        while (tree.survivors().len() < 2 || left_group(&tree) < 1)
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(50));
             tree.refresh(true);
         }
         let survivors = tree.survivors();
-        let left_group = survivors
-            .iter()
-            .filter(|identity| info(identity.pid).is_some_and(|live| live.pgid != pid))
-            .count();
+        let left_group = left_group(&tree);
         // Stop everything before asserting.
         unsafe { libc::killpg(pid, libc::SIGKILL) };
         tree.signal(libc::SIGKILL);

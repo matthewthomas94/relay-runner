@@ -66,6 +66,7 @@ public struct SessionCore: Sendable {
     /// the next command or until the session changes on its own.
     public private(set) var sessionError: String?
     /// RR-532: the Mac's latest `workspace_state`, across connections.
+    /// RR-585: an error after a good list keeps that list, marked `stale`.
     public private(set) var workspace: WorkspaceState?
     /// RR-551: the Mac's `workspace_ticket` replies, keyed by `ticketKey`. A
     /// reply stays until `forgetTicket` so a ticket open on the phone keeps its
@@ -159,6 +160,17 @@ public struct SessionCore: Sendable {
 
     public static func ticketKey(projectID: String, ticketID: String) -> String { projectID + "\u{1F}" + ticketID }
 
+    /// RR-585: the list to show for a new `workspace_state`. A Mac that could
+    /// not read its board after a good read sends that list marked `stale`; a
+    /// Mac from before RR-585 sends an empty list with an `error` instead, and
+    /// the last good list is kept in its place, marked `stale`. Only a phone
+    /// that has never had a list shows the error.
+    public static func workspace(_ state: WorkspaceState, keeping previous: WorkspaceState?) -> WorkspaceState {
+        guard state.error != nil, var last = previous, last.error == nil else { return state }
+        last.stale = true
+        return last
+    }
+
     /// Queues an utterance; returns it when it can be sent right away.
     public mutating func enqueue(_ utterance: Utterance, now: Double) -> Utterance? {
         pending.append(PendingUtterance(utterance: utterance, queuedAt: now))
@@ -235,7 +247,7 @@ public struct SessionCore: Sendable {
             channelPhase = state.session
             reaction.isNew = true
         case .workspaceState(let state):
-            workspace = state
+            workspace = Self.workspace(state, keeping: workspace)
             reaction.isNew = true
         case .workspaceTicket(let ticket):
             workspaceTickets[Self.ticketKey(projectID: ticket.projectId, ticketID: ticket.ticketId)] = ticket
@@ -253,8 +265,9 @@ public struct SessionCore: Sendable {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
              .settingsCommand, .fileUpload:
             break
-        case .uploadResult:
-            // `RemoteSession` answers its uploads before the core sees a frame.
+        case .uploadResult, .media, .mediaChunk, .mediaAck:
+            // `RemoteSession` answers its uploads and the Mac's media (RR-588)
+            // itself; the core keeps no state for them.
             break
         }
         return reaction

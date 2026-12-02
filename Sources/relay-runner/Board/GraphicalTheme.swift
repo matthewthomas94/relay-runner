@@ -94,7 +94,8 @@ enum GraphicalTheme {
     static let dangerFill = Color(nsColor: NSColor(srgbRed: 0x37 / 255, green: 0x17 / 255, blue: 0x16 / 255, alpha: 1))
     static let dangerForeground = Color(nsColor: NSColor(srgbRed: 0xe0 / 255, green: 0x36 / 255, blue: 0x25 / 255, alpha: 1))
 
-    /// Translucent fills keep the hover and skeleton dots readable through
-    /// filled controls, which the kit's solid fills would otherwise hide.
+    /// The translucency of the kit's filled controls (switch track, slider
+    /// fill, segmented highlight, setting rows); the session wheel's and
+    /// onboarding's dots still read through it.
     static let fillThroughDotsOpacity: Double = 0.72
 }

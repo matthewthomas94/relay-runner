@@ -12,6 +12,9 @@ struct MainTabView: View {
     @State private var pages: [MainTab]
     /// Where the pages are, in pages: the selected page's index at rest.
     @State private var pagePosition: Double
+    /// RR-602: how far a tab edge swipe has carried the tab bar's pill, in
+    /// tabs, while the finger is down.
+    @State private var pillShift: Double = 0
     /// The tab bar steps aside while the keyboard is up (user, 2026-11-27).
     @State private var keyboardShown = false
     /// The tab whose panel is out above the tab bar, or sinking into it on
@@ -76,6 +79,10 @@ struct MainTabView: View {
         .overlayPreferenceValue(HostedPanelKey.self) { panels in
             glassLayer(panels)
         }
+        // RR-602: in from the right edge, one tab right; from the left, one
+        // tab left. Off while the ticket modal is up.
+        .gesture(edgeSwipe(.leading))
+        .gesture(edgeSwipe(.trailing))
         .onChange(of: selection) { old, tab in
             swipe(from: old, to: tab)
             movePanel(to: tab)
@@ -104,6 +111,7 @@ struct MainTabView: View {
         .onChange(of: model.agentsTabRequests) { withAnimation(RelayMotion.move) { tabSelection.wrappedValue = .agents } }
         #if DEBUG
         .task { await cycleTabsForRecording() }
+        .task { await edgeSwipesForRecording() }
         .task { await cycleTicketForRecording() }
         #endif
     }
@@ -198,7 +206,7 @@ struct MainTabView: View {
             // sinking into the bar passes under them, not over them.
             .overlay(alignment: .bottom) {
                 if !keyboardShown {
-                    GlassTabBar(selection: tabSelection, morph: glassMorph)
+                    GlassTabBar(selection: tabSelection, morph: glassMorph, shift: pillShift)
                         .padding(.bottom, GlassTabBar.bottomOffset)
                         .transition(.opacity.combined(with: .offset(y: 16)))
                 }
@@ -292,6 +300,32 @@ struct MainTabView: View {
         }
     }
 
+    /// `--edge-swipes=<seconds>`: plays scripted edge swipes through the
+    /// same handler as a finger (RR-602), so the tracking, a cancelled swipe
+    /// and committed ones both ways can be recorded in the simulator, which
+    /// cannot swipe on its own: right edge part way and back, right edge to
+    /// Workspace and on to Settings, left edge back to Workspace and Agents.
+    private func edgeSwipesForRecording() async {
+        guard let every = LaunchOptions.current.edgeSwipesEvery else { return }
+        let width = 402.0
+        let swipes: [(HorizontalEdge, Double)] = [(.trailing, 0.35), (.trailing, 0.7), (.trailing, 0.7),
+                                                  (.leading, 0.7), (.leading, 0.7)]
+        while !Task.isCancelled {
+            for (edge, distance) in swipes {
+                try? await Task.sleep(for: .seconds(every))
+                let sign = edge == .trailing ? -1.0 : 1.0
+                // The finger moves in over 0.6 s, pauses, then lets go.
+                for step in 1...36 {
+                    let eased = 1 - pow(1 - Double(step) / 36, 2)
+                    followEdgeSwipe(edge, .changed(translation: sign * eased * distance * width, width: width))
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                followEdgeSwipe(edge, .ended(translation: sign * distance * width, velocity: 0, width: width))
+            }
+        }
+    }
+
     private func cycleTabsForRecording() async {
         guard let every = LaunchOptions.current.cycleTabsEvery else { return }
         let order: [MainTab] = [.workspace, .agents, .settings, .agents, .workspace, .settings, .workspace, .agents]
@@ -334,6 +368,52 @@ struct MainTabView: View {
             pagePosition = target
         } completion: {
             if selection == new { pages = [new] }
+        }
+    }
+
+    private func edgeSwipe(_ edge: HorizontalEdge) -> TabEdgeSwipeGesture {
+        TabEdgeSwipeGesture(edge: edge, isEnabled: !model.isTicketOpen,
+                            canBegin: { TabEdgeSwipe.target(from: selection, edge: edge) != nil },
+                            onPhase: { followEdgeSwipe(edge, $0) })
+    }
+
+    /// RR-602: a swipe in from `edge`. While the finger is down the pages
+    /// and the tab bar's pill follow it towards the next tab; letting go
+    /// past halfway, or with a fling, turns the page on the tab bar's own
+    /// animation, from where the finger left it, with a light tap; otherwise
+    /// they slide back. With Reduce Motion nothing follows the finger: a
+    /// committed swipe crossfades as a tap on the tab bar does.
+    private func followEdgeSwipe(_ edge: HorizontalEdge, _ phase: TabEdgeSwipePhase) {
+        guard let target = TabEdgeSwipe.target(from: selection, edge: edge) else { return }
+        let rest = Self.index(selection)
+        switch phase {
+        case let .changed(translation, width):
+            guard !reduceMotion else { return }
+            let shift = TabEdgeSwipe.shift(translation: translation, width: width, edge: edge)
+            if !pages.contains(target) {
+                pages = MainTab.allCases.filter { pages.contains($0) || $0 == target }
+            }
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) {
+                pagePosition = rest + shift
+                pillShift = shift
+            }
+        case let .ended(translation, velocity, width)
+            where TabEdgeSwipe.commits(translation: translation, velocity: velocity, width: width, edge: edge):
+            RelayHaptics.tap()
+            withAnimation(RelayMotion.move) {
+                pillShift = 0
+                tabSelection.wrappedValue = target
+            }
+        case .ended, .cancelled:
+            guard pagePosition != rest || pillShift != 0 else { return }
+            withAnimation(RelayMotion.move) {
+                pagePosition = rest
+                pillShift = 0
+            } completion: {
+                if pagePosition == Self.index(selection) { pages = [selection] }
+            }
         }
     }
 

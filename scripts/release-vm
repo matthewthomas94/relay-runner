@@ -1,0 +1,548 @@
+#!/bin/bash
+# release-vm -- clean macOS virtual machines for the pre-release check of a
+# fresh Relay Runner install (RR-576). docs/release-updates.md has the
+# checklist this script serves.
+#
+# Usage:
+#   scripts/release-vm tools                      fetch the pinned Tart release
+#   scripts/release-vm image <14.0|current>       build a base image (once per macOS)
+#   scripts/release-vm reset <14.0|current>       throw the test VM away, clone a fresh one
+#   scripts/release-vm start <14.0|current> [--proxy-only] [--headless]
+#   scripts/release-vm copy-dmg <14.0|current> <RelayRunner.dmg> [--user admin|standard]
+#   scripts/release-vm install-app <14.0|current> [--user admin|standard] [--skip-gatekeeper]
+#   scripts/release-vm open-app <14.0|current>
+#   scripts/release-vm fill-disk <14.0|current> <MB to leave free>
+#   scripts/release-vm free-disk <14.0|current>
+#   scripts/release-vm check <14.0|current> [--user admin|standard]
+#   scripts/release-vm ssh <14.0|current> [command...]
+#   scripts/release-vm stop <14.0|current>
+#   scripts/release-vm list
+#   scripts/release-vm delete <14.0|current> [--base]
+#
+# Every VM, IPSW, key and log lives under $RELAY_VM_HOME (default
+# ~/Library/Caches/relay-release-vm), with Tart's own home inside it, so the
+# script never touches this Mac's Relay state, ~/.tart or installed app.
+#
+# Environment:
+#   RELAY_VM_HOME       where VMs, IPSWs, keys and logs live
+#   RELAY_VM_TART       a Tart binary to use instead of the pinned download
+#   RELAY_VM_PASSWORD   password of both VM accounts (default "relay"; the VMs
+#                       are local, disposable and on Tart's NAT only)
+#   RELAY_VM_CPUS, RELAY_VM_MEMORY_MB, RELAY_VM_DISK_GB   VM size (4, 8192, 60)
+
+set -euo pipefail
+
+TART_VERSION="2.42.0"
+TART_URL="https://github.com/openai/tart/releases/download/${TART_VERSION}/tart.tar.gz"
+TART_SHA256="a95dda214b5f676298430d665a8174992e6b300dd20c653385b60481ae819ddf"
+TART_TEAM_ID="9M2P8L4D89"
+
+# The oldest macOS Relay Runner supports. "current" is the newest macOS this
+# Mac can run as a guest, from Apple's catalogue through Tart's "latest".
+IPSW_14_0_URL="https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-54934/0E101AD6-3117-4B63-9BF1-143B6DB9270A/UniversalMac_14.0_23A344_Restore.ipsw"
+IPSW_14_0_SHA256="c5a137b905a3f9fc4fb7bba16abfa625c9119154f93759f571aa1c915d3d9664"
+
+ADMIN_USER="relayadmin"
+STANDARD_USER="relayuser"
+PROXY_PORT=3128
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VM_HOME="${RELAY_VM_HOME:-$HOME/Library/Caches/relay-release-vm}"
+PASSWORD="${RELAY_VM_PASSWORD:-relay}"
+CPUS="${RELAY_VM_CPUS:-4}"
+MEMORY_MB="${RELAY_VM_MEMORY_MB:-8192}"
+DISK_GB="${RELAY_VM_DISK_GB:-60}"
+
+export TART_HOME="$VM_HOME/tart-home"
+STATE="$VM_HOME/state"
+KEY="$VM_HOME/keys/id_ed25519"
+
+die() { echo "release-vm: $*" >&2; exit 1; }
+say() { echo "==> $*"; }
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit "${1:-0}"; }
+
+tart_bin() {
+    if [[ -n "${RELAY_VM_TART:-}" ]]; then echo "$RELAY_VM_TART"; return; fi
+    echo "$VM_HOME/tart-$TART_VERSION/tart.app/Contents/MacOS/tart"
+}
+
+tart() {
+    local bin; bin="$(tart_bin)"
+    [[ -x "$bin" ]] || die "Tart isn't installed here yet; run: scripts/release-vm tools"
+    "$bin" "$@"
+}
+
+base_name() { echo "relay-base-$(slug "$1")"; }
+run_name() { echo "relay-run-$(slug "$1")"; }
+slug() {
+    case "$1" in
+        14.0) echo "14-0" ;;
+        current) echo "current" ;;
+        *) die "unknown macOS '$1' (use 14.0 or current)" ;;
+    esac
+}
+
+account() {
+    case "${1:-admin}" in
+        admin) echo "$ADMIN_USER" ;;
+        standard) echo "$STANDARD_USER" ;;
+        *) die "unknown account '$1' (use admin or standard)" ;;
+    esac
+}
+
+cmd_tools() {
+    [[ "$(uname -m)" == "arm64" ]] || die "macOS VMs need an Apple silicon Mac"
+    local dir="$VM_HOME/tart-$TART_VERSION"
+    if [[ -x "$dir/tart.app/Contents/MacOS/tart" ]]; then
+        say "Tart $TART_VERSION is already at $dir"
+        return
+    fi
+    mkdir -p "$VM_HOME"
+    local work; work="$(mktemp -d "$VM_HOME/tart-download.XXXXXX")"
+    say "Downloading Tart $TART_VERSION"
+    curl -sS --fail --location --proto '=https' --tlsv1.2 --retry 3 -o "$work/tart.tar.gz" "$TART_URL"
+    local got; got="$(shasum -a 256 "$work/tart.tar.gz" | awk '{print $1}')"
+    [[ "$got" == "$TART_SHA256" ]] || { rm -rf "$work"; die "Tart download checksum $got isn't the pinned $TART_SHA256"; }
+    mkdir -p "$work/x"
+    tar -xzf "$work/tart.tar.gz" -C "$work/x"
+    codesign --verify --strict "$work/x/tart.app" || { rm -rf "$work"; die "Tart's signature doesn't verify"; }
+    local signer; signer="$(codesign -dv "$work/x/tart.app" 2>&1)"
+    [[ "$signer" == *"TeamIdentifier=$TART_TEAM_ID"* ]] \
+        || { rm -rf "$work"; die "Tart isn't signed by team $TART_TEAM_ID"; }
+    mkdir -p "$dir"
+    mv "$work/x/tart.app" "$work/x/LICENSE" "$dir/"
+    rm -rf "$work"
+    say "Tart $TART_VERSION is at $dir (licence: $dir/LICENSE)"
+}
+
+ensure_key() {
+    [[ -f "$KEY" ]] && return
+    mkdir -p "$(dirname "$KEY")"
+    ssh-keygen -q -t ed25519 -N "" -C "relay-release-vm" -f "$KEY"
+}
+
+ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+
+vm_ip() { tart ip "$1" --wait "${2:-120}"; }
+
+# ssh as the admin account with the key; the base image has it installed.
+vm_ssh() {
+    local vm="$1"; shift
+    local ip; ip="$(vm_ip "$vm")"
+    ssh "${ssh_opts[@]}" -o BatchMode=yes -i "$KEY" "$ADMIN_USER@$ip" "$@"
+}
+
+# Runs a script from stdin as root in the VM.
+vm_root() {
+    local vm="$1"; shift
+    local ip; ip="$(vm_ip "$vm")"
+    local remote="/tmp/release-vm.$$.sh"
+    ssh "${ssh_opts[@]}" -o BatchMode=yes -i "$KEY" "$ADMIN_USER@$ip" "cat > $remote"
+    ssh "${ssh_opts[@]}" -o BatchMode=yes -i "$KEY" "$ADMIN_USER@$ip" \
+        "printf '%s\n' '$PASSWORD' | sudo -S -p '' /bin/bash $remote $*; rc=\$?; rm -f $remote; exit \$rc"
+}
+
+# Installs the key for the admin account with its password (first boot only).
+install_key() {
+    local vm="$1" ip
+    ensure_key
+    ip="$(vm_ip "$vm" 600)"
+    if vm_ssh "$vm" true 2>/dev/null; then return; fi
+    say "Waiting for Remote Login on $vm ($ip)"
+    local askpass="$VM_HOME/keys/askpass"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$RELAY_VM_PASSWORD"\n' > "$askpass"
+    chmod 700 "$askpass"
+    local tries=0
+    until RELAY_VM_PASSWORD="$PASSWORD" SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force \
+        ssh "${ssh_opts[@]}" -o PreferredAuthentications=password,keyboard-interactive \
+        -o NumberOfPasswordPrompts=1 "$ADMIN_USER@$ip" \
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" \
+        < "$KEY.pub" 2>/dev/null; do
+        tries=$((tries + 1))
+        [[ $tries -lt 120 ]] || die "Remote Login didn't answer for $ADMIN_USER on $vm"
+        sleep 5
+    done
+}
+
+wait_ssh() {
+    local vm="$1" tries=0
+    until vm_ssh "$vm" true 2>/dev/null; do
+        tries=$((tries + 1))
+        [[ $tries -lt 120 ]] || die "$vm didn't answer on ssh"
+        sleep 5
+    done
+}
+
+run_bg() {
+    local vm="$1"; shift
+    mkdir -p "$STATE"
+    nohup "$(tart_bin)" run "$vm" "$@" > "$STATE/$vm.log" 2>&1 &
+    echo $! > "$STATE/$vm.pid"
+}
+
+stop_vm() {
+    local vm="$1"
+    if vm_running "$vm"; then
+        tart stop "$vm" --timeout 60 || true
+    fi
+    rm -f "$STATE/$vm.pid"
+}
+
+vm_exists() { tart list --quiet 2>/dev/null | grep -qx "$1"; }
+vm_running() { [[ "$(tart list 2>/dev/null | awk -v n="$1" '$2 == n {print $NF}')" == "running" ]]; }
+
+ipsw_14_0() {
+    local file="$VM_HOME/ipsw/UniversalMac_14.0_23A344_Restore.ipsw"
+    mkdir -p "$VM_HOME/ipsw"
+    if [[ ! -f "$file" ]]; then
+        say "Downloading the macOS 14.0 restore image (about 14 GB; resumes if cut)" >&2
+        curl --fail --location --proto '=https' --retry 5 -C - -o "$file.partial" "$IPSW_14_0_URL" >&2
+        mv "$file.partial" "$file"
+    fi
+    say "Checking the restore image's checksum" >&2
+    local got; got="$(shasum -a 256 "$file" | awk '{print $1}')"
+    [[ "$got" == "$IPSW_14_0_SHA256" ]] || { rm -f "$file"; die "macOS 14.0 restore image checksum $got isn't $IPSW_14_0_SHA256"; }
+    echo "$file"
+}
+
+# Root script run once in a new base image: checks it is a base Mac, adds the
+# standard account and keeps the VM awake.
+guest_prepare_script() {
+    cat <<EOF
+set -eu
+PW='$PASSWORD'
+fail() { echo "NOT A BASE MAC: \$*" >&2; exit 1; }
+sw_vers
+[ ! -d /Library/Developer/CommandLineTools ] || fail "Command Line Tools are installed"
+[ ! -d /Applications/Xcode.app ] || fail "Xcode is installed"
+if /usr/bin/xcode-select -p >/dev/null 2>&1; then fail "xcode-select has a developer folder"; fi
+[ ! -e /opt/homebrew ] && [ ! -e /usr/local/bin/brew ] || fail "Homebrew is installed"
+spctl --status | grep -q 'assessments enabled' || fail "Gatekeeper is off"
+if ! id $STANDARD_USER >/dev/null 2>&1; then
+    sysadminctl -addUser $STANDARD_USER -fullName "Relay User" -password "\$PW" >/dev/null 2>&1 || true
+fi
+id $STANDARD_USER >/dev/null || fail "couldn't add $STANDARD_USER"
+if dseditgroup -o checkmember -m $STANDARD_USER admin | grep -q '^yes'; then fail "$STANDARD_USER is an admin"; fi
+pmset -a sleep 0 displaysleep 0 disksleep 0
+echo "base Mac ok: admin $ADMIN_USER, standard $STANDARD_USER"
+EOF
+}
+
+cmd_image() {
+    local macos="${1:-}"; [[ -n "$macos" ]] || usage 1
+    local base; base="$(base_name "$macos")"
+    if vm_exists "$base"; then
+        [[ ! -f "$STATE/$base.version" ]] \
+            || die "$base already exists; delete it first with: scripts/release-vm delete $macos --base"
+        say "Finishing the unfinished base image $base"
+        vm_running "$base" || run_bg "$base"
+    else
+        case "$macos" in
+            current)
+                say "Creating $base from the newest macOS this Mac can run (downloads Apple's restore image)"
+                tart create "$base" --from-ipsw latest --disk-size "$DISK_GB"
+                tart set "$base" --cpu "$CPUS" --memory "$MEMORY_MB"
+                if tart run --help 2>/dev/null | grep -q -- '--provisioning-opts'; then
+                    say "First boot: macOS makes $ADMIN_USER and turns on Remote Login (guest provisioning)"
+                    run_bg "$base" --no-graphics \
+                        "--provisioning-opts=fullName=Relay Admin,username=$ADMIN_USER,password=$PASSWORD,logsInAutomatically=true,enablesRemoteLogin=true"
+                else
+                    manual_setup_assistant "$base"
+                fi
+                ;;
+            14.0)
+                local ipsw; ipsw="$(ipsw_14_0)"
+                say "Creating $base from macOS 14.0"
+                tart create "$base" --from-ipsw "$ipsw" --disk-size "$DISK_GB"
+                tart set "$base" --cpu "$CPUS" --memory "$MEMORY_MB"
+                manual_setup_assistant "$base"
+                ;;
+        esac
+    fi
+    install_key "$base"
+    say "Checking $base is a base Mac and adding the standard account"
+    guest_prepare_script | vm_root "$base"
+    local version; version="$(vm_root "$base" <<<"sw_vers -productVersion")"
+    say "Shutting $base down"
+    vm_ssh "$base" "printf '%s\n' '$PASSWORD' | sudo -S -p '' shutdown -h now" >/dev/null 2>&1 || true
+    local tries=0
+    while vm_running "$base"; do
+        tries=$((tries + 1)); [[ $tries -lt 60 ]] || { tart stop "$base" || true; break; }
+        sleep 2
+    done
+    rm -f "$STATE/$base.pid"
+    echo "$version" > "$STATE/$base.version"
+    say "Base image $base is ready (macOS $version). Next: scripts/release-vm reset $macos"
+}
+
+manual_setup_assistant() {
+    local base="$1"
+    run_bg "$base"
+    cat <<EOF
+
+    The VM window is open. Finish Setup Assistant by hand:
+      - skip Migration Assistant and Apple Account, accept the licence
+      - create the account: full name "Relay Admin", account name "$ADMIN_USER", password "$PASSWORD"
+      - skip Location Services, Analytics, Screen Time and Siri
+      - System Settings > General > Sharing: turn on Remote Login
+      - System Settings > Users & Groups: Automatically log in as Relay Admin
+    Leave the VM running; this script continues once Remote Login answers.
+
+EOF
+}
+
+cmd_reset() {
+    local macos="${1:-}"; [[ -n "$macos" ]] || usage 1
+    local base run; base="$(base_name "$macos")"; run="$(run_name "$macos")"
+    vm_exists "$base" || die "no base image $base; build it with: scripts/release-vm image $macos"
+    if vm_exists "$run"; then
+        stop_vm "$run"
+        tart delete "$run"
+    fi
+    stop_proxy "$run"
+    tart clone "$base" "$run"
+    say "$run is a fresh copy of $base. Next: scripts/release-vm start $macos"
+}
+
+cmd_start() {
+    local macos="${1:-}"; [[ -n "$macos" ]] || usage 1; shift
+    local proxy=0 headless=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --proxy-only) proxy=1 ;;
+            --headless) headless=1 ;;
+            *) die "unknown option $1" ;;
+        esac
+        shift
+    done
+    local run; run="$(run_name "$macos")"
+    vm_exists "$run" || die "no test VM $run; make one with: scripts/release-vm reset $macos"
+    if [[ $headless -eq 1 ]]; then run_bg "$run" --no-graphics; else run_bg "$run"; fi
+    say "Starting $run"
+    wait_ssh "$run"
+    [[ $proxy -eq 1 ]] && proxy_only "$run"
+    say "$run is up at $(vm_ip "$run"). Accounts: $ADMIN_USER (admin) and $STANDARD_USER (standard), password '$PASSWORD'"
+}
+
+# Host proxy plus guest firewall: the guest reaches only the proxy (and DNS)
+# on Tart's NAT gateway, with the proxy set in System Settings.
+proxy_only() {
+    local run="$1" gw
+    gw="$(vm_ssh "$run" "route -n get default | awk '/gateway:/{print \$2}'")"
+    [[ -n "$gw" ]] || die "couldn't find $run's gateway"
+    stop_proxy "$run"
+    say "Proxy on $gw:$PROXY_PORT; log at $STATE/$run.proxy.log"
+    nohup /usr/bin/env python3 "$ROOT/scripts/release-vm-proxy.py" --bind "$gw" --port "$PROXY_PORT" \
+        --log "$STATE/$run.proxy.log" > "$STATE/$run.proxy.out" 2>&1 &
+    echo $! > "$STATE/$run.proxy.pid"
+    sleep 1
+    kill -0 "$(cat "$STATE/$run.proxy.pid")" 2>/dev/null || die "the proxy didn't start; see $STATE/$run.proxy.out"
+    vm_root "$run" <<EOF
+set -eu
+cat > /etc/relay-proxy-only.conf <<'PF'
+set skip on lo0
+block out all
+pass out proto udp from any port 68 to any port 67
+pass out proto { tcp udp } to $gw port 53
+pass out proto tcp to $gw port $PROXY_PORT
+pass in proto tcp to any port 22 flags any
+pass out proto tcp from any port 22 flags any
+PF
+pfctl -E >/dev/null 2>&1 || true
+pfctl -f /etc/relay-proxy-only.conf 2>/dev/null
+networksetup -listallnetworkservices | tail -n +2 | sed 's/^\*//' | while IFS= read -r svc; do
+    networksetup -setwebproxy "\$svc" $gw $PROXY_PORT
+    networksetup -setsecurewebproxy "\$svc" $gw $PROXY_PORT
+done
+if curl -s -m 5 -o /dev/null https://www.apple.com; then echo "direct internet still works" >&2; exit 1; fi
+curl -s -m 15 -o /dev/null -x http://$gw:$PROXY_PORT https://www.apple.com || { echo "the proxy doesn't answer" >&2; exit 1; }
+echo "proxy-only network: direct traffic blocked, proxy $gw:$PROXY_PORT works"
+EOF
+}
+
+stop_proxy() {
+    local pidfile="$STATE/$1.proxy.pid"
+    if [[ -f "$pidfile" ]]; then
+        kill "$(cat "$pidfile")" 2>/dev/null || true
+        rm -f "$pidfile"
+    fi
+}
+
+# Leaves about N MB free on the Data volume. Automatic macOS update downloads
+# are turned off first so they don't eat the space during the run. APFS
+# reports some space it can't hand out, so the fill is written in pieces and
+# stops quietly when the disk is full.
+fill_disk() {
+    local run="$1" free_mb="$2"
+    say "Filling $run's disk to leave about ${free_mb} MB free (this writes real blocks; it can take minutes)"
+    vm_root "$run" <<EOF
+set -u
+defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
+defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
+avail() { df -m /System/Volumes/Data | awk 'NR==2{print \$4}'; }
+mkdir -p /Users/Shared/relay-low-disk
+n=0 piece=1024
+while [ \$piece -ge 16 ]; do
+    fill=\$((\$(avail) - $free_mb))
+    [ \$fill -gt 0 ] || break
+    [ \$fill -le \$piece ] || fill=\$piece
+    n=\$((n + 1))
+    mkfile \${fill}m /Users/Shared/relay-low-disk/\$n 2>/dev/null || piece=\$((piece / 2))
+done
+echo "free now: \$(avail) MB"
+EOF
+}
+
+cmd_fill_disk() {
+    local macos="${1:-}" free_mb="${2:-}"
+    [[ -n "$macos" && "$free_mb" =~ ^[0-9]+$ ]] || usage 1
+    fill_disk "$(run_name "$macos")" "$free_mb"
+}
+
+cmd_free_disk() {
+    local run; run="$(run_name "${1:?}")"
+    # Straight over ssh: a nearly full disk has no room for vm_root's script.
+    vm_ssh "$run" "printf '%s\n' '$PASSWORD' | sudo -S -p '' rm -rf /Users/Shared/relay-low-disk; df -m /System/Volumes/Data | awk 'NR==2{print \"free now: \" \$4 \" MB\"}'"
+}
+
+# Copies the DMG into the account's Downloads with the quarantine flag a
+# browser download gets, so Gatekeeper checks it as it would a real download.
+cmd_copy_dmg() {
+    local macos="${1:-}" dmg="${2:-}"; [[ -n "$macos" && -f "$dmg" ]] || usage 1; shift 2
+    local user=admin
+    [[ "${1:-}" == "--user" ]] && user="${2:?}"
+    local who; who="$(account "$user")"
+    local run; run="$(run_name "$macos")"
+    local ip; ip="$(vm_ip "$run")"
+    say "Copying $(basename "$dmg") to $who's Downloads in $run"
+    scp "${ssh_opts[@]}" -o BatchMode=yes -i "$KEY" "$dmg" "$ADMIN_USER@$ip:/tmp/RelayRunner.dmg"
+    local qflag; qflag="$(printf '0083;%x;Safari;%s' "$(date +%s)" "$(uuidgen)")"
+    vm_root "$run" <<EOF
+set -eu
+dest=/Users/$who/Downloads/RelayRunner.dmg
+mkdir -p /Users/$who/Downloads
+mv /tmp/RelayRunner.dmg "\$dest"
+chown $who:staff "\$dest"
+xattr -w com.apple.quarantine '$qflag' "\$dest"
+ls -l@ "\$dest"
+EOF
+}
+
+# The scripted stand-in for dragging the app to Applications. The checklist's
+# first run on each account does the drag by hand instead.
+cmd_install_app() {
+    local macos="${1:-}"; [[ -n "$macos" ]] || usage 1; shift
+    local user=admin skip_gatekeeper=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --user) user="${2:?}"; shift ;;
+            --skip-gatekeeper) skip_gatekeeper=1 ;;
+            *) die "unknown option $1" ;;
+        esac
+        shift
+    done
+    local who; who="$(account "$user")"
+    local run; run="$(run_name "$macos")"
+    vm_root "$run" <<EOF
+set -eu
+dmg=/Users/$who/Downloads/RelayRunner.dmg
+[ -f "\$dmg" ] || { echo "no DMG in $who's Downloads; run copy-dmg first" >&2; exit 1; }
+mnt=\$(mktemp -d /tmp/relay-dmg.XXXXXX)
+hdiutil attach -nobrowse -readonly -mountpoint "\$mnt" "\$dmg" >/dev/null
+rm -rf "/Applications/Relay Runner.app"
+sudo -u $who ditto "\$mnt/Relay Runner.app" "/Applications/Relay Runner.app" 2>/dev/null \
+    || ditto "\$mnt/Relay Runner.app" "/Applications/Relay Runner.app"
+hdiutil detach "\$mnt" >/dev/null
+rmdir "\$mnt"
+xattr -p com.apple.quarantine "/Applications/Relay Runner.app" >/dev/null 2>&1 \
+    && echo "installed with the quarantine flag" || echo "installed WITHOUT the quarantine flag"
+spctl -a -vv -t exec "/Applications/Relay Runner.app" 2>&1 || true
+if [ $skip_gatekeeper = 1 ]; then
+    xattr -dr com.apple.quarantine "/Applications/Relay Runner.app"
+    echo "quarantine flag removed (stands in for Open Anyway; the first launch is not checked)"
+fi
+EOF
+}
+
+cmd_open_app() {
+    local run; run="$(run_name "${1:?}")"
+    vm_root "$run" <<'EOF'
+set -eu
+console=$(stat -f %Su /dev/console)
+[ "$console" != "root" ] || { echo "nobody is logged in at the VM's screen" >&2; exit 1; }
+launchctl asuser "$(id -u "$console")" sudo -u "$console" open "/Applications/Relay Runner.app"
+echo "opened Relay Runner for $console"
+EOF
+}
+
+# What a fresh install left behind, and whether anything reached for
+# developer tools.
+cmd_check() {
+    local macos="${1:-}"; [[ -n "$macos" ]] || usage 1; shift
+    local user=admin
+    [[ "${1:-}" == "--user" ]] && user="${2:?}"
+    local who; who="$(account "$user")"
+    local run; run="$(run_name "$macos")"
+    vm_root "$run" <<EOF
+h=/Users/$who
+row() { printf '%-44s %s\n' "\$1" "\$2"; }
+yes_no() { if eval "\$1" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+row "macOS" "\$(sw_vers -productVersion)"
+row "free disk" "\$(df -m /System/Volumes/Data | awk 'NR==2{print \$4 " MB"}')"
+row "Relay Runner.app in /Applications" "\$(yes_no 'test -d "/Applications/Relay Runner.app"')"
+row "app version" "\$(defaults read "/Applications/Relay Runner.app/Contents/Info" CFBundleShortVersionString 2>/dev/null) (\$(defaults read "/Applications/Relay Runner.app/Contents/Info" CFBundleVersion 2>/dev/null))"
+row "Relay Runner running" "\$(yes_no 'pgrep -f "Relay Runner.app/Contents/MacOS/"')"
+row "Command Line Tools dialog open" "\$(yes_no 'pgrep -f "Install Command Line Developer Tools"')"
+row "Command Line Tools installed" "\$(yes_no 'test -d /Library/Developer/CommandLineTools')"
+row "voice model (~/.local/share/kokoro)" "\$(du -sh "\$h/.local/share/kokoro" 2>/dev/null | awk '{print \$1}')"
+row "Claude Code (~/.local/bin/claude)" "\$(yes_no 'test -x "\$h/.local/bin/claude"')"
+row "Relay's Codex CLI" "\$(yes_no 'test -x "\$h/Library/Application Support/relay-runner/harnesses/codex/bin/codex"')"
+row "orchestrator LaunchAgent" "\$(yes_no 'test -f "\$h/Library/LaunchAgents/com.relay.orchestrator.plist"')"
+row "orchestrator answering" "\$(yes_no 'curl -fs -m 2 http://127.0.0.1:\$(cat /tmp/relay_orchestrator-\$(id -u $who).port 2>/dev/null || echo 7634)/v1/health')"
+EOF
+}
+
+cmd_ssh() {
+    local run; run="$(run_name "${1:?}")"; shift
+    vm_ssh "$run" "$@"
+}
+
+cmd_stop() {
+    local run; run="$(run_name "${1:?}")"
+    stop_proxy "$run"
+    stop_vm "$run"
+}
+
+cmd_delete() {
+    local macos="${1:?}"; shift
+    local vm; vm="$(run_name "$macos")"
+    [[ "${1:-}" == "--base" ]] && vm="$(base_name "$macos")"
+    stop_proxy "$vm"
+    stop_vm "$vm"
+    tart delete "$vm"
+}
+
+main() {
+    local cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+    case "$cmd" in
+        tools) cmd_tools ;;
+        image) cmd_image "$@" ;;
+        reset) cmd_reset "$@" ;;
+        start) cmd_start "$@" ;;
+        copy-dmg) cmd_copy_dmg "$@" ;;
+        install-app) cmd_install_app "$@" ;;
+        open-app) cmd_open_app "$@" ;;
+        fill-disk) cmd_fill_disk "$@" ;;
+        free-disk) cmd_free_disk "$@" ;;
+        check) cmd_check "$@" ;;
+        ssh) cmd_ssh "$@" ;;
+        stop) cmd_stop "$@" ;;
+        list) tart list ;;
+        delete) cmd_delete "$@" ;;
+        -h|--help|help|"") usage 0 ;;
+        *) die "unknown command '$cmd'" ;;
+    esac
+}
+
+main "$@"

@@ -9,7 +9,7 @@ import Foundation
 /// - `--tab=<agents|workspace|settings>` opens the app on a tab,
 /// - `--permission-step=<microphone|localNetwork|camera|notifications>` opens the
 ///   permissions stage on that step even if it was already decided,
-/// - `--workspace-sample=<list|empty|error|unreachable|truncated>` fills the Workspace tab
+/// - `--workspace-sample=<list|empty|error|unreachable|truncated|stale>` fills the Workspace tab
 ///   with sample data instead of the Mac's,
 /// - `--agents-sample=<ready|holding|playing|not-running|unreachable|long-draft>`
 ///   shows the Agents tab with sample data in one of its states (RR-540),
@@ -18,7 +18,10 @@ import Foundation
 /// - `--ticket-sample=<short|long|loading|error|truncated|unsupported|done>` opens the Workspace
 ///   tab's ticket modal on sample data (add `--workspace-sample=unreachable` for the banner),
 /// - `--sample-settings` fills the Settings tab with sample data, unpaired,
+/// - `--open-dropdown=<title>` opens the dropdown with that title (such as
+///   `Model`) once it shows (RR-600, screenshots of the open menu),
 /// - `--cycle-tabs=<seconds>` switches between the tabs on its own (RR-552, recording the glass morphs),
+/// - `--edge-swipes=<seconds>` plays scripted edge swipes between the tabs (RR-602),
 /// - `--sample-glow=<listening|playing|cycle>` shows a state glow behind every screen, or
 ///   raises and sinks them in turn (RR-553, recording the glows on each tab),
 /// - `--scroll-bottom` opens scrolling screens at their end,
@@ -46,11 +49,13 @@ struct LaunchOptions: Equatable {
     var scriptedMacDropAfter: Double?
     var scriptedMacVoiced = false
     var cycleTabsEvery: Double?
+    var edgeSwipesEvery: Double?
     /// Debug: switches the sample agent every so many seconds, or opens and
     /// closes the sample ticket, to record those transitions.
     var cycleAgentsEvery: Double?
     var cycleTicketEvery: Double?
     var sampleGlow: String?
+    var openDropdown: String?
 
     init(arguments: [String]) {
         for argument in arguments {
@@ -74,9 +79,11 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--scripted-mac", in: argument) { scriptedMacReplyEvery = Double(value) }
             if let value = Self.value(of: "--scripted-mac-drop", in: argument) { scriptedMacDropAfter = Double(value) }
             if let value = Self.value(of: "--cycle-tabs", in: argument) { cycleTabsEvery = Double(value) }
+            if let value = Self.value(of: "--edge-swipes", in: argument) { edgeSwipesEvery = Double(value) }
             if let value = Self.value(of: "--cycle-agents", in: argument) { cycleAgentsEvery = Double(value) }
             if let value = Self.value(of: "--cycle-ticket", in: argument) { cycleTicketEvery = Double(value) }
             if let value = Self.value(of: "--sample-glow", in: argument) { sampleGlow = value }
+            if let value = Self.value(of: "--open-dropdown", in: argument) { openDropdown = value }
         }
     }
 

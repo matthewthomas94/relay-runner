@@ -17,17 +17,21 @@ final class SettingsInputControlsTests: XCTestCase {
 
         try click(NSPoint(x: 100, y: 17), in: window)
         let popup = try XCTUnwrap(window.childWindows?.first { $0.isVisible })
-        XCTAssertEqual(popup.frame.minX, window.frame.minX, accuracy: 0.5)
-        XCTAssertEqual(popup.frame.maxX, window.frame.maxX - (SharedActionButtonMetrics.controlHeight + 8), accuracy: 0.5)
-        XCTAssertEqual(popup.frame.height, 132, accuracy: 0.5)
-        XCTAssertEqual(window.frame.minY - popup.frame.maxY, 8, accuracy: 0.5)
+        XCTAssertFalse(popup.hasShadow, "the menu draws the kit shadow itself, without the system window outline")
+        // The panel leaves room around the menu for that shadow.
+        var menu = popup.frame.insetBy(dx: SettingsDropdownAnchorView.shadowInset, dy: SettingsDropdownAnchorView.shadowInset)
+        XCTAssertEqual(menu.minX, window.frame.minX, accuracy: 0.5)
+        XCTAssertEqual(menu.maxX, window.frame.maxX - (SharedActionButtonMetrics.controlHeight + 8), accuracy: 0.5)
+        XCTAssertEqual(menu.height, 132, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY - menu.maxY, 8, accuracy: 0.5)
 
         window.setContentSize(NSSize(width: 360, height: 34))
         window.contentView?.layoutSubtreeIfNeeded()
         settle()
-        XCTAssertEqual(popup.frame.minX, window.frame.minX, accuracy: 0.5)
-        XCTAssertEqual(popup.frame.maxX, window.frame.maxX - (SharedActionButtonMetrics.controlHeight + 8), accuracy: 0.5)
-        XCTAssertEqual(popup.frame.height, 132, accuracy: 0.5)
+        menu = popup.frame.insetBy(dx: SettingsDropdownAnchorView.shadowInset, dy: SettingsDropdownAnchorView.shadowInset)
+        XCTAssertEqual(menu.minX, window.frame.minX, accuracy: 0.5)
+        XCTAssertEqual(menu.maxX, window.frame.maxX - (SharedActionButtonMetrics.controlHeight + 8), accuracy: 0.5)
+        XCTAssertEqual(menu.height, 132, accuracy: 0.5)
     }
 
     func testPickerOpensAndCommitsSelection() throws {
@@ -40,7 +44,7 @@ final class SettingsInputControlsTests: XCTestCase {
         let popup = try XCTUnwrap(NSApp.windows.first { !existingWindows.contains($0.windowNumber) && $0.isVisible })
         defer { popup.orderOut(nil) }
         XCTAssertTrue(popup.styleMask.contains(.borderless))
-        XCTAssertEqual(window.frame.minY - popup.frame.maxY, 8, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY - (popup.frame.maxY - SettingsDropdownAnchorView.shadowInset), 8, accuracy: 0.5)
         if let directory = ProcessInfo.processInfo.environment["RELAY_SETTINGS_RENDER_DIR"], let view = popup.contentView?.superview {
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -111,6 +115,54 @@ final class SettingsInputControlsTests: XCTestCase {
         settle()
         settle()
         XCTAssertFalse(finalPopup.isVisible)
+    }
+
+    func testReopeningMidExitTurnsTheSameMenuAround() throws {
+        let window = host(VStack(spacing: 0) {
+            SettingsMenuPicker("Effort", selection: .constant(3), options: effortOptions)
+            Color.clear.frame(height: 66)
+        }, size: NSSize(width: 280, height: 100))
+        defer { window.close() }
+        let field = NSPoint(x: 140, y: 83)
+
+        try click(field, in: window)
+        let popup = try XCTUnwrap(window.childWindows?.first { $0.isVisible })
+        // Close through the field, then reopen before the exit (0.16 s) ends.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: field, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+        try click(field, in: window)
+        settle()
+        settle()
+        settle()
+
+        let visible = window.childWindows?.filter { $0.isVisible } ?? []
+        XCTAssertEqual(visible.count, 1, "a reopened menu must not leave its exiting copy behind")
+        XCTAssertTrue(visible.first === popup, "the exiting panel turns around instead of a second one appearing")
+        XCTAssertEqual(popup.alphaValue, 1, accuracy: 0.01)
+        XCTAssertTrue(CATransform3DIsIdentity(try XCTUnwrap(popup.contentView?.layer).transform))
+    }
+
+    func testMenuEasesOutWhenItsTriggerLeaves() throws {
+        let model = DropdownTriggerModel()
+        let window = host(DropdownTriggerFixture(model: model), size: NSSize(width: 280, height: 100))
+        defer { window.close() }
+
+        try click(NSPoint(x: 140, y: 83), in: window)
+        let popup = try XCTUnwrap(window.childWindows?.first { $0.isVisible })
+        // As the Terminal tab's Start button turns into End once an agent starts.
+        model.showsTrigger = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        XCTAssertTrue(popup.isVisible, "the menu eases out instead of vanishing with its trigger")
+        XCTAssertTrue(popup.ignoresMouseEvents)
+        settle()
+        settle()
+        settle()
+        XCTAssertFalse(popup.isVisible)
     }
 
     func testSwitchTogglesAndRespectsDisabledState() throws {
@@ -333,6 +385,26 @@ final class SettingsInputControlsTests: XCTestCase {
     }
 
     private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+}
+
+@MainActor
+private final class DropdownTriggerModel: ObservableObject {
+    @Published var showsTrigger = true
+}
+
+private struct DropdownTriggerFixture: View {
+    @ObservedObject var model: DropdownTriggerModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.showsTrigger {
+                SettingsMenuPicker("Effort", selection: .constant(1), options: [("Low", 0), ("Medium", 1)])
+            } else {
+                Color.clear.frame(height: GraphicalTheme.controlHeight)
+            }
+            Color.clear.frame(height: 66)
+        }
+    }
 }
 
 private final class ControlTestWindow: NSWindow {

@@ -1133,10 +1133,12 @@ final class AppState {
             guard let self, self.allowsAppShellAccess else { return }
             if self.overlayController == nil { self.startOverlay() }
             switch shortcut {
-            case .workspace: self.programBoardOverlay.showWork()
-            case .noteTaker: self.programBoardOverlay.showNotes()
-            case .settings: self.programBoardOverlay.showSettings()
-            case .history: self.programBoardOverlay.showHistory()
+            // Activating keeps a window raised from behind another app in
+            // front once the wheel closes.
+            case .workspace: self.programBoardOverlay.showWork(activating: true)
+            case .noteTaker: self.programBoardOverlay.showNotes(activating: true)
+            case .settings: self.programBoardOverlay.showSettings(activating: true)
+            case .history: self.programBoardOverlay.showHistory(activating: true)
             }
         }
         sessionWheel.closeWorkspace = { [weak self] in self?.programBoardOverlay.hide() }
@@ -1168,7 +1170,7 @@ final class AppState {
         sessionWheel.openTerminal = { [weak self] in
             guard let self, self.allowsAppShellAccess else { return }
             if self.overlayController == nil { self.startOverlay() }
-            self.programBoardOverlay.showTerminal()
+            self.programBoardOverlay.showTerminal(activating: true)
         }
         sessionWheel.agentAction = { [weak self] in self?.performAgentWheelAction($0) ?? false }
         self.updateRelaunchObserver = NotificationCenter.default.addObserver(
@@ -3674,10 +3676,10 @@ final class AppState {
     @discardableResult
     func toggleBoard(recognizedAt: CFTimeInterval? = nil) -> Bool {
         // RR-566: an open Workspace always closes, whatever setup state
-        // arrived while it was open.
+        // arrived while it was open. RR-586: a covered detached window
+        // comes forward instead of closing.
         if programBoardOverlay.isVisible {
-            programBoardOverlay.hide(recognizedAt: recognizedAt)
-            return true
+            return programBoardOverlay.toggle(recognizedAt: recognizedAt)
         }
         guard allowsAppShellAccess else { return false }
         return programBoardOverlay.toggle(recognizedAt: recognizedAt)
@@ -5041,11 +5043,14 @@ final class AppState {
         // RR-459: the same socket carries Relay App's commands.
         let controlHost = remoteSessionControlHost()
         let control = RelaySessionControl(host: controlHost)
+        // RR-588: images, GIFs and videos agents send the phone wait here.
+        let media = RelayRemoteMedia()
         let commands = MainActor.assumeIsolated {
-            RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared)
+            RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
+                             media: media)
         }
         let sessionControl = RelaySessionControlServer(
-            control: control, commands: commands, workspace: .live(projects: controlHost.projects))
+            control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media)
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl

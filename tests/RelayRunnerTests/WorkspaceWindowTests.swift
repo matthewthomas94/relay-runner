@@ -103,6 +103,56 @@ final class WorkspaceWindowTests: XCTestCase {
         XCTAssertNil(WorkspaceWindowPlacement.dockScreenIndex(builtInFlags: []))
     }
 
+    func testCloseDocksToThePointersDisplayThenTheWindowsThenTheDockDisplay() {
+        let frames = [
+            CGRect(x: 0, y: 0, width: 1512, height: 982),
+            CGRect(x: 1512, y: 0, width: 2560, height: 1440),
+        ]
+        XCTAssertEqual(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: 2000, y: 700), in: frames), 1)
+        XCTAssertEqual(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: 10, y: 10), in: frames), 0)
+        XCTAssertNil(WorkspaceWindowPlacement.screenIndex(containing: CGPoint(x: -50, y: 10), in: frames))
+
+        // The pointer wins over the window and the built-in display.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: 1, windowIndex: 0, builtInFlags: [true, false]),
+            1
+        )
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: 0, windowIndex: 1, builtInFlags: [false, true]),
+            0
+        )
+        // With no pointer display the window's display is next.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: 1, builtInFlags: [true, false]),
+            1
+        )
+        // With neither, the built-in display, else the main one.
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: [false, true]),
+            1
+        )
+        XCTAssertEqual(
+            WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: [false, false]),
+            0
+        )
+        XCTAssertNil(WorkspaceWindowPlacement.closeScreenIndex(pointerIndex: nil, windowIndex: nil, builtInFlags: []))
+    }
+
+    func testDockedFrameOnADisplayWithoutANotchHangsFromItsTopCentre() {
+        let external = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let geometry = NotchStatusDisplayGeometry(screenFrame: external)
+        let plan = BoardRevealTransitionPlanner.plan(for: geometry)
+
+        let docked = ProgramBoardOverlayController.dockedFrame(for: geometry)
+
+        XCTAssertEqual(docked.minX, external.minX)
+        XCTAssertEqual(docked.width, external.width)
+        XCTAssertEqual(docked.maxY, external.maxY)
+        XCTAssertEqual(docked.height, plan.expandedFrame.height)
+        // The pull-in lands on the display's centre, as there is no notch.
+        XCTAssertEqual(plan.compactFrame.midX, external.width / 2, accuracy: 0.5)
+    }
+
     // MARK: Close paths
 
     func testToggleDocksAndAnimatesWhileTheWindowButtonAndShortcutHideAtOnce() {
@@ -259,5 +309,95 @@ final class WorkspaceWindowTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         XCTAssertTrue(condition(), "Timed out waiting until \(label)")
+    }
+
+    // MARK: RR-586 toggle exposure
+
+    private typealias Exposure = WorkspaceToggleExposure
+    private let ownPID: Int32 = 100
+    private let panelBounds = CGRect(x: 100, y: 100, width: 1000, height: 600)
+
+    private func window(
+        _ number: Int, pid: Int32 = 200, layer: Int = 0, alpha: Double = 1, _ bounds: CGRect
+    ) -> Exposure.ListedWindow {
+        Exposure.ListedWindow(number: number, ownerPID: pid, layer: layer, alpha: alpha, bounds: bounds)
+    }
+
+    private func exposureAction(
+        detached: Bool = true,
+        miniaturized: Bool = false,
+        onActiveSpace: Bool = true,
+        fullScreen: Bool = false,
+        appActive: Bool = false,
+        keyOrMain: Bool = false,
+        windows: [Exposure.ListedWindow]
+    ) -> Exposure.Action {
+        Exposure.action(
+            isDetached: detached,
+            isMiniaturized: miniaturized,
+            isOnActiveSpace: onActiveSpace,
+            isFullScreen: fullScreen,
+            appIsActive: appActive,
+            panelIsKeyOrMain: keyOrMain,
+            panelNumber: 1,
+            panelBounds: panelBounds,
+            ownPID: ownPID,
+            windows: windows
+        )
+    }
+
+    func testExposedWithNoOverlapDocks() {
+        let other = window(2, CGRect(x: 1200, y: 0, width: 300, height: 300))
+        XCTAssertEqual(exposureAction(windows: [other, window(1, panelBounds)]), .dock)
+    }
+
+    func testCoveredByAHigherWindowRaises() {
+        let cover = window(2, CGRect(x: 0, y: 0, width: 800, height: 500))
+        XCTAssertEqual(exposureAction(windows: [cover, window(1, panelBounds)]), .raise)
+    }
+
+    func testOverlapByALowerWindowDocks() {
+        let behind = window(2, CGRect(x: 0, y: 0, width: 2000, height: 1000))
+        XCTAssertEqual(exposureAction(windows: [window(1, panelBounds), behind]), .dock)
+    }
+
+    func testMinimisedPanelRaises() {
+        XCTAssertEqual(exposureAction(miniaturized: true, windows: []), .raise)
+    }
+
+    func testInactiveAppWithNoOverlapDocks() {
+        XCTAssertEqual(
+            exposureAction(appActive: false, keyOrMain: false, windows: [window(1, panelBounds)]),
+            .dock
+        )
+    }
+
+    func testActiveKeyPanelDocksEvenWithAnOverlappingWindowListed() {
+        let cover = window(2, CGRect(x: 0, y: 0, width: 800, height: 500))
+        XCTAssertEqual(
+            exposureAction(appActive: true, keyOrMain: true, windows: [cover, window(1, panelBounds)]),
+            .dock
+        )
+    }
+
+    func testOwnDockAndSliverWindowsDoNotCover() {
+        let windows = [
+            window(2, pid: ownPID, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(3, layer: 20, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(4, alpha: 0, CGRect(x: 0, y: 0, width: 2000, height: 1000)),
+            window(5, CGRect(x: 0, y: 0, width: 105, height: 105)),
+            window(1, panelBounds),
+        ]
+        XCTAssertEqual(exposureAction(windows: windows), .dock)
+    }
+
+    func testPanelMissingFromTheOnScreenListOrOnAnotherSpaceRaises() {
+        XCTAssertEqual(exposureAction(windows: []), .raise)
+        XCTAssertEqual(exposureAction(onActiveSpace: false, windows: [window(1, panelBounds)]), .raise)
+        XCTAssertEqual(exposureAction(fullScreen: true, windows: [window(1, panelBounds)]), .raise)
+    }
+
+    func testDockedPanelAlwaysDocks() {
+        XCTAssertEqual(exposureAction(detached: false, windows: []), .dock)
     }
 }

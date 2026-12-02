@@ -42,6 +42,9 @@ final class WorkspaceViewModel {
     /// standard window: from the moment it opens until it has docked back
     /// under the notch. It fills the window and leads with window buttons.
     var isDetached = false
+    /// True from a close until the Workspace next opens: the tabs leave
+    /// before the window moves into the notch.
+    var isClosing = false
 
     var availableTabs: [WorkspaceTab] {
         WorkspaceViewModel.availableTabs(
@@ -138,7 +141,7 @@ enum WorkspaceNavigationStyle {
 struct WorkspaceMenuBarStrip: View {
     @Bindable var workspace: WorkspaceViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var selectionHighlight
+    @State private var tabFrames: [WorkspaceTab: CGRect] = [:]
 
     var body: some View {
         HStack(alignment: .center, spacing: 4) {
@@ -147,6 +150,10 @@ struct WorkspaceMenuBarStrip: View {
                     .padding(.trailing, WorkspaceWindowControls.metrics.trailingGap)
                     .transition(.relayElement)
             }
+            // Equal flexible space either side centres the tabs; when the
+            // window is too narrow it collapses and the tabs sit right of
+            // the window buttons.
+            Spacer(minLength: 0)
             HStack(spacing: GraphicalTheme.spaceXXS) {
                 ForEach(workspace.availableTabs) { tab in
                     WorkspaceTabButton(
@@ -154,39 +161,85 @@ struct WorkspaceMenuBarStrip: View {
                         selected: workspace.selectedTab == tab,
                         action: { workspace.select(tab) }
                     )
+                    // Selects on press, like a Mac segmented control, rather
+                    // than waiting for the click to release.
+                    .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+                        if workspace.selectedTab != tab { workspace.select(tab) }
+                    })
                     .background {
-                        if workspace.selectedTab == tab {
-                            // One highlight glides between tabs; Reduce Motion
-                            // gives each tab its own id so it only crossfades.
-                            RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
-                                .fill(WorkspaceNavigationStyle.selectedFill)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
-                                        .strokeBorder(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
-                                )
-                                .matchedGeometryEffect(
-                                    id: reduceMotion ? AnyHashable(tab.id) : AnyHashable("selection"),
-                                    in: selectionHighlight
-                                )
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: WorkspaceTabFramesKey.self,
+                                value: [tab: proxy.frame(in: .named(Self.tabsSpace))]
+                            )
                         }
                     }
                     .transition(.relayElement)
                 }
             }
+            // One highlight slides between the measured tabs, so it never
+            // fades out of one tab and into another. Reduce Motion moves it
+            // without sliding.
+            .background(alignment: .topLeading) {
+                if let frame = tabFrames[workspace.selectedTab] {
+                    RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+                        .fill(WorkspaceNavigationStyle.selectedFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+                                .strokeBorder(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                        )
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.minX, y: frame.minY)
+                        .animation(reduceMotion ? nil : WorkspaceTabMotion.highlight, value: frame)
+                        .allowsHitTesting(false)
+                }
+            }
+            .coordinateSpace(name: Self.tabsSpace)
+            .onPreferenceChange(WorkspaceTabFramesKey.self) { tabFrames = $0 }
+            // Closing, the tabs leave before the window moves into the notch.
+            .modifier(RelayMotionEffect(style: .element, hidden: workspace.isClosing))
+            .animation(workspace.isClosing ? RelayMotion.exit : RelayMotion.enter, value: workspace.isClosing)
             .padding(WorkspaceNavigationStyle.listPadding)
+            .onTapGesture { }
+            Spacer(minLength: 0)
+            if workspace.isDetached {
+                // Mirrors the window buttons so the tabs centre in the window.
+                Color.clear
+                    .frame(width: WorkspaceWindowControls.metrics.size.width
+                        + WorkspaceWindowControls.metrics.trailingGap, height: 1)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(height: BoardSurfaceLayout.navigationHeight)
         // The window buttons sit as far from the left edge as from the top.
         .padding(.leading, workspace.isDetached
             ? WorkspaceWindowControls.metrics.leadingPadding
             : Self.dockedLeadingInset)
+        .padding(.trailing, workspace.isDetached
+            ? WorkspaceWindowControls.metrics.leadingPadding
+            : Self.dockedLeadingInset)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.availableTabs)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.isDetached)
-        .onTapGesture { }
     }
 
     static let dockedLeadingInset: CGFloat = 20
+    private static let tabsSpace = "workspaceTabs"
+}
+
+enum WorkspaceTabMotion {
+    /// The selected-tab highlight's slide: the change spring, without bounce
+    /// so it lands on the tab without overshooting.
+    static let highlight = Animation.spring(duration: RelayMotion.changeDuration, bounce: 0)
+    /// How long the tabs take to leave before the window docks.
+    static let exitBeforeDock: TimeInterval = RelayMotion.exitDuration
+}
+
+private struct WorkspaceTabFramesKey: PreferenceKey {
+    static let defaultValue: [WorkspaceTab: CGRect] = [:]
+    static func reduce(value: inout [WorkspaceTab: CGRect], nextValue: () -> [WorkspaceTab: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
 }
 
 /// RR-564: the red, yellow and green buttons of the detached Workspace,
@@ -386,6 +439,39 @@ final class WorkspaceWindowDragView: NSView {
     }
 }
 
+/// RR-583: whether a surface without the Workspace's tabs (onboarding) is,
+/// or is about to become, a detached window.
+@Observable
+final class DetachedWindowChromeModel {
+    var isDetached = false
+}
+
+/// RR-583: the detached Workspace's top bar for a surface without tabs: the
+/// same window buttons, in the same place, over the same drag area.
+struct DetachedWindowChrome: View {
+    let model: DetachedWindowChromeModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let height = WorkspaceWindowPlacement.topBarHeight + BoardSurfaceLayout.navigationTopPadding
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.isDetached {
+                WorkspaceWindowDragArea()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.height)
+                WorkspaceWindowControls()
+                    .frame(height: BoardSurfaceLayout.navigationHeight)
+                    .padding(.leading, WorkspaceWindowControls.metrics.leadingPadding)
+                    .padding(.top, BoardSurfaceLayout.navigationTopPadding)
+                    .transition(.relayElement)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isDetached)
+    }
+}
+
 /// "Update available" sits just before the clock at the strip's far end,
 /// once Sparkle finds a newer release.
 struct WorkspaceMenuBarUpdateButton: View {
@@ -420,6 +506,7 @@ private struct WorkspaceTabButton: View {
             selected: selected,
             accessibilityLabel: "\(tab.title) tab",
             help: selected ? "" : "Open \(tab.title.lowercased()) tab",
+            usesDotHover: true,
             action: action
         )
     }
@@ -431,6 +518,7 @@ struct WorkspaceNavigationButton: View {
     let selected: Bool
     let accessibilityLabel: String
     let help: String
+    let usesDotHover: Bool
     let action: () -> Void
     @State private var isHovered = false
     @FocusState private var isFocused: Bool
@@ -442,6 +530,7 @@ struct WorkspaceNavigationButton: View {
         selected: Bool = false,
         accessibilityLabel: String? = nil,
         help: String? = nil,
+        usesDotHover: Bool = false,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -449,6 +538,7 @@ struct WorkspaceNavigationButton: View {
         self.selected = selected
         self.accessibilityLabel = accessibilityLabel ?? title
         self.help = help ?? ""
+        self.usesDotHover = usesDotHover
         self.action = action
     }
 
@@ -472,20 +562,26 @@ struct WorkspaceNavigationButton: View {
             .frame(height: WorkspaceNavigationStyle.controlHeight - 2 * WorkspaceNavigationStyle.verticalPadding)
             .padding(.horizontal, WorkspaceNavigationStyle.horizontalPadding)
             .padding(.vertical, WorkspaceNavigationStyle.verticalPadding)
-            // Hover fills the item with the skeleton loader's shimmering
-            // dots. The selected fill is drawn by the strip so it can glide
-            // between tabs.
+            // Hover lifts the item to the active action fill (top tabs: dots). The selected
+            // fill is drawn by the strip so it can glide between tabs.
             .background {
-                FluxDotsBackground(
-                    cornerRadius: WorkspaceNavigationStyle.cornerRadius,
-                    style: .standard,
-                    isVisible: isHovered && !selected
-                )
+                if usesDotHover {
+                    // The top tabs alone keep the shimmering dots.
+                    FluxDotsBackground(
+                        cornerRadius: WorkspaceNavigationStyle.cornerRadius,
+                        style: .standard,
+                        isVisible: isHovered && !selected
+                    )
+                } else {
+                    RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                        .opacity(isHovered && !selected ? 1 : 0)
+                }
             }
             .contentShape(
                 RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
             )
-            .animation(RelayMotion.hover, value: isHovered)
+            .animation(reduceMotion ? nil : RelayMotion.hover, value: isHovered)
             .animation(RelayMotion.hover, value: isFocused)
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: selected)
         }

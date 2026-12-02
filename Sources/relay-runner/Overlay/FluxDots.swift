@@ -9,8 +9,8 @@ struct FluxDotStyle: Equatable {
     let highlight: NSColor
     let opacity: Float
 
-    /// The skeleton loaders and the hover on the Workspace tabs and the
-    /// Settings sidebar: opaque, so the dots show on black.
+    /// The skeleton loaders, the session wheel's slider and onboarding's Skip
+    /// button: opaque, so the dots show on black.
     static let standard = FluxDotStyle(
         highlight: SkeletonLoaderView.boneHighlightColor,
         opacity: 1
@@ -19,7 +19,7 @@ struct FluxDotStyle: Equatable {
 
 /// Round dots that shimmer by the skeleton loader's rules: its dot size and
 /// spacing, and the Gate Shift pattern, in a style's colour. The loader draws its
-/// filled bones with them, and hovered navigation items their backgrounds.
+/// filled bones with them, and the session wheel and onboarding their hovers.
 ///
 /// Each place in a Gate Shift cell has its own shape layer, so its dots
 /// light together across the field. The presence cohorts are the field's

@@ -21,6 +21,7 @@ struct AgentChatFeed: View {
     /// Where the chat is scrolled to, to put it back when rows join above.
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var paging = Paging()
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Kept out of view state: a change here must not redraw the chat.
     private final class Paging {
@@ -65,8 +66,7 @@ struct AgentChatFeed: View {
                 // share it from before the Mac restarted.
                 let speakingID = speakingSeq.flatMap { seq in messages.last(where: { $0.seq == seq })?.id }
                 let waitingID = waitingSeq.flatMap { seq in messages.last(where: { $0.seq == seq })?.id }
-                // A chat that got shorter still shows its newest page.
-                ForEach(messages.dropFirst(min(held, max(0, messages.count - Self.page)))) { message in
+                ForEach(Self.shown(messages, held: held)) { message in
                     row(message, speaking: message.id == speakingID,
                         waiting: message.id == waitingID && message.id != speakingID)
                         // New rows rise in from below, unblurring as they
@@ -82,7 +82,11 @@ struct AgentChatFeed: View {
             .padding(.horizontal, RelayMetrics.screenMargin)
             .padding(.top, Self.topFade)
             .padding(.bottom, Self.bottomFade)
-            .animation(Self.feedChange, value: messages.count)
+            // RR-589: keyed on the rows themselves, not their count. A full
+            // chat drops its oldest row as each new one joins, so its count
+            // stays at `ChatStore.limit` and nothing rose in. Rows there when
+            // the chat appears are its first value and stay still.
+            .animation(Self.entrance(scenePhase), value: Self.entranceKey(messages))
             .animation(RelayMotion.enter, value: speakingSeq)
         }
         .scrollIndicators(.hidden)
@@ -126,6 +130,26 @@ struct AgentChatFeed: View {
             // their glass instead of stopping at their edge.
             .ignoresSafeArea(edges: .bottom)
         }
+    }
+
+    /// The rows laid out: all but the `held` oldest. A chat that got shorter
+    /// still shows its newest page.
+    static func shown(_ messages: [ChatMessage], held: Int) -> ArraySlice<ChatMessage> {
+        messages.dropFirst(min(held, max(0, messages.count - page)))
+    }
+
+    /// RR-589: what the entrance is keyed on, the rows by identity in order.
+    /// It changes whenever a row joins, however many leave with it; a row
+    /// that only changes (a spoken message sent, a reply starting to play)
+    /// keeps its identity and does not rise in again.
+    static func entranceKey(_ messages: [ChatMessage]) -> [ChatMessage.ID] {
+        messages.map(\.id)
+    }
+
+    /// RR-589: rows that join while the app is away (backgrounded, or the
+    /// app switcher) are in place on return, never rising in late.
+    static func entrance(_ phase: ScenePhase) -> Animation? {
+        phase == .active ? feedChange : nil
     }
 
     /// The chat has come to rest scrolled up from its newest message: the
@@ -201,6 +225,11 @@ struct AgentChatFeed: View {
             }
             .padding(.trailing, 51)
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .media:
+            // RR-588: an image, GIF or video the agent sent, its caption under it.
+            if let media = message.media {
+                MediaBubble(media: media, caption: message.text, meta: "\(name) · \(Self.time(message.date))")
+            }
         case .status:
             HStack(spacing: 10) {
                 LucideImage(.ticket, size: 18)
@@ -245,7 +274,7 @@ struct AgentChatFeed: View {
 
 /// A chat surface's glass (radius 16): Liquid Glass tinted with the Figma
 /// fill, applied to the content itself so the text always draws above it.
-private struct FeedGlass: ViewModifier {
+struct FeedGlass: ViewModifier {
     var glass: RelayGlass = .panel
 
     func body(content: Content) -> some View {

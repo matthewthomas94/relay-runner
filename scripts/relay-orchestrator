@@ -11,6 +11,11 @@
 #   relay-orchestrator --restart-if-idle  # Restart launchd daemon only when no workers are active
 #   relay-orchestrator --status       # Print quick status (process, port, recent log)
 #
+# Test overrides (RR-575, docs/testing/base-mac-harness.md):
+#   RELAY_ORCHESTRATOR_LAUNCHD_LABEL  LaunchAgent label (default com.relay.orchestrator)
+#   RELAY_ORCHESTRATOR_PORT           port the daemon asks for (0 picks a free one)
+#   RELAY_ORCHESTRATOR_SKIP_LAUNCHD=1 run the daemon as a background process, not a launchd job
+#
 # The daemon is the Symphony-style sub-agent orchestrator: the Rust binary the
 # app bundle ships in Contents/MacOS/relay-orchestrator (RR-500), or a source
 # checkout's cargo build. First-run setup (speech model, skills, MCP servers)
@@ -38,9 +43,19 @@ ERR_FILE="${RELAY_ORCHESTRATOR_ERR_FILE:-/tmp/relay_orchestrator.err}"
 PORT_FILE="${RELAY_ORCHESTRATOR_PORT_FILE:-/tmp/relay_orchestrator-$(id -u).port}"
 HEALTH_WAIT_ATTEMPTS="${RELAY_ORCHESTRATOR_HEALTH_WAIT_ATTEMPTS:-100}"
 
-PLIST_LABEL="com.relay.orchestrator"
+PLIST_LABEL="${RELAY_ORCHESTRATOR_LAUNCHD_LABEL:-com.relay.orchestrator}"
+if ! [[ "$PLIST_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$ ]]; then
+    echo "[relay-orchestrator] RELAY_ORCHESTRATOR_LAUNCHD_LABEL is not a launchd label: $PLIST_LABEL" >&2
+    exit 64
+fi
 PLIST_PATH="$HOME/Library/LaunchAgents/${PLIST_LABEL}.plist"
 LAUNCHCTL_SERVICE="gui/$(id -u)/${PLIST_LABEL}"
+# RR-575: a test harness runs the whole install without touching launchd.
+# The daemon then runs as a background process tracked by this pid file, and
+# --stop or --uninstall ends it.
+SKIP_LAUNCHD=false
+[ "${RELAY_ORCHESTRATOR_SKIP_LAUNCHD:-}" != 1 ] || SKIP_LAUNCHD=true
+DAEMON_PID_FILE="$ORCH_DIR/${PLIST_LABEL}.pid"
 
 # relay-dispatch / relay-workflow command and skill files. relay-bridge
 # installs them (with its edit-preserving refresh); uninstall removes them.
@@ -337,6 +352,12 @@ unregister_mcp() {
 }
 
 write_plist() {
+    local name overrides=""
+    for name in RELAY_ORCHESTRATOR_PORT RELAY_ORCHESTRATOR_PORT_FILE; do
+        [ -z "${!name:-}" ] || overrides="$overrides
+        <key>$name</key>
+        <string>${!name}</string>"
+    done
     mkdir -p "$(dirname "$PLIST_PATH")" 2>/dev/null || return 1
     cat > "$PLIST_PATH" 2>/dev/null <<PLIST_EOF || return 1
 <?xml version="1.0" encoding="UTF-8"?>
@@ -366,7 +387,7 @@ write_plist() {
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>${overrides}
     </dict>
 </dict>
 </plist>
@@ -379,6 +400,44 @@ remove_plist() {
     echo "[relay-orchestrator] removed launchd plist."
 }
 
+# The launchd job, or with SKIP_LAUNCHD the background process standing in
+# for it. Each answers as the launchctl call it replaces.
+job_bootstrap() {
+    if $SKIP_LAUNCHD; then
+        ! launchctl_loaded || return 1
+        mkdir -p "$ORCH_DIR" || return 1
+        nohup "$SCRIPT_DIR/relay-orchestrator" --run </dev/null >>"$LOG_FILE" 2>>"$ERR_FILE" &
+        echo "$!" > "$DAEMON_PID_FILE"
+        return 0
+    fi
+    launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" 2>/dev/null
+}
+
+job_bootout() {
+    if $SKIP_LAUNCHD; then
+        local pid
+        pid="$(launchd_job_pid)"
+        if [ -n "$pid" ]; then
+            kill "$pid" 2>/dev/null || true
+            for _ in $(seq 1 50); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+        fi
+        rm -f "$DAEMON_PID_FILE"
+        return 0
+    fi
+    launchctl bootout "$LAUNCHCTL_SERVICE" 2>/dev/null
+}
+
+job_kickstart() {
+    if $SKIP_LAUNCHD; then
+        job_bootout && job_bootstrap
+        return
+    fi
+    launchctl kickstart -k "$LAUNCHCTL_SERVICE" >/dev/null 2>&1
+}
+
 launchctl_load() {
     if [ ! -f "$PLIST_PATH" ]; then
         echo "[relay-orchestrator] no plist at $PLIST_PATH — run --install first." >&2
@@ -387,17 +446,17 @@ launchctl_load() {
     # bootstrap is the modern replacement for `load -w`. A failed bootstrap
     # can mean either an already-loaded job or a stale launchd registration;
     # distinguish those cases so failures never masquerade as readiness.
-    if launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" 2>/dev/null; then
+    if job_bootstrap; then
         echo "[relay-orchestrator] daemon loaded via launchctl bootstrap."
     elif launchctl_loaded; then
-        if ! launchctl kickstart -k "$LAUNCHCTL_SERVICE" >/dev/null 2>&1; then
+        if ! job_kickstart; then
             echo "[relay-orchestrator] launchd job is loaded but could not be restarted." >&2
             return 1
         fi
         echo "[relay-orchestrator] daemon already loaded — restarted via kickstart."
     else
-        launchctl bootout "$LAUNCHCTL_SERVICE" >/dev/null 2>&1 || true
-        if ! launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" 2>/dev/null; then
+        job_bootout >/dev/null 2>&1 || true
+        if ! job_bootstrap; then
             echo "[relay-orchestrator] launchd could not load $PLIST_PATH." >&2
             echo "[relay-orchestrator] Run --status and inspect $ERR_FILE before retrying setup." >&2
             return 1
@@ -407,6 +466,10 @@ launchctl_load() {
 }
 
 launchctl_loaded() {
+    if $SKIP_LAUNCHD; then
+        [ -n "$(launchd_job_pid)" ]
+        return
+    fi
     launchctl print "$LAUNCHCTL_SERVICE" >/dev/null 2>&1
 }
 
@@ -414,6 +477,16 @@ launchctl_loaded() {
 # only this process, so test daemons started from a worker workspace (RR-501)
 # never look like the real one.
 launchd_job_pid() {
+    if $SKIP_LAUNCHD; then
+        local pid
+        pid="$(cat "$DAEMON_PID_FILE" 2>/dev/null || true)"
+        # A reused pid belongs to another program: never report or stop it.
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
+           && ps -o command= -p "$pid" 2>/dev/null | grep -q 'relay-orchestrator'; then
+            echo "$pid"
+        fi
+        return 0
+    fi
     launchctl print "$LAUNCHCTL_SERVICE" 2>/dev/null \
         | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ { print $3; exit }'
 }
@@ -485,7 +558,7 @@ launchctl_restart_if_idle() {
         return 75
     fi
 
-    if ! launchctl kickstart -k "$LAUNCHCTL_SERVICE" >/dev/null 2>&1; then
+    if ! job_kickstart; then
         echo "[relay-orchestrator] loaded daemon could not be restarted via launchd." >&2
         return 1
     fi
@@ -494,7 +567,7 @@ launchctl_restart_if_idle() {
 }
 
 launchctl_unload() {
-    launchctl bootout "$LAUNCHCTL_SERVICE" 2>/dev/null || true
+    job_bootout || true
     echo "[relay-orchestrator] daemon unloaded."
 }
 
@@ -649,7 +722,7 @@ case "$mode" in
         cmd_run "$@"
         ;;
     -h|--help)
-        sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'
+        sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'
         ;;
     *)
         echo "Unknown subcommand: $mode" >&2

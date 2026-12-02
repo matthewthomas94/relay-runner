@@ -48,6 +48,11 @@ enum BoardRevealTransitionPlanner {
     }
     static let bottomScreenMargin: CGFloat = 54
 
+    /// The surface's bottom corner radius at `rect`, which shrinks with it.
+    static func bottomCornerRadius(for rect: CGRect) -> CGFloat {
+        min(expandedSurfaceCornerRadius, rect.height / 2, rect.width / 2)
+    }
+
     static func plan(for geometry: NotchStatusDisplayGeometry) -> BoardRevealTransitionPlan {
         plan(
             for: geometry.frame,
@@ -128,7 +133,11 @@ final class BoardRevealContainerView: NSView {
     private var plan: BoardRevealTransitionPlan
     private let revealView: BoardRevealSurfaceView
     private let glyphView: BoardRevealGlyphView
+    /// RR-596: follows the surface's animated frame, so content still
+    /// fading out (or in) is cropped at the surface's edge.
+    private let contentClipView = BoardRevealContentClipView()
     private let contentContainerView = NSView()
+    private var heldContentSize: CGSize?
     private let hostedContentView: NSView
     private let reduceMotion: Bool
     private var revealExpanded = false
@@ -163,14 +172,14 @@ final class BoardRevealContainerView: NSView {
         revealView.autoresizingMask = [.width, .height]
         addSubview(revealView)
 
+        addSubview(contentClipView)
         contentContainerView.wantsLayer = true
         contentContainerView.layer?.backgroundColor = NSColor.clear.cgColor
         contentContainerView.frame = bounds
-        contentContainerView.autoresizingMask = [.width, .height]
         contentContainerView.alphaValue = 0
         contentContainerView.isHidden = true
         setContentScale(hiddenContentScale)
-        addSubview(contentContainerView)
+        contentClipView.addSubview(contentContainerView)
 
         hostedContentView.frame = contentContainerView.bounds
         hostedContentView.autoresizingMask = [.width, .height]
@@ -179,6 +188,11 @@ final class BoardRevealContainerView: NSView {
         glyphView.setLoading(startsLoading)
         glyphView.autoresizingMask = [.width, .height]
         addSubview(glyphView)
+
+        revealView.onSurfaceChange = { [weak self] surface, moving in
+            self?.clipContent(to: surface, moving: moving)
+        }
+        clipContent(to: revealView.surfaceFrame, moving: false)
     }
 
     required init?(coder: NSCoder) {
@@ -223,13 +237,39 @@ final class BoardRevealContainerView: NSView {
     /// frame, the content is laid out once at `size`, pinned to the top
     /// left, instead of on every step of the flight.
     func holdContentSize(_ size: CGSize) {
-        contentContainerView.autoresizingMask = []
-        contentContainerView.frame = CGRect(origin: .zero, size: size)
+        heldContentSize = size
+        layoutContentContainer()
     }
 
     func releaseContentSize() {
-        contentContainerView.autoresizingMask = [.width, .height]
-        contentContainerView.frame = bounds
+        heldContentSize = nil
+        layoutContentContainer()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        layoutContentContainer()
+    }
+
+    /// The content keeps the container's coordinates whatever the clip's
+    /// frame, so the clip never moves or resizes it.
+    private func layoutContentContainer() {
+        let frame = CGRect(origin: .zero, size: heldContentSize ?? bounds.size)
+        guard contentContainerView.frame != frame else { return }
+        contentContainerView.frame = frame
+    }
+
+    /// RR-596: crops the content to the surface on every frame. While the
+    /// surface moves, the clip also rounds its bottom corners as the surface
+    /// does; at rest it is a plain rectangle, which needs no offscreen pass.
+    /// The content has gone before the surface narrows into its notch shape,
+    /// and only arrives once it has opened, so the rectangle suffices.
+    private func clipContent(to surface: CGRect, moving: Bool) {
+        contentClipView.frame = surface
+        contentClipView.setBoundsOrigin(surface.origin)
+        contentClipView.layer?.cornerRadius = moving
+            ? BoardRevealTransitionPlanner.bottomCornerRadius(for: surface)
+            : 0
     }
 
     /// RR-564: detached, the surface fills the window as the user moves and
@@ -540,6 +580,25 @@ final class BoardRevealContainerView: NSView {
     private static let contentBlurAnimationKey = "boardRevealContentBlur"
 }
 
+/// Clips with the layer's bounds rather than a mask, since a mask does not
+/// reliably clip the behind-window blur of the Workspace's glass panels.
+private final class BoardRevealContentClipView: NSView {
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = true
+        // The view is flipped, so the layer's max-Y corners are the bottom.
+        layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+}
+
 private final class BoardRevealGlassTintView: NSView {
     var solidAlpha: CGFloat = 1
     var footAlpha: CGFloat = 1
@@ -576,7 +635,10 @@ private final class BoardRevealSurfaceView: NSView {
     /// sublayers of this view end up underneath a subview's layer.
     private let glassTintView = BoardRevealGlassTintView()
     private var loadingView: SkeletonLoaderView?
-    private var surfaceFrame: CGRect
+    private(set) var surfaceFrame: CGRect
+    /// Reports the surface's frame whenever it changes, and whether it is
+    /// animating.
+    var onSurfaceChange: ((CGRect, Bool) -> Void)?
     private var loading = false
     private var loadingVisible = false
     private var loadingExitEndsAt: CFTimeInterval = 0
@@ -833,6 +895,7 @@ private final class BoardRevealSurfaceView: NSView {
         surfaceMaskLayer.frame = bounds
         surfaceMaskLayer.path = surfacePath(in: surfaceFrame).cgPath
         updateGlass()
+        onSurfaceChange?(surfaceFrame, animationTimer != nil)
     }
 
     private func updateGlass() {
@@ -886,11 +949,7 @@ private final class BoardRevealSurfaceView: NSView {
     }
 
     private func bottomRoundedPath(in rect: CGRect) -> NSBezierPath {
-        let radius = min(
-            BoardRevealTransitionPlanner.expandedSurfaceCornerRadius,
-            rect.height / 2,
-            rect.width / 2
-        )
+        let radius = BoardRevealTransitionPlanner.bottomCornerRadius(for: rect)
         let control = radius * 0.5522847498307936
         let path = NSBezierPath()
 

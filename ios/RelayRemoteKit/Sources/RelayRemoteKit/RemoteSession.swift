@@ -15,6 +15,15 @@ public struct SessionTiming: Sendable {
     public var handshakeTimeout: Double = 15
     /// A connection that stayed welcomed this long resets the backoff.
     public var stableAfter: Double = 15
+    /// RR-603: how long the session may try to reach the Mac without an
+    /// established channel before it counts as an outage (`isOutage`). Covers
+    /// the connect on launch and the reconnect on return to the foreground,
+    /// including a first attempt that fails while the network path comes up.
+    public var connectionGrace: Double = 6
+    /// RR-603: the wait before a Workspace request the helper answered with
+    /// `app_unavailable` is sent again, and how many times it is.
+    public var workspaceRetryDelay: Double = 1
+    public var workspaceRetries = 3
     public var backoff = Backoff()
 
     public init() {}
@@ -22,7 +31,7 @@ public struct SessionTiming: Sendable {
 
 /// Injected time and randomness so reconnect scheduling is testable.
 public struct SessionEnvironment: Sendable {
-    public enum SleepReason: Sendable { case backoff, handshake, ping }
+    public enum SleepReason: Sendable { case backoff, handshake, ping, grace, workspaceRetry }
 
     /// Monotonic seconds.
     public var now: @Sendable () -> Double
@@ -123,6 +132,16 @@ public final class RemoteSession {
     public private(set) var appUnavailable = false
     /// RR-532: the Mac's latest Workspace feed, from `requestWorkspace()`.
     public private(set) var workspace: WorkspaceState?
+    /// RR-603: the helper kept answering the Workspace request with
+    /// `app_unavailable`, so Relay Runner could not serve it. Cleared by the
+    /// next request or list.
+    public private(set) var workspaceUnavailable = false
+    /// RR-603: the session has tried to reach the Mac for
+    /// `timing.connectionGrace` seconds without an established channel, or it
+    /// stopped for good (`.failed`). A connect or reconnect that lands within
+    /// the grace never sets it, so the phone does not flash "Mac unreachable"
+    /// while it connects on launch or on return to the foreground.
+    public private(set) var isOutage = false
     /// RR-551: the Mac's ticket text replies, keyed by `SessionCore.ticketKey`.
     public private(set) var workspaceTickets: [String: WorkspaceTicketDetail] = [:]
     /// RR-551: the Mac refused `get`, as one that predates ticket text does.
@@ -135,6 +154,9 @@ public final class RemoteSession {
     /// RR-532: every agent's state from the Mac's latest `session_state`, in
     /// table order; empty from a Mac that does not report it.
     public var agents: [AgentStatus] { macSession?.agents ?? [] }
+    /// RR-588: the images, GIFs and videos the agents sent, by media id, as
+    /// the chat shows them. Progress moves in whole percent.
+    public private(set) var media: [String: ReceivedMedia] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -161,6 +183,8 @@ public final class RemoteSession {
     /// Pieces sent ahead of the Mac's last progress report.
     public static let uploadWindow = 2 * RelayRemoteProtocol.uploadAckPieces
 
+    /// RR-588: where the Mac's media is assembled and kept.
+    @ObservationIgnored private let mediaInbox: MediaInbox
     @ObservationIgnored private let configuration: SessionConfiguration
     @ObservationIgnored private let transport: RemoteTransport
     @ObservationIgnored private let endpoints: EndpointProvider
@@ -177,9 +201,20 @@ public final class RemoteSession {
     @ObservationIgnored private var reattachNow = false
     /// RR-561: from asking for the Workspace until the Mac's list arrives.
     @ObservationIgnored private var workspaceLoad: OSSignpostIntervalState?
+    /// RR-603: the Workspace was asked for. Every channel that becomes
+    /// established asks the Mac for it, which also renews the Mac's pushes.
+    @ObservationIgnored private var workspaceWanted = false
+    /// RR-603: when the Workspace request on this channel went out, until its list arrives.
+    @ObservationIgnored private var workspaceSentAt: Double?
+    @ObservationIgnored private var workspaceRetriesLeft = 0
+    @ObservationIgnored private var workspaceRetry: Task<Void, Never>?
+    /// RR-603: counts down `timing.connectionGrace` while no channel is established.
+    @ObservationIgnored private var graceTimer: Task<Void, Never>?
 
     public init(configuration: SessionConfiguration, transport: RemoteTransport, endpoints: EndpointProvider,
-                environment: SessionEnvironment = .live, log: RemoteLogger = .system) {
+                environment: SessionEnvironment = .live, log: RemoteLogger = .system, mediaInbox: MediaInbox = .standard) {
+        self.mediaInbox = mediaInbox
+        self.media = mediaInbox.items
         self.configuration = configuration
         self.transport = transport
         self.endpoints = endpoints
@@ -195,6 +230,8 @@ public final class RemoteSession {
     public func start() {
         guard loop == nil else { return }
         backoff.reset()
+        isOutage = false
+        beginGrace()
         loop = Task { [weak self] in await self?.run() }
     }
 
@@ -203,6 +240,7 @@ public final class RemoteSession {
     public func stop() {
         loop?.cancel()
         loop = nil
+        endGrace()
         failUploads(.offline)
         connection?.close()
         connection = nil
@@ -289,6 +327,50 @@ public final class RemoteSession {
         for job in jobs { job.continuation.resume(throwing: failure) }
     }
 
+    /// RR-588: Retry on media that failed: the Mac sends it again from the
+    /// start. False when no channel is up or the item is not waiting for it.
+    @discardableResult
+    public func retryMedia(_ id: String) -> Bool {
+        guard let connection, let ack = mediaInbox.retry(id) else { return false }
+        transmit(.mediaAck(ack), on: connection)
+        publishMedia(id)
+        return true
+    }
+
+    private func receiveMedia(_ frame: Frame, on connection: RemoteConnection) {
+        let ack: MediaAck?
+        let id: String
+        switch frame {
+        case .media(let header):
+            ack = mediaInbox.receive(header)
+            id = header.mediaId
+        case .mediaChunk(let chunk):
+            ack = mediaInbox.receive(chunk)
+            id = chunk.mediaId
+        default:
+            return
+        }
+        if let ack { transmit(.mediaAck(ack), on: connection) }
+        publishMedia(id)
+    }
+
+    /// Copies an item's state for the chat when it changed by a visible
+    /// amount, so a long transfer does not redraw the chat for every chunk.
+    private func publishMedia(_ id: String) {
+        let current = mediaInbox.items[id]
+        if let current, let shown = media[id], case .receiving = current.phase, case .receiving = shown.phase,
+           Int(current.progress * 100) == Int(shown.progress * 100) {
+            return
+        }
+        if current != media[id] {
+            if current?.phase == .ready || media.count != mediaInbox.items.count {
+                media = mediaInbox.items
+            } else {
+                media[id] = current
+            }
+        }
+    }
+
     /// Sends a control frame (stop, interrupt, cancel, play, replay) with a
     /// fresh `client_id`. Returns false when the channel is down, since a
     /// control for a reply that may already be over has no value later.
@@ -317,13 +399,69 @@ public final class RemoteSession {
     }
 
     /// RR-532: asks the Mac for its Workspace; the answer lands in `workspace`.
-    /// Works on either kind of channel. False when no channel is up.
+    /// Works on either kind of channel. False when no channel is up. RR-603:
+    /// the ask is kept either way, so it goes out as soon as a channel is
+    /// established, and again on every later one so the Mac keeps pushing.
     @discardableResult
     public func requestWorkspace() -> Bool {
-        guard let connection, core.isEstablished else { return false }
-        if workspaceLoad == nil { workspaceLoad = RelayPerf.begin("WorkspaceLoad") }
-        transmit(.workspaceCommand(WorkspaceCommand(clientId: UUID().uuidString.lowercased())), on: connection)
+        workspaceWanted = true
+        workspaceUnavailable = false
+        workspaceRetriesLeft = configuration.timing.workspaceRetries
+        guard let connection, core.isEstablished else {
+            log("workspace request queued until connected")
+            return false
+        }
+        sendWorkspaceRequest(on: connection)
         return true
+    }
+
+    private func sendWorkspaceRequest(on connection: RemoteConnection) {
+        if workspaceLoad == nil { workspaceLoad = RelayPerf.begin("WorkspaceLoad") }
+        if workspaceSentAt == nil { workspaceSentAt = environment.now() }
+        transmit(.workspaceCommand(WorkspaceCommand(clientId: UUID().uuidString.lowercased())), on: connection)
+    }
+
+    /// RR-603: the helper could not hand the Workspace request to Relay Runner
+    /// (`app_unavailable`). It opens that link again on the next request, so
+    /// ask again shortly, a few times, before reporting it.
+    private func workspaceRefused(on connection: RemoteConnection) {
+        guard workspaceSentAt != nil, workspaceRetry == nil else { return }
+        guard workspaceRetriesLeft > 0 else {
+            log("workspace unavailable: app_unavailable")
+            workspaceSentAt = nil
+            workspaceUnavailable = true
+            return
+        }
+        workspaceRetriesLeft -= 1
+        log("workspace refused: app_unavailable, asking again")
+        let delay = configuration.timing.workspaceRetryDelay
+        workspaceRetry = Task { [environment, weak self] in
+            try? await environment.sleep(.workspaceRetry, delay)
+            guard !Task.isCancelled, let self else { return }
+            self.workspaceRetry = nil
+            guard self.connection === connection, self.core.isEstablished else { return }
+            self.sendWorkspaceRequest(on: connection)
+        }
+    }
+
+    /// RR-603: starts counting down the grace unless it is already running or
+    /// an outage is already reported.
+    private func beginGrace() {
+        guard graceTimer == nil, !isOutage else { return }
+        let grace = configuration.timing.connectionGrace
+        graceTimer = Task { [environment, weak self] in
+            try? await environment.sleep(.grace, grace)
+            guard !Task.isCancelled, let self else { return }
+            self.graceTimer = nil
+            guard !self.core.isEstablished else { return }
+            self.log("no connection within the grace")
+            self.isOutage = true
+        }
+    }
+
+    private func endGrace() {
+        graceTimer?.cancel()
+        graceTimer = nil
     }
 
     /// RR-551: asks the Mac for one ticket's text; the answer lands in
@@ -420,6 +558,8 @@ public final class RemoteSession {
                 core.connectionFailed()
                 appUnavailable = core.appUnavailable
                 finishConnection()
+                endGrace()
+                isOutage = true
                 state = .failed(failure)
                 log("session stopped: \(failure.code)")
                 loop = nil
@@ -435,6 +575,7 @@ public final class RemoteSession {
             // After stop() the session may already belong to a newer loop.
             guard !Task.isCancelled else { return }
             finishConnection()
+            beginGrace()
             if reattachNow {
                 // The session the phone asked for is up: attach to it now.
                 reattachNow = false
@@ -500,11 +641,26 @@ public final class RemoteSession {
                 log("frame ignored: \((error as? FrameError)?.code ?? "decode")")
                 continue
             }
-            if case .workspaceState = frame { endWorkspaceLoad() }
+            if case .workspaceState = frame {
+                endWorkspaceLoad()
+                if let sentAt = workspaceSentAt {
+                    log("workspace answered in \(Int((environment.now() - sentAt) * 1000)) ms")
+                }
+                workspaceSentAt = nil
+                workspaceUnavailable = false
+            }
+            if case .error(let error) = frame, error.code == "app_unavailable" { workspaceRefused(on: connection) }
             if case .uploadResult(let result) = frame {
                 receive(result)
                 continue
             }
+            // RR-588: chunks are answered here and never recorded; a header
+            // also reaches `onInbound` so the chat can show it.
+            if case .mediaChunk = frame {
+                receiveMedia(frame, on: connection)
+                continue
+            }
+            if case .media = frame { receiveMedia(frame, on: connection) }
             if case .error(let error) = frame, ["unknown_type", "unexpected_frame"].contains(error.code) {
                 failUploads(.unsupported)
             }
@@ -518,6 +674,8 @@ public final class RemoteSession {
                 if let welcome { RelayPerf.end("ConnectWelcome", welcome) }
                 welcome = nil
                 lastDisconnect = nil
+                endGrace()
+                isOutage = false
                 if core.isWelcomed {
                     state = .connected
                     log("welcomed")
@@ -530,6 +688,10 @@ public final class RemoteSession {
                     state = .connectedToApp
                     log("reached the app without a session")
                     transmit(.ping(Ping(t: environment.wallClock())), on: connection)
+                }
+                if workspaceWanted {
+                    workspaceRetriesLeft = configuration.timing.workspaceRetries
+                    sendWorkspaceRequest(on: connection)
                 }
                 pinger = startPinger(connection)
             }
@@ -586,19 +748,27 @@ public final class RemoteSession {
             defer { RelayPerf.end("ConnectSSH", ssh) }
             do {
                 let connection = try await transport.connect(to: endpoint, credentials: configuration.credentials)
-                log("channel open")
+                log("channel open: \(Self.describe(endpoint))")
                 return connection
             } catch RemoteFailure.authenticationRejected {
                 keyRejected = true
-                log("candidate refused: \(RemoteFailure.authenticationRejected.code)")
+                log("candidate refused: \(Self.describe(endpoint)) \(RemoteFailure.authenticationRejected.code)")
             } catch let failure as RemoteFailure where failure.isTerminal {
                 throw failure
             } catch {
                 lastFailure = error
+                log("candidate failed: \(Self.describe(endpoint)) \((error as? RemoteFailure)?.code ?? "error")")
             }
         }
         if keyRejected { throw RemoteFailure.authenticationRejected }
         throw lastFailure
+    }
+
+    /// Host and port only, for the transport log: the address a connection
+    /// was tried on, never any key material.
+    private static func describe(_ endpoint: NWEndpoint) -> String {
+        if case .hostPort(let host, let port) = endpoint { return "\(host):\(port)" }
+        return "\(endpoint)"
     }
 
     private func startPinger(_ connection: RemoteConnection) -> Task<Void, Error> {
@@ -624,6 +794,9 @@ public final class RemoteSession {
 
     private func finishConnection() {
         endWorkspaceLoad()
+        workspaceSentAt = nil
+        workspaceRetry?.cancel()
+        workspaceRetry = nil
         failUploads(.offline)
         connection?.close()
         connection = nil

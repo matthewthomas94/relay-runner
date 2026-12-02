@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import relay_runner
 
@@ -169,6 +171,74 @@ final class WorkspaceHistoryTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "List error", "Closing a ticket leaves the list's error alone")
     }
 
+    func testViewTicketOpensTheArchivedTicketInTheTicketModal() throws {
+        let model = WorkspaceHistoryViewModel(repoPath: "/tmp/repo", projectName: "repo", projectScopeToken: nil)
+        let card = ArtifactHistoryCard(
+            artifactID: "ticket-a", ticketID: "RR-7", title: "Archived", status: "done",
+            activityAt: "2026-11-26T00:00:00Z", state: "archived", attachmentCount: 0, attachmentBytes: 0
+        )
+        model.selectedCard = card
+        model.viewTicket()
+        XCTAssertNil(model.viewedTicket, "Nothing to view before the ticket text loads")
+
+        let markdown = """
+        ---
+        id: RR-7
+        title: Archived ticket
+        status: done
+        priority: high
+        depends_on: [RR-5, RR-6]
+        run_id: 12
+        canceled: false
+        ---
+
+        ## Description
+
+        What it did.
+
+        ## Acceptance criteria
+
+        - It works.
+        """
+        model.detail = try JSONDecoder().decode(ArtifactHistoryDetailResponse.self, from: Data("""
+        {"availability":"available","card":null,"markdown_base64":"\(Data(markdown.utf8).base64EncodedString())","attachments":[],"recovery":null,"materialized":false}
+        """.utf8))
+        model.dependencies = try JSONDecoder().decode(ArtifactDependencySummary.self, from: Data("""
+        {"ticket_id":"RR-7","satisfied":false,"dependencies":[{"ticket_id":"RR-5","satisfied":true,"availability":"available","recovery":null},{"ticket_id":"RR-6","satisfied":false,"availability":"not_found","recovery":null}]}
+        """.utf8))
+        model.viewTicket()
+
+        let detail = try XCTUnwrap(model.viewedTicket)
+        XCTAssertTrue(detail.isArchived)
+        XCTAssertNil(detail.ticketPath, "An archived ticket has no file on this Mac")
+        XCTAssertEqual(detail.identity?.ticketID, "RR-7")
+        XCTAssertEqual(detail.identity?.projectPath, "/tmp/repo")
+        XCTAssertEqual(detail.title, "Archived ticket")
+        XCTAssertEqual(detail.description, "What it did.")
+        XCTAssertEqual(detail.acceptanceCriteria, "- It works.")
+        XCTAssertEqual(detail.item.status, "done")
+        XCTAssertEqual(detail.item.dependsOn, ["RR-5", "RR-6"])
+        XCTAssertEqual(detail.item.blockedBy, ["RR-6"])
+        XCTAssertNil(detail.unavailableMessage)
+
+        model.close()
+        XCTAssertNil(model.viewedTicket, "Closing the ticket closes its modal")
+    }
+
+    func testHistoryDetailHasOneScrollViewAndAViewTicketButton() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Board")
+        let view = try String(contentsOf: root.appendingPathComponent("WorkspaceHistoryView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(view.range(of: "private func historyDetail("))
+        let end = try XCTUnwrap(view.range(of: "private func messageStrip("))
+        let detail = String(view[start.upperBound..<end.lowerBound])
+        XCTAssertTrue(detail.contains("title: \"View ticket\""))
+        XCTAssertFalse(detail.contains("ScrollView"), "The chat is the pane's only scroll view")
+        XCTAssertFalse(detail.contains("monospacedFont"), "No raw ticket text in the pane")
+        XCTAssertTrue(detail.contains("NoteChatPanel("))
+    }
+
     func testHistoryDetailUsesTheNotesDetailControls() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -177,5 +247,48 @@ final class WorkspaceHistoryTests: XCTestCase {
         XCTAssertTrue(view.contains("ProgramIconButton(icon: .x, help: \"Close ticket\")"))
         XCTAssertTrue(view.contains("ProgramDetailActionButton("))
         XCTAssertFalse(view.contains(".disabled(model.detail?.availability"), "Buttons carry their own disabled style")
+    }
+
+    /// RR-604: while its first list loads, History shows one dot-matrix
+    /// skeleton across both panels, the list and the chat, as the Note
+    /// taker does; while a ticket opens, a skeleton of its chat. No spinner.
+    @MainActor
+    func testHistoryLoadsBehindFullSkeletonsWithoutASpinner() throws {
+        XCTAssertEqual(WorkspaceHistoryView.loadingLayout, .history)
+        XCTAssertEqual(WorkspaceHistoryView.openingLayout, .chat)
+        let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
+        let panels = SkeletonLoaderView.panels(for: .history, in: bounds)
+        XCTAssertEqual(panels.count, 2, "The list's panel and the chat's panel")
+        XCTAssertEqual(panels.first?.minX, bounds.minX)
+        XCTAssertEqual(panels.last?.maxX, bounds.maxX)
+        let bones = SkeletonLoaderView.bones(for: .history, in: bounds)
+        for panel in panels {
+            XCTAssertTrue(bones.contains { $0.style == .fill && panel.contains($0.rect) }, "Dots in \(panel)")
+        }
+
+        let model = WorkspaceHistoryViewModel(repoPath: "/tmp/rr604-history", projectName: "repo", projectScopeToken: nil)
+        let host = NSHostingView(rootView: WorkspaceHistoryView(
+            model: model, chat: WorkspaceHistoryChatModel(), onClose: {}, isEmbedded: true
+        ))
+        host.frame = bounds
+        host.layoutSubtreeIfNeeded()
+        let loading = skeletons(in: host)
+        XCTAssertEqual(loading.map(\.skeleton), [.history], "One skeleton covers the whole tab")
+        XCTAssertEqual(loading.first.map { $0.convert($0.bounds, to: host).size }, bounds.size)
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Board")
+        let view = try String(contentsOf: root.appendingPathComponent("WorkspaceHistoryView.swift"), encoding: .utf8)
+        XCTAssertFalse(view.contains("ProgressView"), "History never shows a spinner")
+        XCTAssertFalse(view.contains("Opening ticket…"))
+        let start = try XCTUnwrap(view.range(of: "private func historyDetail("))
+        let end = try XCTUnwrap(view.range(of: "private func messageStrip("))
+        XCTAssertTrue(String(view[start.upperBound..<end.lowerBound]).contains("SkeletonLoader(layout: Self.openingLayout"),
+                      "An opening ticket shows the chat's skeleton")
+    }
+
+    private func skeletons(in view: NSView) -> [SkeletonLoaderView] {
+        ((view as? SkeletonLoaderView).map { [$0] } ?? []) + view.subviews.flatMap { skeletons(in: $0) }
     }
 }

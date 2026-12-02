@@ -175,10 +175,15 @@ final class WorkspaceHistoryViewModel {
     var selectedCard: ArtifactHistoryCard?
     var detail: ArtifactHistoryDetailResponse?
     var dependencies: ArtifactDependencySummary?
+    /// RR-595: the open ticket shown in the ticket modal by View ticket.
+    var viewedTicket: ProgramTicketDetail?
     var isLoading = false
     /// False until the first history fetch finishes, so History shows a
     /// skeleton rather than an empty list while it loads.
     var historyLoaded = false
+    /// The skeleton stays at least this long on the first load, so a fast
+    /// fetch settles into the list once rather than flashing past it.
+    static let minimumSkeletonDuration: TimeInterval = 0.6
     var errorMessage: String?
     /// Shown inside the open ticket, as the Notes detail shows its errors.
     var detailErrorMessage: String?
@@ -196,10 +201,32 @@ final class WorkspaceHistoryViewModel {
         WorkspaceHistoryChatScope(repoPath: repoPath, artifactID: selectedCard?.artifactID)
     }
 
-    func refresh() async {
-        isLoading = true
+    /// RR-595: View ticket. Does nothing until the ticket's text has loaded.
+    func viewTicket() {
+        viewedTicket = ticketDetail
+    }
+
+    /// RR-595: the open ticket as the board's ticket modal shows it. Nil
+    /// until its verified text has loaded on this Mac.
+    var ticketDetail: ProgramTicketDetail? {
+        guard let card = selectedCard, let markdown = detail?.markdown else { return nil }
+        return ProgramTicketDetail.archived(
+            markdown: markdown,
+            ticketID: card.ticketID,
+            projectName: projectName,
+            projectPath: repoPath,
+            waitingOn: dependencies?.dependencies.filter { !$0.satisfied }.map(\.ticketID) ?? []
+        )
+    }
+
+    /// `quiet` refreshes a list already showing without dimming it, as
+    /// returning to the History tab does.
+    func refresh(quiet: Bool = false) async {
+        let dims = !(quiet && historyLoaded)
+        if dims { isLoading = true }
         errorMessage = nil
         let submitted = query
+        let skeletonShownAt = historyLoaded ? nil : Date()
         do {
             let response = try await OrchestratorClient.fetchArtifactHistory(
                 repoPath: repoPath,
@@ -211,8 +238,12 @@ final class WorkspaceHistoryViewModel {
         } catch {
             errorMessage = Self.message(for: error)
         }
+        if let skeletonShownAt {
+            let remaining = Self.minimumSkeletonDuration - Date().timeIntervalSince(skeletonShownAt)
+            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+        }
         historyLoaded = true
-        isLoading = false
+        if dims { isLoading = false }
     }
 
     func search() async {
@@ -236,6 +267,7 @@ final class WorkspaceHistoryViewModel {
         selectedCard = nil
         detail = nil
         dependencies = nil
+        viewedTicket = nil
         detailErrorMessage = nil
     }
 
@@ -243,6 +275,7 @@ final class WorkspaceHistoryViewModel {
         selectedCard = card
         detail = nil
         dependencies = nil
+        viewedTicket = nil
         isLoading = true
         detailErrorMessage = nil
         do {
@@ -290,6 +323,7 @@ final class WorkspaceHistoryViewModel {
             selectedCard = nil
             detail = nil
             dependencies = nil
+            viewedTicket = nil
             await refresh()
         } catch {
             detailErrorMessage = Self.message(for: error)

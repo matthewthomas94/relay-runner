@@ -26,8 +26,7 @@ struct PermissionsFlowView: View {
             }
         }
         .task {
-            await model.load(startingAt: LaunchOptions.current.permissionStep,
-                             everyStep: OnboardingProgress().isReplaying)
+            await model.load(startingAt: LaunchOptions.current.permissionStep)
         }
         .onChange(of: model.isLoaded && model.current == nil, initial: true) { _, finished in
             if finished { onFinished() }

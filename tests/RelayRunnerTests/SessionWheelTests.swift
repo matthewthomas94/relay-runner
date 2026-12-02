@@ -827,6 +827,18 @@ final class SessionWheelTests: XCTestCase {
                        "Controls overlap across the whole wheel, so the model names the hovered target")
     }
 
+    /// A Workspace raised from behind another app by a wheel shortcut makes
+    /// Relay Runner active, so the window stays in front when the wheel closes.
+    func testWheelShortcutsActivateTheRaisedWorkspace() throws {
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/App/AppState.swift"), encoding: .utf8)
+        for call in ["showWork", "showNotes", "showSettings", "showHistory", "showTerminal"] {
+            XCTAssertTrue(source.contains("self.programBoardOverlay.\(call)(activating: true)"),
+                          "The wheel's \(call) activates Relay Runner")
+        }
+    }
+
     /// The notch names exactly the segment or outer control under the pointer,
     /// never whichever overlapping control view happens to be on top.
     func testHoverDescriptorFollowsTheModelsHoverTarget() {

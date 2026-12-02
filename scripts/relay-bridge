@@ -2293,7 +2293,7 @@ if [ -f "$HOME/.claude/skills/relay-dispatch/SKILL.md" ] \
    && [ -f "$HOME/.claude/skills/relay-workflow/SKILL.md" ] \
    && [ -f "$HOME/.codex/skills/relay-dispatch/SKILL.md" ] \
    && [ -f "$HOME/.codex/skills/relay-workflow/SKILL.md" ] \
-   && [ -f "$HOME/Library/LaunchAgents/com.relay.orchestrator.plist" ]; then
+   && [ -f "$HOME/Library/LaunchAgents/${RELAY_ORCHESTRATOR_LAUNCHD_LABEL:-com.relay.orchestrator}.plist" ]; then
     available_agents_have_mcp relay-orchestrator relay-orchestrator-mcp && ORCH_OK=true
 fi
 

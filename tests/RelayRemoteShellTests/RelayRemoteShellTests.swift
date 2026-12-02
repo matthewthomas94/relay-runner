@@ -347,6 +347,65 @@ final class RelayRemoteShellTests: XCTestCase {
         XCTAssertEqual(waitExit(p), 0)
     }
 
+    /// RR-588: the phone's `media_ack` goes to the app, which serves media,
+    /// and a flood of `media_chunk` lines from the app never holds up the
+    /// bridge's speech: the helper takes the bridge's lines first on every
+    /// turn, so a `speech_audio` part overtakes the queued chunks.
+    func testMediaAcksGoToTheAppAndSpeechOvertakesAMediaFlood() throws {
+        let bridge = try FakeServer(path: dir + "/d.sock")
+        let app = try FakeServer(path: dir + "/c.sock")
+        defer { bridge.shutdown(); app.shutdown() }
+        let (p, stdin, stdout) = try spawn(["--device", "dev-1"])
+        bridge.accept()
+        _ = bridge.readLine()
+        let id = "9b1c0e7a-4d2f-4a8b-b3c6-1f2e3d4c5b6a"
+        let ack = #"{"media_id":"\#(id)","next_part":0,"received":false,"type":"media_ack"}"#
+        try stdin.write(contentsOf: Data((ack + "\n").utf8))
+        app.accept()
+        var one: Int32 = 1
+        setsockopt(app.clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        XCTAssertEqual(app.readLine(), #"{"device_id":"dev-1","type":"identify"}"#)
+        XCTAssertEqual(app.readLine(), ack, "the bridge never sees a media_ack")
+
+        // The app writes 200 full chunks (6.4 MB) as fast as the helper takes them.
+        let data = Data(repeating: 0x5A, count: 24 * 1024).base64EncodedString()
+        let parts = 200
+        let fd = app.clientFD
+        let flood = Thread {
+            for part in 0..<parts {
+                let line = Data(#"{"data":"\#(data)","media_id":"\#(id)","part":\#(part),"parts":\#(parts),"type":"media_chunk"}"#.utf8 + [0x0A])
+                let sent = line.withUnsafeBytes { raw -> Bool in
+                    var offset = 0
+                    while offset < raw.count {
+                        let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                        if n <= 0 { return false }
+                        offset += n
+                    }
+                    return true
+                }
+                if !sent { return }
+            }
+        }
+        flood.start()
+        var chunksRead = 0
+        while chunksRead < 3, let line = readLine(stdout) {
+            if line.contains(#""type":"media_chunk""#) { chunksRead += 1 }
+        }
+        let audio = try vectorLine("speech_audio_first_part")
+        bridge.send(audio + "\n")
+        var chunksBefore = 0
+        while let line = readLine(stdout) {
+            if line == audio { break }
+            XCTAssertTrue(line.contains(#""type":"media_chunk""#))
+            chunksBefore += 1
+        }
+        XCTAssertLessThan(chunksBefore, 8, "speech waited behind \(chunksBefore) chunks of a \(parts)-chunk flood")
+        // The phone going away ends the helper mid-flood.
+        try stdout.close()
+        try stdin.close()
+        XCTAssertEqual(waitExit(p), 0)
+    }
+
     /// RR-532: Workspace and settings commands go to the app like session
     /// commands; an agent-tagged utterance still goes to the bridge.
     func testWorkspaceAndSettingsCommandsGoToTheAppWhileAttachedToTheBridge() throws {

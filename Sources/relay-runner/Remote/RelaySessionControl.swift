@@ -303,6 +303,14 @@ final class RelaySessionControlServer: @unchecked Sendable {
         /// RR-563: the phone's Remote mode from its `hello` and `remote_mode`
         /// frames; nil until it sends one.
         var remoteMode: Bool?
+        /// RR-588: the paired device a `relay-remote-shell --device`
+        /// connection named in its `identify`; such a connection is a phone
+        /// that media is offered to.
+        var deviceID: String?
+        var media = RelayRemoteMediaTransfer()
+        /// Bytes the socket could not take yet, sent before anything newer.
+        var output = Data()
+        var flushScheduled = false
 
         init(fd: Int32, source: DispatchSourceRead) {
             self.fd = fd
@@ -316,6 +324,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let control: RelaySessionControl
     private let commands: RelayAppCommands?
     private let workspace: RelayRemoteWorkspaceFeed?
+    private let media: RelayRemoteMedia?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -327,12 +336,15 @@ final class RelaySessionControlServer: @unchecked Sendable {
 
     /// `workspaceInterval` is the least time between two Workspace board reads
     /// (RR-535), so a burst of changes becomes one push.
+    /// RR-588: `media` is the outbox of images, GIFs and videos agents send
+    /// the phone; this server offers them to each phone connection.
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
-         path: String = defaultSocketPath, bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1,
-         workspaceInterval: TimeInterval = 2) {
+         media: RelayRemoteMedia? = nil, path: String = defaultSocketPath, bridgePath: String = defaultBridgeSocketPath,
+         tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
         self.commands = commands
         self.workspace = workspace
+        self.media = media
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -353,6 +365,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
             timer.resume()
             self.timer = timer
         }
+        media?.offer = { [weak self] header in self?.offer(header) ?? 0 }
     }
 
     /// RR-563: true while a phone connected here has Remote mode on. A
@@ -408,6 +421,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
 
     private func drop(_ client: Client) {
         guard clients.removeValue(forKey: ObjectIdentifier(client)) != nil else { return }
+        client.output.removeAll()
         client.source.cancel()
     }
 
@@ -426,12 +440,20 @@ final class RelaySessionControlServer: @unchecked Sendable {
         guard client.buffer.count <= RelayRemoteProtocol.maxLineBytes else { return drop(client) }
         guard !lines.isEmpty else { return }
         var sessionLines: [Data] = []
+        var identified = false
         for line in lines {
             let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
             let isAppCommand = object?["type"] as? String == "app_command"
             if client.role == .undecided { client.role = isAppCommand ? .app : .remote }
             if client.role == .remote, let mode = Self.remoteMode(in: object) { client.remoteMode = mode }
-            if isAppCommand {
+            if client.role == .remote, object?["type"] as? String == "identify", object?["command"] == nil,
+               let device = object?["device_id"] as? String, !device.isEmpty {
+                client.deviceID = device
+                identified = true
+            }
+            if client.role == .remote, object?["type"] as? String == "media_ack" {
+                receiveMediaAck(line, from: client)
+            } else if isAppCommand {
                 perform(object ?? [:], for: client)
             } else if client.role == .remote, object?["type"] as? String == "workspace_command",
                       case .workspaceCommand(let command)? = try? FrameCodec.decode(line) {
@@ -453,7 +475,60 @@ final class RelaySessionControlServer: @unchecked Sendable {
             queue.async { [self] in
                 guard clients[ObjectIdentifier(client)] === client else { return }
                 write(replies, to: client)
+                // RR-588: after the identify's answer, everything waiting for a phone.
+                if identified { offerPending(to: client) }
             }
+        }
+    }
+
+    // MARK: Media (RR-588)
+
+    /// The phones connected now, each a helper that identified a device.
+    private var phones: [Client] {
+        clients.values.filter { $0.role == .remote && $0.deviceID != nil }
+    }
+
+    /// Offers a new item to every connected phone; returns how many.
+    private func offer(_ header: Media) -> Int {
+        queue.sync {
+            guard let line = try? FrameCodec.encode(.media(header)) else { return 0 }
+            let phones = phones
+            for phone in phones { write([line], to: phone) }
+            return phones.count
+        }
+    }
+
+    private func offerPending(to client: Client) {
+        guard let media, client.deviceID != nil else { return }
+        let lines = media.outbox.pending().compactMap { try? FrameCodec.encode(.media($0)) }
+        write(lines, to: client)
+    }
+
+    /// The phone's pull, receipt or refusal for an item. Chunks go out only
+    /// as far as the transfer window allows, so the speech the helper copies
+    /// from the bridge never waits behind more than a few of them.
+    private func receiveMediaAck(_ line: Data, from client: Client) {
+        guard let media, case .mediaAck(let ack)? = try? FrameCodec.decode(line),
+              let header = media.outbox.header(ack.mediaId) else { return }
+        switch client.media.receive(ack, parts: header.parts) {
+        case .send(let parts):
+            media.pulled(header.mediaId)
+            var lines: [Data] = []
+            for part in parts {
+                guard let bytes = media.outbox.chunk(header.mediaId, part: part),
+                      let line = try? FrameCodec.encode(.mediaChunk(MediaChunk(
+                          mediaId: header.mediaId, part: part, parts: header.parts, data: bytes.base64EncodedString(),
+                          last: part == header.parts - 1 ? true : nil))) else { break }
+                lines.append(line)
+            }
+            write(lines, to: client)
+        case .received:
+            media.outbox.remove(header.mediaId)
+            for other in clients.values { other.media.forget(header.mediaId) }
+            NSLog("[RelayRemoteMedia] delivered %@", header.mediaId)
+            media.delivered(header.mediaId)
+        case .failed(let reason):
+            NSLog("[RelayRemoteMedia] the phone could not take %@: %@", header.mediaId, String(reason.prefix(80)))
         }
     }
 
@@ -479,7 +554,11 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private func serveWorkspace(to client: Client) {
         client.workspaceSubscribed = true
         Task { [self] in
+            let started = Date()
             let state = await workspace?.load() ?? RelayRemoteWorkspaceFeed.unavailable
+            // RR-603: how long the phone's ask took to read, to tell a slow board from a slow link.
+            NSLog("[RelayRemoteWorkspace] answered in %ld ms%@", Int(Date().timeIntervalSince(started) * 1000),
+                  state.error == nil ? (state.stale == true ? " (stale)" : "") : " (error)")
             let line = try? FrameCodec.encode(.workspaceState(state))
             queue.async { [self] in
                 guard clients[ObjectIdentifier(client)] === client, let line else { return }
@@ -558,10 +637,40 @@ final class RelaySessionControlServer: @unchecked Sendable {
         }
     }
 
-    /// A client that cannot take a small line now is gone; the helper reconnects.
+    /// RR-588: the most a client may leave unread before it is dropped. A
+    /// media transfer keeps at most `RelayRemoteProtocol.mediaWindow` chunks
+    /// here, so only a helper that stopped reading reaches it.
+    static let maxPendingBytes = 1024 * 1024
+
+    /// Lines go out in order; what the socket cannot take now waits and is
+    /// retried shortly. A client that errors, or leaves too much unread, is
+    /// gone; the helper reconnects.
     private func write(_ lines: [Data], to client: Client) {
-        for line in lines where !Self.writeAll(client.fd, line) {
-            return drop(client)
+        guard !lines.isEmpty, clients[ObjectIdentifier(client)] === client else { return }
+        for line in lines { client.output.append(line) }
+        flush(client)
+    }
+
+    private func flush(_ client: Client) {
+        guard clients[ObjectIdentifier(client)] === client else { return }
+        while !client.output.isEmpty {
+            let written = client.output.withUnsafeBytes { Darwin.write(client.fd, $0.baseAddress!, $0.count) }
+            if written > 0 {
+                client.output.removeFirst(written)
+            } else if written < 0, errno == EINTR {
+                continue
+            } else if written < 0, errno == EAGAIN, client.output.count <= Self.maxPendingBytes {
+                guard !client.flushScheduled else { return }
+                client.flushScheduled = true
+                queue.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self, weak client] in
+                    guard let self, let client else { return }
+                    client.flushScheduled = false
+                    self.flush(client)
+                }
+                return
+            } else {
+                return drop(client)
+            }
         }
     }
 

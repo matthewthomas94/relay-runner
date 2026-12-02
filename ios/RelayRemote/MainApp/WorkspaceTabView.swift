@@ -18,11 +18,18 @@ struct WorkspaceFeed {
             return
         }
         workspace = session.workspace
-        isUnreachable = MacSessionStatus(session).phase == .unreachable
-        appUnavailable = session.appUnavailable
+        // RR-603: only once the connection grace has passed with no channel, so
+        // connecting on launch or on return to the foreground shows the
+        // skeleton (or the kept list), not the banner.
+        isUnreachable = session.isOutage && !session.appUnavailable
+        appUnavailable = session.appUnavailable || session.workspaceUnavailable
         refresh = { session.requestWorkspace() }
         retryConnection = { session.retryNow() }
     }
+
+    /// RR-606: the Mac answered with its last good list because it could not
+    /// read the board. Not while unreachable: that banner wins.
+    var isStale: Bool { workspace?.stale == true && workspace?.error == nil && !isUnreachable }
 
     init(sample: WorkspaceState?, isUnreachable: Bool = false) {
         workspace = sample
@@ -71,6 +78,8 @@ struct WorkspaceTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// RR-603: when the tab opened without a list, for the first-load log.
+    @State private var openedAt: Date?
 
     private var feed: WorkspaceFeed { sample ?? WorkspaceFeed(session: model.session) }
 
@@ -102,13 +111,29 @@ struct WorkspaceTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Drawn by `MainTabView`, above the ticket modal and its scrim.
-        .floatingBanner(feed.isUnreachable ? Self.unreachableBanner(feed) : nil)
-        .onAppear { if sample == nil { feed.refresh() } }
+        .floatingBanner(feed.isUnreachable ? Self.unreachableBanner(feed) : feed.isStale ? Self.retryingBanner : nil)
+        // RR-606: while the list is stale, ask again on a gentle backoff. The
+        // task ends when a fresh list arrives, the app leaves the foreground,
+        // or the tab goes away.
+        .task(id: feed.isStale && scenePhase == .active) {
+            guard feed.isStale, scenePhase == .active, sample == nil else { return }
+            await WorkspaceRetry.run(refresh: feed.refresh)
+        }
+        .onAppear {
+            guard sample == nil else { return }
+            openedAt = phase.kind == 1 ? nil : Date()
+            if openedAt == nil { LifecycleLog.note("workspace: list shown on open") }
+            // RR-603: with no channel yet the session keeps the ask and sends it
+            // once connected, and again after every reconnect.
+            feed.refresh()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, sample == nil { feed.refresh() }
         }
-        .onChange(of: model.session?.state) { _, state in
-            if state == .connected || state == .connectedToApp, sample == nil { feed.refresh() }
+        .onChange(of: phase.kind) { _, kind in
+            guard kind == 1, let opened = openedAt else { return }
+            openedAt = nil
+            LifecycleLog.note("workspace: list \(Int(Date().timeIntervalSince(opened) * 1000)) ms after the tab opened")
         }
     }
 
@@ -151,6 +176,9 @@ struct WorkspaceTabView: View {
         }
     }
 
+    static let retryingBanner = RelayBanner(icon: .refreshCw, title: "Retrying now",
+                                            message: "Showing the last tickets from your Mac.", isBusy: true)
+
     private static func unreachableBanner(_ feed: WorkspaceFeed) -> RelayBanner {
         RelayBanner(icon: .wifiOff, title: "Mac unreachable", message: "Check Wi-Fi or Tailscale.", isError: true,
                     action: .init(title: "Retry") { feed.retryConnection() })
@@ -174,10 +202,12 @@ private struct WorkspaceList: View {
     var body: some View {
         ScrollView {
             if listing.isEmpty {
-                Text("No open tickets")
-                    .relayTextStyle(.body).foregroundStyle(RelayColor.neutral7)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 120)
+                VStack(spacing: 0) {
+                    Text("No open tickets")
+                        .relayTextStyle(.body).foregroundStyle(RelayColor.neutral7)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 120)
+                }
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(listing.groups, id: \.status) { group in
@@ -213,6 +243,7 @@ private struct WorkspaceList: View {
             }
         }
         .refreshable { await refresh() }
+        .scrollIndicators(.hidden)
         // The list fades out at its top edge, as the Agents chat does. Tickets
         // pass straight under the project tabs' glass (user, 2026-11-27).
         .mask {
@@ -228,6 +259,32 @@ private struct WorkspaceList: View {
         .opacity(dimmed ? 0.3 : 1)
         .animation(RelayMotion.enter, value: dimmed)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// RR-606: how the phone re-asks for the Workspace while its list is stale.
+enum WorkspaceRetry {
+    /// 2 s, 4 s, 8 s, then every 15 s.
+    static func delay(afterAttempt attempt: Int) -> Duration {
+        switch attempt {
+        case 0: .seconds(2)
+        case 1: .seconds(4)
+        case 2: .seconds(8)
+        default: .seconds(15)
+        }
+    }
+
+    /// Asks again after each delay until the task is cancelled.
+    @MainActor
+    static func run(refresh: () -> Void,
+                    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            do { try await sleep(delay(afterAttempt: attempt)) } catch { return }
+            if Task.isCancelled { return }
+            refresh()
+            attempt += 1
+        }
     }
 }
 
@@ -359,6 +416,7 @@ extension WorkspaceFeed {
         case "loading": return WorkspaceFeed(sample: nil)
         case "unreachable": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets), isUnreachable: true)
         case "truncated": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets, truncated: true))
+        case "stale": return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets, stale: true))
         default: return WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: tickets))
         }
         #else
@@ -367,36 +425,67 @@ extension WorkspaceFeed {
     }
 }
 
-/// The list's skeleton: lane headings and ticket cards, each card an outline
-/// with its id, title and owner lines, laid out like the list.
+/// The list's skeleton: lane headings with their counts and ticket cards,
+/// each card an outline with its id, title and owner lines, laid out like
+/// the list, over the project tabs' container (RR-604).
 private struct WorkspaceSkeleton: View {
-    private static let lanes: [(heading: CGFloat, cards: Int)] = [(96, 2), (72, 1), (84, 2)]
+    private static let lanes: [(heading: CGFloat, cards: Int)] = [(84, 2), (60, 1), (68, 1)]
 
     var body: some View {
         SkeletonField(label: "Loading tickets") {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(Self.lanes.enumerated()), id: \.offset) { _, lane in
-                    SkeletonLine(width: lane.heading, height: 14)
-                    VStack(spacing: 8) {
-                        ForEach(0..<lane.cards, id: \.self) { card in
-                            VStack(alignment: .leading, spacing: 10) {
-                                SkeletonLine(width: 110, height: 8)
-                                SkeletonLine(fraction: card == 0 ? 0.78 : 0.6, height: 12)
-                                SkeletonLine(width: 56, height: 8)
-                            }
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .skeletonOutline(radius: 20)
-                        }
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
-                }
-                Spacer(minLength: 0)
+            ZStack(alignment: .bottom) {
+                // Pinned to the top: a list taller than the screen runs off
+                // its bottom, as the real list does, instead of centring.
+                Color.clear.overlay(alignment: .top) { list }
+                tabs
             }
-            .padding(.horizontal, RelayMetrics.screenMargin)
-            .padding(.top, 72)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(Self.lanes.enumerated()), id: \.offset) { _, lane in
+                HStack(spacing: 8) {
+                    SkeletonLine(width: lane.heading, height: 14)
+                    SkeletonLine(width: 10, height: 10)
+                }
+                VStack(spacing: 8) {
+                    ForEach(0..<lane.cards, id: \.self) { card in
+                        VStack(alignment: .leading, spacing: 8) {
+                            SkeletonLine(width: 130, height: 8).padding(.vertical, 2)
+                            // The title's and owner's line heights.
+                            SkeletonLine(fraction: card == 0 ? 0.78 : 0.6, height: 12).padding(.vertical, 8)
+                            SkeletonLine(width: 56, height: 10).padding(.vertical, 6)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .skeletonOutline(radius: 20)
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, RelayMetrics.screenMargin)
+        .padding(.top, 72)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// "All" and two projects in the tabs' container above the tab bar.
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach([44, 92, 84], id: \.self) { width in
+                SkeletonLine(width: CGFloat(width), height: 10)
+                    .padding(.horizontal, 14)
+                    .frame(height: AgentTabStrip.height)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(ProjectTabStrip.padding)
+        .frame(maxWidth: .infinity)
+        .skeletonOutline(radius: ProjectTabStrip.cornerRadius)
+        .padding(.horizontal, RelayMetrics.barMargin)
+        .padding(.bottom, ProjectTabStrip.bottomGap)
     }
 }

@@ -180,6 +180,13 @@ final class RelayRemoteProtocolTests: XCTestCase {
             return XCTFail("expected workspace_state")
         }
         XCTAssertEqual(truncated.truncated, true)
+        XCTAssertNil(workspace.stale)
+        guard case .workspaceState(let stale) = try frame("workspace_state_stale", in: extended) else {
+            return XCTFail("expected workspace_state")
+        }
+        XCTAssertEqual(stale.stale, true, "RR-585: the last list, kept while the Mac cannot read the board")
+        XCTAssertNil(stale.error)
+        XCTAssertEqual(stale.tickets.map(\.id), ["RR-120"])
 
         guard case .settingsCommand(let set) = try frame("settings_command_set", in: extended) else {
             return XCTFail("expected settings_command")
@@ -369,5 +376,42 @@ final class RelayRemoteProtocolTests: XCTestCase {
         let tooMany = RelayRemoteProtocol.maxUploadBytes / RelayRemoteProtocol.uploadChunkBytes + 2
         XCTAssertThrowsError(try FrameCodec.encode(.fileUpload(FileUpload(uploadId: id, name: "a", index: 0,
                                                                          total: tooMany, data: ""))))
+    }
+
+    /// RR-588: the media frames round-trip byte for byte, as the Rust twin
+    /// reads them, carry no replayable seq and are bounded.
+    func testMediaFrameVectorsRoundTripByteForByte() throws {
+        var types = Set<String>()
+        for entry in try objects("frames_media") {
+            let name = entry["name"] as! String
+            let line = Data((entry["line"] as! String).utf8)
+            let frame = try FrameCodec.decode(line)
+            types.insert(frame.typeName)
+            XCTAssertNil(frame.seq, name)
+            XCTAssertEqual(frame.direction == .phoneToMac, entry["direction"] as? String == "phone_to_mac", name)
+            XCTAssertEqual(try FrameCodec.encode(frame), line + Data([0x0A]), name)
+            XCTAssertEqual(try FrameCodec.decode(line + Data([0x0A])), frame, name)
+        }
+        XCTAssertEqual(types, ["media", "media_chunk", "media_ack"])
+        let media = try objects("frames_media")
+        guard case .media(let video) = try FrameCodec.decode(Data((media[2]["line"] as! String).utf8)) else {
+            return XCTFail("media_video")
+        }
+        XCTAssertEqual(video.kind, .video)
+        XCTAssertEqual(video.durationMs, 4033)
+        XCTAssertEqual(video.parts, 4267)
+        XCTAssertEqual(Frame.media(video).agent, "puck")
+    }
+
+    /// RR-588: a full chunk stays well inside the line limit, and one byte
+    /// more data is refused on both encode and decode.
+    func testMediaChunkDataLimit() throws {
+        let id = UUID().uuidString.lowercased()
+        let full = Data(repeating: 0xAB, count: RelayRemoteProtocol.mediaChunkBytes).base64EncodedString()
+        XCTAssertEqual(full.utf8.count, RelayRemoteProtocol.maxAudioDataBytes)
+        let line = try FrameCodec.encode(.mediaChunk(MediaChunk(mediaId: id, part: 0, parts: 1, data: full, last: true)))
+        XCTAssertLessThan(line.count, RelayRemoteProtocol.maxLineBytes)
+        XCTAssertThrowsError(try FrameCodec.encode(.mediaChunk(MediaChunk(mediaId: id, part: 0, parts: 1,
+                                                                         data: full + "A"))))
     }
 }

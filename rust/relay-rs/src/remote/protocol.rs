@@ -18,6 +18,10 @@ pub const REPLAY_MAX_FRAMES: usize = 200;
 pub const REPLAY_MAX_AGE: f64 = 300.0;
 /// RR-457: base64 bytes of Mac-voiced audio per `speech_audio` frame.
 pub const MAX_AUDIO_DATA_BYTES: usize = 32 * 1024;
+/// RR-588: the largest `byte_size` a `media` frame names (a video's limit).
+pub const MAX_MEDIA_BYTES: i64 = 100 * 1024 * 1024;
+/// RR-588: base64 bytes of one `media_chunk`, as `speech_audio`'s.
+pub const MAX_MEDIA_CHUNK_DATA_BYTES: usize = 32 * 1024;
 
 const CONTROL_ACTIONS: &[&str] = &["stop", "interrupt", "cancel", "play", "replay"];
 const SPEECH_CONTROL_ACTIONS: &[&str] = &["stop", "skip"];
@@ -41,6 +45,8 @@ const TICKET_STATUSES: &[&str] = &["in_progress", "queued", "backlog"];
 /// while the phone had it open.
 const TICKET_DETAIL_STATUSES: &[&str] = &["in_progress", "queued", "backlog", "done"];
 const SETTINGS_ACTIONS: &[&str] = &["get", "set"];
+/// RR-588: what a `media` frame carries.
+const MEDIA_KINDS: &[&str] = &["image", "gif", "video"];
 /// `speech_coordinator.SPEECH_KINDS` and `SPEECH_SOURCES`.
 const SPEECH_KINDS: &[&str] = &[
     "handoff",
@@ -274,6 +280,9 @@ pub struct WorkspaceState {
     pub error: Option<String>,
     /// RR-535: the Mac held more open tickets than it sent.
     pub truncated: Option<bool>,
+    /// RR-585: the Mac could not read the board just now and sent the last
+    /// list it did read.
+    pub stale: Option<bool>,
 }
 
 /// RR-551: the Mac's answer to `workspace_command` `get`: one ticket's text.
@@ -328,6 +337,45 @@ pub struct SettingsState {
     pub error: Option<String>,
 }
 
+/// RR-588: an image, GIF or video an agent sends the phone. The app serves it
+/// on the session-control channel, never the voice bridge; the bridge's codec
+/// knows it so the twins agree on the vectors. `seq` is the app's own media
+/// counter, not the bridge's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Media {
+    pub seq: i64,
+    pub media_id: String,
+    pub agent: Option<String>,
+    pub kind: String,
+    pub mime: String,
+    pub filename: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub caption: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+/// RR-588: one slice of a `media` item's bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaChunk {
+    pub media_id: String,
+    pub part: i64,
+    pub parts: i64,
+    pub data: String,
+    pub last: Option<bool>,
+}
+
+/// RR-588: the phone's receipt or pull for a `media` item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaAck {
+    pub media_id: String,
+    pub received: bool,
+    pub reason: Option<String>,
+    pub next_part: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
     Hello(Hello),
@@ -351,6 +399,9 @@ pub enum Frame {
     WorkspaceTicket(WorkspaceTicketDetail),
     SettingsCommand(SettingsCommand),
     SettingsState(SettingsState),
+    Media(Media),
+    MediaChunk(MediaChunk),
+    MediaAck(MediaAck),
 }
 
 impl Frame {
@@ -377,6 +428,9 @@ impl Frame {
             Frame::WorkspaceTicket(_) => "workspace_ticket",
             Frame::SettingsCommand(_) => "settings_command",
             Frame::SettingsState(_) => "settings_state",
+            Frame::Media(_) => "media",
+            Frame::MediaChunk(_) => "media_chunk",
+            Frame::MediaAck(_) => "media_ack",
         }
     }
 
@@ -589,6 +643,7 @@ impl Frame {
                 out.insert("tickets", tickets);
                 opt(&mut out, "error", &f.error);
                 opt(&mut out, "truncated", &f.truncated);
+                opt(&mut out, "stale", &f.stale);
             }
             Frame::SettingsCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -610,6 +665,33 @@ impl Frame {
                 options(&mut out, "effort_options", &f.effort_options);
                 options(&mut out, "sizing_options", &f.sizing_options);
                 opt(&mut out, "error", &f.error);
+            }
+            Frame::Media(f) => {
+                out.insert("seq", f.seq);
+                out.insert("media_id", f.media_id.as_str());
+                opt(&mut out, "agent", &f.agent);
+                out.insert("kind", f.kind.as_str());
+                out.insert("mime", f.mime.as_str());
+                out.insert("filename", f.filename.as_str());
+                out.insert("byte_size", f.byte_size);
+                out.insert("sha256", f.sha256.as_str());
+                opt(&mut out, "caption", &f.caption);
+                opt(&mut out, "width", &f.width);
+                opt(&mut out, "height", &f.height);
+                opt(&mut out, "duration_ms", &f.duration_ms);
+            }
+            Frame::MediaChunk(f) => {
+                out.insert("media_id", f.media_id.as_str());
+                out.insert("part", f.part);
+                out.insert("parts", f.parts);
+                out.insert("data", f.data.as_str());
+                opt(&mut out, "last", &f.last);
+            }
+            Frame::MediaAck(f) => {
+                out.insert("media_id", f.media_id.as_str());
+                out.insert("received", f.received);
+                opt(&mut out, "reason", &f.reason);
+                opt(&mut out, "next_part", &f.next_part);
             }
         }
         out
@@ -846,6 +928,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     req("tickets", Objects(&TICKETS)),
                     opt("error", Str),
                     opt("truncated", Bool),
+                    opt("stale", Bool),
                 ]
             }
         }
@@ -878,6 +961,45 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                 ]
             }
         }
+        "media" => {
+            const {
+                &[
+                    req("seq", Int),
+                    req("media_id", Str),
+                    opt("agent", Str),
+                    req("kind", Str),
+                    req("mime", Str),
+                    req("filename", Str),
+                    req("byte_size", Int),
+                    req("sha256", Str),
+                    opt("caption", Str),
+                    opt("width", Int),
+                    opt("height", Int),
+                    opt("duration_ms", Int),
+                ]
+            }
+        }
+        "media_chunk" => {
+            const {
+                &[
+                    req("media_id", Str),
+                    req("part", Int),
+                    req("parts", Int),
+                    req("data", Str),
+                    opt("last", Bool),
+                ]
+            }
+        }
+        "media_ack" => {
+            const {
+                &[
+                    req("media_id", Str),
+                    req("received", Bool),
+                    opt("reason", Str),
+                    opt("next_part", Int),
+                ]
+            }
+        }
         _ => return None,
     })
 }
@@ -897,11 +1019,15 @@ fn allowed_values(type_name: &str, field: &str) -> Option<&'static [&'static str
         ("ticket", "status") => TICKET_STATUSES,
         ("workspace_ticket", "status") => TICKET_DETAIL_STATUSES,
         ("settings_command", "action") => SETTINGS_ACTIONS,
+        ("media", "kind") => MEDIA_KINDS,
         _ => return None,
     })
 }
 
 fn is_uuid_field(type_name: &str, field: &str) -> bool {
+    if field == "media_id" {
+        return matches!(type_name, "media" | "media_chunk" | "media_ack");
+    }
     field == "client_id"
         && matches!(
             type_name,
@@ -981,6 +1107,50 @@ fn validate(type_name: &str, frame: &Dict) -> Result<(), FrameError> {
             .is_some_and(|data| data.len() > MAX_AUDIO_DATA_BYTES)
     {
         return Err(FrameError::invalid("data"));
+    }
+    let int = |key: &str| match frame.get(key) {
+        Some(Value::Int(number)) => Some(*number),
+        _ => None,
+    };
+    match type_name {
+        "media" => {
+            if !int("byte_size").is_some_and(|size| (1..=MAX_MEDIA_BYTES).contains(&size)) {
+                return Err(FrameError::invalid("byte_size"));
+            }
+            let sha = frame
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if sha.len() != 64
+                || !sha
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(FrameError::invalid("sha256"));
+            }
+        }
+        "media_chunk" => {
+            let parts = int("parts").unwrap_or_default();
+            if parts <= 0 {
+                return Err(FrameError::invalid("parts"));
+            }
+            if !int("part").is_some_and(|part| (0..parts).contains(&part)) {
+                return Err(FrameError::invalid("part"));
+            }
+            if frame
+                .get("data")
+                .and_then(Value::as_str)
+                .is_some_and(|data| data.len() > MAX_MEDIA_CHUNK_DATA_BYTES)
+            {
+                return Err(FrameError::invalid("data"));
+            }
+        }
+        "media_ack" => {
+            if int("next_part").is_some_and(|next| next < 0) {
+                return Err(FrameError::invalid("next_part"));
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1273,6 +1443,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             .unwrap_or_default(),
             error: os("error"),
             truncated: ob("truncated"),
+            stale: ob("stale"),
         }),
         "settings_command" => Frame::SettingsCommand(SettingsCommand {
             client_id: s("client_id"),
@@ -1294,6 +1465,33 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             effort_options: objects(object, "effort_options", option),
             sizing_options: objects(object, "sizing_options", option),
             error: os("error"),
+        }),
+        "media" => Frame::Media(Media {
+            seq: i("seq"),
+            media_id: s("media_id"),
+            agent: os("agent"),
+            kind: s("kind"),
+            mime: s("mime"),
+            filename: s("filename"),
+            byte_size: i("byte_size"),
+            sha256: s("sha256"),
+            caption: os("caption"),
+            width: int("width"),
+            height: int("height"),
+            duration_ms: int("duration_ms"),
+        }),
+        "media_chunk" => Frame::MediaChunk(MediaChunk {
+            media_id: s("media_id"),
+            part: i("part"),
+            parts: i("parts"),
+            data: s("data"),
+            last: ob("last"),
+        }),
+        "media_ack" => Frame::MediaAck(MediaAck {
+            media_id: s("media_id"),
+            received: b("received"),
+            reason: os("reason"),
+            next_part: int("next_part"),
         }),
         _ => Frame::SessionState(SessionState {
             app_running: b("app_running"),
@@ -1544,6 +1742,7 @@ mod tests {
                 | Frame::Ping { .. }
                 | Frame::WorkspaceCommand(_)
                 | Frame::SettingsCommand(_)
+                | Frame::MediaAck(_)
         )
     }
 
@@ -1721,6 +1920,12 @@ mod tests {
             panic!("expected workspace_state");
         };
         assert_eq!(truncated.truncated, Some(true));
+        assert_eq!(workspace.stale, None);
+        let Frame::WorkspaceState(stale) = named("frames_extended", "workspace_state_stale") else {
+            panic!("expected workspace_state");
+        };
+        assert_eq!(stale.stale, Some(true));
+        assert_eq!(stale.error, None);
         let Frame::SettingsState(unsupported) =
             named("frames_extended", "settings_state_unsupported")
         else {
@@ -1790,6 +1995,31 @@ mod tests {
             Some("That ticket no longer exists.")
         );
         assert_eq!((failed.markdown, failed.title), (None, None));
+    }
+
+    /// RR-588: the media frames round-trip byte for byte, as the Swift twin
+    /// reads them, and take no replayable seq.
+    #[test]
+    fn media_frame_vectors_round_trip_byte_for_byte() {
+        let mut types = HashSet::new();
+        for entry in list(&vectors("frames_media")) {
+            let name = text(entry, "name");
+            let line = text(entry, "line").as_bytes().to_vec();
+            let frame = decode(&line).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            types.insert(frame.type_name());
+            assert_eq!(frame.seq(), None, "{name}");
+            assert_eq!(
+                phone_to_mac(&frame),
+                text(entry, "direction") == "phone_to_mac",
+                "{name}"
+            );
+            let mut expected = line.clone();
+            expected.push(b'\n');
+            assert_eq!(encode(&frame).unwrap(), expected, "{name}");
+            assert_eq!(decode(&expected).unwrap(), frame, "{name}");
+        }
+        let expected: HashSet<&str> = ["media", "media_chunk", "media_ack"].into_iter().collect();
+        assert_eq!(types, expected);
     }
 
     #[test]

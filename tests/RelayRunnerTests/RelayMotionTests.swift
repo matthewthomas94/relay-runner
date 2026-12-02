@@ -79,6 +79,25 @@ final class RelayMotionTests: XCTestCase {
         }
     }
 
+    func testAnchoredScaleKeepsItsOriginStill() {
+        for anchor in [CGPoint.zero, CGPoint(x: 0.5, y: 0.5), CGPoint(x: 1, y: 1)] {
+            let parent = CALayer()
+            let child = CALayer()
+            child.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+            child.anchorPoint = anchor
+            child.position = CGPoint(x: 160, y: 180)
+            parent.addSublayer(child)
+            // A menu's top edge, under its trigger's centre.
+            let origin = CGPoint(x: 120, y: 200)
+            let resting = child.convert(origin, to: parent)
+            child.transform = RelayLayerMotion.scale(0.96, about: CGPoint(x: 0.4, y: 1), on: child)
+            let contracted = child.convert(origin, to: parent)
+            XCTAssertEqual(contracted.x, resting.x, accuracy: 0.001)
+            XCTAssertEqual(contracted.y, resting.y, accuracy: 0.001)
+            XCTAssertEqual(child.frame.height, 192, accuracy: 0.001)
+        }
+    }
+
     func testReplacementsWaitForTheOutgoingExitAndABeat() {
         XCTAssertGreaterThan(RelayMotion.replacementGap, 0)
         XCTAssertEqual(
@@ -173,6 +192,20 @@ final class RelayMotionTests: XCTestCase {
         XCTAssertFalse(dismissed)
         XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
         XCTAssertEqual(window.frame.origin.y, resting.origin.y, accuracy: 0.5)
+
+        // Reopened the instant its exit starts, while it is still opaque, the
+        // window turns around instead of keeping its blurred, contracted exit.
+        RelayWindowMotion.dismiss(window) { dismissed = true }
+        RelayWindowMotion.present(window, makeKey: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(RelayMotion.enterDuration + 0.3))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(dismissed)
+        XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+        if let layer = window.contentView?.layer {
+            XCTAssertTrue(CATransform3DIsIdentity(layer.transform))
+            let blur = layer.value(forKeyPath: "filters.\(RelayLayerMotion.blurFilterName).inputRadius") as? CGFloat
+            XCTAssertEqual(blur ?? 0, 0, accuracy: 0.001)
+        }
 
         RelayWindowMotion.dismiss(window) { dismissed = true }
         RunLoop.main.run(until: Date().addingTimeInterval(RelayMotion.exitDuration + 0.3))

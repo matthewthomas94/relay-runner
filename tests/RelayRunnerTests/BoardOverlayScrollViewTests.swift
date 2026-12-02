@@ -1621,6 +1621,51 @@ final class BoardOverlayScrollViewTests: XCTestCase {
         XCTAssertNil(model.dragItemID)
     }
 
+    func testScrollingDoesNotLayOutTheHostAroundTheScrollView() throws {
+        // RR-599: each scroll step moved the hosted content, which AppKit
+        // reports as a safe-area change; followed, it re-laid out the whole
+        // Workspace around the scroll view once a frame.
+        let outer = LayoutCountingHostingView(rootView: AnyView(
+            VStack(spacing: 0) {
+                Text("Header")
+                BoardOverlayScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(0..<120, id: \.self) { index in
+                            Text("Row \(index) of a long ticket")
+                        }
+                    }
+                }
+                .frame(width: 400, height: 500)
+            }
+        ))
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 400, height: 600),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = outer
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        outer.layoutSubtreeIfNeeded()
+        drainMainQueue()
+
+        let hosting = try XCTUnwrap(findView(in: outer, ofType: BoardOverlayScrollHostingView.self))
+        XCTAssertEqual(hosting.safeAreaRegions, [])
+        let scrollView = try XCTUnwrap(findView(in: outer, ofType: NSScrollView.self))
+        XCTAssertGreaterThan(scrollView.documentView?.frame.height ?? 0, 1_000)
+
+        outer.layoutCount = 0
+        for step in 1...40 {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 12))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 480, accuracy: 0.5)
+        XCTAssertEqual(outer.layoutCount, 0, "Scrolling must not lay out the host around the scroll view")
+    }
+
     func testTicketDetailOmitsOpenWorkspaceAction() {
         let item = ProgramStatusItem(
             project: ProgramStatusProject(name: "Relay Runner", path: "/repo/relay-runner"),
@@ -2492,4 +2537,21 @@ private struct ScrollGrowthMarker: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: ScrollGrowthMarkerView, context: Context) {}
+}
+
+private final class LayoutCountingHostingView: NSHostingView<AnyView> {
+    var layoutCount = 0
+
+    override func layout() {
+        layoutCount += 1
+        super.layout()
+    }
+}
+
+private func findView<T: NSView>(in view: NSView, ofType type: T.Type) -> T? {
+    if let match = view as? T { return match }
+    for subview in view.subviews {
+        if let match = findView(in: subview, ofType: type) { return match }
+    }
+    return nil
 }

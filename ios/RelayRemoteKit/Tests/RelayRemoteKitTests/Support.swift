@@ -50,6 +50,9 @@ final class FakeMac: @unchecked Sendable {
     /// RR-532: the app's answer to each `settings_command`.
     var settingsReply: (SettingsCommand) -> SettingsState = { _ in SettingsState() }
     private(set) var workspaceCommands: [WorkspaceCommand] = []
+    /// RR-603: how many more list requests the helper answers with
+    /// `app_unavailable`, as when it cannot reach Relay Runner beside a bridge.
+    var workspaceRefusals = 0
     private(set) var settingsCommands: [SettingsCommand] = []
 
     var isConnected: Bool { lock.withLock { connection != nil } }
@@ -123,6 +126,11 @@ final class FakeMac: @unchecked Sendable {
                 } else {
                     connection.deliver(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
                 }
+                return
+            }
+            if workspaceRefusals > 0 {
+                workspaceRefusals -= 1
+                connection.deliver(.error(ErrorFrame(code: "app_unavailable", message: "Relay Runner is not running")))
                 return
             }
             connection.deliver(.workspaceState(workspace))
@@ -341,6 +349,10 @@ final class TestClock: @unchecked Sendable {
     private(set) var backoffDelays: [Double] = []
     var holdBackoff = false
     var pingSleepsReturn = false
+    /// RR-603: the connection grace runs out at once; otherwise it never does.
+    var graceElapses = false
+    /// RR-603: a refused Workspace request is asked again at once; otherwise never.
+    var workspaceRetriesReturn = false
 
     var now: Double { lock.withLock { current } }
 
@@ -360,6 +372,10 @@ final class TestClock: @unchecked Sendable {
                     }
                     if hold { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
                 case .ping where lock.withLock({ pingSleepsReturn }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .grace where lock.withLock({ graceElapses }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .workspaceRetry where lock.withLock({ workspaceRetriesReturn }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 default:
                     try await Task.sleep(nanoseconds: 3_600_000_000_000)
@@ -397,13 +413,16 @@ enum Fixtures {
     static func session(transport: RemoteTransport, clock: TestClock, resumeAfterSeq: Int? = nil,
                         log: RemoteLogger = .silent,
                         endpoints: [NWEndpoint] = [endpoint], autoAck: Bool = true,
-                        remoteMode: Bool = true) -> RemoteSession {
+                        remoteMode: Bool = true, mediaInbox: MediaInbox? = nil) -> RemoteSession {
         var configuration = SessionConfiguration(deviceID: "b6f1c0d2-77a4-4e1b-8c39-2a5d9e0f4b13", deviceName: "Test iPhone",
                                                  appVersion: "0.1", credentials: credentials(),
                                                  resumeAfterSeq: resumeAfterSeq, remoteMode: remoteMode)
         configuration.timing.backoff = Backoff(base: 0.5, cap: 30)
+        // RR-588: media lands in a throwaway folder, never the real caches.
+        let inbox = mediaInbox ?? MediaInbox(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("RelayRemoteMediaTests-\(UUID().uuidString)", isDirectory: true))
         let session = RemoteSession(configuration: configuration, transport: transport, endpoints: StaticEndpoints(endpoints),
-                                    environment: clock.environment, log: log)
+                                    environment: clock.environment, log: log, mediaInbox: inbox)
         if autoAck {
             session.onInbound = { [weak session] frame in
                 guard let seq = frame.seq else { return }

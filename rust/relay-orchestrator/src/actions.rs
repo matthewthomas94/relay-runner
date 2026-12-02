@@ -369,10 +369,19 @@ impl GitOutput {
 
 /// `_git(repo, *args, check=False)`: the caller's environment and identity.
 pub(crate) fn git(repo: &Path, arguments: &[&str]) -> Outcome<GitOutput> {
+    git_with(repo, arguments, &[])
+}
+
+fn git_with(
+    repo: &Path,
+    arguments: &[&str],
+    environment: &[(String, String)],
+) -> Outcome<GitOutput> {
     let output = relay_artifacts::git::command()?
         .arg("-C")
         .arg(repo)
         .args(arguments)
+        .envs(environment.iter().map(|(key, value)| (key, value)))
         .output()?;
     Ok(GitOutput {
         status: output.status.code().unwrap_or(-1),
@@ -473,7 +482,9 @@ pub(crate) fn commit_ticket_authorship(
     );
     let message = message.unwrap_or(&default_message);
     let commit_arguments = with_specs(&["commit", "-m", message, "--"]);
-    let commit = git(repo, &as_strs(&commit_arguments))?;
+    // Under the user's Git identity or else Relay's (RR-573).
+    let identity = relay_artifacts::git::identity_environment(repo);
+    let commit = git_with(repo, &as_strs(&commit_arguments), &identity)?;
     if commit.status != 0 {
         let restore_arguments = with_specs(&["restore", "--staged", "--worktree", "--"]);
         git(repo, &as_strs(&restore_arguments))?;

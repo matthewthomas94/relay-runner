@@ -63,6 +63,30 @@ enum WorkspaceWindowPlacement {
     static func dockScreen(_ screens: [NSScreen] = NSScreen.screens) -> NSScreen? {
         dockScreenIndex(builtInFlags: screens.map(\.isBuiltIn)).map { screens[$0] }
     }
+
+    /// The index of the first of `screenFrames` that holds `point`.
+    static func screenIndex(containing point: CGPoint, in screenFrames: [CGRect]) -> Int? {
+        screenFrames.firstIndex { $0.contains(point) }
+    }
+
+    /// The display a close flies back to: the one under the pointer when the
+    /// close starts, else the one the window is on, else `dockScreenIndex`.
+    static func closeScreenIndex(pointerIndex: Int?, windowIndex: Int?, builtInFlags: [Bool]) -> Int? {
+        pointerIndex ?? windowIndex ?? dockScreenIndex(builtInFlags: builtInFlags)
+    }
+
+    /// `closeScreenIndex` for the attached displays.
+    static func closeScreen(
+        pointer: CGPoint,
+        windowScreen: NSScreen?,
+        screens: [NSScreen] = NSScreen.screens
+    ) -> NSScreen? {
+        closeScreenIndex(
+            pointerIndex: screenIndex(containing: pointer, in: screens.map(\.frame)),
+            windowIndex: windowScreen.flatMap { window in screens.firstIndex { $0 == window } },
+            builtInFlags: screens.map(\.isBuiltIn)
+        ).map { screens[$0] }
+    }
 }
 
 /// How a request to close the Workspace plays out.
@@ -167,9 +191,9 @@ struct WorkspaceMotionStage {
 /// short hop between the docked surface and the window.
 enum WorkspaceMotion {
     static let openCurve = RelayMotion.Curve(x1: 0.33, y1: 1, x2: 0.68, y2: 1)
-    static let openDuration: TimeInterval = 0.65 * RelayMotion.durationScale
+    static let openDuration: TimeInterval = 0.5 * RelayMotion.durationScale
     static let closeCurve = RelayMotion.Curve(x1: 0.32, y1: 0, x2: 0.67, y2: 0)
-    static let closeDuration: TimeInterval = 0.65 * RelayMotion.durationScale
+    static let closeDuration: TimeInterval = 0.5 * RelayMotion.durationScale
 
     static let openWiden = WorkspaceMotionStage(curve: openCurve, totalDuration: openDuration, progress: 0...0.45)
     static let openDrop = WorkspaceMotionStage(curve: openCurve, totalDuration: openDuration, progress: 0.45...0.97)

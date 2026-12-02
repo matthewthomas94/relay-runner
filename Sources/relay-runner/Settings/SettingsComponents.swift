@@ -178,6 +178,13 @@ struct SettingsMenuPicker<Value: Hashable>: View {
         options.first { $0.value == selection }?.label ?? ""
     }
 
+    /// The secondary buttons' hover, so the closed field answers the pointer as they do.
+    private var hoverFillOpacity: Double {
+        SettingsActionPresentation.resolve(
+            isEnabled: isEnabled, isHovered: isHovered, isFocused: false, reduceMotion: reduceMotion
+        ).neutralFillOpacity
+    }
+
     var body: some View {
         Button { isPresented.toggle() } label: {
             HStack(spacing: 8) {
@@ -195,10 +202,15 @@ struct SettingsMenuPicker<Value: Hashable>: View {
             .frame(maxWidth: .infinity)
             .frame(height: GraphicalTheme.controlHeight)
             // Kit select: a black control on the panel, neutral-3 when disabled,
-            // with the accent focus ring while open or focused.
+            // with the accent focus ring while open or focused. Under the
+            // pointer it lightens with neutral-4, as a secondary button does.
             .background(
                 RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
                     .fill(isEnabled ? BoardDarkSurfaceStyle.contentFill : BoardDarkSurfaceStyle.cardFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                            .fill(GraphicalTheme.neutral4.opacity(hoverFillOpacity))
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
                             .strokeBorder(BoardDarkSurfaceStyle.selectStroke, lineWidth: 1)
@@ -329,13 +341,11 @@ private struct SettingsSegmentButton: View {
                 .frame(maxWidth: .infinity, minHeight: SharedActionButtonMetrics.controlHeight)
                 .background {
                     // The picker draws the selection so it can glide; hovering
-                    // it shimmers with the Settings sidebar's dots.
-                    FluxDotsBackground(
-                        cornerRadius: GraphicalTheme.radiusS,
-                        style: .standard,
-                        isVisible: isSelected && isHovered
-                    )
-                    .padding(selectionInset)
+                    // it lifts that highlight to the hover fill.
+                    RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.hoverFill)
+                        .opacity(isSelected && isHovered ? 1 : 0)
+                        .padding(selectionInset)
                 }
                 .contentShape(shape)
         }
@@ -446,6 +456,8 @@ struct SharedActionButtonChrome<Label: View>: View {
     let helpText: String
     let palette: SharedActionButtonPalette
     let action: () -> Void
+    /// Told when keyboard focus arrives or leaves.
+    let onFocusChange: ((Bool) -> Void)?
     @ViewBuilder let label: () -> Label
 
     init(
@@ -455,6 +467,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         helpText: String,
         palette: SharedActionButtonPalette,
         action: @escaping () -> Void,
+        onFocusChange: ((Bool) -> Void)? = nil,
         @ViewBuilder label: @escaping () -> Label
     ) {
         self.prominence = prominence
@@ -463,6 +476,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         self.helpText = helpText
         self.palette = palette
         self.action = action
+        self.onFocusChange = onFocusChange
         self.label = label
     }
 
@@ -501,6 +515,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         .focusable(isEnabled)
         .focusEffectDisabled(SettingsLayout.systemFocusEffectDisabled)
         .focused($isFocused)
+        .onChange(of: isFocused) { _, focused in onFocusChange?(focused) }
         .onHover { isHovered = $0 }
         .animation(presentation.animationDuration > 0 ? RelayMotion.hover : nil, value: presentation)
         .accessibilityLabel(accessibilityLabel)

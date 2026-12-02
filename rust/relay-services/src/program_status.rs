@@ -14,7 +14,7 @@ use std::os::unix::fs::MetadataExt;
 
 use relay_intents::json::{py_strip, str_repr};
 use relay_store::graphify::{
-    EDGE_BLOCKS, EDGE_EXECUTES, GraphifyStore, NODE_PROJECT, NODE_RUN, NODE_TICKET,
+    EDGE_BLOCKS, EDGE_EXECUTES, GraphifyStore, NODE_PROJECT, NODE_RUN, NODE_TICKET, NodeCache,
 };
 
 use crate::{Dict, Error, Result, Value};
@@ -147,7 +147,17 @@ pub fn program_context(
     store: &GraphifyStore,
     repo_paths: Option<&[String]>,
 ) -> Result<ProgramContext> {
-    context(store, repo_paths)
+    context(store, repo_paths, None)
+}
+
+/// RR-585: [`program_context`], decoding only the nodes written since
+/// `cache` last decoded them.
+pub fn program_context_cached(
+    store: &GraphifyStore,
+    repo_paths: Option<&[String]>,
+    cache: &mut NodeCache,
+) -> Result<ProgramContext> {
+    context(store, repo_paths, Some(cache))
 }
 
 /// `build_program_status`: one query's response. `limit` at or below zero
@@ -164,7 +174,7 @@ pub fn build_program_status(
     let provider_key = provider_key_text(provider);
     let item_limit = item_limit(limit);
     let now = now.unwrap_or_else(relay_store::sql::now);
-    let ctx = context(store, None)?;
+    let ctx = context(store, None, None)?;
     Ok(build_from_context(
         &ctx,
         query,
@@ -193,7 +203,7 @@ pub fn build_program_dashboard(
     let ctx = match context_in {
         Some(ctx) => ctx,
         None => {
-            owned = context(store, repo_paths)?;
+            owned = context(store, repo_paths, None)?;
             &owned
         }
     };
@@ -330,10 +340,18 @@ fn build_from_context(
     response(query, provider, message, limit_items(items, limit), ctx)
 }
 
-fn context(store: &GraphifyStore, repo_paths: Option<&[String]>) -> Result<ProgramContext> {
+fn context(
+    store: &GraphifyStore,
+    repo_paths: Option<&[String]>,
+    mut cache: Option<&mut NodeCache>,
+) -> Result<ProgramContext> {
     store
         .with(|graph| {
-            let mut projects = graph.nodes(Some(NODE_PROJECT), None)?;
+            let mut nodes = |kind: &str| match cache.as_deref_mut() {
+                Some(cache) => graph.nodes_cached(kind, cache),
+                None => graph.nodes(Some(kind), None),
+            };
+            let mut projects = nodes(NODE_PROJECT)?;
             if let Some(repo_paths) = repo_paths {
                 let allowed: HashSet<String> = repo_paths
                     .iter()
@@ -350,9 +368,9 @@ fn context(store: &GraphifyStore, repo_paths: Option<&[String]>) -> Result<Progr
                     .and_then(Value::as_str)
                     .is_some_and(|id| project_ids.contains(id))
             };
-            let mut tickets = graph.nodes(Some(NODE_TICKET), None)?;
+            let mut tickets = nodes(NODE_TICKET)?;
             tickets.retain(in_projects);
-            let mut runs = graph.nodes(Some(NODE_RUN), None)?;
+            let mut runs = nodes(NODE_RUN)?;
             runs.retain(in_projects);
             let executes = graph.edges(Some(EDGE_EXECUTES), None, None)?;
             let blocks = graph.edges(Some(EDGE_BLOCKS), None, None)?;

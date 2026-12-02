@@ -399,6 +399,87 @@ mod tests {
         assert_eq!(http_date(UNIX_EPOCH), "Thu, 01 Jan 1970 00:00:00 GMT");
     }
 
+    /// One HTTP/1.0 request to the server; the status code and the time it took.
+    fn exchange(port: u16, method: &str, path: &str) -> (u16, Duration) {
+        let started = std::time::Instant::now();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(
+                format!("{method} {path} HTTP/1.0\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes(),
+            )
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0);
+        (status, started.elapsed())
+    }
+
+    /// RR-585: every connection has its own thread, so dashboard reads that
+    /// are still building, even enough to take every program slot, do not
+    /// hold back agent presence or a dispatch.
+    #[test]
+    fn slow_dashboard_reads_do_not_delay_presence_or_dispatch() {
+        let (listener, port) = bind(0).unwrap();
+        let released = Arc::new(AtomicBool::new(false));
+        let building = Arc::new(AtomicUsize::new(0));
+        let handler: Arc<Handler> = {
+            let (released, building) = (released.clone(), building.clone());
+            Arc::new(move |request: &Request| {
+                if request.path == "/v1/program/dashboard" {
+                    building.fetch_add(1, Ordering::SeqCst);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                    while !released.load(Ordering::Acquire) && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                Some((200, Value::Dict(json::Dict::new())))
+            })
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stop = stop.clone();
+            std::thread::spawn(move || serve(listener, handler, &stop).unwrap())
+        };
+        let slow: Vec<_> = (0..MAX_PROGRAM_REQUEST_THREADS)
+            .map(|_| {
+                std::thread::spawn(move || exchange(port, "GET", "/v1/program/dashboard?sweep=0"))
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while building.load(Ordering::SeqCst) < MAX_PROGRAM_REQUEST_THREADS {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dashboard reads never started"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let (status, took) = exchange(port, "GET", "/v1/agent-presence");
+        assert_eq!(status, 200);
+        assert!(took < Duration::from_secs(1), "presence took {took:?}");
+        let (status, took) = exchange(port, "POST", "/v1/runs");
+        assert_eq!(status, 200);
+        assert!(took < Duration::from_secs(1), "dispatch took {took:?}");
+        let (status, took) = exchange(port, "GET", "/v1/program/dashboard?sweep=0");
+        assert_eq!(
+            status, 503,
+            "a ninth dashboard read is told to retry, not queued"
+        );
+        assert!(took < Duration::from_secs(1), "the refusal took {took:?}");
+
+        released.store(true, Ordering::Release);
+        for reader in slow {
+            assert_eq!(reader.join().unwrap().0, 200);
+        }
+        stop.store(true, Ordering::Release);
+        server.join().unwrap();
+    }
+
     #[test]
     fn slots_refuse_past_their_limit() {
         let counter = AtomicUsize::new(0);

@@ -45,6 +45,19 @@ struct RelayRemoteWorkspaceFeed {
     /// RR-551: reads one ticket the way the desktop Workspace shows it.
     var loadTicket: (ProgramStatusItem) -> ProgramTicketDetail = { ProgramTicketDetail.load(item: $0) }
     var timeout: TimeInterval = 8
+    /// RR-585: the last list read, shared by every copy of this feed.
+    private let lastGood = LastGood()
+
+    /// RR-585: the last `workspace_state` read without an error.
+    private final class LastGood: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state: WorkspaceState?
+
+        var value: WorkspaceState? {
+            get { lock.withLock { state } }
+            set { lock.withLock { state = newValue } }
+        }
+    }
 
     /// The live feed: the daemon's dashboard without its ready sweep, and its
     /// agent presence for owners.
@@ -64,7 +77,9 @@ struct RelayRemoteWorkspaceFeed {
 
     /// The current Workspace. Never throws and never waits longer than
     /// `timeout`: a daemon that cannot be read is a `workspace_state` whose
-    /// `error` the phone can show.
+    /// `error` the phone can show. RR-585: once a read has succeeded, a failed
+    /// one sends that last list again marked `stale` instead, so a slow board
+    /// read does not empty the phone's list.
     func load() async -> WorkspaceState {
         let registered = await MainActor.run { projects() }
         let summaries = registered.map { WorkspaceProject(id: $0.id, name: $0.name) }
@@ -77,8 +92,14 @@ struct RelayRemoteWorkspaceFeed {
                 async let owners = fetchOwners()
                 return (try await fetchDashboard(paths), await owners)
             }
-            return Self.state(projects: registered, snapshot: snapshot, owners: owners)
+            let state = Self.state(projects: registered, snapshot: snapshot, owners: owners)
+            lastGood.value = state
+            return state
         } catch {
+            if var last = lastGood.value {
+                last.stale = true
+                return last
+            }
             return WorkspaceState(projects: summaries, tickets: [], error: Self.message(for: error))
         }
     }

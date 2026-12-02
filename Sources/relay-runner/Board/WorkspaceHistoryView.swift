@@ -23,8 +23,29 @@ struct WorkspaceHistoryView: View {
 
     /// The History tab: the title, search and archived tickets in a left
     /// panel as wide as the Workspace's Projects panel, and the open ticket in
-    /// its own panel with the project picker at its top right.
+    /// its own panel with the project picker at its top right. Until the
+    /// first list arrives a skeleton stands in for both panels, as the Note
+    /// taker's does.
     private var embeddedBody: some View {
+        ZStack {
+            if model.historyLoaded {
+                embeddedPanels
+                    .transition(.relayAfterDots(.surface))
+            } else {
+                SkeletonLoader(layout: Self.loadingLayout, label: "Loading Workspace history")
+                    .transition(.dotDisintegrateReplacing)
+            }
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.historyLoaded)
+        .task { await model.refresh(quiet: true) }
+    }
+
+    /// RR-604: what stands in for History while its first list loads, and
+    /// for the chat while an archived ticket opens.
+    static let loadingLayout = SkeletonLoaderLayout.history
+    static let openingLayout = SkeletonLoaderLayout.chat
+
+    private var embeddedPanels: some View {
         GeometryReader { geometry in
             HStack(alignment: .top, spacing: BoardSurfaceLayout.columnSpacing) {
                 VStack(spacing: 0) {
@@ -35,25 +56,9 @@ struct WorkspaceHistoryView: View {
                     .padding(.horizontal, 22)
                     .frame(height: Self.headerHeight)
                     messageStrips
-                    ZStack {
-                        if model.historyLoaded {
-                            historyList
-                                .opacity(model.isLoading ? 0.65 : 1)
-                                .overlay {
-                                    if model.isLoading {
-                                        ProgressView().controlSize(.small)
-                                            .accessibilityLabel("Loading Workspace history")
-                                            .transition(.relayElement)
-                                    }
-                                }
-                                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
-                                .transition(.relayAfterDots(.surface))
-                        } else {
-                            SkeletonLoader(layout: .historyList, label: "Loading Workspace history")
-                                .transition(.dotDisintegrateReplacing)
-                        }
-                    }
-                    .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.historyLoaded)
+                    historyList
+                        .opacity(model.isLoading ? 0.65 : 1)
+                        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
                 }
                 .frame(width: BoardSurfaceLayout.boardColumnWidth(rowWidth: geometry.size.width))
                 .frame(maxHeight: .infinity)
@@ -74,7 +79,6 @@ struct WorkspaceHistoryView: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.errorMessage)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.notice)
-        .task { await model.refresh() }
     }
 
     private static let headerHeight: CGFloat = 70
@@ -106,17 +110,10 @@ struct WorkspaceHistoryView: View {
                 if model.historyLoaded {
                     historySurface
                     .opacity(model.isLoading ? 0.65 : 1)
-                    .overlay {
-                        if model.isLoading {
-                            ProgressView().controlSize(.small)
-                                .accessibilityLabel("Loading Workspace history")
-                                .transition(.relayElement)
-                        }
-                    }
                     .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
                     .transition(.relayAfterDots(.surface))
                 } else {
-                    SkeletonLoader(layout: .history, label: "Loading Workspace history")
+                    SkeletonLoader(layout: Self.loadingLayout, label: "Loading Workspace history")
                         .transition(.dotDisintegrateReplacing)
                 }
             }
@@ -127,7 +124,7 @@ struct WorkspaceHistoryView: View {
         .frame(width: 940, height: 640)
         .background(BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, panelGlass: true))
         .clipShape(RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, style: .continuous))
-        .task { await model.refresh() }
+        .task { await model.refresh(quiet: true) }
     }
 
     private var header: some View {
@@ -231,7 +228,7 @@ struct WorkspaceHistoryView: View {
                         .foregroundStyle(ProgramBoardStyle.secondaryText)
                 }
                 Text(card.title)
-                    .font(AppTypography.font(.ticketTitle))
+                    .font(AppTypography.font(.button))
                     .foregroundStyle(ProgramBoardStyle.primaryText)
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
@@ -264,11 +261,13 @@ struct WorkspaceHistoryView: View {
     }
 
     /// Laid out like an open note: title and close button, a row of actions,
-    /// notices, then the ticket in a scroll view.
+    /// notices, then the chat as the pane's one scroll view. RR-595: the
+    /// ticket itself opens in the board's ticket modal from View ticket.
     private func historyDetail(_ card: ArtifactHistoryCard) -> some View {
         let detail = model.detail
         let available = detail?.availability == "available"
         let busy = model.isLoading
+        let viewable = detail?.markdown != nil
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -286,6 +285,13 @@ struct WorkspaceHistoryView: View {
             }
 
             HStack(alignment: .center, spacing: 8) {
+                ProgramDetailActionButton(
+                    icon: .fileText, title: "View ticket",
+                    disabled: !viewable,
+                    help: viewable ? "View ticket details" : "Ticket not open"
+                ) {
+                    model.viewTicket()
+                }
                 ProgramDetailActionButton(
                     icon: .rotateCcw, title: "Restore",
                     disabled: !available || busy,
@@ -337,103 +343,29 @@ struct WorkspaceHistoryView: View {
                     .transition(.relayElement)
             }
 
-            BoardOverlayScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if detail == nil, model.detailErrorMessage == nil {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Opening ticket…")
-                                .font(AppTypography.font(.supporting))
-                                .foregroundStyle(ProgramBoardStyle.mutedText)
-                        }
-                        .transition(.relayReplacing(.element))
-                    } else if let markdown = detail?.markdown {
-                        Text(markdown)
-                            .font(AppTypography.monospacedFont(size: 12, weight: .regular))
-                            .foregroundStyle(ProgramBoardStyle.secondaryText)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.relayText)
-                    }
-                    dependencySummary
-                    attachmentSummary
+            // While the ticket opens, a skeleton of its chat stands in.
+            ZStack {
+                if detail == nil, model.detailErrorMessage == nil {
+                    SkeletonLoader(layout: Self.openingLayout, label: "Opening ticket")
+                        .transition(.dotDisintegrateReplacing)
+                } else {
+                    NoteChatPanel(
+                        chat: chat,
+                        scope: model.chatScope,
+                        placeholder: "Ask about this ticket",
+                        hintTitle: "Ask about this ticket",
+                        hintDetail: "Answers draw on the ticket text available on this Mac."
+                    )
+                    .transition(.relayAfterDots(.surface))
                 }
             }
-            // RR-550: the ticket stays above the chat, as a note's summary
-            // does; a long one scrolls on its own.
-            .frame(minHeight: 120, maxHeight: 280, alignment: .top)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.detail)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.dependencies)
-
-            NoteChatPanel(
-                chat: chat,
-                scope: model.chatScope,
-                placeholder: "Ask about this ticket",
-                hintTitle: "Ask about this ticket",
-                hintDetail: "Answers draw on the ticket text available on this Mac."
-            )
             .frame(maxHeight: .infinity)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.detailErrorMessage)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: detail?.availability)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: detail == nil)
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder
-    private var dependencySummary: some View {
-        if let dependencies = model.dependencies {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Dependencies")
-                    .font(AppTypography.font(.cardHeading))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                if dependencies.dependencies.isEmpty {
-                    Text("No dependencies")
-                        .font(AppTypography.font(.metadata))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
-                        .transition(.relayReplacing(.text))
-                }
-                ForEach(dependencies.dependencies) { dependency in
-                    HStack(alignment: .firstTextBaseline) {
-                        LucideImage(dependency.satisfied ? .circleCheck : .triangleExclamationPoint, size: 12)
-                            .foregroundStyle(dependency.satisfied ? ProgramBoardStyle.green : ProgramBoardStyle.red)
-                        Text(dependency.ticketID)
-                        Text(dependency.availability.replacingOccurrences(of: "_", with: " ").capitalized)
-                            .foregroundStyle(ProgramBoardStyle.mutedText)
-                    }
-                    .font(AppTypography.font(.metadata))
-                    .accessibilityElement(children: .combine)
-                    .transition(.relayElement)
-                }
-            }
-            .transition(.relayElement)
-        }
-    }
-
-    @ViewBuilder
-    private var attachmentSummary: some View {
-        if let attachments = model.detail?.attachments, !attachments.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Attachments")
-                    .font(AppTypography.font(.cardHeading))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                ForEach(attachments) { attachment in
-                    HStack {
-                        LucideImage(.paperclip, size: 12)
-                        Text(attachment.displayName)
-                        Spacer()
-                        if let size = attachment.size { Text(formatBytes(size)) }
-                    }
-                    .font(AppTypography.font(.metadata))
-                    .foregroundStyle(ProgramBoardStyle.secondaryText)
-                    .transition(.relayElement)
-                }
-                Text("Available after verified detail retrieval; viewing does not restore files.")
-                    .font(AppTypography.font(.caption))
-                    .foregroundStyle(ProgramBoardStyle.mutedText)
-            }
-            .transition(.relayElement)
-        }
     }
 
     private func messageStrip(_ message: String, warning: Bool) -> some View {
@@ -455,10 +387,6 @@ struct WorkspaceHistoryView: View {
         case "not_found": "This historical ticket is missing from the verified archive catalog."
         default: "Historical detail is unavailable."
         }
-    }
-
-    private func formatBytes(_ bytes: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
 
