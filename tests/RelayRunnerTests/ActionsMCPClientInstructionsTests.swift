@@ -35,6 +35,10 @@ final class ActionsMCPClientInstructionsTests: XCTestCase {
         XCTAssertEqual(instructions, Instructions.claudeCompact)
         XCTAssertLessThanOrEqual(instructions.utf16.count, 2048)
         XCTAssertTrue(instructions.contains("mcp__relay-actions__get_relay_instructions"))
+        // RR-609: never drive Relay Runner's own UI.
+        XCTAssertTrue(instructions.contains("Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"))
+        XCTAssertTrue(Instructions.payload.contains("**Never drive Relay Runner's UI.**"))
+        XCTAssertTrue(Instructions.payload.contains("Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"))
 
         let byName = try await tools(server)
         XCTAssertNotNil(byName["get_relay_instructions"])

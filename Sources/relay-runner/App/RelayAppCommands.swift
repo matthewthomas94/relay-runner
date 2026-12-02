@@ -11,7 +11,37 @@ enum RelayAppDestination: Equatable {
     case workspace
     case notetaker
     case terminal
+    case history
     case settings(SettingsCategory?)
+}
+
+/// RR-609: where the Workspace window is, for `app_status` and `close_workspace`.
+struct RelayAppWorkspaceWindow: Equatable {
+    enum State: String {
+        /// Not on screen.
+        case closed
+        /// Under the notch: opening, or flying back to close.
+        case docked
+        /// A movable window, as it is once open.
+        case detached
+    }
+
+    var state: State = .closed
+    /// The selected tab while it is open: work, terminal, notes, history or settings.
+    var tab: String?
+
+    var json: [String: Any] {
+        ["state": state.rawValue, "open": state != .closed, "tab": tab.map { $0 as Any } ?? NSNull()]
+    }
+}
+
+/// RR-609: what Relay Runner knows about releases, for `check_for_update`.
+struct RelayAppUpdateStatus: Equatable {
+    /// False outside the installed copy in Applications, where Sparkle does not run.
+    var updaterAvailable = false
+    var availableVersion: String?
+    /// Why the latest check failed, if it did.
+    var error: String?
 }
 
 /// What Relay App's commands need from the app beyond the session control and
@@ -33,6 +63,23 @@ struct RelayAppCommandHost {
     var agents: () -> [SessionAgent.Status] = { [] }
     /// Saves the line an agent's card shows about its work. Returns why it could not, or nil.
     var setWorkingOn: (SessionAgent, String) -> String? = { _, _ in nil }
+    /// RR-609: the session wheel's agent start, switch and stop path; false when the app refuses.
+    var agentAction: (SessionWheelAgentAction) -> Bool = { _ in false }
+    var notePhase: () -> MeetingNoteCoordinatorPhase = { .idle }
+    /// The session wheel's Notetaker path; false when the app refuses.
+    var noteAction: (SessionWheelNoteAction) -> Bool = { _ in false }
+    var workspaceWindow: () -> RelayAppWorkspaceWindow = { .init() }
+    /// The toggle's close: a detached window docks under the notch, then closes.
+    var closeWorkspace: () -> Void = {}
+    var updateStatus: () -> RelayAppUpdateStatus = { .init() }
+    /// Asks Sparkle quietly whether a newer release exists and waits for its answer.
+    var checkForUpdate: @MainActor () async -> RelayAppUpdateStatus = { .init() }
+    /// Sparkle's install flow, as the Workspace's Update button starts it. Returns why it could not, or nil.
+    var installUpdate: () -> String? = { "Updates are not available." }
+    /// The Workspace's diagnostics export, written to a file instead of a save panel.
+    var exportDiagnostics: @MainActor () async -> Result<URL, RelayAppCommandError> = {
+        .failure(RelayAppCommandError("Diagnostics export is not available."))
+    }
     /// False once the app that supplies these closures is gone; every command then refuses.
     var isAvailable: () -> Bool = { true }
 }
@@ -51,6 +98,15 @@ protocol RelayAppCommandOwner: AnyObject {
     var relayAppAgents: [SessionAgent.Status] { get }
     /// Why the line could not be saved, or nil once it is.
     func setRelayAppWorkingOn(_ agent: SessionAgent, _ description: String) -> String?
+    func performRelayAppAgentAction(_ action: SessionWheelAgentAction) -> Bool
+    var relayAppNotePhase: MeetingNoteCoordinatorPhase { get }
+    func performRelayAppNoteAction(_ action: SessionWheelNoteAction) -> Bool
+    var relayAppWorkspaceWindow: RelayAppWorkspaceWindow { get }
+    func closeRelayAppWorkspace()
+    var relayAppUpdateStatus: RelayAppUpdateStatus { get }
+    @MainActor func checkRelayAppUpdate() async -> RelayAppUpdateStatus
+    func installRelayAppUpdate() -> String?
+    @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError>
 }
 
 extension RelayAppCommandHost {
@@ -78,6 +134,21 @@ extension RelayAppCommandHost {
                 guard let owner else { return Self.quittingMessage }
                 return owner.setRelayAppWorkingOn(agent, description)
             },
+            agentAction: { [weak owner] in owner?.performRelayAppAgentAction($0) ?? false },
+            notePhase: { [weak owner] in owner?.relayAppNotePhase ?? .idle },
+            noteAction: { [weak owner] in owner?.performRelayAppNoteAction($0) ?? false },
+            workspaceWindow: { [weak owner] in owner?.relayAppWorkspaceWindow ?? .init() },
+            closeWorkspace: { [weak owner] in owner?.closeRelayAppWorkspace() },
+            updateStatus: { [weak owner] in owner?.relayAppUpdateStatus ?? .init() },
+            checkForUpdate: { [weak owner] in await owner?.checkRelayAppUpdate() ?? .init() },
+            installUpdate: { [weak owner] in
+                guard let owner else { return Self.quittingMessage }
+                return owner.installRelayAppUpdate()
+            },
+            exportDiagnostics: { [weak owner] in
+                guard let owner else { return .failure(RelayAppCommandError(Self.quittingMessage)) }
+                return await owner.exportRelayAppDiagnostics()
+            },
             isAvailable: { [weak owner] in owner != nil }
         )
     }
@@ -86,8 +157,9 @@ extension RelayAppCommandHost {
 /// Relay App (RR-459): the app's first-party command surface, reached through
 /// `app_command` lines on the session-control socket from `relay-app-mcp`.
 /// Each command returns structured JSON. Every command is idempotent or says
-/// in its result what it changed; `end_session` and `relay_remote_unpair`
-/// need `confirm: true`. Pairing is driven through `RelayRemoteController`
+/// in its result what it changed; `end_session`, `relay_remote_unpair`,
+/// `stop_agent` and `install_update` need `confirm: true`, as do a note start
+/// that would end running sessions and a note cancel. Pairing is driven through `RelayRemoteController`
 /// exactly as the Settings page drives it. Main-actor only.
 @MainActor
 final class RelayAppCommands {
@@ -97,7 +169,12 @@ final class RelayAppCommands {
         "relay_remote_devices", "relay_remote_unpair", "relay_remote_begin_pairing",
         "relay_remote_pending_approval", "relay_remote_approve", "relay_remote_deny",
         "keep_awake", "set_working_on", "relay_remote_send_media",
+        "switch_agent", "stop_agent", "notetaker", "close_workspace",
+        "check_for_update", "install_update", "export_diagnostics",
     ]
+
+    /// RR-609: `notetaker`'s actions, as the Workspace and session wheel offer them.
+    static let noteActions = ["start", "pause", "resume", "save", "cancel"]
 
     static let settingsPages: [String: SettingsCategory] = [
         "permissions": .permissions,
@@ -254,6 +331,36 @@ final class RelayAppCommands {
             try a.only(["on"])
             guard let on = try a.bool("on") else { throw RelayAppCommandError("keep_awake needs on: true or false.") }
             return try keepAwake(on: on)
+        case "switch_agent":
+            try a.only(["agent"])
+            return try switchAgent(try a.agent())
+        case "stop_agent":
+            try a.only(["agent", "confirm"])
+            let agent = try a.agent()
+            try a.requireConfirm("stop_agent stops \(agent.name)'s session; its conversation is kept and resumes when it starts again")
+            return try stopAgent(agent)
+        case "notetaker":
+            try a.only(["action", "confirm"])
+            return try notetaker(a)
+        case "close_workspace":
+            try a.only([])
+            let before = host.workspaceWindow()
+            if before.state != .closed { host.closeWorkspace() }
+            return ["closed": before.state != .closed, "was": before.json, "workspace": host.workspaceWindow().json]
+        case "check_for_update":
+            try a.only([])
+            return try await checkForUpdate()
+        case "install_update":
+            try a.only(["confirm"])
+            try a.requireConfirm("install_update installs the new release and relaunches Relay Runner, which stops every running session")
+            return try installUpdate()
+        case "export_diagnostics":
+            try a.only([])
+            switch await host.exportDiagnostics() {
+            case .success(let url):
+                return ["path": url.path, "message": "The support bundle is an allowlisted local event timeline without transcripts, repositories or credentials."]
+            case .failure(let error): throw error
+            }
         default:
             throw RelayAppCommandError("Unknown Relay App command '\(command)'. Commands: \(Self.commandNames.joined(separator: ", ")).")
         }
@@ -269,7 +376,17 @@ final class RelayAppCommands {
         remoteInfo["pairing"] = Self.name(remote.phase)
         result["relay_remote"] = remoteInfo
         result["keep_awake"] = Self.json(host.keepAwakeState())
-        result["agents"] = host.agents().map(\.json)
+        let agents = host.agents()
+        result["agents"] = agents.map(\.json)
+        // RR-609: the agent voice turns and replies go to, and the other surfaces' state.
+        result["focused_agent"] = agents.first(where: \.isActive).map { $0.agent.slug as Any } ?? NSNull()
+        result["notetaker"] = Self.json(host.notePhase())
+        result["workspace"] = host.workspaceWindow().json
+        let update = host.updateStatus()
+        result["update"] = [
+            "updater_available": update.updaterAvailable,
+            "available_version": update.availableVersion.map { $0 as Any } ?? NSNull(),
+        ]
         return result
     }
 
@@ -281,6 +398,7 @@ final class RelayAppCommands {
         case "workspace": destination = .workspace
         case "notetaker": destination = .notetaker
         case "terminal": destination = .terminal
+        case "history": destination = .history
         case "settings":
             destination = .settings(try page.map { page in
                 guard let category = Self.settingsPages[page] else {
@@ -289,7 +407,7 @@ final class RelayAppCommands {
                 return category
             })
         default:
-            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, terminal, settings.")
+            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, terminal, history, settings.")
         }
         if page != nil, name != "settings" {
             throw RelayAppCommandError("settings_page applies only to destination settings.")
@@ -431,6 +549,103 @@ final class RelayAppCommands {
         if let agent { result["agent"] = agent.slug }
         return result
     }
+
+    // MARK: Agents
+
+    private func switchAgent(_ agent: SessionAgent) throws -> [String: Any] {
+        let statuses = host.agents()
+        guard statuses.contains(where: { $0.agent == agent && $0.isRunning }) else {
+            throw RelayAppCommandError(Self.notRunning(agent, statuses))
+        }
+        let changed = !statuses.contains { $0.agent == agent && $0.isActive }
+        if changed, !host.agentAction(.switchTo(agent)) {
+            throw RelayAppCommandError("Relay Runner could not switch to \(agent.name).")
+        }
+        return ["agent": agent.slug, "changed": changed, "agents": host.agents().map(\.json)]
+    }
+
+    private func stopAgent(_ agent: SessionAgent) throws -> [String: Any] {
+        let running = host.agents().contains { $0.agent == agent && $0.isRunning }
+        if running, !host.agentAction(.stop(agent)) {
+            throw RelayAppCommandError("Relay Runner could not stop \(agent.name).")
+        }
+        return ["agent": agent.slug, "stopped": running, "agents": host.agents().map(\.json)]
+    }
+
+    private static func notRunning(_ agent: SessionAgent, _ statuses: [SessionAgent.Status]) -> String {
+        let running = statuses.filter(\.isRunning).map(\.agent.name)
+        return "\(agent.name) is not running. Running: \(running.isEmpty ? "none" : running.joined(separator: ", ")). Start it with start_session."
+    }
+
+    // MARK: Notetaker
+
+    private func notetaker(_ a: Arguments) throws -> [String: Any] {
+        let action = try a.requiredString("action")
+        guard Self.noteActions.contains(action) else {
+            throw RelayAppCommandError("Unknown notetaker action '\(action)'. Actions: \(Self.noteActions.joined(separator: ", ")).")
+        }
+        let phase = host.notePhase()
+        let wheel: SessionWheelNoteAction?
+        switch (action, phase) {
+        case ("start", .idle), ("start", .saved):
+            if session.perform(.state).session != .noSession {
+                try a.requireConfirm("starting a note ends every running agent session, this one included, as the Workspace's Start Notetaker does")
+            }
+            wheel = .recording
+        case ("start", .preparing), ("start", .recording), ("start", .paused),
+             ("pause", .paused), ("resume", .recording),
+             ("save", .transcribing), ("save", .stopping):
+            wheel = nil
+        case ("pause", .recording), ("resume", .paused):
+            wheel = .pause
+        case ("save", .recording), ("save", .paused):
+            wheel = .recording
+        case ("cancel", _) where SessionWheelNoteAction.cancel.isEnabled(for: phase):
+            try a.requireConfirm("cancel discards the note in progress")
+            wheel = .cancel
+        default:
+            throw RelayAppCommandError("The Notetaker cannot \(action) while it is \(phase.rawValue).")
+        }
+        if let wheel, !host.noteAction(wheel) {
+            throw RelayAppCommandError("Relay Runner could not \(action) the Notetaker.")
+        }
+        var result = Self.json(host.notePhase())
+        result["action"] = action
+        result["changed"] = wheel != nil
+        return result
+    }
+
+    static func json(_ phase: MeetingNoteCoordinatorPhase) -> [String: Any] {
+        ["phase": phase.rawValue, "taking_notes": phase.ownsForeground]
+    }
+
+    // MARK: Updates
+
+    private func checkForUpdate() async throws -> [String: Any] {
+        guard host.updateStatus().updaterAvailable else { throw RelayAppCommandError(Self.updaterUnavailable) }
+        let status = await host.checkForUpdate()
+        if let error = status.error { throw RelayAppCommandError("The update check failed: \(error)") }
+        var result = host.status()["app"] as? [String: Any] ?? [:]
+        result["update_available"] = status.availableVersion != nil
+        result["available_version"] = status.availableVersion.map { $0 as Any } ?? NSNull()
+        return result
+    }
+
+    private func installUpdate() throws -> [String: Any] {
+        let status = host.updateStatus()
+        guard status.updaterAvailable else { throw RelayAppCommandError(Self.updaterUnavailable) }
+        guard let version = status.availableVersion else {
+            throw RelayAppCommandError("No update is available. Call check_for_update first.")
+        }
+        if let reason = host.installUpdate() { throw RelayAppCommandError(reason) }
+        return [
+            "started": true,
+            "available_version": version,
+            "message": "Sparkle's update window is showing \(version). The user confirms Install there, then Relay Runner relaunches.",
+        ]
+    }
+
+    nonisolated static let updaterUnavailable = "Updates run only in the installed Relay Runner in Applications."
 
     // MARK: Keep Awake
 
@@ -593,6 +808,15 @@ private struct Arguments {
             throw RelayAppCommandError("\(key) must be true or false.")
         }
         return number.boolValue
+    }
+
+    /// One of the four named agents, by slug or name.
+    func agent() throws -> SessionAgent {
+        let given = try requiredString("agent")
+        guard let agent = SessionAgent(choice: given) else {
+            throw RelayAppCommandError("Unknown agent '\(given)'. Choose Puck, Isabella, George or Sky.")
+        }
+        return agent
     }
 
     func requireConfirm(_ effect: String) throws {

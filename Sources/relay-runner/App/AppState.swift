@@ -195,6 +195,8 @@ final class AppState {
         didSet { syncCommandCaptureOwnership() }
     }
     @ObservationIgnored private let checkForUpdatesAction: @MainActor () -> Void
+    /// RR-609: Sparkle, for Relay App's update check and install.
+    @ObservationIgnored private weak var updater: RelayUpdaterController?
     @ObservationIgnored private let refreshBundledOrchestratorDaemon: () async -> OrchestratorDaemonRefreshResult
     @ObservationIgnored private let refreshBundledServicesOnLaunch: Bool
     @ObservationIgnored let keepAwake = KeepAwakeController()
@@ -979,6 +981,7 @@ final class AppState {
         }
     ) {
         self.checkForUpdatesAction = checkForUpdates
+        self.updater = updater
         programBoardOverlay.setUpdater(updater)
         self.refreshBundledOrchestratorDaemon = refreshBundledOrchestratorDaemon
         self.refreshBundledServicesOnLaunch = RelayUpdaterController.shouldStartAutomatically(
@@ -5832,11 +5835,64 @@ final class AppState {
         case .workspace: programBoardOverlay.showWork()
         case .notetaker: programBoardOverlay.showNotes()
         case .terminal: programBoardOverlay.showTerminal()
+        case .history: programBoardOverlay.showHistory()
         case .settings(let page):
             if let page { requestedSettingsCategory = page }
             programBoardOverlay.showSettings()
         }
         return nil
+    }
+
+    /// RR-609: the session wheel's agent and Notetaker paths, the toggle's
+    /// close, Sparkle and the Workspace's diagnostics export.
+    func performRelayAppAgentAction(_ action: SessionWheelAgentAction) -> Bool {
+        performAgentWheelAction(action)
+    }
+
+    var relayAppNotePhase: MeetingNoteCoordinatorPhase { meetingNoteSnapshot.phase }
+
+    func performRelayAppNoteAction(_ action: SessionWheelNoteAction) -> Bool {
+        performNoteWheelAction(action)
+    }
+
+    var relayAppWorkspaceWindow: RelayAppWorkspaceWindow { programBoardOverlay.relayAppWindow }
+
+    func closeRelayAppWorkspace() { programBoardOverlay.hide() }
+
+    var relayAppUpdateStatus: RelayAppUpdateStatus {
+        // Relay App commands run on the main actor.
+        MainActor.assumeIsolated {
+            RelayAppUpdateStatus(updaterAvailable: updater?.canUpdate ?? false,
+                                 availableVersion: updater?.availableVersion,
+                                 error: updater?.lastCheckError)
+        }
+    }
+
+    @MainActor
+    func checkRelayAppUpdate() async -> RelayAppUpdateStatus {
+        await updater?.refreshUpdateInformation()
+        return relayAppUpdateStatus
+    }
+
+    func installRelayAppUpdate() -> String? {
+        MainActor.assumeIsolated {
+            guard let updater, updater.canUpdate else { return RelayAppCommands.updaterUnavailable }
+            updater.checkForUpdates()
+            return nil
+        }
+    }
+
+    @MainActor
+    func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError> {
+        let directory = RelayDiagnostics.shared.journalDirectory
+            .deletingLastPathComponent().appendingPathComponent("exports", isDirectory: true)
+        return await withCheckedContinuation { continuation in
+            programBoardOverlay.exportSupportBundle(into: directory) { result in
+                continuation.resume(returning: result.mapError {
+                    RelayAppCommandError("Diagnostics export failed: \($0.localizedDescription)")
+                })
+            }
+        }
     }
 
     @MainActor

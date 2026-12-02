@@ -118,15 +118,15 @@ enum AppTools {
         [
             AppTool(
                 name: "app_status",
-                description: "Report Relay Runner's state as JSON: app version and build, the session (state, project), the four named agents (name, slug, whether each is running, which is active), Relay Remote (Remote mode, paired device count, Remote Login, pairing phase), privacy permissions and Keep Awake. Read-only.",
+                description: "Report Relay Runner's state as JSON: app version and build, the session (state, project), the four named agents (name, slug, whether each is running, which is active) and focused_agent (the one voice turns and replies go to), the Notetaker phase, the Workspace window (closed, docked under the notch or detached, and its tab), whether an update is known to be available, Relay Remote (Remote mode, paired device count, Remote Login, pairing phase), privacy permissions and Keep Awake. Read-only.",
                 properties: [:],
                 client: client
             ),
             AppTool(
                 name: "navigate",
-                description: "Show a Relay Runner surface: the Workspace board, the Notetaker, the session Terminal, or Settings, optionally on a specific page. Idempotent; it only opens or focuses the surface.",
+                description: "Show a Relay Runner surface: the Workspace board, the Notetaker, the session Terminal, History, or Settings, optionally on a specific page. Idempotent; it only opens or focuses the surface. close_workspace closes it.",
                 properties: [
-                    "destination": ["type": "string", "enum": ["workspace", "notetaker", "terminal", "settings"]],
+                    "destination": ["type": "string", "enum": ["workspace", "notetaker", "terminal", "history", "settings"]],
                     "settings_page": ["type": "string", "enum": settingsPages, "description": "Only with destination settings. speech_to_text opens the Transcription page, text_to_speech the Speech page and awareness the Interface page; without a page Settings opens on General."],
                 ],
                 required: ["destination"],
@@ -176,6 +176,56 @@ enum AppTools {
                 description: "End every running session, as the menu's End Session does. Destructive: requires confirm: true. Reports whether anything was running.",
                 properties: [:],
                 requiresConfirm: true,
+                client: client
+            ),
+            AppTool(
+                name: "switch_agent",
+                description: "Make a running agent the one the user talks to, as the session wheel's \"Switch to <agent>\" does: voice turns, replies and speech go to it next. Idempotent: switching to the focused agent changes nothing. An agent that is not running is refused; start it with start_session.",
+                properties: ["agent": ["type": "string", "description": "puck, isabella, george or sky (its name also works)."]],
+                required: ["agent"],
+                client: client
+            ),
+            AppTool(
+                name: "stop_agent",
+                description: "Stop one running agent, as the session wheel's \"Stop <agent>\" does; the others keep running. Its conversation is kept and resumes when start_session starts it again. Destructive: requires confirm: true. Reports whether it was running. end_session stops every agent.",
+                properties: ["agent": ["type": "string", "description": "puck, isabella, george or sky (its name also works)."]],
+                required: ["agent"],
+                requiresConfirm: true,
+                client: client
+            ),
+            AppTool(
+                name: "notetaker",
+                description: "Drive the Notetaker as the Workspace and session wheel do: start a note, pause or resume it, save it (stop and keep it), or cancel it (discard it). Starting a note ends every running agent session, this one included, so it needs confirm: true while any agent runs; cancel always needs confirm: true. Idempotent where it can be: pausing a paused note changes nothing. Returns the phase (idle, preparing, recording, paused, transcribing, stopping, cancelling, saved, interrupted, error); poll app_status as it moves on.",
+                properties: [
+                    "action": ["type": "string", "enum": ["start", "pause", "resume", "save", "cancel"]],
+                    "confirm": ["type": "boolean", "description": "Needed for cancel, and for start while an agent runs. Pass it only when the user asked for that effect."],
+                ],
+                required: ["action"],
+                client: client
+            ),
+            AppTool(
+                name: "close_workspace",
+                description: "Close the Workspace window as the toggle does: a detached window docks back under the notch, then closes. It never ends a session. Idempotent: reports whether it was open. navigate opens it again.",
+                properties: [:],
+                client: client
+            ),
+            AppTool(
+                name: "check_for_update",
+                description: "Ask quietly whether a newer Relay Runner release exists, without showing any window. Returns the installed version and build, update_available and available_version. Only the installed copy in Applications can check.",
+                properties: [:],
+                client: client
+            ),
+            AppTool(
+                name: "install_update",
+                description: "Install the release check_for_update found, as the Workspace's Update button does: Sparkle's update window opens and the user confirms Install there, then Relay Runner relaunches, which stops every running session. Destructive: requires confirm: true; call it only when the user asked to install.",
+                properties: [:],
+                requiresConfirm: true,
+                client: client
+            ),
+            AppTool(
+                name: "export_diagnostics",
+                description: "Export the diagnostics support bundle the Workspace offers (an allowlisted local event timeline without transcripts, repositories or credentials) to a zip file, with no save panel. Returns its path; nothing is uploaded.",
+                properties: [:],
                 client: client
             ),
             AppTool(

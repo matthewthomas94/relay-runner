@@ -25,6 +25,10 @@ final class DesktopMCPTests: XCTestCase {
         XCTAssertTrue(compact.contains("mcp__relay-desktop__get_relay_instructions"))
         XCTAssertTrue(compact.contains("`snapshot`"))
         XCTAssertTrue(compact.contains("mcp__relay-vision__screenshot"))
+        // RR-609: never drive Relay Runner's own UI.
+        XCTAssertTrue(compact.contains("Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"))
+        XCTAssertTrue(Instructions.payload.contains("**Never drive Relay Runner's UI.**"))
+        XCTAssertTrue(Instructions.payload.contains("Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"))
 
         let codex = MCPServer()
         let codexResult = try await initialize(codex, client: "codex-mcp-client")
