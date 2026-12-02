@@ -545,7 +545,7 @@ final class LocalDownloadServer: @unchecked Sendable {
 
         switch behaviour {
         case .cutAfter(let count):
-            send(connection, head: head, payload: payload.prefix(count), close: true)
+            send(connection, head: head, payload: payload.prefix(count), close: true, settle: Self.cutSettle)
         case .stallAfter(let count):
             send(connection, head: head, payload: payload.prefix(count), close: false)
         default:
@@ -553,10 +553,19 @@ final class LocalDownloadServer: @unchecked Sendable {
         }
     }
 
-    private func send(_ connection: NWConnection, head: String, payload: Data, close: Bool) {
+    /// RR-608: closing the moment the last byte is handed to the network can
+    /// let the client see the close before it has taken the bytes still in
+    /// flight, and drop them: on CI's macOS 15 a cut at 512 KB left between 0
+    /// and 522,799 bytes on disk. A cut waits this long after its last byte, well
+    /// inside the downloaders' stall timeouts, so it lands where it was planned.
+    static let cutSettle: TimeInterval = 1
+
+    private func send(_ connection: NWConnection, head: String, payload: Data, close: Bool,
+                      settle: TimeInterval = 0) {
         lock.withLock { sent += payload.count }
-        connection.send(content: Data(head.utf8) + payload, completion: .contentProcessed { _ in
-            if close { connection.cancel() }
+        connection.send(content: Data(head.utf8) + payload, completion: .contentProcessed { [queue] _ in
+            guard close else { return }
+            queue.asyncAfter(deadline: .now() + settle) { connection.cancel() }
         })
     }
 }
