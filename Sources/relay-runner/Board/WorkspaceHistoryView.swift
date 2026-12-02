@@ -37,7 +37,7 @@ struct WorkspaceHistoryView: View {
             }
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.historyLoaded)
-        .task { await model.refresh() }
+        .task { await model.refresh(quiet: true) }
     }
 
     /// RR-604: what stands in for History while its first list loads, and
@@ -124,7 +124,7 @@ struct WorkspaceHistoryView: View {
         .frame(width: 940, height: 640)
         .background(BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, panelGlass: true))
         .clipShape(RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, style: .continuous))
-        .task { await model.refresh() }
+        .task { await model.refresh(quiet: true) }
     }
 
     private var header: some View {

@@ -16,6 +16,8 @@ struct SettingsMenuOptions<Value: Hashable>: View {
     private var rowHeight: CGFloat { subtitle == nil ? 28 : 48 }
     private static var rowSpacing: CGFloat { GraphicalTheme.spaceXXS }
     private static var popoverPadding: CGFloat { GraphicalTheme.spaceXXS }
+    /// Concentric with the menu: its corner radius less the padding around the rows.
+    static var rowCornerRadius: CGFloat { BoardDarkSurfaceStyle.floatingPanelCornerRadius - popoverPadding }
 
     private var contentHeight: CGFloat {
         CGFloat(options.count) * rowHeight + CGFloat(max(0, options.count - 1)) * Self.rowSpacing
@@ -57,9 +59,9 @@ struct SettingsMenuOptions<Value: Hashable>: View {
                             .padding(.horizontal, GraphicalTheme.spaceS)
                             .frame(height: rowHeight)
                             // The highlighted option lifts to the active action fill,
-                            // as a hovered project row does.
+                            // as a hovered project row does, concentric with the menu.
                             .background {
-                                RoundedRectangle(cornerRadius: GraphicalTheme.radiusXS, style: .continuous)
+                                RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
                                     .fill(BoardDarkSurfaceStyle.cardActiveFill)
                                     .opacity(focusedIndex == index ? 1 : 0)
                             }

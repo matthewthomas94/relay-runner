@@ -181,6 +181,9 @@ final class WorkspaceHistoryViewModel {
     /// False until the first history fetch finishes, so History shows a
     /// skeleton rather than an empty list while it loads.
     var historyLoaded = false
+    /// The skeleton stays at least this long on the first load, so a fast
+    /// fetch settles into the list once rather than flashing past it.
+    static let minimumSkeletonDuration: TimeInterval = 0.6
     var errorMessage: String?
     /// Shown inside the open ticket, as the Notes detail shows its errors.
     var detailErrorMessage: String?
@@ -216,10 +219,14 @@ final class WorkspaceHistoryViewModel {
         )
     }
 
-    func refresh() async {
-        isLoading = true
+    /// `quiet` refreshes a list already showing without dimming it, as
+    /// returning to the History tab does.
+    func refresh(quiet: Bool = false) async {
+        let dims = !(quiet && historyLoaded)
+        if dims { isLoading = true }
         errorMessage = nil
         let submitted = query
+        let skeletonShownAt = historyLoaded ? nil : Date()
         do {
             let response = try await OrchestratorClient.fetchArtifactHistory(
                 repoPath: repoPath,
@@ -231,8 +238,12 @@ final class WorkspaceHistoryViewModel {
         } catch {
             errorMessage = Self.message(for: error)
         }
+        if let skeletonShownAt {
+            let remaining = Self.minimumSkeletonDuration - Date().timeIntervalSince(skeletonShownAt)
+            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+        }
         historyLoaded = true
-        isLoading = false
+        if dims { isLoading = false }
     }
 
     func search() async {

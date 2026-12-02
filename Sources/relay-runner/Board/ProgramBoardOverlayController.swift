@@ -644,11 +644,13 @@ final class ProgramBoardOverlayController {
         show(initialTab: lastSelectedTab, recognizedAt: recognizedAt)
     }
 
+    /// `activating` also makes Relay Runner the active app, so a window
+    /// raised from behind another app stays in front (the session wheel).
     @discardableResult
-    func showWork() -> Bool {
+    func showWork(activating: Bool = false) -> Bool {
         if isVisible {
             selectWorkspaceTab(.work)
-            bringDetachedWindowForward()
+            bringDetachedWindowForward(activating: activating)
             return true
         }
         return show(initialTab: .work)
@@ -904,9 +906,13 @@ final class ProgramBoardOverlayController {
         }
         contentLoadBlocked = opening.contentLoadBlocked
         model.prepareForOpening()
-        // Opening resets History, and the cached view still showing it gets no
-        // fresh onAppear to start it again, so start it here.
-        if workspace.selectedTab == .history { beginHistory() }
+        // Opening resets History. Start it here and load its list in the
+        // background, so the History tab opens on its list rather than a
+        // skeleton, and the cached view gets it without a fresh onAppear.
+        beginHistory()
+        if let history = model.history, !history.historyLoaded {
+            Task { await history.refresh(quiet: true) }
+        }
         model.theme = themeResolver?()
         model.hasActiveSession = sessionActiveProvider()
         model.runningSessionPaths = runningSessionPathsProvider()
@@ -1008,6 +1014,7 @@ final class ProgramBoardOverlayController {
         revealContainer = container
         dismissInFlight = false
         isVisible = true
+        workspace.isClosing = false
         revealGeneration += 1
         let generation = revealGeneration
         missionControlObserver.start()
@@ -1138,38 +1145,38 @@ final class ProgramBoardOverlayController {
         }
     }
 
-    func showNotes() {
+    func showNotes(activating: Bool = false) {
         if isVisible {
             selectWorkspaceTab(.notes)
-            bringDetachedWindowForward()
+            bringDetachedWindowForward(activating: activating)
         } else {
             show(initialTab: .notes)
         }
     }
 
-    func showSettings() {
+    func showSettings(activating: Bool = false) {
         guard settingsContentProvider != nil else { return }
         if isVisible {
             selectWorkspaceTab(.systemSettings)
-            bringDetachedWindowForward()
+            bringDetachedWindowForward(activating: activating)
         } else {
             show(initialTab: .systemSettings)
         }
     }
 
-    func showTerminal() {
+    func showTerminal(activating: Bool = false) {
         if isVisible {
             selectWorkspaceTab(.terminal)
-            bringDetachedWindowForward()
+            bringDetachedWindowForward(activating: activating)
         } else {
             show(initialTab: .terminal)
         }
     }
 
-    func showHistory() {
+    func showHistory(activating: Bool = false) {
         if isVisible {
             selectWorkspaceTab(.history)
-            bringDetachedWindowForward()
+            bringDetachedWindowForward(activating: activating)
         } else {
             show(initialTab: .history)
         }
@@ -1258,6 +1265,7 @@ final class ProgramBoardOverlayController {
             container.prepareForOpening(startsLoading: contentLoadBlocked)
         }
         isVisible = true
+        workspace.isClosing = false
         revealGeneration += 1
         let generation = revealGeneration
         missionControlObserver.start()
@@ -1351,27 +1359,41 @@ final class ProgramBoardOverlayController {
         let panelToDismiss = panel
         let container = revealContainer ?? panelToDismiss?.contentView as? BoardRevealContainerView
         if let container {
-            dockIfDetached(container: container) {
-                container.animateDismiss(
-                    firstMotion: {
-                        probe.log("command_to_first_motion")
-                    },
-                    completion: { [weak self, weak panelToDismiss] in
-                        guard let panelToDismiss else { return }
-                        if let self, self.revealContainer !== container { return }
-                        panelToDismiss.orderOut(nil)
-                        probe.log("command_to_hidden")
-                        if let self, self.panel === panelToDismiss {
-                            self.dismissInFlight = false
-                        }
-                    }
-                )
+            // The tabs leave first; the window moves into the notch after.
+            workspace.isClosing = true
+            let generation = revealGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + WorkspaceTabMotion.exitBeforeDock) { [weak self] in
+                guard let self, self.revealGeneration == generation, !self.isVisible else { return }
+                self.dockAndDismiss(container: container, panelToDismiss: panelToDismiss, probe: probe)
             }
         } else {
             panelToDismiss?.orderOut(nil)
             probe.log("command_to_hidden")
             revealContainer = nil
             dismissInFlight = false
+        }
+    }
+
+    private func dockAndDismiss(
+        container: BoardRevealContainerView,
+        panelToDismiss: BoardOverlayPanel?,
+        probe: WorkspaceLatencyProbe
+    ) {
+        dockIfDetached(container: container) {
+            container.animateDismiss(
+                firstMotion: {
+                    probe.log("command_to_first_motion")
+                },
+                completion: { [weak self, weak panelToDismiss] in
+                    guard let panelToDismiss else { return }
+                    if let self, self.revealContainer !== container { return }
+                    panelToDismiss.orderOut(nil)
+                    probe.log("command_to_hidden")
+                    if let self, self.panel === panelToDismiss {
+                        self.dismissInFlight = false
+                    }
+                }
+            )
         }
     }
 
@@ -1911,7 +1933,7 @@ final class ProgramBoardOverlayController {
         setPanelKeyEligible(
             model.creating != nil
                 || model.editing != nil
-                || model.history != nil
+                || (model.history != nil && workspace.selectedTab == .history)
                 || model.selectedNoteDetail != nil
                 || workspace.selectedTab.requiresKeyWindow
         )

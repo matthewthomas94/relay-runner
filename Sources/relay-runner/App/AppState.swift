@@ -1133,10 +1133,12 @@ final class AppState {
             guard let self, self.allowsAppShellAccess else { return }
             if self.overlayController == nil { self.startOverlay() }
             switch shortcut {
-            case .workspace: self.programBoardOverlay.showWork()
-            case .noteTaker: self.programBoardOverlay.showNotes()
-            case .settings: self.programBoardOverlay.showSettings()
-            case .history: self.programBoardOverlay.showHistory()
+            // Activating keeps a window raised from behind another app in
+            // front once the wheel closes.
+            case .workspace: self.programBoardOverlay.showWork(activating: true)
+            case .noteTaker: self.programBoardOverlay.showNotes(activating: true)
+            case .settings: self.programBoardOverlay.showSettings(activating: true)
+            case .history: self.programBoardOverlay.showHistory(activating: true)
             }
         }
         sessionWheel.closeWorkspace = { [weak self] in self?.programBoardOverlay.hide() }
@@ -1168,7 +1170,7 @@ final class AppState {
         sessionWheel.openTerminal = { [weak self] in
             guard let self, self.allowsAppShellAccess else { return }
             if self.overlayController == nil { self.startOverlay() }
-            self.programBoardOverlay.showTerminal()
+            self.programBoardOverlay.showTerminal(activating: true)
         }
         sessionWheel.agentAction = { [weak self] in self?.performAgentWheelAction($0) ?? false }
         self.updateRelaunchObserver = NotificationCenter.default.addObserver(

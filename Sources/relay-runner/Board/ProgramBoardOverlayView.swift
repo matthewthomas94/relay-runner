@@ -140,6 +140,13 @@ private struct ProgramBoardLeavingTransition: Transition {
 }
 
 private extension AnyTransition {
+    /// Workspace tab pages blur and shrink out while the new page blurs and
+    /// grows in at once, with no rest between them, so a switch answers
+    /// straight away and the screen never flashes empty.
+    static var workspaceTabPage: AnyTransition {
+        programBoardLeaving(.surface)
+    }
+
     /// Pass `replacing` for a view that takes the place of one leaving, such
     /// as a page keyed by selection: it arrives only once the outgoing view
     /// has finished its exit.
@@ -331,7 +338,6 @@ struct ProgramBoardOverlayView: View {
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.history?.repoPath)
         .onAppear(perform: onHistoryStart)
         .onChange(of: model.selectedProjectPath) { _, _ in onHistoryStart() }
-        .onDisappear(perform: onHistoryClose)
     }
 
     private var notesLibrary: some View {
@@ -454,7 +460,7 @@ struct ProgramBoardOverlayView: View {
                 // Starting is the page's primary action; Stop steps back to secondary.
                 SettingsActionButton(
                     title: note.title,
-                    icon: nil,
+                    icon: note.icon,
                     prominence: ownsNote ? .secondary : .primary,
                     isEnabled: ownsNote || ProgramNoteControlPolicy.canStart(
                         selectedProjectPath: model.selectedSessionProjectPath
@@ -580,7 +586,8 @@ struct ProgramBoardOverlayView: View {
             .blur(radius: backgroundBlurRadius)
             .zIndex(2)
 
-            // Tabs, and the Workspace states within the work tab, swap as pages.
+            // Tabs, and the Workspace states within the work tab, swap as pages:
+            // the old page blurs out as the new one blurs in, with no gap.
             ZStack(alignment: .topLeading) {
                 if workspace.selectedTab == .terminal,
                    let terminalContent = terminalContent(workspace.isGeneralContext ? nil : workspace.contextPath) {
@@ -593,7 +600,7 @@ struct ProgramBoardOverlayView: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
                     .allowsHitTesting(!modalPresentation.isVisible)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .systemSettings, let settingsContent {
                     VStack(spacing: 0) {
                         settingsContent
@@ -604,21 +611,21 @@ struct ProgramBoardOverlayView: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                     .blur(radius: backgroundBlurRadius)
                     .allowsHitTesting(!modalPresentation.isVisible)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .history {
                     historyTab
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
                         .frame(height: surfaceHeight)
-                        .transition(.programBoardLeaving(.surface, replacing: true))
+                        .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .notes {
                     notesLibrary
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
                         .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
                         .padding(.bottom, 20)
                         .frame(height: surfaceHeight)
-                        .transition(.programBoardLeaving(.surface, replacing: true))
+                        .transition(.workspaceTabPage)
                 } else if workspace.showsWorkTab {
                     let contentPresentation = boardContentPresentation
                     VStack(spacing: 0) {
@@ -661,7 +668,7 @@ struct ProgramBoardOverlayView: View {
                     .blur(radius: backgroundBlurRadius)
                     .allowsHitTesting(!modalPresentation.isVisible)
                     .id(contentPresentation)
-                    .transition(.programBoardLeaving(.surface, replacing: true))
+                    .transition(.workspaceTabPage)
                 }
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: workspace.selectedTab)
@@ -4646,6 +4653,8 @@ enum ProgramNoteControlPolicy {
 struct ProgramNoteToolbarPresentation: Equatable {
     let title: String
     let help: String
+    /// Start Notetaker leads with the microphone, as the wheel's note slot does.
+    var icon: LucideIcon? = nil
 
     static func resolve(phase: MeetingNoteCoordinatorPhase) -> ProgramNoteToolbarPresentation {
         if phase == .cancelling {
@@ -4661,7 +4670,8 @@ struct ProgramNoteToolbarPresentation: Equatable {
             )
             : ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
-                help: "Record new note"
+                help: "Record new note",
+                icon: .mic
             )
     }
 }
