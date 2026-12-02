@@ -1410,10 +1410,6 @@ struct ProgramTicketDetail: Equatable, Identifiable {
         Self.clean(ticket?.title) ?? Self.clean(item.title) ?? "Untitled work"
     }
 
-    var projectName: String {
-        Self.clean(identity?.projectName) ?? Self.clean(item.project?.name) ?? "Unknown project"
-    }
-
     var imageAttachmentPaths: [String] {
         ticket.map { TicketParser.extractImageAttachmentPaths($0.body) } ?? []
     }
@@ -2072,6 +2068,12 @@ final class ProgramBoardViewModel {
 
     func clearSelectedTicket() {
         selectedTicketDetail = nil
+    }
+
+    /// RR-593: a deleted note leaves its list and columns at once, before the
+    /// library reloads.
+    func removeNote(id: String) {
+        noteItems.removeAll { $0.id == id }
     }
 
     func beginNoteDetail(_ item: ProgramBoardNoteItem) {

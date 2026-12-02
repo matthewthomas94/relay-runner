@@ -1587,6 +1587,7 @@ final class ProgramBoardOverlayController {
                     projectScopeToken: GlobalNoteStore.requestPath(item.projectPath).isEmpty ? nil : self.projectScopeTokenProvider(item.projectPath)
                 )
                 if self.model.selectedNoteDetail?.item.id == item.id { self.closeNote() }
+                self.model.removeNote(id: item.id)
                 await self.model.refreshNotes()
             } catch {
                 if self.model.selectedNoteDetail?.item.id == item.id {

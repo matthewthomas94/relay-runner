@@ -456,6 +456,8 @@ struct SharedActionButtonChrome<Label: View>: View {
     let helpText: String
     let palette: SharedActionButtonPalette
     let action: () -> Void
+    /// Told when keyboard focus arrives or leaves.
+    let onFocusChange: ((Bool) -> Void)?
     @ViewBuilder let label: () -> Label
 
     init(
@@ -465,6 +467,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         helpText: String,
         palette: SharedActionButtonPalette,
         action: @escaping () -> Void,
+        onFocusChange: ((Bool) -> Void)? = nil,
         @ViewBuilder label: @escaping () -> Label
     ) {
         self.prominence = prominence
@@ -473,6 +476,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         self.helpText = helpText
         self.palette = palette
         self.action = action
+        self.onFocusChange = onFocusChange
         self.label = label
     }
 
@@ -511,6 +515,7 @@ struct SharedActionButtonChrome<Label: View>: View {
         .focusable(isEnabled)
         .focusEffectDisabled(SettingsLayout.systemFocusEffectDisabled)
         .focused($isFocused)
+        .onChange(of: isFocused) { _, focused in onFocusChange?(focused) }
         .onHover { isHovered = $0 }
         .animation(presentation.animationDuration > 0 ? RelayMotion.hover : nil, value: presentation)
         .accessibilityLabel(accessibilityLabel)
