@@ -2948,23 +2948,22 @@ private struct ProgramNoteDetailPanel: View {
                     .transition(.relayElement)
             }
 
-            if detail.isLoading {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Opening note…")
-                        .font(AppTypography.font(.supporting))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
+            // RR-604: while the note opens, a skeleton of its chat stands in.
+            ZStack {
+                if detail.isLoading {
+                    SkeletonLoader(layout: .chat, label: "Opening note")
+                        .transition(.dotDisintegrateReplacing)
+                } else {
+                    NoteChatPanel(
+                        chat: chat,
+                        scope: .note(noteID: detail.item.card.noteID, projectPath: detail.item.projectPath),
+                        placeholder: "Ask about this note",
+                        hintTitle: "Ask about this note",
+                        hintDetail: "Answers draw on its summary and transcript."
+                    )
+                    .transition(.relayAfterDots(.surface))
                 }
-                .transition(.relayReplacing(.element))
             }
-
-            NoteChatPanel(
-                chat: chat,
-                scope: .note(noteID: detail.item.card.noteID, projectPath: detail.item.projectPath),
-                placeholder: "Ask about this note",
-                hintTitle: "Ask about this note",
-                hintDetail: "Answers draw on its summary and transcript."
-            )
             .frame(maxHeight: .infinity)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: motionState)

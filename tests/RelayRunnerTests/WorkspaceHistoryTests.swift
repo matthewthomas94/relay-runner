@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import relay_runner
 
@@ -245,5 +247,48 @@ final class WorkspaceHistoryTests: XCTestCase {
         XCTAssertTrue(view.contains("ProgramIconButton(icon: .x, help: \"Close ticket\")"))
         XCTAssertTrue(view.contains("ProgramDetailActionButton("))
         XCTAssertFalse(view.contains(".disabled(model.detail?.availability"), "Buttons carry their own disabled style")
+    }
+
+    /// RR-604: while its first list loads, History shows one dot-matrix
+    /// skeleton across both panels, the list and the chat, as the Note
+    /// taker does; while a ticket opens, a skeleton of its chat. No spinner.
+    @MainActor
+    func testHistoryLoadsBehindFullSkeletonsWithoutASpinner() throws {
+        XCTAssertEqual(WorkspaceHistoryView.loadingLayout, .history)
+        XCTAssertEqual(WorkspaceHistoryView.openingLayout, .chat)
+        let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
+        let panels = SkeletonLoaderView.panels(for: .history, in: bounds)
+        XCTAssertEqual(panels.count, 2, "The list's panel and the chat's panel")
+        XCTAssertEqual(panels.first?.minX, bounds.minX)
+        XCTAssertEqual(panels.last?.maxX, bounds.maxX)
+        let bones = SkeletonLoaderView.bones(for: .history, in: bounds)
+        for panel in panels {
+            XCTAssertTrue(bones.contains { $0.style == .fill && panel.contains($0.rect) }, "Dots in \(panel)")
+        }
+
+        let model = WorkspaceHistoryViewModel(repoPath: "/tmp/rr604-history", projectName: "repo", projectScopeToken: nil)
+        let host = NSHostingView(rootView: WorkspaceHistoryView(
+            model: model, chat: WorkspaceHistoryChatModel(), onClose: {}, isEmbedded: true
+        ))
+        host.frame = bounds
+        host.layoutSubtreeIfNeeded()
+        let loading = skeletons(in: host)
+        XCTAssertEqual(loading.map(\.skeleton), [.history], "One skeleton covers the whole tab")
+        XCTAssertEqual(loading.first.map { $0.convert($0.bounds, to: host).size }, bounds.size)
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/relay-runner/Board")
+        let view = try String(contentsOf: root.appendingPathComponent("WorkspaceHistoryView.swift"), encoding: .utf8)
+        XCTAssertFalse(view.contains("ProgressView"), "History never shows a spinner")
+        XCTAssertFalse(view.contains("Opening ticket…"))
+        let start = try XCTUnwrap(view.range(of: "private func historyDetail("))
+        let end = try XCTUnwrap(view.range(of: "private func messageStrip("))
+        XCTAssertTrue(String(view[start.upperBound..<end.lowerBound]).contains("SkeletonLoader(layout: Self.openingLayout"),
+                      "An opening ticket shows the chat's skeleton")
+    }
+
+    private func skeletons(in view: NSView) -> [SkeletonLoaderView] {
+        ((view as? SkeletonLoaderView).map { [$0] } ?? []) + view.subviews.flatMap { skeletons(in: $0) }
     }
 }

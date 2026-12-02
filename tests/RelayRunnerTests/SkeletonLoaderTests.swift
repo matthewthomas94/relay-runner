@@ -19,12 +19,28 @@ final class SkeletonLoaderTests: XCTestCase {
         }
 
         let bones = SkeletonLoaderView.bones(for: .board(columnTop: boardTop), in: bounds)
+        let control = SharedActionButtonMetrics.controlHeight
         for panel in panels {
-            let cards = bones.filter { $0.style == .outline && panel.contains($0.rect) }
-            XCTAssertFalse(cards.isEmpty, "Every column shows cards")
+            let header = bones.filter { $0.style == .outline && panel.contains($0.rect) && $0.rect.minY < panel.minY + 60 }
+            XCTAssertEqual(header.count, 1, "Every column header has its action")
+            XCTAssertEqual(header.first?.rect.height, control)
+            XCTAssertEqual(header.first?.rect.maxX ?? 0, panel.maxX - ProgramBoardLayout.headerLeadingInset, accuracy: 0.001)
         }
-        let overviewCards = bones.filter { $0.style == .outline && panels[0].contains($0.rect) }
-        XCTAssertEqual(overviewCards.first?.rect.height, ProgramBoardLayout.projectCardHeight)
+        for lane in panels.dropFirst() {
+            let cards = bones.filter { $0.style == .outline && lane.contains($0.rect) && $0.rect.height > control }
+            XCTAssertFalse(cards.isEmpty, "Every lane shows ticket cards")
+            XCTAssertEqual(cards.first?.rect.minY, lane.minY + ProgramBoardLayout.workCardTopOffset)
+        }
+        // RR-604: Projects lists rows, each with its Finder button, not cards.
+        let projects = panels[0]
+        let finderButtons = bones.filter {
+            $0.style == .outline && projects.contains($0.rect) && $0.rect.minY > projects.minY + 60
+        }
+        XCTAssertEqual(finderButtons.count, 3, "Three project rows")
+        XCTAssertTrue(finderButtons.allSatisfy { $0.rect.size == CGSize(width: control, height: control) })
+        XCTAssertEqual(finderButtons.first?.rect.midY ?? 0,
+                       projects.minY + ProgramBoardLayout.projectListTopOffset + ProgramBoardLayout.projectRowHeight / 2,
+                       accuracy: 0.001)
     }
 
     func testTerminalSkeletonSketchesAWelcomeOutputAndPrompt() throws {
@@ -45,82 +61,107 @@ final class SkeletonLoaderTests: XCTestCase {
         }
     }
 
-    func testNotesSkeletonSketchesTheListAndTheOpenNote() throws {
+    func testNotesSkeletonSketchesTheListAndTheLibraryChat() throws {
         let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
         let panels = SkeletonLoaderView.panels(for: .notes, in: bounds)
-        XCTAssertEqual(panels.count, 2, "The list panel and the open note's panel")
+        XCTAssertEqual(panels.count, 2, "The list panel and the chat's panel")
         XCTAssertEqual(panels[0].width, BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width), accuracy: 0.001)
         XCTAssertEqual(panels[1].minX - panels[0].maxX, BoardSurfaceLayout.columnSpacing, accuracy: 0.001)
         XCTAssertEqual(panels[1].maxX, bounds.maxX)
         let bones = SkeletonLoaderView.bones(for: .notes, in: bounds)
-        let listEdge = panels[0].maxX
-        let outlines = bones.filter { $0.style == .outline }
-        XCTAssertGreaterThan(outlines.count, 2, "A search field and several notes")
-        for outline in outlines {
-            XCTAssertLessThanOrEqual(outline.rect.maxX, listEdge, "The list keeps to the left")
-            XCTAssertGreaterThan(outline.rect.minY, SkeletonLoaderView.notesHeaderHeight)
-        }
-        let search = try XCTUnwrap(outlines.min { $0.rect.minY < $1.rect.minY })
-        XCTAssertEqual(search.rect.height, ProgramTicketPanelStyle.compactFieldHeight)
-        let noteLines = bones.filter { $0.style == .fill && $0.rect.minX > listEdge }
-        XCTAssertGreaterThan(noteLines.count, 3, "The open note shows a title and paragraphs")
-        for bone in bones {
-            XCTAssertTrue(bounds.contains(bone.rect), "\(bone.rect)")
-        }
+        try assertListAndChat(bones, panels: panels, headerHeight: SkeletonLoaderView.notesHeaderHeight, bounds: bounds)
+        let start = try XCTUnwrap(bones.first { $0.style == .outline && $0.rect.maxY <= SkeletonLoaderView.notesHeaderHeight })
+        XCTAssertEqual(start.rect.maxX, panels[1].maxX - 22, accuracy: 0.001, "Start Notetaker sits at the header's right")
     }
 
-    func testHistorySkeletonSketchesTheListAndThePlaceholder() throws {
-        let bounds = CGRect(x: 0, y: 0, width: 940, height: 569)
-        XCTAssertEqual(SkeletonLoaderView.panels(for: .history, in: bounds), [], "History brings its own panel")
+    func testHistorySkeletonSketchesTheListAndTheHistoryChat() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
+        let panels = SkeletonLoaderView.panels(for: .history, in: bounds)
+        XCTAssertEqual(panels, SkeletonLoaderView.panels(for: .notes, in: bounds), "History's panels are the Note taker's")
         let bones = SkeletonLoaderView.bones(for: .history, in: bounds)
-        let listEdge = SkeletonLoaderView.historyListWidth
-        let outlines = bones.filter { $0.style == .outline }
-        XCTAssertGreaterThan(outlines.count, 4, "A search field, its button and several tickets")
-        for outline in outlines {
-            XCTAssertLessThanOrEqual(outline.rect.maxX, listEdge, "The list keeps to the left")
+        try assertListAndChat(bones, panels: panels, headerHeight: SkeletonLoaderView.historyHeaderHeight, bounds: bounds)
+        let picker = try XCTUnwrap(bones.first { $0.style == .outline && $0.rect.maxY <= SkeletonLoaderView.historyHeaderHeight })
+        XCTAssertEqual(picker.rect.width, SettingsLayout.controlMaxWidth, "The project picker")
+        XCTAssertEqual(picker.rect.maxX, panels[1].maxX - 22, accuracy: 0.001)
+    }
+
+    /// A title, a search field and its button over cards in the list panel;
+    /// a centred hint over a composer and its button in the chat panel.
+    private func assertListAndChat(_ bones: [SkeletonBone], panels: [CGRect], headerHeight: CGFloat, bounds: CGRect) throws {
+        let list = panels[0]
+        let chat = panels[1]
+        let listOutlines = bones.filter { $0.style == .outline && list.contains($0.rect) }
+        XCTAssertGreaterThan(listOutlines.count, 4, "A search field, its button and several cards")
+        for outline in listOutlines {
+            XCTAssertGreaterThan(outline.rect.minY, headerHeight, "The list sits under its header")
         }
-        let search = try XCTUnwrap(outlines.min { $0.rect.minY < $1.rect.minY })
+        let search = try XCTUnwrap(listOutlines.min { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) })
+        XCTAssertEqual(search.rect.minY, headerHeight + 18)
         XCTAssertEqual(search.rect.height, ProgramTicketPanelStyle.compactFieldHeight)
-        let placeholder = bones.filter { $0.rect.minX > listEdge }
-        XCTAssertEqual(placeholder.count, 3, "An icon, a title and a supporting line")
-        for bone in placeholder {
-            XCTAssertEqual(bone.rect.midX, listEdge + 1 + (bounds.width - listEdge - 1) / 2, accuracy: 0.001)
+        let title = try XCTUnwrap(bones.first { $0.style == .fill && $0.rect.maxY < headerHeight && list.contains($0.rect) })
+        XCTAssertEqual(title.rect.minX, list.minX + 22)
+
+        let composer = bones.filter { $0.style == .outline && chat.contains($0.rect) && $0.rect.minY > headerHeight }
+        XCTAssertEqual(composer.count, 2, "The composer and its send button")
+        for outline in composer {
+            XCTAssertEqual(outline.rect.maxY, chat.maxY - 20, accuracy: 0.001, "The composer sits at the bottom")
         }
+        let hint = bones.filter { $0.style == .fill && chat.contains($0.rect) }
+        XCTAssertEqual(hint.count, 2, "A hint's title and its supporting line")
+        for line in hint {
+            XCTAssertEqual(line.rect.midX, chat.midX, accuracy: 0.001)
+        }
+        for bone in bones {
+            XCTAssertTrue(panels.contains { $0.contains(bone.rect) }, "\(bone.rect)")
+        }
+    }
+
+    func testChatSkeletonSketchesTheHintAndComposer() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 700, height: 420)
+        XCTAssertEqual(SkeletonLoaderView.panels(for: .chat, in: bounds), [], "The chat sits in its pane's panel")
+        let bones = SkeletonLoaderView.bones(for: .chat, in: bounds)
+        let outlines = bones.filter { $0.style == .outline }
+        XCTAssertEqual(outlines.count, 2, "The composer and its send button")
+        XCTAssertEqual(outlines.map(\.rect.maxY), [bounds.maxY, bounds.maxY])
+        XCTAssertEqual(outlines.map(\.rect.maxX).max(), bounds.maxX)
+        XCTAssertEqual(bones.filter { $0.style == .fill }.count, 2, "The hint's title and supporting line")
         for bone in bones {
             XCTAssertTrue(bounds.contains(bone.rect), "\(bone.rect)")
         }
     }
 
-    func testHistoryListSkeletonKeepsToItsPanel() throws {
-        let bounds = CGRect(x: 0, y: 0, width: 290, height: 569)
-        XCTAssertEqual(SkeletonLoaderView.panels(for: .historyList, in: bounds), [])
-        let bones = SkeletonLoaderView.bones(for: .historyList, in: bounds)
-        XCTAssertGreaterThan(bones.filter { $0.style == .outline }.count, 4, "A search field, its button and several tickets")
-        for bone in bones {
-            XCTAssertTrue(bounds.contains(bone.rect), "\(bone.rect)")
-        }
-    }
-
-    func testSettingsSkeletonSketchesTheSidebarSettingsAndAgentCard() throws {
+    func testSettingsSkeletonSketchesTheCategoriesSettingsAndAgentCards() throws {
         let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
         let panels = SkeletonLoaderView.panels(for: .settings, in: bounds)
-        XCTAssertEqual(panels.count, 2, "The settings pane and the agent card")
-        let pane = panels[0]
-        let card = panels[1]
-        XCTAssertEqual(card.width, SettingsAgentCardLayout.width(availableWidth: bounds.width))
-        XCTAssertEqual(card.minX - pane.maxX, SettingsAgentCardLayout.spacing, accuracy: 0.001)
-        XCTAssertEqual(card.maxX, bounds.maxX)
+        XCTAssertEqual(panels.count, 2 + SessionAgent.allCases.count, "Categories, settings and one card per agent")
+        let sidebar = panels[0]
+        let pane = panels[1]
+        let gridWidth = SettingsAgentCardLayout.width(availableWidth: bounds.width)
+        XCTAssertEqual(sidebar.width, BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width), accuracy: 0.001)
+        XCTAssertEqual(pane.minX - sidebar.maxX, BoardSurfaceLayout.columnSpacing, accuracy: 0.001)
+        XCTAssertEqual(pane.maxX, bounds.maxX - gridWidth - BoardSurfaceLayout.columnSpacing, accuracy: 0.001)
+        let cards = Array(panels.dropFirst(2))
+        let expected = SettingsAgentCardLayout.gridFrames(
+            in: CGSize(width: gridWidth, height: bounds.height), spacing: BoardSurfaceLayout.columnSpacing
+        ).map { $0.offsetBy(dx: bounds.maxX - gridWidth, dy: 0) }
+        XCTAssertEqual(cards, expected)
 
         let bones = SkeletonLoaderView.bones(for: .settings, in: bounds)
-        let sidebarEdge = pane.minX + SettingsContentStyle.workspace.sidebarWidth
-        let categoryIcons = bones.filter { $0.rect.maxX <= sidebarEdge && $0.rect.size == CGSize(width: 12, height: 12) }
+        let categoryIcons = bones.filter { sidebar.contains($0.rect) && $0.rect.size == CGSize(width: 16, height: 16) }
         XCTAssertEqual(categoryIcons.count, SettingsCategory.allCases.count, "One row per category")
-        let controls = bones.filter { $0.style == .outline && $0.rect.minX > sidebarEdge && pane.contains($0.rect) }
-        XCTAssertGreaterThan(controls.count, 3, "Settings rows with their controls, and the footer action")
+        XCTAssertEqual(categoryIcons.first.map { $0.rect.midY - 24 }, ProgramBoardLayout.projectListTopOffset,
+                       "Rows start where the board's project rows do")
+        let controls = bones.filter { $0.style == .outline && pane.contains($0.rect) }
+        XCTAssertGreaterThan(controls.count, 3, "Settings rows with their controls")
         for control in controls {
             XCTAssertEqual(control.rect.height, SharedActionButtonMetrics.controlHeight)
+            XCTAssertEqual(control.rect.maxX, pane.maxX - SettingsContentStyle.workspace.detailPadding.trailing, accuracy: 0.001,
+                           "Controls keep to the right of their rows")
         }
-        XCTAssertEqual(bones.filter { card.contains($0.rect) }.count, 2, "The agent's name and subtitle")
+        for card in cards {
+            XCTAssertEqual(bones.filter { $0.style == .outline && card.contains($0.rect) }.count, 1, "The Work style picker")
+            XCTAssertGreaterThanOrEqual(bones.filter { $0.style == .fill && card.contains($0.rect) }.count, 1, "The name")
+        }
         for bone in bones {
             XCTAssertTrue(panels.contains { $0.contains(bone.rect) }, "\(bone.rect)")
         }
@@ -132,8 +173,8 @@ final class SkeletonLoaderTests: XCTestCase {
             (.terminal, CGSize(width: 900, height: 420)),
             (.notes, CGSize(width: 1_400, height: 760)),
             (.settings, CGSize(width: 1_400, height: 760)),
-            (.history, CGSize(width: 940, height: 569)),
-            (.historyList, CGSize(width: 290, height: 569)),
+            (.history, CGSize(width: 1_400, height: 760)),
+            (.chat, CGSize(width: 700, height: 420)),
         ] {
             let view = SkeletonLoaderView(layout: layout, label: BoardUpdateStatus.workingLabel)
             view.frame = CGRect(origin: .zero, size: size)

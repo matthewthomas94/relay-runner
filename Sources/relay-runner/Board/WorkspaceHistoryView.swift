@@ -23,8 +23,29 @@ struct WorkspaceHistoryView: View {
 
     /// The History tab: the title, search and archived tickets in a left
     /// panel as wide as the Workspace's Projects panel, and the open ticket in
-    /// its own panel with the project picker at its top right.
+    /// its own panel with the project picker at its top right. Until the
+    /// first list arrives a skeleton stands in for both panels, as the Note
+    /// taker's does.
     private var embeddedBody: some View {
+        ZStack {
+            if model.historyLoaded {
+                embeddedPanels
+                    .transition(.relayAfterDots(.surface))
+            } else {
+                SkeletonLoader(layout: Self.loadingLayout, label: "Loading Workspace history")
+                    .transition(.dotDisintegrateReplacing)
+            }
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.historyLoaded)
+        .task { await model.refresh() }
+    }
+
+    /// RR-604: what stands in for History while its first list loads, and
+    /// for the chat while an archived ticket opens.
+    static let loadingLayout = SkeletonLoaderLayout.history
+    static let openingLayout = SkeletonLoaderLayout.chat
+
+    private var embeddedPanels: some View {
         GeometryReader { geometry in
             HStack(alignment: .top, spacing: BoardSurfaceLayout.columnSpacing) {
                 VStack(spacing: 0) {
@@ -35,25 +56,9 @@ struct WorkspaceHistoryView: View {
                     .padding(.horizontal, 22)
                     .frame(height: Self.headerHeight)
                     messageStrips
-                    ZStack {
-                        if model.historyLoaded {
-                            historyList
-                                .opacity(model.isLoading ? 0.65 : 1)
-                                .overlay {
-                                    if model.isLoading {
-                                        ProgressView().controlSize(.small)
-                                            .accessibilityLabel("Loading Workspace history")
-                                            .transition(.relayElement)
-                                    }
-                                }
-                                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
-                                .transition(.relayAfterDots(.surface))
-                        } else {
-                            SkeletonLoader(layout: .historyList, label: "Loading Workspace history")
-                                .transition(.dotDisintegrateReplacing)
-                        }
-                    }
-                    .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.historyLoaded)
+                    historyList
+                        .opacity(model.isLoading ? 0.65 : 1)
+                        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
                 }
                 .frame(width: BoardSurfaceLayout.boardColumnWidth(rowWidth: geometry.size.width))
                 .frame(maxHeight: .infinity)
@@ -74,7 +79,6 @@ struct WorkspaceHistoryView: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.errorMessage)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.notice)
-        .task { await model.refresh() }
     }
 
     private static let headerHeight: CGFloat = 70
@@ -106,17 +110,10 @@ struct WorkspaceHistoryView: View {
                 if model.historyLoaded {
                     historySurface
                     .opacity(model.isLoading ? 0.65 : 1)
-                    .overlay {
-                        if model.isLoading {
-                            ProgressView().controlSize(.small)
-                                .accessibilityLabel("Loading Workspace history")
-                                .transition(.relayElement)
-                        }
-                    }
                     .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.isLoading)
                     .transition(.relayAfterDots(.surface))
                 } else {
-                    SkeletonLoader(layout: .history, label: "Loading Workspace history")
+                    SkeletonLoader(layout: Self.loadingLayout, label: "Loading Workspace history")
                         .transition(.dotDisintegrateReplacing)
                 }
             }
@@ -346,23 +343,22 @@ struct WorkspaceHistoryView: View {
                     .transition(.relayElement)
             }
 
-            if detail == nil, model.detailErrorMessage == nil {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Opening ticket…")
-                        .font(AppTypography.font(.supporting))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
+            // While the ticket opens, a skeleton of its chat stands in.
+            ZStack {
+                if detail == nil, model.detailErrorMessage == nil {
+                    SkeletonLoader(layout: Self.openingLayout, label: "Opening ticket")
+                        .transition(.dotDisintegrateReplacing)
+                } else {
+                    NoteChatPanel(
+                        chat: chat,
+                        scope: model.chatScope,
+                        placeholder: "Ask about this ticket",
+                        hintTitle: "Ask about this ticket",
+                        hintDetail: "Answers draw on the ticket text available on this Mac."
+                    )
+                    .transition(.relayAfterDots(.surface))
                 }
-                .transition(.relayReplacing(.element))
             }
-
-            NoteChatPanel(
-                chat: chat,
-                scope: model.chatScope,
-                placeholder: "Ask about this ticket",
-                hintTitle: "Ask about this ticket",
-                hintDetail: "Answers draw on the ticket text available on this Mac."
-            )
             .frame(maxHeight: .infinity)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.detailErrorMessage)
