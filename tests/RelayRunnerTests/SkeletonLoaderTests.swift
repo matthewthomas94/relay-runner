@@ -198,32 +198,6 @@ final class SkeletonLoaderTests: XCTestCase {
         XCTAssertNil(outline.animation(forKey: SkeletonLoaderView.shimmerKey), "Outlines stay still")
     }
 
-    func testSnakeLevelsFollowDotmSquare6() {
-        // DotmSquare6 speed=1.25 opacityBase=0.12 opacityMid=0.42 opacityPeak=1.
-        XCTAssertEqual(DotColumnSnakeAnimation.cycle, 1.2, accuracy: 0.0001)
-        let levels = DotColumnSnakeAnimation.levels
-        let expected: [Float] = [0.723, 0.534, 0.3, 0.18, 0.075]
-        XCTAssertEqual(levels.count, 5)
-        for (level, value) in zip(levels, expected) {
-            XCTAssertEqual(level, value, accuracy: 0.0001)
-        }
-        for (brighter, dimmer) in zip(levels, levels.dropFirst()) {
-            XCTAssertGreaterThan(brighter, dimmer, "The tail dims behind the head")
-        }
-        XCTAssertEqual(DotColumnSnakeAnimation.keyTimes, [0, 0.2, 0.4, 0.6, 0.8, 1])
-        XCTAssertEqual(DotColumnSnakeAnimation.delay(forPhase: 0), 0)
-        XCTAssertEqual(DotColumnSnakeAnimation.delay(forPhase: 3), 0.6 * 1.2, accuracy: 0.0001)
-
-        // Still, under Reduce Motion: Dotm's gradient along the column,
-        // mapped onto the triplet.
-        let resting = (0..<5).map(DotColumnSnakeAnimation.restingOpacity(forPhase:))
-        XCTAssertEqual(resting[0], DotColumnSnakeAnimation.remapped(0.22), accuracy: 0.0001)
-        XCTAssertEqual(resting[4], DotColumnSnakeAnimation.remapped(0.88), accuracy: 0.0001)
-        XCTAssertEqual(DotColumnSnakeAnimation.remapped(0.08), 0.12, accuracy: 0.0001, "Source base maps to the base")
-        XCTAssertEqual(DotColumnSnakeAnimation.remapped(0.34), 0.42, accuracy: 0.0001, "Source mid maps to the mid")
-        XCTAssertEqual(DotColumnSnakeAnimation.remapped(0.94), 1, accuracy: 0.0001, "Source peak maps to the peak")
-    }
-
     func testFilledBonesAreDrawnAsDotMatrices() {
         let pitch = SkeletonLoaderView.dotPitch
         let dotRadius = SkeletonLoaderView.dotDiameter / 2

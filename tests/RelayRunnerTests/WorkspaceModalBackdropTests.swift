@@ -2,9 +2,9 @@ import AppKit
 import XCTest
 @testable import relay_runner
 
-final class WorkspaceDotMatrixTests: XCTestCase {
+final class WorkspaceModalBackdropTests: XCTestCase {
     func testAGraphicalDialogShowsTheWorkspaceModalBackdropUnlessATicketModalAlreadyDoes() {
-        let dialog = ProgramWorkspaceDotMatrixPresentation.resolve(
+        let dialog = ProgramWorkspaceModalPresentation.resolve(
             showsTicketDetail: false, showsCreateTicket: false, showsEditTicket: false,
             showsSpikeFollowup: false, showsDialog: true, viewportHeight: 2000
         )
@@ -12,14 +12,14 @@ final class WorkspaceDotMatrixTests: XCTestCase {
         XCTAssertTrue(dialog.isVisible)
         XCTAssertEqual(dialog.surfaceHeight, ProgramBoardBackdropStyle.backdropHeight)
 
-        let overDetail = ProgramWorkspaceDotMatrixPresentation.resolve(
+        let overDetail = ProgramWorkspaceModalPresentation.resolve(
             showsTicketDetail: true, showsCreateTicket: false, showsEditTicket: false,
             showsSpikeFollowup: false, showsDialog: true, viewportHeight: 2000
         )
         XCTAssertEqual(overDetail.modalKind, .ticketDetail)
     }
 
-    func testWorkspaceThemeUsesDesignNavyAndPreservesExistingSpeechThemes() {
+    func testSpeechThemesAreUnchanged() {
         XCTAssertEqual(ParticleFieldRenderer.Theme.stt.baseHue, 0.04, accuracy: 0.001)
         XCTAssertEqual(ParticleFieldRenderer.Theme.stt.baseSaturation, 0.95, accuracy: 0.001)
         XCTAssertEqual(ParticleFieldRenderer.Theme.stt.fieldFraction, 0.32, accuracy: 0.001)
@@ -34,91 +34,6 @@ final class WorkspaceDotMatrixTests: XCTestCase {
         XCTAssertEqual(ParticleFieldRenderer.Theme.tts.baseHighlight.g, 0.918, accuracy: 0.001)
         XCTAssertEqual(ParticleFieldRenderer.Theme.tts.baseHighlight.b, 0.859, accuracy: 0.001)
 
-        XCTAssertEqual(ParticleFieldRenderer.Theme.workspace.baseSaturation, 0, accuracy: 0.001)
-        XCTAssertEqual(ParticleFieldRenderer.Theme.workspace.fieldFraction, 1, accuracy: 0.001)
-        XCTAssertEqual(ParticleFieldRenderer.Theme.workspace.baseHighlight.r, 0x0c / 255.0, accuracy: 0.001)
-        XCTAssertEqual(ParticleFieldRenderer.Theme.workspace.baseHighlight.g, 0x0f / 255.0, accuracy: 0.001)
-        XCTAssertEqual(ParticleFieldRenderer.Theme.workspace.baseHighlight.b, 0x13 / 255.0, accuracy: 0.001)
-    }
-
-    func testFullBoundsCoverageDoesNotChangeDefaultSpeechFieldSizing() {
-        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let host = NSView(frame: bounds)
-        host.wantsLayer = true
-
-        let speechRenderer = ParticleFieldRenderer()
-        speechRenderer.attach(to: host)
-        speechRenderer.layoutInBounds(bounds, backingScale: 1)
-        XCTAssertEqual(speechRenderer.renderedParticleFrame.height, 264, accuracy: 0.001)
-        XCTAssertEqual(speechRenderer.renderedGradientFrame, bounds)
-
-        let workspaceRenderer = ParticleFieldRenderer(coverage: .fullBounds)
-        workspaceRenderer.attach(to: host)
-        workspaceRenderer.layoutInBounds(bounds, backingScale: 1)
-        XCTAssertEqual(workspaceRenderer.renderedParticleFrame, bounds)
-        XCTAssertEqual(workspaceRenderer.renderedGradientFrame, bounds)
-    }
-
-    func testWorkspaceMatrixIsStaticWithoutChangingSpeechAnimation() {
-        let host = NSView(frame: CGRect(x: 0, y: 0, width: 80, height: 80))
-        host.wantsLayer = true
-        let renderer = ParticleFieldRenderer(coverage: .fullBounds)
-        renderer.attach(to: host)
-        renderer.layoutInBounds(host.bounds, backingScale: 1)
-
-        renderer.transition(to: .workspace, reduceMotion: false)
-        XCTAssertFalse(renderer.isAnimationRunning)
-
-        renderer.transition(to: .stt, reduceMotion: false)
-        XCTAssertTrue(renderer.isAnimationRunning)
-
-        renderer.transition(to: .stt, reduceMotion: true)
-        XCTAssertFalse(renderer.isAnimationRunning)
-
-        renderer.transition(to: nil)
-        XCTAssertFalse(renderer.isAnimationRunning)
-    }
-
-    func testWorkspaceHostNeverInterceptsPointerInput() {
-        let host = WorkspaceDotMatrixHostView(reduceMotion: true)
-        host.frame = CGRect(x: 0, y: 0, width: 80, height: 80)
-        host.layoutSubtreeIfNeeded()
-
-        XCTAssertNil(host.hitTest(NSPoint(x: 40, y: 40)))
-        XCTAssertFalse(host.isAnimationRunning)
-
-        host.update(reduceMotion: false)
-        XCTAssertTrue(host.isAnimationRunning)
-        host.stop()
-        XCTAssertFalse(host.isAnimationRunning)
-    }
-
-    func testBackdropDotsShimmerLikeTheSkeletonsInTheDesignColour() throws {
-        let host = WorkspaceDotMatrixHostView(reduceMotion: false)
-        host.frame = CGRect(x: 0, y: 0, width: 160, height: 120)
-        host.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(host.shimmerLayers.count, DotColumnSnakeAnimation.phases)
-        XCTAssertTrue(host.isAnimationRunning)
-        for layer in host.shimmerLayers {
-            // Every snake position draws dots, in the kit neutral-2.
-            XCTAssertFalse(try XCTUnwrap(layer.path).isEmpty)
-            let rgb = try XCTUnwrap(layer.fillColor?.components)
-            XCTAssertEqual(rgb[0], 0x0c / 255.0, accuracy: 0.001)
-            XCTAssertEqual(rgb[1], 0x0f / 255.0, accuracy: 0.001)
-            XCTAssertEqual(rgb[2], 0x13 / 255.0, accuracy: 0.001)
-
-            // The skeleton's snake, with its head lifted to the full colour.
-            let snake = try XCTUnwrap(layer.animation(forKey: SkeletonLoaderView.shimmerKey) as? CAKeyframeAnimation)
-            XCTAssertEqual(snake.duration, DotColumnSnakeAnimation.cycle, accuracy: 0.0001)
-            XCTAssertEqual(snake.calculationMode, .linear)
-            let values = try XCTUnwrap(snake.values as? [Float])
-            XCTAssertEqual(values.max() ?? 0, 1, accuracy: 0.0001)
-            XCTAssertEqual(values.count, DotColumnSnakeAnimation.loopValues.count)
-        }
-
-        host.update(reduceMotion: true)
-        XCTAssertFalse(host.isAnimationRunning)
     }
 
     func testPresentationCoversEveryWorkspaceModalBelowModalContent() {
@@ -133,8 +48,9 @@ final class WorkspaceDotMatrixTests: XCTestCase {
 
         XCTAssertFalse(none.isVisible)
         XCTAssertTrue(modalPresentations.allSatisfy(\.isVisible))
-        XCTAssertEqual(ProgramWorkspaceDotMatrixStyle.backgroundBlurRadius, 6)
-        XCTAssertEqual(ProgramWorkspaceDotMatrixStyle.intensity, 1)
+        XCTAssertEqual(ProgramWorkspaceModalBackdropStyle.backgroundBlurRadius, 6)
+        XCTAssertEqual(ProgramWorkspaceModalBackdropStyle.backdropOpacity, 0.55)
+        XCTAssertEqual(modalPresentations[0].backdropOpacity, 0.55)
         XCTAssertFalse(modalPresentations[0].allowsHitTesting)
         XCTAssertLessThan(modalPresentations[0].layerZIndex, modalPresentations[0].modalContentZIndex)
         XCTAssertEqual(modalPresentations[0].surfaceHeight, ProgramBoardBackdropStyle.backdropHeight)
@@ -154,20 +70,24 @@ final class WorkspaceDotMatrixTests: XCTestCase {
         )
     }
 
-    func testModalBackdropBlursBoardWithoutMaterialTintAndModalLayerOwnsBackgroundDismissal() throws {
+    func testModalBackdropIsAPlainDimOverTheBlurredBoardAndModalLayerOwnsBackgroundDismissal() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let source = root.appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
-        let backdropStart = try XCTUnwrap(contents.range(of: "private struct ProgramWorkspaceDotMatrixLayer: View"))
+        let backdropStart = try XCTUnwrap(contents.range(of: "private struct ProgramWorkspaceModalDimLayer: View"))
         let backdropEnd = try XCTUnwrap(
-            contents.range(of: "private struct ProgramWorkspaceDotMatrixView", range: backdropStart.upperBound..<contents.endIndex)
+            contents.range(of: "private struct ProgramBoardModalLayer", range: backdropStart.upperBound..<contents.endIndex)
         )
         let backdrop = String(contents[backdropStart.lowerBound..<backdropEnd.lowerBound])
 
+        // RR-599: a dim and nothing else; no dot matrix, no tinted material.
         XCTAssertFalse(backdrop.contains("Material"))
+        XCTAssertFalse(backdrop.contains("Representable"))
+        XCTAssertFalse(contents.contains("DotMatrix"))
+        XCTAssertTrue(backdrop.contains(".fill(Color.black.opacity(presentation.backdropOpacity))"))
         XCTAssertTrue(contents.contains(".blur(radius: backgroundBlurRadius)"))
         XCTAssertTrue(backdrop.contains(".allowsHitTesting(presentation.allowsHitTesting)"))
 
@@ -177,7 +97,7 @@ final class WorkspaceDotMatrixTests: XCTestCase {
         )
         let modalLayer = String(contents[modalStart.lowerBound..<modalEnd.lowerBound])
         XCTAssertTrue(modalLayer.contains("ProgramWorkspaceModalClickCatcher(onDismiss: onDismiss)"))
-        XCTAssertTrue(contents.contains(".allowsHitTesting(!dotMatrixPresentation.isVisible)"))
+        XCTAssertTrue(contents.contains(".allowsHitTesting(!modalPresentation.isVisible)"))
     }
 
     func testModalMotionUsesRelaySurfaceAndEasedChange() {
@@ -223,8 +143,8 @@ final class WorkspaceDotMatrixTests: XCTestCase {
         showsSpikeFollowup: Bool = false,
         showsHistory: Bool = false,
         viewportHeight: CGFloat = ProgramBoardBackdropStyle.backdropHeight + 100
-    ) -> ProgramWorkspaceDotMatrixPresentation {
-        ProgramWorkspaceDotMatrixPresentation.resolve(
+    ) -> ProgramWorkspaceModalPresentation {
+        ProgramWorkspaceModalPresentation.resolve(
             showsTicketDetail: showsTicketDetail,
             showsCreateTicket: showsCreateTicket,
             showsEditTicket: showsEditTicket,
