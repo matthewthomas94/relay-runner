@@ -28,19 +28,24 @@ final class BaseMacSetupHarnessTests: XCTestCase {
     func testClaudeSetsUpFromNothingThroughCutAndSlowDownloads() throws {
         // The voice model arrives through the proxy and its connection drops
         // halfway; the Claude download stalls a quarter of the way in.
-        mac.voiceServer.plan = [.cutAfter(mac.voiceBody.count / 2)]
+        let half = mac.voiceBody.count / 2
+        mac.voiceServer.plan = [.cutAfter(half)]
         mac.claudeServer.plan = [.stallAfter(mac.claudeBody.count / 4)]
 
         let installer = mac.installer()
         XCTAssertEqual(mac.run(installer, for: .claude), .succeeded)
 
         // RR-570: both downloads continued from the byte they stopped at.
+        // RR-608: the bytes on disk at the cut are checked, not the planned half.
         let voice = mac.voiceServer.requests
         XCTAssertEqual(voice.first?.range, .some(nil))
-        XCTAssertEqual(voice[1].range, "bytes=\(mac.voiceBody.count / 2)-")
+        let kept = try XCTUnwrap(Self.rangeStart(voice.dropFirst().first?.range),
+                                 "the resume asks for a range: \(voice.map(\.range))")
+        XCTAssertTrue((1...half).contains(kept), "the resume continues from bytes on disk: \(kept)")
         XCTAssertTrue(voice.allSatisfy { $0.target.hasPrefix("http://models.base-mac.invalid/") },
                       "every voice request went through the proxy: \(voice.map(\.target))")
-        XCTAssertEqual(mac.voiceServer.bodyBytesSent, 2 * mac.voiceBody.count, "no voice byte was fetched twice")
+        XCTAssertEqual(mac.voiceServer.bodyBytesSent, 2 * mac.voiceBody.count + (half - kept),
+                       "no voice byte on disk was fetched again")
         XCTAssertEqual(mac.claudeServer.requests.map(\.range).last, "bytes=\(mac.claudeBody.count / 4)-")
 
         // RR-572: Claude is installed where its installer puts it, and only Claude.
@@ -92,15 +97,18 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         XCTAssertEqual(failed, .failed(message:
             "The voice download stopped: no internet. Check your connection. "
             + "Try again picks up where it left off. Incident \(id)."))
-        XCTAssertEqual(RelayDownloader.fileSize(mac.voiceFiles[0].partial), Int64(half), "the partial download is kept")
+        // RR-608: the bytes on disk at the cut are checked, not the planned half.
+        let kept = try XCTUnwrap(RelayDownloader.fileSize(mac.voiceFiles[0].partial), "the partial download is kept")
+        XCTAssertTrue((1...Int64(half)).contains(kept), "the partial download is kept: \(kept) bytes")
         XCTAssertFalse(mac.log("claude").exists, "setup stopped at the step that failed")
 
         // The network is back. Try again, as onboarding does, in a fresh installer.
         mac.voiceServer.plan = []
         let retry = mac.installer(incident: incident)
         XCTAssertEqual(mac.run(retry, for: .claude), .succeeded)
-        XCTAssertEqual(mac.voiceServer.requests.compactMap(\.range).first, "bytes=\(half)-")
-        XCTAssertEqual(mac.voiceServer.bodyBytesSent, 2 * mac.voiceBody.count, "no voice byte was fetched twice")
+        XCTAssertEqual(mac.voiceServer.requests.compactMap(\.range).first, "bytes=\(kept)-")
+        XCTAssertEqual(mac.voiceServer.bodyBytesSent, 2 * mac.voiceBody.count + (half - Int(kept)),
+                       "no voice byte on disk was fetched again")
         XCTAssertNil(incident.incidentID, "the incident closes once setup finishes")
         mac.assertBaseMacUntouched()
     }
@@ -161,6 +169,12 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         XCTAssertEqual(mac.calls("claude").filter { $0 == "claude install" }.count, 1)
         XCTAssertTrue(mac.daemonHealthy())
         mac.assertBaseMacUntouched()
+    }
+
+    /// The first byte of `bytes=<start>-`.
+    private static func rangeStart(_ range: String?) -> Int? {
+        guard let range, range.hasPrefix("bytes="), range.hasSuffix("-") else { return nil }
+        return Int(range.dropFirst("bytes=".count).dropLast())
     }
 }
 
