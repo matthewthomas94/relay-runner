@@ -226,7 +226,10 @@ pub fn control(bridge: &'static Bridge, item: &RemoteItem) {
     let key = target.session_key.as_str();
     match item.text.as_str() {
         "__TTS_STOP__" => speech.stop_session_playback(key, "recording_barge_in"),
-        "__CANCEL__" => speech.skip_session(key, "user_stop"),
+        "__CANCEL__" => {
+            speech.skip_session(key, "user_stop");
+            super::messenger_reply::note_interrupted(bridge, Some(&target));
+        }
         "__REPLAY__" => {
             speech.replay_session(key);
         }

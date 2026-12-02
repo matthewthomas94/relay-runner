@@ -743,6 +743,8 @@ fn handle_entry(
             );
         }
     }
+    // RR-607: after the messenger has the turn, never before.
+    super::messenger_reply::note_superseded(bridge, voice_target.as_ref(), &relay_command);
     let active = commands::active_work(&settings.provider_turns_file, Some(&target_repo));
     let foreground_active = turns::any_provider_turn_active(&settings.provider_turns_file, None);
     let resolved = commands::resolve_voice_work_items(

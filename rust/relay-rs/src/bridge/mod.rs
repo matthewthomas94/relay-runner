@@ -18,6 +18,7 @@ mod control_socket;
 mod controls;
 mod diagnostics;
 mod finals;
+mod messenger_reply;
 mod messenger_runtime;
 pub(crate) mod notices;
 pub(crate) mod orchestrator;
