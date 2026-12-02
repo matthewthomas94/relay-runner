@@ -5,7 +5,9 @@
 //! The helper owns FIFO framing and command correlation so providers never
 //! build Relay control envelopes themselves. `reply --interim` marks an
 //! acknowledgement or progress update that must never become the command's
-//! final (RR-518). Diagnostics omit reply text,
+//! final (RR-518). `reply --context` prints, read-only, what the messenger
+//! already said for the claimed command, so the final carries on from it
+//! instead of repeating it (RR-607). Diagnostics omit reply text,
 //! prompt text, command ids and raw payloads.
 
 use std::time::{Duration, Instant};
@@ -17,6 +19,15 @@ use crate::support::{
 };
 
 const ORCHESTRATOR_REPLY_PREFIX: &str = "__ORCHESTRATOR_REPLY__:";
+
+/// RR-607: the bridge's record of the messenger's reply, beside the claim.
+pub const MESSENGER_REPLY_FILE: &str = "voice_messenger_reply.json";
+/// The reply was handed to speech and not cut short.
+pub const STATUS_SPOKEN: &str = "spoken";
+/// The user stopped the reply before it finished playing.
+pub const STATUS_INTERRUPTED: &str = "interrupted";
+/// A newer command replaced the reply before it finished playing.
+pub const STATUS_SUPERSEDED: &str = "superseded";
 
 /// How long a reply may wait for the bridge to drain its FIFO.
 const FIFO_WAIT: Duration = Duration::from_secs(5);
@@ -128,8 +139,62 @@ fn publish_current_reply(text: &str, interim: bool) -> Result<(), &'static str> 
     }
 }
 
+/// RR-607: the messenger reply record beside a session's claim file.
+pub fn messenger_reply_path(claim_path: &str) -> String {
+    std::path::Path::new(claim_path)
+        .with_file_name(MESSENGER_REPLY_FILE)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// RR-607: what the messenger already said for the command claimed in
+/// `claim_path`, as one line for the PM. A record for any other command is
+/// never shown.
+pub fn messenger_context(claim_path: &str) -> String {
+    let nothing = "Nothing has been said for this turn yet.".to_string();
+    let Some(key) = relay_command_key(&read_json_file(claim_path)) else {
+        return nothing;
+    };
+    let record = read_json_file(&messenger_reply_path(claim_path));
+    let text = record.text("text");
+    if relay_command_key(&record) != Some(key) || text.is_empty() {
+        return nothing;
+    }
+    let what = if record.text("role") == "answer" {
+        "an answer"
+    } else {
+        "an acknowledgement"
+    };
+    match record.text("status").as_str() {
+        STATUS_INTERRUPTED => format!(
+            "You started saying this ({what}) for this turn, but the user interrupted it, so \
+             they may not have heard it: \"{text}\". Say again anything in it that still matters."
+        ),
+        STATUS_SUPERSEDED => format!(
+            "You started saying this ({what}) for this turn, but a newer turn replaced it before \
+             it finished, so the user may not have heard it: \"{text}\"."
+        ),
+        _ => format!(
+            "The user heard you say this ({what}) for this turn: \"{text}\". Do not repeat it; \
+             add only what is new, and correct it briefly if any of it was wrong."
+        ),
+    }
+}
+
 /// Always exits 0: a reply that may not be published is dropped.
 pub fn run(arguments: &[String]) -> u8 {
+    if let [flag] = arguments
+        && flag == "--context"
+    {
+        println!(
+            "{}",
+            messenger_context(&env_or(
+                "VOICE_COMMAND_CLAIM_FILE",
+                "/tmp/voice_cmd_claimed.json"
+            ))
+        );
+        return 0;
+    }
     let interim = match arguments {
         [] => false,
         [flag] if flag == "--interim" => true,

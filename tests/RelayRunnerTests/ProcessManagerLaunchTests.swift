@@ -539,6 +539,13 @@ final class ProcessManagerLaunchTests: XCTestCase {
             "the spoken final of a voice turn is one to three short sentences of natural language",
             "Never speak structured text verbatim (file paths, URLs, commit hashes, UUIDs, run or command ids",
             "keep it unshortened in your terminal message and pipe a short spoken version to the reply helper as your last reply of the turn",
+            // RR-607: the final carries on from the messenger as one speaker.
+            "the user hears both as one person, you",
+            "to read what was already said for this turn",
+            "Never say it again; add only what is new",
+            "If it was wrong or promised something that will not happen, correct it in a few words",
+            "never mention a messenger",
+            "Words it reports as interrupted or replaced may not have been heard",
             "Provider responses, reasoning summaries, tool calls, progress, and final output should remain visible",
         ] {
             XCTAssertTrue(codexScript.contains(phrase), phrase)
@@ -548,6 +555,7 @@ final class ProcessManagerLaunchTests: XCTestCase {
         for (script, quote) in [(codexScript, "\\\""), (claudeScript, "\"")] {
             XCTAssertTrue(script.contains("export RELAY_REPLY_HELPER='/Relay Runner/MacOS/relay-rs'"))
             XCTAssertTrue(script.contains("pipe only the final reply text to `\(quote)$RELAY_REPLY_HELPER\(quote) reply`"))
+            XCTAssertTrue(script.contains("run `\(quote)$RELAY_REPLY_HELPER\(quote) reply --context`"))
             XCTAssertFalse(script.contains("python3 \(quote)$RELAY_REPLY_HELPER"))
             XCTAssertFalse(script.contains("relay_reply.py"))
             XCTAssertTrue(script.contains("export RELAY_APP_SESSION_ID="))
