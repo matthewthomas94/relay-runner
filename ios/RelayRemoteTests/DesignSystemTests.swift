@@ -11,6 +11,40 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(RelayTextStyle.hero.lineHeight, 40)
     }
 
+    /// RR-600: the dropdown menu drops below its pill, or opens above it when
+    /// the pill is low; it lines up with the pill's nearer edge and stays on screen.
+    func testDropdownMenuPlacement() {
+        let screen = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let m = RelayDropdownMetrics.self
+
+        // A pill on the right, near the top: below it, trailing edges aligned.
+        let right = CGRect(x: 280, y: 100, width: 100, height: 44)
+        let below = RelayDropdownPlacement(pill: right, bounds: screen, contentHeight: 150)
+        XCTAssertFalse(below.above)
+        XCTAssertEqual(below.frame, CGRect(x: 380 - m.minWidth, y: 144 + m.gap, width: m.minWidth, height: 150))
+        XCTAssertEqual(below.unitAnchor(pill: right).y, 0)
+
+        // A wide pill on the left: as wide as the pill, leading edges aligned.
+        let left = CGRect(x: 16, y: 100, width: 260, height: 44)
+        XCTAssertEqual(RelayDropdownPlacement(pill: left, bounds: screen, contentHeight: 150).frame.minX, 16)
+
+        // Low on the screen: above the pill.
+        let low = CGRect(x: 280, y: 700, width: 100, height: 44)
+        let above = RelayDropdownPlacement(pill: low, bounds: screen, contentHeight: 150)
+        XCTAssertTrue(above.above)
+        XCTAssertEqual(above.frame.maxY, 700 - m.gap)
+        XCTAssertEqual(above.unitAnchor(pill: low).y, 1)
+
+        // A long list stops at the maximum height and scrolls.
+        let long = RelayDropdownPlacement(pill: right, bounds: screen, contentHeight: 2_000)
+        XCTAssertEqual(long.frame.height, m.maxHeight)
+
+        // Never past the screen's edge.
+        let edge = RelayDropdownPlacement(pill: CGRect(x: 390, y: 100, width: 10, height: 44), bounds: screen,
+                                          contentHeight: 100)
+        XCTAssertLessThanOrEqual(edge.frame.maxX, 400 - m.margin)
+    }
+
     func testEveryLucideIconParses() {
         for icon in LucideIcon.allCases {
             XCTAssertFalse(icon.geometry.stroke.isEmpty, icon.rawValue)
