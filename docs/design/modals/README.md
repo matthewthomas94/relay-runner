@@ -23,7 +23,7 @@ The fix is one line in `BoardOverlayScrollContainer`: its hosting view sets `saf
 
 `RR599ModalScrollBenchmarkTests` (opt-in: `RR599_BENCHMARK=modal`) mounts the Workspace with a ticket-detail modal open. On each display frame it posts one 12-pixel scroll-wheel event to the modal, then lays out, displays and flushes the frame. Each run measures 360 frames of a 120 Hz display (8.33 ms budget).
 
-Every run below was taken on the same Mac while about ten other worker builds were compiling (load average 25 to 70). Wall-clock times swing with that load, so **main-thread CPU time per frame** is the figure to compare. Late frames are frames that arrived more than 1.5 budgets after the one before.
+Every run below was taken on the same Mac while other worker builds were compiling: about ten of them (load average 25 to 70) for all but the last two after runs, which ran at a load average near 10. Wall-clock times swing with that load, so **main-thread CPU time per frame** is the figure to compare. Late frames are frames that arrived more than 1.5 budgets after the one before.
 
 | Run | Main-thread CPU per frame, median / p95 | Main-thread wall time per frame, median / p95 | Frame interval, median / p95 | Late frames |
 |---|---|---|---|---|
@@ -35,8 +35,10 @@ Every run below was taken on the same Mac while about ten other worker builds we
 | After 2 | 1.35 / 1.89 ms | 1.15 / 7.16 ms | 8.33 / 24.64 ms | 61 of 359 |
 | After 3 | 1.15 / 1.61 ms | 1.10 / 4.30 ms | 8.33 / 13.78 ms | 20 of 359 |
 | After 4 | 1.21 / 1.58 ms | 1.15 / 5.64 ms | 8.33 / 35.70 ms | 48 of 359 |
+| After 5, lighter load | 1.19 / 1.40 ms | 1.06 / 1.69 ms | 8.33 / 8.33 ms | 1 of 359 |
+| After 6, lighter load, rebased on RR-593 | 1.12 / 1.29 ms | 0.98 / 1.25 ms | 8.33 / 8.33 ms | 5 of 359 |
 
-The main thread now does about a quarter of the work per scroll frame, and the median frame lands on the display's 8.33 ms cadence instead of every 20 to 40 ms. Before the fix, each frame's wall time was several times its CPU time, so the main thread also spent long stretches blocked. After it, the two match. The late frames that remain after the fix follow the load from the other builds (from 100 down to 20 across runs as that load varied), and their single worst stalls of 50 to 475 ms are scheduling pauses, not app work.
+The main thread now does about a quarter of the work per scroll frame, and the median frame lands on the display's 8.33 ms cadence instead of every 20 to 40 ms. Before the fix, each frame's wall time was several times its CPU time, so the main thread also spent long stretches blocked. After it, the two match. The late frames that remain after the fix follow the load from the other builds: 100 down to 20 across runs under heavy load, and 1 to 5 under light load, and their single worst stalls of 50 to 475 ms are scheduling pauses, not app work.
 
 Three earlier baseline runs, taken before the harness recorded CPU time, showed the same picture: 12.70, 30.96 and 48.70 ms median wall time per frame, with 188 of 359, 288 of 359 and 229 of 303 frames late.
 
