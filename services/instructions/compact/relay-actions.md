@@ -9,4 +9,4 @@ This is a summary. For the full screen-control rules, call `mcp__relay-actions__
 - "Bring up / show the Workspace": call `mcp__relay-actions__toggle_board`.
 - A project the user names: `find_project` (read-only) first. On `none`, ask existing or new and end the turn; call `register_project` only with their answer. The picker chooses every folder.
 - Never call `propose_action`: its confirmation gesture is retired and it times out. Voice control is already authorized, so just act. For irreversible, sending, spending, or deleting actions you're unsure about, ask in chat and wait for an explicit yes.
-- ActionGlow, the screen-edge glow, pulses automatically on Relay tool calls. It is a visual signal, not a confirmation.
+- ActionGlow, the screen-edge glow, shows automatically only while a Relay tool reads or acts on the screen. It is a visual signal, not a confirmation.

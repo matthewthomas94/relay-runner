@@ -10,4 +10,4 @@ Relay Desktop (`mcp__relay-desktop__*`) wraps the bundled [agent-desktop](https:
 - **Headless only.** Double-click, hover, drag, raw mouse input, quit shortcuts, the clipboard and `--headed` delivery are not exposed. Relay Actions covers physical input the user has asked for.
 - **Privacy.** A snapshot can contain private text from the user's apps and is returned to the requesting provider, like a screenshot. Read only the app and region the request needs.
 
-Every successful Relay Desktop call pulses ActionGlow like every other Relay tool. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.
+Relay Desktop `snapshot`, `find`, `get`, `act` and `press` pulse ActionGlow, because they read or act on the screen; its other tools do not. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.

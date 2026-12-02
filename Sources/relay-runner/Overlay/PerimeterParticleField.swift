@@ -1,10 +1,17 @@
 import AppKit
+import Metal
 import QuartzCore
 
 /// Perimeter-masked sibling of `ParticleFieldRenderer`. Reuses the same
 /// halftone-dot grid + sin-wave animation + per-dot color pipeline, but the
 /// visibility mask favors dots near the screen edges instead of along the
 /// bottom — so the field paints the perimeter rather than the bottom band.
+///
+/// Rendering runs on the GPU (RR-610): the dot grid is uploaded once, the
+/// per-frame wave math lives in a Metal vertex shader, and each display
+/// refresh only encodes one instanced draw of the band's dots into a
+/// `CAMetalLayer`. The main thread no longer clears, fills or uploads a
+/// full-screen bitmap per frame.
 ///
 /// One instance per connected screen, owned by `PerimeterOverlayManager` and
 /// hosted inside a screen-saver-level NSPanel.
@@ -32,12 +39,14 @@ final class PerimeterParticleField {
     /// Computed during layout from `thicknessFraction × min(width, height)`.
     private var thickness: CGFloat = 100
 
-    private let particleLayer = CALayer()
+    private let particleLayer = CAMetalLayer()
+    private weak var hostView: NSView?
 
-    private var animationTimer: Timer?
+    private var displayLink: CADisplayLink?
     private var startTime: CFTimeInterval = 0
 
-    private var bitmapContext: CGContext?
+    private var dotBuffer: MTLBuffer?
+    private var dotCount = 0
     private var screenSize: CGSize = .zero
     private var screenScale: CGFloat = 2.0
 
@@ -46,8 +55,8 @@ final class PerimeterParticleField {
 
     // Same dot model as ParticleFieldRenderer — kept private so this file
     // stays self-contained. Adds precomputed radial distances from two
-    // "wave centers" so the renderFrame hot loop doesn't repeat sqrt 80k
-    // times per tick. Two centers means two overlapping radial ripples,
+    // "wave centers" so the vertex shader doesn't repeat sqrt per dot per
+    // frame. Two centers means two overlapping radial ripples,
     // which destroys the linear-stripe character a single planar sin
     // produces and matches the soft cloud-like motion in the design ref.
     private struct Dot {
@@ -72,16 +81,25 @@ final class PerimeterParticleField {
         self.falloffExponent = falloffExponent
         particleLayer.opacity = 0
         // Suppress implicit fade so our explicit animations control opacity transitions.
-        particleLayer.actions = ["opacity": NSNull(), "contents": NSNull()]
+        particleLayer.actions = ["opacity": NSNull(), "contents": NSNull(), "bounds": NSNull(),
+                                 "position": NSNull()]
+        particleLayer.isOpaque = false
+        particleLayer.pixelFormat = .bgra8Unorm
+        particleLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        particleLayer.framebufferOnly = true
+        PerimeterDotRenderer.whenReady { [weak self] renderer in
+            self?.rendererBecameReady(renderer)
+        }
     }
 
     deinit {
-        animationTimer?.invalidate()
+        displayLink?.invalidate()
     }
 
     // MARK: - Public
 
     func attach(to hostView: NSView) {
+        self.hostView = hostView
         if let layer = hostView.layer {
             layer.addSublayer(particleLayer)
         }
@@ -100,8 +118,10 @@ final class PerimeterParticleField {
             // ~830pt. The four edges' falloffs overlap inside the middle so
             // every dot on screen has some opacity.
             thickness = min(bounds.width, bounds.height) * thicknessFraction
-            rebuildContext()
+            particleLayer.drawableSize = CGSize(width: bounds.width * screenScale,
+                                                height: bounds.height * screenScale)
             dots = buildDotGrid(size: bounds.size)
+            uploadDots()
         }
     }
 
@@ -110,6 +130,10 @@ final class PerimeterParticleField {
     func setBackingScale(_ scale: CGFloat) {
         screenScale = max(1.0, scale)
         particleLayer.contentsScale = screenScale
+        if screenSize != .zero {
+            particleLayer.drawableSize = CGSize(width: screenSize.width * screenScale,
+                                                height: screenSize.height * screenScale)
+        }
     }
 
     /// Show or hide the perimeter. When `pulsing` is true, the layer opacity
@@ -123,8 +147,6 @@ final class PerimeterParticleField {
 
         if active {
             startAnimationIfNeeded()
-        } else {
-            stopAnimation()
         }
 
         applyOpacity()
@@ -136,7 +158,8 @@ final class PerimeterParticleField {
         particleLayer.removeAnimation(forKey: "pulse")
 
         guard active else {
-            // Blur and fade away, easing out of view.
+            // Fade away, easing out of view. Keep animating through the
+            // fade so the dots don't freeze, then stop the display link.
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = particleLayer.presentation()?.opacity ?? particleLayer.opacity
             fade.toValue = 0.0
@@ -144,10 +167,14 @@ final class PerimeterParticleField {
             fade.timingFunction = RelayMotion.exitCurve.mediaTimingFunction
             fade.fillMode = .forwards
             fade.isRemovedOnCompletion = false
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, !self.active else { return }
+                self.stopAnimation()
+            }
             particleLayer.opacity = 0.0
             particleLayer.add(fade, forKey: "fadeOut")
-            animateFocus(from: 0, to: Self.transitionBlurRadius, duration: RelayMotion.exitDuration,
-                         curve: RelayMotion.exitCurve)
+            CATransaction.commit()
             return
         }
 
@@ -168,7 +195,8 @@ final class PerimeterParticleField {
             particleLayer.add(pulse, forKey: "pulse")
         } else {
             // Steady "ActionGlow active, no decision needed" state.
-            // Fade in and come into focus if we were hidden.
+            // A plain opacity fade: the full-screen blur that used to ride
+            // along cost a CIGaussianBlur pass per frame at entry (RR-610).
             let fromOpacity = particleLayer.presentation()?.opacity ?? particleLayer.opacity
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = fromOpacity
@@ -179,132 +207,64 @@ final class PerimeterParticleField {
             fade.isRemovedOnCompletion = false
             particleLayer.opacity = 0.75
             particleLayer.add(fade, forKey: "fadeIn")
-            if fromOpacity < 0.05 {
-                animateFocus(from: Self.transitionBlurRadius, to: 0, duration: RelayMotion.enterDuration,
-                             curve: RelayMotion.enterCurve)
-            }
         }
-    }
-
-    private static let transitionBlurRadius: CGFloat = 8
-
-    /// Blurs the field only while it enters or leaves; at rest it carries
-    /// no filter so the per-frame bitmap stays cheap to composite.
-    private func animateFocus(from: CGFloat, to: CGFloat, duration: TimeInterval, curve: RelayMotion.Curve) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let blur = CIFilter(name: "CIGaussianBlur") else { return }
-        blur.name = "perimeterFocus"
-        blur.setValue(to, forKey: kCIInputRadiusKey)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            guard let self, self.particleLayer.animation(forKey: "perimeterFocus") == nil else { return }
-            self.particleLayer.filters = nil
-        }
-        particleLayer.filters = [blur]
-        let animation = CABasicAnimation(keyPath: "filters.perimeterFocus.inputRadius")
-        animation.fromValue = from
-        animation.toValue = to
-        animation.duration = duration
-        animation.timingFunction = curve.mediaTimingFunction
-        animation.isRemovedOnCompletion = true
-        particleLayer.add(animation, forKey: "perimeterFocus")
-        CATransaction.commit()
     }
 
     // MARK: - Animation loop
 
     private func startAnimationIfNeeded() {
-        guard animationTimer == nil else { return }
+        guard displayLink == nil else { return }
         startTime = CACurrentMediaTime()
         renderFrame()
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            self?.renderFrame()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        animationTimer = timer
+        // Display-synced: one frame per refresh of the host view's screen,
+        // capped at 60 Hz — the motion is slow, 120 Hz buys nothing.
+        guard let hostView else { return }
+        let link = hostView.displayLink(target: DisplayLinkTarget(self),
+                                        selector: #selector(DisplayLinkTarget.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
     private func stopAnimation() {
-        animationTimer?.invalidate()
-        animationTimer = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
-    private func renderFrame() {
-        guard let ctx = bitmapContext else { return }
-        let size = screenSize
-        guard size.width > 0, size.height > 0, !dots.isEmpty else { return }
+    /// Encodes one instanced draw of the band's dots. The CPU side is a
+    /// handful of Metal calls; the per-dot waves run in the vertex shader.
+    fileprivate func renderFrame() {
+        guard let renderer = PerimeterDotRenderer.ready, let dotBuffer, dotCount > 0,
+              screenSize.width > 0, screenSize.height > 0,
+              let drawable = particleLayer.nextDrawable() else { return }
+        var uniforms = PerimeterDotUniforms(
+            viewWidth: Float(screenSize.width), viewHeight: Float(screenSize.height),
+            scale: Float(screenScale), time: Float(CACurrentMediaTime() - startTime))
+        renderer.draw(dots: dotBuffer, count: dotCount, uniforms: &uniforms, into: drawable)
+    }
 
-        let elapsed = CACurrentMediaTime() - startTime
-        let scale = screenScale
+    private func rendererBecameReady(_ renderer: PerimeterDotRenderer) {
+        particleLayer.device = renderer.device
+        uploadDots()
+    }
 
-        ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
-        ctx.saveGState()
-        ctx.scaleBy(x: scale, y: scale)
-
-        // Slow global breathing — same value applied to every dot's radius
-        // and alpha, so the whole field feels like one organism inhaling /
-        // exhaling instead of a flat texture. ~10s cycle is slow enough to
-        // be subliminal but visible if you're looking for it.
-        let breath = 0.92 + 0.12 * CGFloat(sin(elapsed * 0.6))
-
-        // Wave design — diverges from ParticleFieldRenderer.renderFrame on
-        // purpose. The bottom field is a thin horizontal strip where short-
-        // wavelength planar waves read fine. The perimeter field covers most
-        // of the screen, so high-frequency planar waves stack into visible
-        // diagonal bars. Two changes break that:
-        //   1. Spatial frequencies dropped ~3x so each wave's wavelength
-        //      exceeds screen width — single waves become slow gradients
-        //      rather than tight stripes.
-        //   2. Two radial ripples replace the vertical-only third wave —
-        //      circular ripples never read as linear bars, and offsetting
-        //      one center off-axis stops the ripples from looking
-        //      symmetrically pulse-from-center.
-        for dot in dots {
-            // Soft diagonal swell — wavelength ~1500pt
-            let wave1 = sin(
-                Double(dot.x) * 0.0042
-                - Double(dot.y) * 0.0028
-                - elapsed * 2.8
-            )
-            // Counter-diagonal at a different angle and slower phase
-            let wave2 = sin(
-                Double(dot.x) * 0.0028
-                + Double(dot.y) * 0.0048
-                - elapsed * 1.9
-            ) * 0.7
-            // Radial ripple from screen center
-            let wave3 = sin(
-                Double(dot.distFromCenter) * 0.0095
-                - elapsed * 1.4
-            ) * 0.55
-            // Radial ripple from an off-axis center, drifting opposite phase —
-            // interference between the two radial waves creates moving
-            // "blob" patterns instead of concentric circles.
-            let wave4 = sin(
-                Double(dot.distFromOffsetCenter) * 0.0072
-                + elapsed * 0.95
-            ) * 0.45
-
-            // Divisor 2.2 (was 2.7) scales all four waves up ~22% before the
-            // per-modulation amplitudes apply. Combined with the bumped
-            // radius/alpha scalars below, the wave motion becomes clearly
-            // visible at a glance instead of as a subliminal shimmer.
-            let wave = CGFloat(wave1 + wave2 + wave3 + wave4) / 2.2
-            let radiusScale: CGFloat = 1.0 + wave * 0.55     // was 0.35 — dots breathe more
-            let radius = dot.baseRadius * radiusScale * breath
-            guard radius > 0.1 else { continue }
-
-            let alpha = dot.baseAlpha * (1.0 + wave * 0.45) * breath  // was 0.28 — brighter peaks
-            guard alpha > 0.02 else { continue }
-
-            ctx.setFillColor(red: dot.r, green: dot.g, blue: dot.b, alpha: alpha)
-            ctx.fillEllipse(in: CGRect(
-                x: dot.x - radius, y: dot.y - radius,
-                width: radius * 2, height: radius * 2))
+    /// Uploads the dot grid once per layout, then draws one frame while the
+    /// layer is still hidden so the first visible frame doesn't pay for
+    /// drawable allocation (no hitch at entry).
+    private func uploadDots() {
+        guard let renderer = PerimeterDotRenderer.ready else { return }
+        let gpuDots = dots.map {
+            PerimeterGPUDot(x: Float($0.x), y: Float($0.y),
+                            baseRadius: Float($0.baseRadius), baseAlpha: Float($0.baseAlpha),
+                            r: Float($0.r), g: Float($0.g), b: Float($0.b),
+                            distFromCenter: Float($0.distFromCenter),
+                            distFromOffsetCenter: Float($0.distFromOffsetCenter))
         }
-
-        ctx.restoreGState()
-        particleLayer.contents = ctx.makeImage()
+        dotCount = gpuDots.count
+        dotBuffer = gpuDots.isEmpty ? nil : gpuDots.withUnsafeBytes {
+            renderer.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
+        renderFrame()
     }
 
     // MARK: - Dot grid generation (perimeter mask)
@@ -319,7 +279,7 @@ final class PerimeterParticleField {
         // Two wave centers for radial ripples. The primary sits at the screen
         // center; the offset sits in the upper-left quadrant so the two
         // ripple patterns interfere asymmetrically rather than producing
-        // symmetric moiré. Both are precomputed per-dot so renderFrame's
+        // symmetric moiré. Both are precomputed per-dot so the shader's
         // hot loop avoids per-frame sqrt.
         let centerX = size.width / 2
         let centerY = size.height / 2
@@ -397,21 +357,190 @@ final class PerimeterParticleField {
 
         return result
     }
+}
 
-    // MARK: - Context
+// MARK: - GPU
 
-    private func rebuildContext() {
-        let w = Int(screenSize.width * screenScale)
-        let h = Int(screenSize.height * screenScale)
-        guard w > 0, h > 0 else {
-            bitmapContext = nil
+/// Weak trampoline so the display link (which retains its target) never
+/// keeps a field alive.
+private final class DisplayLinkTarget: NSObject {
+    private weak var field: PerimeterParticleField?
+
+    init(_ field: PerimeterParticleField) {
+        self.field = field
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard let field else {
+            link.invalidate()
             return
         }
-        bitmapContext = CGContext(
-            data: nil, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )
+        field.renderFrame()
     }
+}
+
+/// Mirrors `struct Dot` in the shader: nine packed floats, 36-byte stride.
+struct PerimeterGPUDot {
+    var x: Float, y: Float
+    var baseRadius: Float, baseAlpha: Float
+    var r: Float, g: Float, b: Float
+    var distFromCenter: Float, distFromOffsetCenter: Float
+}
+
+/// Mirrors `struct Uniforms` in the shader.
+struct PerimeterDotUniforms {
+    var viewWidth: Float, viewHeight: Float
+    var scale: Float
+    var time: Float
+}
+
+/// Device, queue and pipeline shared by every perimeter field. The shader
+/// compiles once, off the main thread, when the first field is created at
+/// app launch, so neither launch nor a glow entry waits for it.
+final class PerimeterDotRenderer {
+    /// The compiled renderer, published on the main thread; nil until the
+    /// background compile finishes, or for good when Metal is unavailable.
+    private(set) static var ready: PerimeterDotRenderer?
+    private static var waiters: [(PerimeterDotRenderer) -> Void] = []
+    private static var preparing = false
+
+    /// Runs `body` on the main thread with the renderer, now if it is ready,
+    /// otherwise once the background compile finishes. Main thread only.
+    static func whenReady(_ body: @escaping (PerimeterDotRenderer) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let ready {
+            body(ready)
+            return
+        }
+        waiters.append(body)
+        guard !preparing else { return }
+        preparing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let renderer = PerimeterDotRenderer()
+            DispatchQueue.main.async {
+                ready = renderer
+                let pending = waiters
+                waiters = []
+                guard let renderer else { return }
+                pending.forEach { $0(renderer) }
+            }
+        }
+    }
+
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else { return nil }
+        do {
+            let library = try device.makeLibrary(source: Self.shaderSource, options: nil)
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "perimeterDotVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "perimeterDotFragment")
+            let color = descriptor.colorAttachments[0]!
+            color.pixelFormat = .bgra8Unorm
+            // Premultiplied source-over, matching CoreGraphics compositing.
+            color.isBlendingEnabled = true
+            color.sourceRGBBlendFactor = .one
+            color.sourceAlphaBlendFactor = .one
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        } catch {
+            NSLog("[PerimeterParticleField] Metal pipeline unavailable: \(error)")
+            return nil
+        }
+        self.device = device
+        self.queue = queue
+    }
+
+    func draw(dots: MTLBuffer, count: Int, uniforms: inout PerimeterDotUniforms, into drawable: CAMetalDrawable) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let commands = queue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBuffer(dots, offset: 0, index: 0)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<PerimeterDotUniforms>.stride, index: 1)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        encoder.endEncoding()
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    /// Same waves, breathing and radius/alpha modulation the CPU renderer
+    /// applied per dot, now evaluated per instance on the GPU. Each dot is a
+    /// quad one pixel larger than its radius; the fragment stage gives it
+    /// an antialiased round edge.
+    static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct Dot {
+        float x; float y;
+        float baseRadius; float baseAlpha;
+        float r; float g; float b;
+        float distFromCenter; float distFromOffsetCenter;
+    };
+
+    struct Uniforms {
+        float viewWidth; float viewHeight;
+        float scale;
+        float time;
+    };
+
+    struct VOut {
+        float4 position [[position]];
+        float2 local;
+        float radius;
+        float4 color;
+    };
+
+    vertex VOut perimeterDotVertex(uint vid [[vertex_id]],
+                                   uint iid [[instance_id]],
+                                   const device Dot *dots [[buffer(0)]],
+                                   constant Uniforms &u [[buffer(1)]]) {
+        Dot d = dots[iid];
+        float t = u.time;
+        float breath = 0.92 + 0.12 * sin(t * 0.6);
+        float w1 = sin(d.x * 0.0042 - d.y * 0.0028 - t * 2.8);
+        float w2 = sin(d.x * 0.0028 + d.y * 0.0048 - t * 1.9) * 0.7;
+        float w3 = sin(d.distFromCenter * 0.0095 - t * 1.4) * 0.55;
+        float w4 = sin(d.distFromOffsetCenter * 0.0072 + t * 0.95) * 0.45;
+        float wave = (w1 + w2 + w3 + w4) / 2.2;
+        float radius = d.baseRadius * (1.0 + wave * 0.55) * breath;
+        float alpha = d.baseAlpha * (1.0 + wave * 0.45) * breath;
+
+        VOut o;
+        o.local = float2(0.0);
+        o.radius = 0.0;
+        o.color = float4(0.0);
+        if (radius <= 0.1 || alpha <= 0.02) {
+            // Degenerate, off-screen quad: nothing rasterizes.
+            o.position = float4(-2.0, -2.0, 0.0, 1.0);
+            return o;
+        }
+        float rpx = radius * u.scale;
+        float extent = rpx + 1.0;
+        float2 corner = float2((vid & 1) ? 1.0 : -1.0, (vid & 2) ? 1.0 : -1.0);
+        float2 viewPx = float2(u.viewWidth, u.viewHeight) * u.scale;
+        float2 px = float2(d.x, d.y) * u.scale + corner * extent;
+        o.position = float4(px / viewPx * 2.0 - 1.0, 0.0, 1.0);
+        o.local = corner * extent;
+        o.radius = rpx;
+        o.color = float4(d.r, d.g, d.b, min(alpha, 1.0));
+        return o;
+    }
+
+    fragment float4 perimeterDotFragment(VOut in [[stage_in]]) {
+        float coverage = saturate(in.radius + 0.5 - length(in.local));
+        float a = in.color.a * coverage;
+        return float4(in.color.rgb * a, a);
+    }
+    """
 }
