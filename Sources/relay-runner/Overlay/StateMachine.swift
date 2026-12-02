@@ -571,7 +571,19 @@ final class StateMachine: @unchecked Sendable {
     ///
     /// While `prompt` is non-nil, `pendingConfirmation` returns it and
     /// CapsLockGesture resolves Option/Control double-taps as yes/no.
+    ///
+    /// A plain glow (no prompt) never replaces listening, recording or
+    /// speaking: the user's voice turn and the reply keep their visual and
+    /// the Workspace keeps its theme (RR-610).
     func setActionGlow(awaitingConfirmation prompt: ConfirmationPrompt?) {
+        if prompt == nil {
+            switch state {
+            case .listening, .recording, .speaking:
+                return
+            default:
+                break
+            }
+        }
         state = .actionGlow(awaitingConfirmation: prompt)
     }
 

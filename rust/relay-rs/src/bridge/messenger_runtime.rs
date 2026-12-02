@@ -1993,6 +1993,37 @@ mod tests {
         runtime.shutdown();
     }
 
+    /// RR-607: the bridge records a user-turn reply for the PM from the
+    /// metadata the messenger speaks it with; its degraded text is not one.
+    #[test]
+    fn the_messengers_user_turn_reply_is_what_the_bridge_records_for_the_pm() {
+        use super::super::messenger_reply::reply_role;
+        let backend = Fake::replies(&[
+            "__HANDOFF__ Checking why the notch says planning.",
+            "__ANSWER__ You're welcome.",
+        ]);
+        let (messenger, recorded) = runtime(&backend, Options::default());
+        messenger.start();
+        messenger.submit_user("Why does the notch say planning?", &command(1, "work"));
+        assert!(wait_until(|| recorded.spoken().len() == 1));
+        let conversation = r#"{"work_disposition": {"route": "continue_current"}}"#;
+        messenger.submit_user("Thanks", &with(command(2, "thanks"), conversation));
+        assert!(wait_until(|| recorded.spoken().len() == 2));
+        let spoken = recorded.spoken();
+        assert_eq!(spoken[0].text, "Checking why the notch says planning.");
+        assert_eq!(reply_role(&spoken[0].metadata), Some("handoff"));
+        assert_eq!(reply_role(&spoken[1].metadata), Some("answer"));
+        messenger.shutdown();
+
+        let backend = Fake::new(vec![fail("provider unavailable")]);
+        let (failing, recorded) = runtime(&backend, Options::default());
+        failing.start();
+        failing.submit_user("Fix the provider path", &command(3, "degraded"));
+        assert!(wait_until(|| recorded.spoken().len() == 1));
+        assert_eq!(reply_role(&recorded.spoken()[0].metadata), None);
+        failing.shutdown();
+    }
+
     #[test]
     fn a_provider_failure_speaks_the_degraded_text_and_keeps_the_final() {
         let backend = Fake::new(vec![fail("provider unavailable")]);

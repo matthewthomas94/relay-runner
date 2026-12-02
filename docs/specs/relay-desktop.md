@@ -46,7 +46,7 @@ A snapshot is local until the tool is invoked. Its text result is returned to th
 
 ## ActionGlow
 
-Every successful Relay Desktop call sends the same local `tool_fired` notification as Relay Actions and Relay Vision, so ActionGlow pulses around the screen edge. `get_relay_instructions` only reads rules and does not glow. The glow is a visible signal that observation or action occurred, not a confirmation gate.
+Every successful Relay Desktop call sends the same local `tool_fired` notification as Relay Actions and Relay Vision, and ActionGlow pulses around the screen edge for the tools that read or act on the screen: `snapshot`, `find`, `get`, `act` and `press`. The app ignores the notification for every other tool (RR-610), and `get_relay_instructions` only reads rules and does not send it. The glow is a visible signal that observation or action occurred, not a confirmation gate.
 
 ## Registration and packaging
 

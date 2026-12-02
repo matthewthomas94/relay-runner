@@ -21,6 +21,9 @@ final class AppMCPTests: XCTestCase {
         return (text, try XCTUnwrap(reply?["isError"] as? Bool))
     }
 
+    /// RR-609: the rule every Relay screen-control server carries.
+    static let neverDriveRelayRunner = "Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"
+
     // MARK: - Protocol surface
 
     func testClaudeCodeGetsCompactInstructionsAndOthersGetFullRules() async throws {
@@ -30,13 +33,15 @@ final class AppMCPTests: XCTestCase {
         XCTAssertEqual(compact, Instructions.claudeCompact)
         XCTAssertLessThanOrEqual(compact.utf16.count, 2048)
         XCTAssertTrue(compact.contains("mcp__relay-app__get_relay_instructions"))
-        XCTAssertTrue(compact.contains("before Relay Desktop, Relay Vision or Relay Actions"))
+        XCTAssertTrue(compact.contains(Self.neverDriveRelayRunner))
 
         let codex = MCPServer()
         let codexResult = try await codex.dispatch(method: "initialize", params: ["clientInfo": ["name": "codex-mcp-client"]]) as? [String: Any]
         let full = try XCTUnwrap(codexResult?["instructions"] as? String)
         XCTAssertEqual(full, Instructions.payload)
         XCTAssertTrue(full.contains("## Relay App"))
+        XCTAssertTrue(full.contains("**Never drive Relay Runner's UI.**"))
+        XCTAssertTrue(full.contains(Self.neverDriveRelayRunner))
         XCTAssertTrue(full.contains("mcp__computer-use__*"))
         XCTAssertEqual((codexResult?["serverInfo"] as? [String: Any])?["name"] as? String, "relay-app")
     }
@@ -45,11 +50,12 @@ final class AppMCPTests: XCTestCase {
         let list = try await MCPServer().dispatch(method: "tools/list", params: [:]) as? [String: Any]
         let tools = try XCTUnwrap(list?["tools"] as? [[String: Any]])
         XCTAssertEqual(tools.compactMap { $0["name"] as? String }, [
-            "app_status", "end_session", "get_relay_instructions", "get_settings", "keep_awake", "list_projects",
-            "navigate", "relay_remote_approve", "relay_remote_begin_pairing", "relay_remote_deny",
+            "app_status", "check_for_update", "close_workspace", "end_session", "export_diagnostics",
+            "get_relay_instructions", "get_settings", "install_update", "keep_awake", "list_projects",
+            "navigate", "notetaker", "relay_remote_approve", "relay_remote_begin_pairing", "relay_remote_deny",
             "relay_remote_devices", "relay_remote_pending_approval", "relay_remote_send_media", "relay_remote_unpair",
             "select_project",
-            "set_settings", "set_working_on", "start_session",
+            "set_settings", "set_working_on", "start_session", "stop_agent", "switch_agent",
         ])
         for tool in tools {
             XCTAssertFalse((tool["description"] as? String ?? "").isEmpty)
@@ -67,6 +73,15 @@ final class AppMCPTests: XCTestCase {
         }
         XCTAssertEqual(schemas["relay_remote_unpair"]?["required"] as? [String], ["device_id", "confirm"])
         XCTAssertEqual(schemas["relay_remote_approve"]?["required"] as? [String], ["restrict_to_network"])
+        // RR-609: stopping an agent and installing an update are confirm-gated; a note's confirm depends on its action.
+        XCTAssertEqual(schemas["stop_agent"]?["required"] as? [String], ["agent", "confirm"])
+        XCTAssertEqual(schemas["install_update"]?["required"] as? [String], ["confirm"])
+        XCTAssertEqual(schemas["switch_agent"]?["required"] as? [String], ["agent"])
+        XCTAssertEqual(schemas["notetaker"]?["required"] as? [String], ["action"])
+        let noteActions = ((schemas["notetaker"]?["properties"] as? [String: Any])?["action"] as? [String: Any])?["enum"] as? [String]
+        XCTAssertEqual(noteActions, ["start", "pause", "resume", "save", "cancel"])
+        let destinations = ((schemas["navigate"]?["properties"] as? [String: Any])?["destination"] as? [String: Any])?["enum"] as? [String]
+        XCTAssertEqual(destinations, ["workspace", "notetaker", "terminal", "history", "settings"])
         // RR-588: only the path is required; the agent defaults to the session's.
         XCTAssertEqual(schemas["relay_remote_send_media"]?["required"] as? [String], ["path"])
         let pages = ((schemas["navigate"]?["properties"] as? [String: Any])?["settings_page"] as? [String: Any])?["enum"] as? [String]
@@ -108,7 +123,9 @@ final class AppMCPTests: XCTestCase {
         defer { app.close() }
         let server = MCPServer(client: AppControlClient(path: app.path), notify: { _ in })
         for (name, arguments) in [("end_session", [String: Any]()), ("end_session", ["confirm": false]), ("end_session", ["confirm": "true"]),
-                                  ("relay_remote_unpair", ["device_id": "phone-1"]), ("relay_remote_unpair", ["device_id": "phone-1", "confirm": 1])] {
+                                  ("relay_remote_unpair", ["device_id": "phone-1"]), ("relay_remote_unpair", ["device_id": "phone-1", "confirm": 1]),
+                                  ("stop_agent", ["agent": "sky"]), ("stop_agent", ["agent": "sky", "confirm": false]),
+                                  ("install_update", [:]), ("install_update", ["confirm": "yes"])] {
             let result = try await call(server, name, arguments)
             XCTAssertTrue(result.isError, "\(name) \(arguments)")
             XCTAssertTrue(result.text.hasPrefix("Refused: \(name) is destructive"), result.text)
@@ -156,6 +173,13 @@ final class AppMCPTests: XCTestCase {
             ("relay_remote_approve", ["restrict_to_network": true]),
             ("relay_remote_deny", [:]),
             ("keep_awake", ["on": true]),
+            ("switch_agent", ["agent": "sky"]),
+            ("stop_agent", ["agent": "sky", "confirm": true]),
+            ("notetaker", ["action": "pause"]),
+            ("close_workspace", [:]),
+            ("check_for_update", [:]),
+            ("install_update", ["confirm": true]),
+            ("export_diagnostics", [:]),
             ("set_working_on", ["description": "Fixing the dividers"]),
             ("relay_remote_send_media", ["path": "/tmp/shot.png", "caption": "The dividers"]),
         ]

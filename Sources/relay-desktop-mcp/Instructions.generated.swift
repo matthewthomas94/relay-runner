@@ -11,7 +11,7 @@ The custom stack has five pieces: **RelayApp** (first-party control of Relay Run
 
 ### Prefer direct system commands before visual navigation
 
-A deterministic shell or operating-system command is not a screen-control fallback. For direct requests such as launching an app, opening or revealing a known folder or file, or locating a filesystem item, use the direct command first. For Relay Runner itself — its status, pages, settings, sessions, Relay Remote pairing and Keep Awake — use RelayApp. Do not take screenshots or click through Finder, the Dock, or a browser merely to reach a result the operating system can produce directly. After that, prefer RelayDesktop: `snapshot` reads the app's accessibility tree and `act` operates a ref, so most reads and clicks need neither pixels nor coordinates. Use RelayVision only when the request genuinely requires visible pixels, and RelayActions only when physical input is necessary.
+A deterministic shell or operating-system command is not a screen-control fallback. For direct requests such as launching an app, opening or revealing a known folder or file, or locating a filesystem item, use the direct command first. Relay Runner itself is operated only through RelayApp and the orchestrator tools, never by screenshots, accessibility actions or clicks; see the Relay App rules. Do not take screenshots or click through Finder, the Dock, or a browser merely to reach a result the operating system can produce directly. After that, prefer RelayDesktop: `snapshot` reads the app's accessibility tree and `act` operates a ref, so most reads and clicks need neither pixels nor coordinates. Use RelayVision only when the request genuinely requires visible pixels, and RelayActions only when physical input is necessary.
 
 ### RelayActions — the physical screen-manipulation tools
 
@@ -23,17 +23,23 @@ RelayActions + ActionGlow is the product. Native MCPs work fine in any other con
 
 ## Relay App — control Relay Runner itself through its own MCP
 
-For anything in Relay Runner itself — its status, the Workspace, Notetaker, Terminal and Settings pages, settings values, project selection, starting or ending a session, Relay Remote pairing and paired devices, and Keep Awake — use Relay App (`mcp__relay-app__*`) before Relay Desktop, Relay Vision or Relay Actions. Each tool reaches the app through its owner-only command socket and returns structured JSON, so it needs no screenshot, accessibility snapshot or coordinate click. Keep pixels for what is genuinely visual about Relay Runner, such as checking an animation or a layout.
+**Never drive Relay Runner's UI.** Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks: no Relay Vision, Relay Desktop or Relay Actions input on its windows, notch, menu bar item or session wheel, and never `mcp__computer-use__*`. If a control has no tool, tell the user which one is missing instead of falling back to the screen. A screenshot or recording of Relay Runner is only for judging how something looks, such as an animation or a layout, never for reading its state or finding a control.
 
-- **Read first.** `app_status` reports the version, session, Remote mode, paired devices, permissions and Keep Awake; `get_settings` returns the effective settings.
+Relay App covers its status, the Workspace, Notetaker, Terminal, History and Settings pages, settings values, project selection, starting, switching and stopping agents, notes, updates, diagnostics, Relay Remote pairing and paired devices, and Keep Awake. Each tool reaches the app through its owner-only command socket and returns structured JSON.
+
+- **Read first.** `app_status` reports the version, session, agents and the focused one, the Notetaker phase, the Workspace window, update availability, Remote mode, paired devices, permissions and Keep Awake; `get_settings` returns the effective settings.
 - **Settings.** `set_settings` takes only the keys to change (for example `{"tts": {"rate": 1.2}}`) and applies them through the same path Settings saves each change through. Unknown keys, wrong types and values the current provider or model cannot use are refused, not coerced.
 - **Starting an agent.** `start_session` needs `agent`: Puck, Isabella, George or Sky (`puck`, `isabella`, `george`, `sky`). A session never starts without the user choosing which agent it is, so when the user has not said, ask them which agent before calling; `app_status` lists which agents are running. A call without `agent` is refused.
-- **Destructive tools.** `end_session` and `relay_remote_unpair` refuse without `confirm: true`; pass it only when the user asked for that effect.
+- **Agents.** `switch_agent` makes a running agent the one the user talks to, as the session wheel's "Switch to" does. `stop_agent` stops one agent and keeps the others; `end_session` stops them all. Starting one is `start_session`.
+- **Surfaces.** `navigate` opens the Workspace, Notetaker, Terminal, History or Settings tab; `close_workspace` docks the window under the notch and closes it, as the toggle does.
+- **Notes.** `notetaker` starts, pauses, resumes, saves or cancels a note. Starting a note ends every running agent session, yours included, so it needs `confirm: true` while one runs; cancel discards the note and always needs it.
+- **Updates and diagnostics.** `check_for_update` asks quietly for a newer release; `install_update` opens Sparkle's update window for the user to confirm, then Relay Runner relaunches. `export_diagnostics` writes the support bundle to a file and returns its path.
+- **Destructive tools.** `end_session`, `stop_agent`, `install_update` and `relay_remote_unpair` refuse without `confirm: true`, as do a note start that would end sessions and a note cancel; pass it only when the user asked for that effect.
 - **Pairing.** `relay_remote_begin_pairing` shows the QR code on Settings > Relay Remote for the user to scan; its one-time key and token never leave the code. Poll `relay_remote_pending_approval`, then approve only a device the user expects with `relay_remote_approve` (`restrict_to_network: true` is "Only from my home network and Tailscale") or decline it with `relay_remote_deny`.
 - **Media to the phone.** `relay_remote_send_media` puts one image, GIF or video in front of the user on the Relay Remote iPhone app, in your conversation there, with an optional caption. When the user is away from the Mac on the phone, use it to show your work: a screenshot of a change, or the mp4 `mcp__relay-vision__record` returned. It takes PNG, JPEG, HEIC and GIF up to 20 MB and MP4 or MOV in H.264 or HEVC up to 100 MB, from the home or temporary folders, and removes GPS from images. `delivered` means the phone has it; `queued` means no phone took it yet, and it goes out when the phone next connects.
 - **App not running.** When a tool reports that Relay Runner is not running, tell the user; do not fall back to screen control to operate the app.
 
-Every successful Relay App call pulses ActionGlow like every other Relay tool.
+Relay App calls never pulse ActionGlow: it shows only while a tool reads or acts on the screen.
 
 ## Relay Desktop — read and operate apps through the accessibility tree first
 
@@ -47,7 +53,7 @@ Relay Desktop (`mcp__relay-desktop__*`) wraps the bundled [agent-desktop](https:
 - **Headless only.** Double-click, hover, drag, raw mouse input, quit shortcuts, the clipboard and `--headed` delivery are not exposed. Relay Actions covers physical input the user has asked for.
 - **Privacy.** A snapshot can contain private text from the user's apps and is returned to the requesting provider, like a screenshot. Read only the app and region the request needs.
 
-Every successful Relay Desktop call pulses ActionGlow like every other Relay tool. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.
+Relay Desktop `snapshot`, `find`, `get`, `act` and `press` pulse ActionGlow, because they read or act on the screen; its other tools do not. The CLI runs inside Relay Runner.app, so Accessibility is granted to Relay Runner once; Codex, Claude, Terminal and editors need nothing.
 
 ## RelayVision — looking at the user's screen
 
@@ -61,11 +67,11 @@ When the user wants to see motion — an animation, a transition, a loading stat
 
 ## Naming notes
 
-- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, relay_remote_send_media, keep_awake, set_working_on. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control-<uid>.sock`, one per macOS account).
+- **Relay App** = *first-party control of Relay Runner itself* and its MCP tool family (`mcp__relay-app__*`): app_status, navigate, get_settings, set_settings, list_projects, select_project, start_session, end_session, relay_remote_devices, relay_remote_unpair, relay_remote_begin_pairing, relay_remote_pending_approval, relay_remote_approve, relay_remote_deny, relay_remote_send_media, keep_awake, set_working_on, switch_agent, stop_agent, notetaker, close_workspace, check_for_update, install_update, export_diagnostics. Served by `relay-app-mcp` over the app's owner-only command socket (`/tmp/relay_session_control-<uid>.sock`, one per macOS account).
 - **Relay Desktop** = the *accessibility-tree* feature and its MCP tool family (`mcp__relay-desktop__*`): snapshot, find, act, press, get, wait, list_apps, list_windows, focus_window, launch, status. Backed by the bundled agent-desktop CLI, run inside Relay Runner.app.
 - **Relay Actions** = the *physical* screen-manipulation feature and its MCP tool family (`mcp__relay-actions__*`): click, type, scroll, key, list_windows, frontmost_app.
 - **Relay Vision** = the screen-*observation* feature and its MCP tool family (`mcp__relay-vision__*`): screenshot, record. Split out of Relay Actions in RR-10.
-- **ActionGlow** = the perimeter-glow overlay that pulses whenever a RelayApp, RelayDesktop, RelayActions *or* RelayVision tool runs. It is automatic — driven by the `tool_fired` notification every RelayApp, RelayDesktop, RelayActions and RelayVision tool sends after running — so you never call it directly. It is a **visual signal**, not a confirmation gate. (`OverlayState.actionGlow` in code.)
+- **ActionGlow** = the perimeter-glow overlay that shows only while a Relay tool reads or acts on the screen: RelayVision `screenshot` and `record`, RelayDesktop `snapshot`, `find`, `get`, `act` and `press`, and RelayActions `click`, `type`, `key` and `scroll`. RelayApp calls, project lookups, `toggle_board` and window listings never glow. It is automatic — driven by the `tool_fired` notification each Relay tool sends after running — so you never call it directly. It is a **visual signal**, not a confirmation gate. (`OverlayState.actionGlow` in code.)
 - Together: **the Relay stack**. Don't conflate any of these with native "computer-use" or "computer-vision" — those are different MCPs from a different vendor.
 """#
 
@@ -74,7 +80,7 @@ When the user wants to see motion — an animation, a transition, a loading stat
 
 Relay Desktop (`mcp__relay-desktop__*`) reads and operates macOS apps through the accessibility tree, backed by the bundled agent-desktop CLI running inside Relay Runner. Full rules: `mcp__relay-desktop__get_relay_instructions` (read-only).
 
-- For Relay Runner itself (status, pages, settings, sessions, Relay Remote pairing, Keep Awake), use `mcp__relay-app__*` first.
+- Never drive Relay Runner's UI: Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks. If a control has no tool, tell the user instead of falling back to the screen.
 - Observe with `snapshot` (or `find`) before `mcp__relay-vision__screenshot`. Screenshot only when pixels matter (rendering, images, canvas, video), the user asks to see the screen, or the tree is empty.
 - Act on a ref from the latest snapshot with `act` or `press`. Refs expire when the UI changes: on STALE_REF or AMBIGUOUS_TARGET, snapshot again. Use Relay Actions coordinate clicks only when no ref path exists or the user asked for physical input.
 - Verify by observing again; retry only when the result's `disposition.retry` is `safe`. Use `wait` on a condition instead of sleeping. Pass `surface` while a menu, sheet, alert or popover is open.

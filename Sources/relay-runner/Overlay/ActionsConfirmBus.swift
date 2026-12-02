@@ -4,10 +4,11 @@ import Foundation
 /// helper binary. Message types:
 ///
 /// 1. `{"type":"tool_fired","tool":"<name>"}` — fire-and-forget notification
-///    that any Relay Actions MCP tool just ran. Drives the perimeter glow:
-///    transitions StateMachine to `.actionGlow(awaitingConfirmation: nil)`
-///    and starts (or refreshes) a 10s decay timer. When `"reply": true` is
-///    present, writes `{"result":"ok"}` before closing.
+///    that a Relay MCP tool just ran. When the tool reads or acts on the
+///    screen (`usesScreen(tool:)`), drives the perimeter glow: transitions
+///    StateMachine to `.actionGlow(awaitingConfirmation: nil)` and starts (or
+///    refreshes) a 10s decay timer. Every other tool is ignored. When
+///    `"reply": true` is present, writes `{"result":"ok"}` before closing.
 ///
 /// 2. `{"type":"propose","id":"<uuid>","summary":"...","risk":"medium|high"}` —
 ///    the MCP server is blocking inside `propose_action`. We update state to
@@ -46,6 +47,23 @@ actor ActionsConfirmBus {
 
     static let socketPath = RelayRuntimePath.actionsSocket
     private static let decaySeconds: UInt64 = 10
+
+    /// Tools that read or act on the screen, the only ones that light
+    /// ActionGlow (RR-610). Relay App tools, project lookups, `activate_*`,
+    /// `toggle_board`, `set_working_on` and window listings never glow.
+    static let screenTools: Set<String> = [
+        // relay-vision
+        "screenshot", "record",
+        // relay-desktop
+        "snapshot", "find", "get", "act", "press",
+        // relay-actions
+        "click", "type", "key", "scroll",
+    ]
+
+    static func usesScreen(tool: String?) -> Bool {
+        guard let tool else { return false }
+        return screenTools.contains(tool)
+    }
     private static let confirmationTimeoutSeconds: UInt64 = 30
 
     private var listenFd: Int32 = -1
@@ -221,8 +239,12 @@ actor ActionsConfirmBus {
 
         switch type {
         case "tool_fired":
-            // Fire-and-forget. Update state, refresh decay, close connection.
-            await enterActionGlow(prompt: nil)
+            // Fire-and-forget. Glow only for screen tools; refresh decay,
+            // close connection. The reply still goes out for every tool —
+            // toggle_board and the project tools wait on it.
+            if Self.usesScreen(tool: json["tool"] as? String) {
+                await enterActionGlow(prompt: nil)
+            }
             if (json["reply"] as? Bool) == true {
                 writeReply(fd: fd, requestId: "", result: "ok")
             }

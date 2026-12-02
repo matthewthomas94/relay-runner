@@ -279,6 +279,7 @@ pub fn handle_relay_control_message(
             // Double-tap Control also dismisses acknowledgement and speech;
             // it must not advance newest-intent metadata for either provider.
             cancel_speech(bridge);
+            super::messenger_reply::note_interrupted(bridge, None);
             return true;
         }
         "__REPLAY__" => {
@@ -381,6 +382,7 @@ pub fn interrupt(
     if let Some(messenger) = bridge.messenger() {
         messenger.interrupt();
     }
+    super::messenger_reply::note_interrupted(bridge, target);
     let relay_command = commands::begin_relay_command(text, state_path, None, None, None);
     let active = commands::active_work(&settings().provider_turns_file, None);
     let intent_id = relay_command.string("relay_command_id");

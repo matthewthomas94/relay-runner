@@ -32,7 +32,7 @@ Relay Actions does not capture screenshots. That requires the separately registe
 
 ## ActionGlow and confirmation behavior
 
-Every successful Relay Actions call sends a local `tool_fired` notification to the app. ActionGlow pulses around the screen edge and decays after the activity window. It is a visible signal that the tool ran, not proof that the target application accepted the input and not a confirmation gate.
+Every successful Relay Actions call sends a local `tool_fired` notification to the app. For `click`, `type`, `key` and `scroll`, ActionGlow pulses around the screen edge and decays after the activity window; project tools, `toggle_board`, `frontmost_app` and `list_windows` never glow (RR-610). A screen tool that runs while Relay Runner is listening or speaking leaves that state on screen instead of replacing it. It is a visible signal that the tool ran, not proof that the target application accepted the input and not a confirmation gate.
 
 Starting a Relay session authorizes ordinary use of the tools within the user's request and the provider's configured permissions. For an irreversible, externally visible, financial, destructive, or otherwise consequential action whose intent is unclear, the foreground agent asks in normal conversation and waits for an explicit answer. Confirmation must not be routed through `propose_action` or an unrelated native computer-control prompt.
 

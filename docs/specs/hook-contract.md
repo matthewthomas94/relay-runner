@@ -43,6 +43,7 @@ The suite needs macOS (`/bin/ps`, `/usr/sbin/lsof`, an 8192-byte FIFO buffer) an
 | `--record-codex-startup` | Ignored | Empty | 0 when the binding names a native session, otherwise 1 |
 | `--context-continuation` | One request, a JSON object | One JSON object and a newline | Always 0 |
 | reply helper, none or `--interim` | The reply text | Empty | Always 0 |
+| reply helper, `--context` | Ignored | One line: what the messenger already said for the claimed command | Always 0 |
 
 stderr carries free-form diagnostics. It never contains prompt text, reply text, summaries or compaction instructions.
 
@@ -227,7 +228,7 @@ The answer is `blocked` when the request is malformed, the inbox cannot be read,
 
 ## Reply helper
 
-The helper trims the reply and writes one `__ORCHESTRATOR_REPLY__:` line for the claimed command. It publishes only when the session has foreground ownership, the reply is not empty, the claim names a command, its intent is not listed in the state file's `cancelled_intent_ids`, and the claim is the newest command or the newest command preserves current work. When the state file has `session_commands[<session key>]`, the claim is judged against that entry instead of the shared newest command. Otherwise it writes nothing. It reads and writes no other file. `reply --interim` (RR-518) writes the same line with `"interim": true`, marking an acknowledgement or progress update the bridge never takes as the final; any other argument writes nothing.
+The helper trims the reply and writes one `__ORCHESTRATOR_REPLY__:` line for the claimed command. It publishes only when the session has foreground ownership, the reply is not empty, the claim names a command, its intent is not listed in the state file's `cancelled_intent_ids`, and the claim is the newest command or the newest command preserves current work. When the state file has `session_commands[<session key>]`, the claim is judged against that entry instead of the shared newest command. Otherwise it writes nothing. Apart from `--context` below, it reads and writes no other file. `reply --interim` (RR-518) writes the same line with `"interim": true`, marking an acknowledgement or progress update the bridge never takes as the final; any other argument writes nothing. `reply --context` (RR-607) writes nothing to the FIFO: it prints one line describing the messenger's reply for the claimed command, from `voice_messenger_reply.json` beside the claim file, which the bridge writes after queuing that speech. The line quotes the reply and says whether it was an answer or an acknowledgement and whether it was heard, interrupted, or replaced by a newer command; a record for any other command is never shown, and with none the line says nothing has been said yet.
 
 ## Cases
 

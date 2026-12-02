@@ -217,7 +217,13 @@ fn messenger_speak(
         ..TtsOptions::default()
     };
     options.apply_metadata(metadata);
-    speech::queue_tts_text(speech, &crate::json::dumps(&Value::Dict(payload)), options)
+    let queued =
+        speech::queue_tts_text(speech, &crate::json::dumps(&Value::Dict(payload)), options);
+    // RR-607: after the speech is queued, so the first sentence never waits.
+    if queued && let (Some(seq), Some(id)) = (command_seq, command_id) {
+        super::messenger_reply::record_spoken(seq, id, text, metadata);
+    }
+    queued
 }
 
 /// Runs the bridge; the process exit status.
