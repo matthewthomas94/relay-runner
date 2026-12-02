@@ -440,7 +440,8 @@ final class SkeletonLoaderView: NSView {
             radius: 4,
             style: .fill
         )]
-        for (row, fraction) in (card.height > 90 ? [0.88, 0.55] : [0.7]).enumerated() {
+        let fractions: [Double] = card.height > 90 ? [0.88, 0.55] : [0.7]
+        for (row, fraction) in fractions.enumerated() {
             lines.append(SkeletonBone(
                 rect: CGRect(x: card.minX + inset, y: card.minY + 52 + CGFloat(row) * 21, width: available * fraction, height: 10),
                 radius: 5,
@@ -520,7 +521,8 @@ final class SkeletonLoaderView: NSView {
             var lines = [
                 SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 2, width: min(96, available), height: 8), radius: 4, style: .fill),
             ]
-            for (index, fraction) in (card.height > 90 ? [0.9, 0.55] : [0.7]).enumerated() {
+            let fractions: [Double] = card.height > 90 ? [0.9, 0.55] : [0.7]
+            for (index, fraction) in fractions.enumerated() {
                 lines.append(SkeletonBone(
                     rect: CGRect(x: card.minX + inset, y: card.minY + inset + 32 + CGFloat(index) * 20, width: available * fraction, height: 10),
                     radius: 5,
@@ -567,7 +569,8 @@ final class SkeletonLoaderView: NSView {
                 SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 3, width: 48, height: 8), radius: 4, style: .fill),
                 SkeletonBone(rect: CGRect(x: card.maxX - inset - 32, y: card.minY + inset + 3, width: 32, height: 8), radius: 4, style: .fill),
             ]
-            for (index, fraction) in (card.height > 75 ? [0.92, 0.5] : [0.72]).enumerated() {
+            let fractions: [Double] = card.height > 75 ? [0.92, 0.5] : [0.72]
+            for (index, fraction) in fractions.enumerated() {
                 lines.append(SkeletonBone(
                     rect: CGRect(x: card.minX + inset, y: card.minY + inset + 26 + CGFloat(index) * 20, width: available * fraction, height: 10),
                     radius: 5,
