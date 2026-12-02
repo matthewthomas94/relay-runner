@@ -115,6 +115,66 @@ final class UpdaterTests: XCTestCase {
         XCTAssertNil(workspace.updater?.availableVersion)
     }
 
+    /// RR-609: Relay App's quiet check returns once Sparkle finishes its
+    /// cycle; a "no update" ending is not an error, and a silent Sparkle times out.
+    @MainActor
+    func testRefreshUpdateInformationWaitsForSparkleToFinishTheCycle() async throws {
+        var checks = 0
+        let controller = RelayUpdaterController(
+            installerContext: nil,
+            bundleURL: URL(fileURLWithPath: "/tmp/relay-runner"),
+            checkForUpdateInformationOverride: { checks += 1 }
+        )
+        XCTAssertTrue(controller.canUpdate)
+        XCTAssertTrue(controller.responds(to: NSSelectorFromString("updater:didFinishUpdateCycleForUpdateCheck:error:")),
+                      "Sparkle calls the cycle-finished delegate method")
+        let sparkle = SPUStandardUpdaterController(
+            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil
+        ).updater
+        let item = try XCTUnwrap(SUAppcastItem(dictionary: [
+            "enclosure": [
+                "url": "https://example.com/RelayRunner.zip",
+                "sparkle:version": "999",
+                "sparkle:shortVersionString": "9.9.10",
+            ],
+        ]))
+
+        async let first: Void = controller.refreshUpdateInformation(timeout: 5)
+        async let second: Void = controller.refreshUpdateInformation(timeout: 5)
+        while checks == 0 { await Task.yield() }
+        controller.updater(sparkle, didFindValidUpdate: item)
+        controller.updater(sparkle, didFinishUpdateCycleFor: .updateInformation, error: nil)
+        _ = await (first, second)
+        XCTAssertEqual(checks, 1, "concurrent callers share one check")
+        XCTAssertEqual(controller.availableVersion, "9.9.10")
+        XCTAssertNil(controller.lastCheckError)
+
+        async let current: Void = controller.refreshUpdateInformation(timeout: 5)
+        while checks == 1 { await Task.yield() }
+        controller.updaterDidNotFindUpdate(sparkle)
+        controller.updater(sparkle, didFinishUpdateCycleFor: .updateInformation,
+                           error: NSError(domain: SUSparkleErrorDomain, code: 1001))
+        await current
+        XCTAssertNil(controller.availableVersion)
+        XCTAssertNil(controller.lastCheckError, "no update is not a failure")
+
+        async let failing: Void = controller.refreshUpdateInformation(timeout: 5)
+        while checks == 2 { await Task.yield() }
+        controller.updater(sparkle, didFinishUpdateCycleFor: .updateInformation,
+                           error: NSError(domain: NSURLErrorDomain, code: -1009,
+                                          userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."]))
+        await failing
+        XCTAssertEqual(controller.lastCheckError, "The Internet connection appears to be offline.")
+
+        await controller.refreshUpdateInformation(timeout: 0.05)
+        XCTAssertEqual(checks, 4)
+        XCTAssertEqual(controller.lastCheckError, "Sparkle did not answer within 0 seconds.")
+
+        let uninstalled = RelayUpdaterController(installerContext: nil, bundleURL: URL(fileURLWithPath: "/tmp/relay-runner"))
+        XCTAssertFalse(uninstalled.canUpdate)
+        await uninstalled.refreshUpdateInformation(timeout: 5)
+    }
+
     func testUpdaterStartsForInstalledRelayRunnerApp() {
         XCTAssertTrue(RelayUpdaterController.shouldStartAutomatically(
             installerContext: nil,

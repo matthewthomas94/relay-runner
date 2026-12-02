@@ -20,6 +20,11 @@ final class RelayUpdaterController: NSObject, SPUUpdaterDelegate {
     private let checkForUpdateInformationOverride: (@MainActor () -> Void)?
     private let scheduleRelaunchContinuation: @MainActor (@escaping @MainActor () -> Void) -> Void
     private var didPrepareForRelaunch = false
+    /// RR-609: why the latest update cycle failed, if it did.
+    private(set) var lastCheckError: String?
+    @ObservationIgnored private var updateInformationWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var updateInformationGeneration = 0
+    nonisolated static let updateInformationTimeout: TimeInterval = 30
 
     init(
         installerContext: RelayInstallerContext?,
@@ -83,6 +88,46 @@ final class RelayUpdaterController: NSObject, SPUUpdaterDelegate {
         }
     }
 
+    /// RR-609: Sparkle runs only in the installed copy, so only it can check or install.
+    var canUpdate: Bool {
+        standardUpdaterController != nil || checkForUpdateInformationOverride != nil
+    }
+
+    /// RR-609: a quiet check that Relay App asked for, whether or not
+    /// automatic checks are on. Returns once Sparkle finishes the cycle and
+    /// `availableVersion` holds its answer, or after
+    /// `updateInformationTimeout`. Concurrent callers share one check.
+    func refreshUpdateInformation(timeout: TimeInterval = RelayUpdaterController.updateInformationTimeout) async {
+        guard canUpdate else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            updateInformationWaiters.append(continuation)
+            guard updateInformationWaiters.count == 1 else { return }
+            lastCheckError = nil
+            updateInformationGeneration += 1
+            let generation = updateInformationGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.updateInformationGeneration == generation,
+                          !self.updateInformationWaiters.isEmpty else { return }
+                    self.finishUpdateInformation(error: "Sparkle did not answer within \(Int(timeout)) seconds.")
+                }
+            }
+            if let checkForUpdateInformationOverride {
+                checkForUpdateInformationOverride()
+            } else {
+                // A cycle already running answers the waiters when it ends.
+                standardUpdaterController?.updater.checkForUpdateInformation()
+            }
+        }
+    }
+
+    func finishUpdateInformation(error: String?) {
+        lastCheckError = error
+        let waiters = updateInformationWaiters
+        updateInformationWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
     func prepareForSparkleRelaunch() {
         guard !didPrepareForRelaunch else { return }
         didPrepareForRelaunch = true
@@ -112,6 +157,16 @@ final class RelayUpdaterController: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         NSLog("[RelayRunner] Sparkle update failed: \(error.localizedDescription)")
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        guard let error = error as NSError?,
+              !(error.domain == SUSparkleErrorDomain && error.code == 1001) // SUNoUpdateError
+        else {
+            finishUpdateInformation(error: nil)
+            return
+        }
+        finishUpdateInformation(error: error.localizedDescription)
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {

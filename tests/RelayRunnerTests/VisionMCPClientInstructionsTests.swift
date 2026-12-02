@@ -52,6 +52,8 @@ final class VisionMCPClientInstructionsTests: XCTestCase {
         XCTAssertLessThanOrEqual(instructions.utf16.count, 2048)
         XCTAssertTrue(instructions.contains("mcp__relay-vision__screenshot"))
         XCTAssertTrue(instructions.contains("mcp__relay-vision__record"))
+        // RR-609: never drive Relay Runner's own UI.
+        XCTAssertTrue(instructions.contains("Relay Runner itself is operated only through `mcp__relay-app__*` and the orchestrator tools, never by screenshots, accessibility actions or clicks"))
         // Claude's screenshot description states the downscale and its scale.
         let list = try await server.dispatch(method: "tools/list", params: [:])
         let screenshot = try tool(named: "screenshot", in: list)

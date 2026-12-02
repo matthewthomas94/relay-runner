@@ -1119,6 +1119,41 @@ final class ProgramBoardOverlayController {
             }
             return
         }
+        writeSupportBundle(to: destination, incidentID: incidentID, retryAttempt: retryAttempt) { _ in }
+    }
+
+    /// RR-609: the same export without the save panel, for Relay App's
+    /// `export_diagnostics`: a file named as the panel suggests, in `directory`.
+    func exportSupportBundle(into directory: URL, completion: @escaping (Result<URL, Error>) -> Void) {
+        guard !model.isDiagnosticsExporting else {
+            completion(.failure(RelayDiagnosticsExportError.exportInProgress))
+            return
+        }
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
+                                                formatOptions: [.withYear, .withMonth, .withDay, .withTime])
+        let name = "Relay-Support-\(model.workspaceIncidentID?.prefix(8) ?? "local")-\(stamp).zip"
+        let destination = directory.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch {
+            completion(.failure(error))
+            return
+        }
+        model.isDiagnosticsExporting = true
+        writeSupportBundle(
+            to: destination,
+            incidentID: model.workspaceIncidentID,
+            retryAttempt: model.workspaceRetryAttempt > 0 ? model.workspaceRetryAttempt : nil
+        ) { completion($0.map { destination }) }
+    }
+
+    private func writeSupportBundle(
+        to destination: URL,
+        incidentID: String?,
+        retryAttempt: Int?,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
         model.errorMessage = "Exporting diagnostics…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self, diagnostics] in
             let result: Result<Void, Error>
@@ -1133,6 +1168,7 @@ final class ProgramBoardOverlayController {
                 result = .failure(error)
             }
             DispatchQueue.main.async { [weak self] in
+                completion(result)
                 guard let self else { return }
                 self.model.isDiagnosticsExporting = false
                 switch result {
@@ -1309,6 +1345,13 @@ final class ProgramBoardOverlayController {
 
     func hide(recognizedAt: CFTimeInterval? = nil) {
         close(.toggle, recognizedAt: recognizedAt)
+    }
+
+    /// RR-609: where the window is and which tab it shows, for Relay App.
+    var relayAppWindow: RelayAppWorkspaceWindow {
+        guard isVisible, let panel else { return .init() }
+        let tab = lastSelectedTab == .systemSettings ? "settings" : lastSelectedTab.rawValue
+        return .init(state: panel.presentation == .detached ? .detached : .docked, tab: tab)
     }
 
     private func hideIfDocked() {

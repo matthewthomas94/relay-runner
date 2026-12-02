@@ -32,6 +32,20 @@ final class RelayAppCommandsTests: XCTestCase {
         var toggles = 0
         var workingOn: [SessionAgent: String] = [:]
         var workingOnRefusal: String?
+        var agentActions: [SessionWheelAgentAction] = []
+        var refusesAgentActions = false
+        var notePhase = MeetingNoteCoordinatorPhase.idle
+        var noteActions: [SessionWheelNoteAction] = []
+        var refusesNoteActions = false
+        var window = RelayAppWorkspaceWindow()
+        var closes = 0
+        var update = RelayAppUpdateStatus()
+        var checkResult = RelayAppUpdateStatus()
+        var checks = 0
+        var installs = 0
+        var installRefusal: String?
+        var export: Result<URL, RelayAppCommandError> = .success(URL(fileURLWithPath: "/tmp/Relay-Support-local.zip"))
+        var exports = 0
         var onToggle: (KeepAwakeState) -> KeepAwakeState = { state in
             switch state {
             case .off, .failed: return .enabling
@@ -95,6 +109,52 @@ final class RelayAppCommandsTests: XCTestCase {
                     if let refusal = self.workingOnRefusal { return refusal }
                     self.workingOn[agent] = description
                     return nil
+                },
+                agentAction: { action in
+                    self.agentActions.append(action)
+                    guard !self.refusesAgentActions else { return false }
+                    self.agents = self.agents.map { status in
+                        switch action {
+                        case .switchTo(let agent):
+                            return .init(agent: status.agent, isRunning: status.isRunning, isActive: status.agent == agent)
+                        case .stop(let agent) where status.agent == agent:
+                            return .init(agent: status.agent, isRunning: false, isActive: false)
+                        default:
+                            return status
+                        }
+                    }
+                    return true
+                },
+                notePhase: { self.notePhase },
+                noteAction: { action in
+                    self.noteActions.append(action)
+                    guard !self.refusesNoteActions else { return false }
+                    switch action {
+                    case .recording: self.notePhase = self.notePhase.ownsForeground ? .stopping : .preparing
+                    case .pause: self.notePhase = self.notePhase == .paused ? .recording : .paused
+                    case .cancel: self.notePhase = .cancelling
+                    }
+                    return true
+                },
+                workspaceWindow: { self.window },
+                closeWorkspace: {
+                    self.closes += 1
+                    self.window = .init()
+                },
+                updateStatus: { self.update },
+                checkForUpdate: {
+                    self.checks += 1
+                    self.update = self.checkResult
+                    return self.checkResult
+                },
+                installUpdate: {
+                    if let refusal = self.installRefusal { return refusal }
+                    self.installs += 1
+                    return nil
+                },
+                exportDiagnostics: {
+                    self.exports += 1
+                    return self.export
                 }
             )
         }
@@ -207,10 +267,11 @@ final class RelayAppCommandsTests: XCTestCase {
         try await ok("navigate", ["destination": "workspace"])
         try await ok("navigate", ["destination": "notetaker"])
         try await ok("navigate", ["destination": "terminal"])
+        try await ok("navigate", ["destination": "history"])
         try await ok("navigate", ["destination": "settings"])
         let page = try await ok("navigate", ["destination": "settings", "settings_page": "relay_remote"])
         XCTAssertEqual(page["settings_page"] as? String, "relay_remote")
-        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .terminal, .settings(nil), .settings(.relayRemote)])
+        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .terminal, .history, .settings(nil), .settings(.relayRemote)])
         for (name, category) in RelayAppCommands.settingsPages {
             try await ok("navigate", ["destination": "settings", "settings_page": name])
             XCTAssertEqual(app.destinations.last, .settings(category))
@@ -251,6 +312,17 @@ final class RelayAppCommandsTests: XCTestCase {
             workingOn[agent] = description
             return nil
         }
+        func performRelayAppAgentAction(_ action: SessionWheelAgentAction) -> Bool { true }
+        var relayAppNotePhase = MeetingNoteCoordinatorPhase.idle
+        func performRelayAppNoteAction(_ action: SessionWheelNoteAction) -> Bool { true }
+        var relayAppWorkspaceWindow = RelayAppWorkspaceWindow()
+        func closeRelayAppWorkspace() {}
+        var relayAppUpdateStatus = RelayAppUpdateStatus()
+        @MainActor func checkRelayAppUpdate() async -> RelayAppUpdateStatus { relayAppUpdateStatus }
+        func installRelayAppUpdate() -> String? { nil }
+        @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError> {
+            .success(URL(fileURLWithPath: "/tmp/x.zip"))
+        }
     }
 
     private func bind(_ owner: WeakOwner) {
@@ -287,6 +359,10 @@ final class RelayAppCommandsTests: XCTestCase {
             ("set_settings", ["settings": ["tts": ["rate": 1.1]]]),
             ("select_project", ["project_id": "p-notes"]),
             ("keep_awake", ["on": true]),
+            ("switch_agent", ["agent": "puck"]),
+            ("notetaker", ["action": "start"]),
+            ("close_workspace", [:]),
+            ("export_diagnostics", [:]),
         ]
         for (command, arguments) in gone {
             let message = await refused(command, arguments)
@@ -505,6 +581,184 @@ final class RelayAppCommandsTests: XCTestCase {
         XCTAssertEqual(app.stops, 1)
     }
 
+    // MARK: Agents (RR-609)
+
+    func testAppStatusReportsTheFocusedAgentNotetakerWorkspaceAndUpdate() async throws {
+        app.notePhase = .paused
+        app.window = .init(state: .detached, tab: "history")
+        app.update = .init(updaterAvailable: true, availableVersion: "9.9.10")
+        let status = try await ok("app_status")
+        XCTAssertEqual(status["focused_agent"] as? String, "isabella")
+        XCTAssertEqual(status["notetaker"] as? NSDictionary, ["phase": "paused", "taking_notes": true])
+        XCTAssertEqual(status["workspace"] as? NSDictionary, ["state": "detached", "open": true, "tab": "history"])
+        XCTAssertEqual(status["update"] as? NSDictionary, ["updater_available": true, "available_version": "9.9.10"])
+
+        app.agents = SessionAgent.statuses(liveContextIDs: [], activeContextID: nil)
+        app.window = .init()
+        let idle = try await ok("app_status")
+        XCTAssertTrue(idle["focused_agent"] is NSNull)
+        XCTAssertEqual((idle["workspace"] as? [String: Any])?["state"] as? String, "closed")
+        XCTAssertTrue((idle["workspace"] as? [String: Any])?["tab"] is NSNull)
+    }
+
+    func testSwitchAgentFocusesARunningAgentThroughTheWheelPath() async throws {
+        let switched = try await ok("switch_agent", ["agent": "Puck"])
+        XCTAssertEqual(switched["agent"] as? String, "puck")
+        XCTAssertEqual(switched["changed"] as? Bool, true)
+        XCTAssertEqual(app.agentActions, [.switchTo(.puck)])
+        XCTAssertEqual(app.agents.first(where: \.isActive)?.agent, .puck)
+
+        let again = try await ok("switch_agent", ["agent": "puck"])
+        XCTAssertEqual(again["changed"] as? Bool, false)
+        XCTAssertEqual(app.agentActions, [.switchTo(.puck)], "switching to the focused agent changes nothing")
+
+        let stopped = await refused("switch_agent", ["agent": "george"])
+        XCTAssertEqual(stopped, "George is not running. Running: Puck, Isabella. Start it with start_session.")
+        let unknown = await refused("switch_agent", ["agent": "bob"])
+        XCTAssertEqual(unknown, "Unknown agent 'bob'. Choose Puck, Isabella, George or Sky.")
+        let missing = await refused("switch_agent")
+        XCTAssertEqual(missing, "switch_agent needs agent.")
+
+        app.refusesAgentActions = true
+        let blocked = await refused("switch_agent", ["agent": "isabella"])
+        XCTAssertEqual(blocked, "Relay Runner could not switch to Isabella.")
+    }
+
+    func testStopAgentNeedsConfirmAndStopsOnlyThatAgent() async throws {
+        let unconfirmed = await refused("stop_agent", ["agent": "isabella"])
+        XCTAssertTrue(unconfirmed.hasPrefix("Refused: stop_agent stops Isabella's session"), unconfirmed)
+        XCTAssertTrue(unconfirmed.hasSuffix("Pass confirm: true to proceed."), unconfirmed)
+        XCTAssertEqual(app.agentActions, [])
+
+        let stopped = try await ok("stop_agent", ["agent": "isabella", "confirm": true])
+        XCTAssertEqual(stopped["stopped"] as? Bool, true)
+        XCTAssertEqual(app.agentActions, [.stop(.isabella)])
+        XCTAssertEqual(app.agents.filter(\.isRunning).map(\.agent), [.puck], "the other agent keeps running")
+        XCTAssertEqual(app.stops, 0, "it is not end_session")
+
+        let idle = try await ok("stop_agent", ["agent": "isabella", "confirm": true])
+        XCTAssertEqual(idle["stopped"] as? Bool, false)
+        XCTAssertEqual(app.agentActions, [.stop(.isabella)])
+
+        app.refusesAgentActions = true
+        let blocked = await refused("stop_agent", ["agent": "puck", "confirm": true])
+        XCTAssertEqual(blocked, "Relay Runner could not stop Puck.")
+    }
+
+    // MARK: Notetaker (RR-609)
+
+    func testNotetakerStartsPausesResumesAndSavesThroughTheWheelActions() async throws {
+        let started = try await ok("notetaker", ["action": "start"])
+        XCTAssertEqual(started["phase"] as? String, "preparing")
+        XCTAssertEqual(started["changed"] as? Bool, true)
+        XCTAssertEqual(app.noteActions, [.recording])
+
+        app.notePhase = .recording
+        let already = try await ok("notetaker", ["action": "start"])
+        XCTAssertEqual(already["changed"] as? Bool, false)
+        let paused = try await ok("notetaker", ["action": "pause"])
+        XCTAssertEqual(paused["phase"] as? String, "paused")
+        let pausedAgain = try await ok("notetaker", ["action": "pause"])
+        XCTAssertEqual(pausedAgain["changed"] as? Bool, false)
+        let resumed = try await ok("notetaker", ["action": "resume"])
+        XCTAssertEqual(resumed["phase"] as? String, "recording")
+        let saved = try await ok("notetaker", ["action": "save"])
+        XCTAssertEqual(saved["phase"] as? String, "stopping")
+        XCTAssertEqual(saved["taking_notes"] as? Bool, true)
+        let saving = try await ok("notetaker", ["action": "save"])
+        XCTAssertEqual(saving["changed"] as? Bool, false)
+        XCTAssertEqual(app.noteActions, [.recording, .pause, .pause, .recording])
+
+        app.notePhase = .idle
+        let nothing = await refused("notetaker", ["action": "pause"])
+        XCTAssertEqual(nothing, "The Notetaker cannot pause while it is idle.")
+        let unknown = await refused("notetaker", ["action": "rewind"])
+        XCTAssertEqual(unknown, "Unknown notetaker action 'rewind'. Actions: start, pause, resume, save, cancel.")
+        app.refusesNoteActions = true
+        let blocked = await refused("notetaker", ["action": "start"])
+        XCTAssertEqual(blocked, "Relay Runner could not start the Notetaker.")
+    }
+
+    func testNotetakerStartEndingSessionsAndCancelNeedConfirm() async throws {
+        app.snapshot = .init(live: [.init(projectID: "p-relay", name: "relay-runner", agent: .isabella)], activeAgent: .isabella)
+        let unconfirmed = await refused("notetaker", ["action": "start"])
+        XCTAssertTrue(unconfirmed.hasPrefix("Refused: starting a note ends every running agent session"), unconfirmed)
+        XCTAssertEqual(app.noteActions, [])
+        try await ok("notetaker", ["action": "start", "confirm": true])
+        XCTAssertEqual(app.noteActions, [.recording])
+
+        app.notePhase = .recording
+        let cancelUnconfirmed = await refused("notetaker", ["action": "cancel"])
+        XCTAssertEqual(cancelUnconfirmed, "Refused: cancel discards the note in progress. Pass confirm: true to proceed.")
+        let cancelled = try await ok("notetaker", ["action": "cancel", "confirm": true])
+        XCTAssertEqual(cancelled["phase"] as? String, "cancelling")
+        XCTAssertEqual(app.noteActions, [.recording, .cancel])
+        app.notePhase = .saved
+        let nothingToCancel = await refused("notetaker", ["action": "cancel", "confirm": true])
+        XCTAssertEqual(nothingToCancel, "The Notetaker cannot cancel while it is saved.")
+    }
+
+    // MARK: Workspace window (RR-609)
+
+    func testCloseWorkspaceClosesAnOpenWindowAndIsIdempotent() async throws {
+        app.window = .init(state: .detached, tab: "work")
+        let closed = try await ok("close_workspace")
+        XCTAssertEqual(closed["closed"] as? Bool, true)
+        XCTAssertEqual((closed["was"] as? [String: Any])?["state"] as? String, "detached")
+        XCTAssertEqual((closed["workspace"] as? [String: Any])?["state"] as? String, "closed")
+        XCTAssertEqual(app.closes, 1)
+        let again = try await ok("close_workspace")
+        XCTAssertEqual(again["closed"] as? Bool, false)
+        XCTAssertEqual(app.closes, 1)
+    }
+
+    // MARK: Updates and diagnostics (RR-609)
+
+    func testUpdateCheckAndInstallFollowSparkleAndNeedConfirm() async throws {
+        let unavailable = await refused("check_for_update")
+        XCTAssertEqual(unavailable, RelayAppCommands.updaterUnavailable)
+        XCTAssertEqual(app.checks, 0)
+
+        app.update = .init(updaterAvailable: true)
+        app.checkResult = .init(updaterAvailable: true)
+        let none = try await ok("check_for_update")
+        XCTAssertEqual(none["update_available"] as? Bool, false)
+        XCTAssertTrue(none["available_version"] is NSNull)
+        XCTAssertEqual(none["version"] as? String, "9.9.9")
+        let noRelease = await refused("install_update", ["confirm": true])
+        XCTAssertEqual(noRelease, "No update is available. Call check_for_update first.")
+
+        app.checkResult = .init(updaterAvailable: true, error: "The appcast could not be read.")
+        let failed = await refused("check_for_update")
+        XCTAssertEqual(failed, "The update check failed: The appcast could not be read.")
+
+        app.checkResult = .init(updaterAvailable: true, availableVersion: "9.9.10")
+        let found = try await ok("check_for_update")
+        XCTAssertEqual(found["update_available"] as? Bool, true)
+        XCTAssertEqual(found["available_version"] as? String, "9.9.10")
+
+        let unconfirmed = await refused("install_update")
+        XCTAssertTrue(unconfirmed.hasPrefix("Refused: install_update installs the new release and relaunches Relay Runner"), unconfirmed)
+        XCTAssertEqual(app.installs, 0)
+        let installing = try await ok("install_update", ["confirm": true])
+        XCTAssertEqual(installing["started"] as? Bool, true)
+        XCTAssertEqual(installing["available_version"] as? String, "9.9.10")
+        XCTAssertEqual(app.installs, 1)
+
+        app.installRefusal = "Sparkle is busy."
+        let busy = await refused("install_update", ["confirm": true])
+        XCTAssertEqual(busy, "Sparkle is busy.")
+    }
+
+    func testExportDiagnosticsReturnsTheBundlePathOrTheFailure() async throws {
+        let exported = try await ok("export_diagnostics")
+        XCTAssertEqual(exported["path"] as? String, "/tmp/Relay-Support-local.zip")
+        app.export = .failure(RelayAppCommandError("Diagnostics export failed: A diagnostics export is already in progress."))
+        let busy = await refused("export_diagnostics")
+        XCTAssertEqual(busy, "Diagnostics export failed: A diagnostics export is already in progress.")
+        XCTAssertEqual(app.exports, 2)
+    }
+
     // MARK: Keep Awake
 
     func testKeepAwakeIsIdempotentAndReportsPendingStates() async throws {
@@ -668,10 +922,30 @@ final class RelayAppCommandsTests: XCTestCase {
         let pending = try await call("relay_remote_pending_approval")
         XCTAssertTrue(pending.text.contains(#""pending" : false"#), pending.text)
 
+        // RR-609: switching agents, a note, History and closing the Workspace all go over the socket.
+        let switched = try await call("switch_agent", ["agent": "puck"])
+        XCTAssertFalse(switched.isError, switched.text)
+        XCTAssertEqual(app.agentActions, [.switchTo(.puck)])
+        let note = try await call("notetaker", ["action": "start"])
+        XCTAssertFalse(note.isError, note.text)
+        app.notePhase = .recording
+        let savedNote = try await call("notetaker", ["action": "save"])
+        XCTAssertFalse(savedNote.isError, savedNote.text)
+        XCTAssertEqual(app.noteActions, [.recording, .recording])
+        let history = try await call("navigate", ["destination": "history"])
+        XCTAssertFalse(history.isError, history.text)
+        XCTAssertEqual(app.destinations.last, .history)
+        app.window = .init(state: .detached, tab: "history")
+        let closed = try await call("close_workspace")
+        XCTAssertTrue(closed.text.contains(#""closed" : true"#), closed.text)
+        let refusedStop = try await call("stop_agent", ["agent": "puck"])
+        XCTAssertTrue(refusedStop.isError)
+
         let refusedEnd = try await call("end_session")
         XCTAssertTrue(refusedEnd.isError)
         XCTAssertTrue(refusedEnd.text.hasPrefix("Refused: end_session is destructive"))
-        XCTAssertEqual(fired.names, ["navigate", "set_settings", "relay_remote_begin_pairing", "relay_remote_pending_approval"])
+        XCTAssertEqual(fired.names, ["navigate", "set_settings", "relay_remote_begin_pairing", "relay_remote_pending_approval",
+                                     "switch_agent", "notetaker", "notetaker", "navigate", "close_workspace"])
 
         // A connection that opened as the phone's helper never reaches app commands.
         let phone = try LineClient(path: path)
