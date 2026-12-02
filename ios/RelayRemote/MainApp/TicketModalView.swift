@@ -175,16 +175,19 @@ private struct TicketSkeleton: View {
     var body: some View {
         SkeletonField(label: "Loading the ticket") {
             VStack(alignment: .leading, spacing: 12) {
-                SkeletonLine(width: 110, height: 14).padding(.top, 8)
-                SkeletonLine(fraction: 1)
+                // Spaced like the rendered Markdown (RR-604): the paragraph
+                // under its heading, list items indented and a line apart.
+                SkeletonLine(width: 110, height: 14).padding(.top, 14)
+                SkeletonLine(fraction: 1).padding(.top, 14)
                 SkeletonLine(fraction: 0.94)
                 SkeletonLine(fraction: 0.62)
-                SkeletonLine(width: 150, height: 14).padding(.top, 16)
+                SkeletonLine(width: 150, height: 14).padding(.top, 14)
                 ForEach([0.72, 0.56, 0.66], id: \.self) { share in
-                    HStack(spacing: 10) {
+                    HStack(spacing: 18) {
                         SkeletonLine(width: 10)
                         SkeletonLine(fraction: share)
                     }
+                    .padding(.vertical, 3)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

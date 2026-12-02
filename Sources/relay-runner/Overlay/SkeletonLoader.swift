@@ -9,14 +9,17 @@ enum SkeletonLoaderLayout: Equatable {
     case board(columnTop: CGFloat)
     /// A provider session in the embedded terminal.
     case terminal
-    /// The Notes tab: the list of notes in its panel beside the open note's.
+    /// The Note taker: the notes in their panel beside the panel that
+    /// chats with the library.
     case notes
-    /// The Settings tab: categories, their settings, and the agent card.
+    /// The Settings tab: the categories, their settings, and the agent cards.
     case settings
-    /// Workspace History: the archived tickets beside the open one.
+    /// Workspace History: the archived tickets in their panel beside the
+    /// panel that chats with the project's history.
     case history
-    /// The History tab's left panel: the search and archived tickets alone.
-    case historyList
+    /// The chat that fills an open note's or ticket's pane while the note
+    /// or ticket opens.
+    case chat
 }
 
 /// A placeholder shape in a skeleton loader.
@@ -262,34 +265,44 @@ final class SkeletonLoaderView: NSView {
 
     // MARK: Geometry
 
-    /// The surfaces behind the bones: the board's columns, the Notes list
-    /// and open note, or the Settings pane and its agent card. History sits
-    /// on its own panels, so it needs none.
+    /// The surfaces behind the bones: the board's columns; the list and
+    /// chat panels of the Note taker and History; or the Settings
+    /// categories, settings and four agent cards. The terminal and an
+    /// opening chat sit inside a panel already, so they need none.
     static func panels(for layout: SkeletonLoaderLayout, in bounds: CGRect) -> [CGRect] {
         switch layout {
         case .board(let top):
             return boardPanels(columnTop: top, in: bounds)
-        case .terminal:
+        case .terminal, .chat:
             return []
-        case .notes:
-            guard bounds.width > 0, bounds.height > 0 else { return [] }
-            let listWidth = BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width)
-            let detailMinX = bounds.minX + listWidth + BoardSurfaceLayout.columnSpacing
-            return [
-                CGRect(x: bounds.minX, y: bounds.minY, width: listWidth, height: bounds.height),
-                CGRect(x: detailMinX, y: bounds.minY, width: bounds.maxX - detailMinX, height: bounds.height),
-            ]
+        case .notes, .history:
+            return listAndChatPanels(in: bounds)
         case .settings:
-            let cardWidth = SettingsAgentCardLayout.width(availableWidth: bounds.width)
-            let paneWidth = bounds.width - cardWidth - SettingsAgentCardLayout.spacing
-            guard paneWidth > SettingsContentStyle.workspace.sidebarWidth + 1 + 160, bounds.height > 0 else { return [] }
+            let gridWidth = SettingsAgentCardLayout.width(availableWidth: bounds.width)
+            let spacing = BoardSurfaceLayout.columnSpacing
+            let sidebarWidth = BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width)
+            let detailWidth = bounds.width - sidebarWidth - gridWidth - spacing * 2
+            guard detailWidth > 160, bounds.height > 0 else { return [] }
+            let gridMinX = bounds.maxX - gridWidth
+            let cards = SettingsAgentCardLayout.gridFrames(in: CGSize(width: gridWidth, height: bounds.height), spacing: spacing)
+                .map { $0.offsetBy(dx: gridMinX, dy: bounds.minY) }
             return [
-                CGRect(x: bounds.minX, y: bounds.minY, width: paneWidth, height: bounds.height),
-                CGRect(x: bounds.maxX - cardWidth, y: bounds.minY, width: cardWidth, height: bounds.height),
-            ]
-        case .history, .historyList:
-            return []
+                CGRect(x: bounds.minX, y: bounds.minY, width: sidebarWidth, height: bounds.height),
+                CGRect(x: bounds.minX + sidebarWidth + spacing, y: bounds.minY, width: detailWidth, height: bounds.height),
+            ] + cards
         }
+    }
+
+    /// A list panel as wide as the board's Projects column, and a chat
+    /// panel taking the rest, as the Note taker and History lay them out.
+    private static func listAndChatPanels(in bounds: CGRect) -> [CGRect] {
+        guard bounds.width > 0, bounds.height > 0 else { return [] }
+        let listWidth = BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width)
+        let detailMinX = bounds.minX + listWidth + BoardSurfaceLayout.columnSpacing
+        return [
+            CGRect(x: bounds.minX, y: bounds.minY, width: listWidth, height: bounds.height),
+            CGRect(x: detailMinX, y: bounds.minY, width: bounds.maxX - detailMinX, height: bounds.height),
+        ]
     }
 
     private static func boardPanels(columnTop top: CGFloat, in bounds: CGRect) -> [CGRect] {
@@ -323,75 +336,118 @@ final class SkeletonLoaderView: NSView {
         case .settings:
             return settingsBones(panels: panels(for: layout, in: bounds))
         case .history:
-            return historyBones(in: bounds, listWidth: historyListWidth)
-        case .historyList:
-            return historyBones(in: bounds, listWidth: bounds.width, showsPlaceholder: false)
+            return historyBones(panels: panels(for: layout, in: bounds))
+        case .chat:
+            return chatBones(in: bounds)
         }
     }
 
-    /// Card heights for each lane, so the lanes read as different lists.
+    /// Ticket card heights for each lane, so the lanes read as different
+    /// lists: a title of two lines or of one.
     private static let laneCardHeights: [[CGFloat]] = [
-        [88, 72, 96, 72, 88],
-        [72, 88],
-        [96, 72, 88],
-        [72, 72, 88, 72, 96, 72],
+        [103, 103, 83, 103, 103],
+        [103, 83],
+        [103, 103, 83],
+        [103, 83, 103, 103, 83, 103],
     ]
+    /// The project names' widths in the Projects column.
+    private static let projectNameWidths: [CGFloat] = [96, 132, 76]
+    /// Done's Start split button; Projects' Add project split button.
+    private static let startButtonWidth: CGFloat = 172
+    private static let addProjectButtonWidth: CGFloat = 148
 
     private static func boardBones(panels: [CGRect]) -> [SkeletonBone] {
         var bones: [SkeletonBone] = []
+        let control = SharedActionButtonMetrics.controlHeight
+        let inset = ProgramBoardLayout.headerLeadingInset
         for (index, panel) in panels.enumerated() {
-            // The column header: a title and an action.
+            // The column header: a title, and an action at its right.
             let headerMidY = panel.minY + ProgramBoardLayout.panelVerticalPadding
                 + ProgramBoardLayout.workHeaderHeight / 2
-            let titleWidth = min(96, panel.width * 0.3)
+            let overview = index == 0
+            let done = index == panels.count - 1
+            let actionWidth = overview ? addProjectButtonWidth : done ? startButtonWidth : control
+            let titleRoom = panel.width - inset * 2 - actionWidth - 12
             bones.append(SkeletonBone(
-                rect: CGRect(x: panel.minX + 24, y: headerMidY - 6, width: titleWidth, height: 12),
+                rect: CGRect(x: panel.minX + inset, y: headerMidY - 6, width: min(overview ? 64 : done ? 40 : 80, max(24, titleRoom)), height: 12),
                 radius: 6,
                 style: .fill
             ))
-            bones.append(SkeletonBone(
-                rect: CGRect(x: panel.maxX - 24 - 24, y: headerMidY - 12, width: 24, height: 24),
-                radius: 8,
-                style: .fill
-            ))
+            if titleRoom >= 24 {
+                bones.append(SkeletonBone(
+                    rect: CGRect(x: panel.maxX - inset - actionWidth, y: headerMidY - control / 2, width: actionWidth, height: control),
+                    radius: SharedActionButtonMetrics.cornerRadius,
+                    style: .outline
+                ))
+            }
 
-            // The cards, stacked until the column ends.
-            let overview = index == 0
-            let heights = overview
-                ? Array(repeating: ProgramBoardLayout.projectCardHeight, count: 4)
-                : laneCardHeights[(index - 1) % laneCardHeights.count]
-            let spacing = ProgramBoardLayout.cardSpacing
-            var y = overview
-                ? headerMidY + ProgramBoardLayout.workHeaderHeight / 2 + ProgramBoardLayout.projectHeaderToListSpacing
-                : panel.minY + ProgramBoardLayout.workCardTopOffset
-            for height in heights {
+            if overview {
+                bones.append(contentsOf: projectRowBones(in: panel))
+                continue
+            }
+            // The ticket cards, stacked until the column ends.
+            var y = panel.minY + ProgramBoardLayout.workCardTopOffset
+            for height in laneCardHeights[(index - 1) % laneCardHeights.count] {
                 let card = CGRect(x: panel.minX + 8, y: y, width: panel.width - 16, height: height)
                 guard card.maxY <= panel.maxY - 16 else { break }
                 bones.append(SkeletonBone(rect: card, radius: 14, style: .outline))
-                bones.append(contentsOf: cardLines(in: card, wide: overview))
-                y = card.maxY + spacing
+                bones.append(contentsOf: ticketCardLines(in: card))
+                y = card.maxY + ProgramBoardLayout.cardSpacing
             }
         }
         return bones
     }
 
-    /// A title line and a shorter detail line inside a card.
-    private static func cardLines(in card: CGRect, wide: Bool) -> [SkeletonBone] {
+    /// The Projects column's rows: an icon and a name, with the Finder
+    /// button at the row's end.
+    private static func projectRowBones(in panel: CGRect) -> [SkeletonBone] {
+        let control = SharedActionButtonMetrics.controlHeight
+        var bones: [SkeletonBone] = []
+        for (index, nameWidth) in projectNameWidths.enumerated() {
+            let row = CGRect(
+                x: panel.minX + ProgramBoardLayout.panelHorizontalPadding,
+                y: panel.minY + ProgramBoardLayout.projectListTopOffset
+                    + CGFloat(index) * (ProgramBoardLayout.projectRowHeight + ProgramBoardLayout.projectCardSpacing),
+                width: panel.width - ProgramBoardLayout.panelHorizontalPadding * 2,
+                height: ProgramBoardLayout.projectRowHeight
+            )
+            guard row.maxY <= panel.maxY - 16 else { break }
+            let iconMinX = row.minX + ProgramBoardLayout.projectRowHorizontalInset
+            let button = CGRect(
+                x: row.maxX - ProgramBoardLayout.projectRowActionInset - control,
+                y: row.midY - control / 2,
+                width: control,
+                height: control
+            )
+            bones.append(SkeletonBone(rect: CGRect(x: iconMinX, y: row.midY - 8, width: 16, height: 16), radius: 4, style: .fill))
+            bones.append(SkeletonBone(
+                rect: CGRect(x: iconMinX + 28, y: row.midY - 5, width: max(0, min(nameWidth, button.minX - 12 - iconMinX - 28)), height: 10),
+                radius: 5,
+                style: .fill
+            ))
+            bones.append(SkeletonBone(rect: button, radius: SharedActionButtonMetrics.cornerRadius, style: .outline))
+        }
+        return bones
+    }
+
+    /// A ticket card's id over its title of one or two lines.
+    private static func ticketCardLines(in card: CGRect) -> [SkeletonBone] {
         let inset: CGFloat = 16
         let available = card.width - inset * 2
         guard available > 24 else { return [] }
-        return [
-            SkeletonBone(
-                rect: CGRect(x: card.minX + inset, y: card.minY + inset, width: available * (wide ? 0.55 : 0.7), height: 10),
+        var lines = [SkeletonBone(
+            rect: CGRect(x: card.minX + inset, y: card.minY + 21, width: min(48, available), height: 8),
+            radius: 4,
+            style: .fill
+        )]
+        for (row, fraction) in (card.height > 90 ? [0.88, 0.55] : [0.7]).enumerated() {
+            lines.append(SkeletonBone(
+                rect: CGRect(x: card.minX + inset, y: card.minY + 52 + CGFloat(row) * 21, width: available * fraction, height: 10),
                 radius: 5,
                 style: .fill
-            ),
-            SkeletonBone(
-                rect: CGRect(x: card.minX + inset, y: card.minY + inset + 20, width: available * (wide ? 0.8 : 0.45), height: 8),
-                radius: 4,
-                style: .fill
-            ),
-        ]
+            ))
+        }
+        return lines
     }
 
     private static func terminalBones(in bounds: CGRect) -> [SkeletonBone] {
@@ -439,202 +495,225 @@ final class SkeletonLoaderView: NSView {
     }
 
     static let notesHeaderHeight: CGFloat = 60
-    private static let noteCardHeights: [CGFloat] = [84, 68, 84, 76, 68, 84, 76, 68]
+    static let historyHeaderHeight: CGFloat = 70
+    /// A note card: its number and date, then a title of one or two lines.
+    private static let noteCardHeights: [CGFloat] = [98, 78, 98, 78, 78, 98, 78, 98]
+    /// An archived ticket: its id and status, then a title of one or two lines.
+    private static let historyCardHeights: [CGFloat] = [85, 65, 85, 65, 65, 85, 85, 65, 85, 65]
 
-    /// Mirrors the Notes library: the list panel's header over the notes
-    /// under a search field, and the open note in its own panel.
+    /// Mirrors the Note taker: "Notes" over the search and the notes, and
+    /// beside them Start Notetaker over the chat with the library.
     private static func notesBones(panels: [CGRect]) -> [SkeletonBone] {
         guard panels.count == 2 else { return [] }
         let listPanel = panels[0]
         let detailPanel = panels[1]
         guard listPanel.width > 120, detailPanel.width > 160, listPanel.height > notesHeaderHeight + 120 else { return [] }
-        var bones: [SkeletonBone] = []
-
-        // The header's note count.
-        bones.append(SkeletonBone(
-            rect: CGRect(x: listPanel.minX + 22, y: listPanel.minY + notesHeaderHeight / 2 - 6, width: 96, height: 12),
-            radius: 6,
-            style: .fill
-        ))
-
-        // The search field and the notes under it.
-        let bodyTop = listPanel.minY + notesHeaderHeight + 1
-        let list = CGRect(x: listPanel.minX, y: bodyTop, width: listPanel.width, height: listPanel.maxY - bodyTop)
-            .insetBy(dx: 18, dy: 18)
-        let search = CGRect(x: list.minX, y: list.minY, width: list.width, height: ProgramTicketPanelStyle.compactFieldHeight)
-        bones.append(SkeletonBone(rect: search, radius: 8, style: .outline))
-        var y = search.maxY + 12
-        for height in noteCardHeights {
-            let card = CGRect(x: list.minX, y: y, width: list.width, height: height)
-            guard card.maxY <= list.maxY else { break }
-            bones.append(SkeletonBone(rect: card, radius: 12, style: .outline))
-            bones.append(contentsOf: cardLines(in: card, wide: false))
-            y = card.maxY + 8
-        }
-
-        // The open note: a title, a byline, then its paragraphs.
-        let detailMinX = detailPanel.minX + 28
-        let detailWidth = detailPanel.maxX - 28 - detailMinX
-        let top = bodyTop + 28
-        bones.append(SkeletonBone(
-            rect: CGRect(x: detailMinX, y: top, width: min(320, detailWidth * 0.5), height: 16),
-            radius: 8,
-            style: .fill
-        ))
-        bones.append(SkeletonBone(
-            rect: CGRect(x: detailMinX, y: top + 28, width: min(180, detailWidth * 0.3), height: 8),
-            radius: 4,
-            style: .fill
-        ))
-        y = top + 64
-        for fraction in [0.92, 0.86, 0.9, 0.64, 0.88, 0.94, 0.8, 0.52] as [CGFloat] {
-            let line = CGRect(x: detailMinX, y: y, width: min(detailWidth, 720) * fraction, height: 10)
-            guard line.maxY <= detailPanel.maxY - 28 else { break }
-            bones.append(SkeletonBone(rect: line, radius: 5, style: .fill))
-            y += 20
-        }
-        return bones
-    }
-
-    static let historyListWidth: CGFloat = 330
-    private static let historyCardHeights: [CGFloat] = [98, 82, 98, 98, 82]
-
-    /// Mirrors Workspace History before a ticket is chosen: the search
-    /// field, the archive policy and the archived tickets `listWidth` wide
-    /// on the left, and, when `showsPlaceholder`, the empty placeholder on
-    /// the right.
-    private static func historyBones(in bounds: CGRect, listWidth: CGFloat, showsPlaceholder: Bool = true) -> [SkeletonBone] {
-        guard bounds.width >= listWidth + (showsPlaceholder ? 160 : 0), listWidth > 120, bounds.height > 240 else { return [] }
-        var bones: [SkeletonBone] = []
-
-        // The search field and its button.
-        let list = CGRect(x: bounds.minX, y: bounds.minY, width: listWidth, height: bounds.height)
-            .insetBy(dx: 18, dy: 18)
-        let button = SharedActionButtonMetrics.controlHeight
-        let field = ProgramTicketPanelStyle.compactFieldHeight
-        let search = CGRect(x: list.minX, y: list.minY, width: list.width - 8 - button, height: field)
-        bones.append(SkeletonBone(rect: search, radius: 8, style: .outline))
-        bones.append(SkeletonBone(
-            rect: CGRect(x: search.maxX + 8, y: search.midY - button / 2, width: button, height: button),
-            radius: 8,
-            style: .outline
-        ))
-
-        // The archive policy.
-        var y = search.maxY + 12
-        for fraction in [0.9, 0.94, 0.4] as [CGFloat] {
-            bones.append(SkeletonBone(
-                rect: CGRect(x: list.minX, y: y + 3, width: list.width * fraction, height: 8),
-                radius: 4,
-                style: .fill
-            ))
-            y += 15
-        }
-
-        // The archived tickets: an id and status, a title, then the badge.
-        y += 12
-        for height in historyCardHeights {
-            let card = CGRect(x: list.minX, y: y, width: list.width, height: height)
-            guard card.maxY <= list.maxY else { break }
-            bones.append(SkeletonBone(rect: card, radius: BoardDarkSurfaceStyle.nestedCardCornerRadius, style: .outline))
-            let inset: CGFloat = 12
+        var bones = listBones(
+            in: listPanel,
+            headerHeight: notesHeaderHeight,
+            titleWidth: 44,
+            cardHeights: noteCardHeights
+        ) { card in
+            // The number and date on one line, then the title.
+            let inset: CGFloat = 16
             let available = card.width - inset * 2
-            bones.append(SkeletonBone(
-                rect: CGRect(x: card.minX + inset, y: card.minY + 14, width: 52, height: 8),
-                radius: 4,
-                style: .fill
-            ))
-            bones.append(SkeletonBone(
-                rect: CGRect(x: card.maxX - inset - 36, y: card.minY + 14, width: 36, height: 8),
-                radius: 4,
-                style: .fill
-            ))
-            var lineY = card.minY + 34
-            for fraction in (height >= 98 ? [0.85, 0.5] : [0.7]) as [CGFloat] {
-                bones.append(SkeletonBone(
-                    rect: CGRect(x: card.minX + inset, y: lineY, width: available * fraction, height: 10),
+            var lines = [
+                SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 2, width: min(96, available), height: 8), radius: 4, style: .fill),
+            ]
+            for (index, fraction) in (card.height > 90 ? [0.9, 0.55] : [0.7]).enumerated() {
+                lines.append(SkeletonBone(
+                    rect: CGRect(x: card.minX + inset, y: card.minY + inset + 32 + CGFloat(index) * 20, width: available * fraction, height: 10),
                     radius: 5,
                     style: .fill
                 ))
-                lineY += 18
             }
-            bones.append(SkeletonBone(
-                rect: CGRect(x: card.minX + inset, y: card.maxY - 22, width: available * 0.4, height: 8),
-                radius: 4,
-                style: .fill
-            ))
-            y = card.maxY + 8
+            return lines
         }
 
-        guard showsPlaceholder else { return bones }
-
-        // The placeholder: an icon over a title and a supporting line.
-        let detail = CGRect(x: bounds.minX + listWidth + 1, y: bounds.minY, width: bounds.width - listWidth - 1, height: bounds.height)
-        let top = detail.midY - (28 + 10 + 12 + 10 + 8) / 2
+        // Start Notetaker at the header's right, over the chat.
+        let buttonWidth: CGFloat = 144
         bones.append(SkeletonBone(
-            rect: CGRect(x: detail.midX - 14, y: top, width: 28, height: 28),
-            radius: 14,
-            style: .fill
+            rect: CGRect(
+                x: detailPanel.maxX - 22 - buttonWidth,
+                y: detailPanel.minY + (notesHeaderHeight - SharedActionButtonMetrics.controlHeight) / 2,
+                width: buttonWidth,
+                height: SharedActionButtonMetrics.controlHeight
+            ),
+            radius: SharedActionButtonMetrics.cornerRadius,
+            style: .outline
         ))
+        bones.append(contentsOf: chatBones(in: chatArea(of: detailPanel, headerHeight: notesHeaderHeight)))
+        return bones
+    }
+
+    /// Mirrors Workspace History: its title over the search and the archived
+    /// tickets, and beside them the project picker over the chat with the
+    /// project's history.
+    private static func historyBones(panels: [CGRect]) -> [SkeletonBone] {
+        guard panels.count == 2 else { return [] }
+        let listPanel = panels[0]
+        let detailPanel = panels[1]
+        guard listPanel.width > 120, detailPanel.width > 160, listPanel.height > historyHeaderHeight + 120 else { return [] }
+        var bones = listBones(
+            in: listPanel,
+            headerHeight: historyHeaderHeight,
+            titleWidth: 136,
+            cardHeights: historyCardHeights
+        ) { card in
+            // The id and status on one line, then the title.
+            let inset: CGFloat = 12
+            let available = card.width - inset * 2
+            var lines = [
+                SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 3, width: 48, height: 8), radius: 4, style: .fill),
+                SkeletonBone(rect: CGRect(x: card.maxX - inset - 32, y: card.minY + inset + 3, width: 32, height: 8), radius: 4, style: .fill),
+            ]
+            for (index, fraction) in (card.height > 75 ? [0.92, 0.5] : [0.72]).enumerated() {
+                lines.append(SkeletonBone(
+                    rect: CGRect(x: card.minX + inset, y: card.minY + inset + 26 + CGFloat(index) * 20, width: available * fraction, height: 10),
+                    radius: 5,
+                    style: .fill
+                ))
+            }
+            return lines
+        }
+
+        // The project picker at the header's right, over the chat.
+        let pickerWidth = min(SettingsLayout.controlMaxWidth, detailPanel.width - 44)
         bones.append(SkeletonBone(
-            rect: CGRect(x: detail.midX - 80, y: top + 38, width: 160, height: 12),
+            rect: CGRect(
+                x: detailPanel.maxX - 22 - pickerWidth,
+                y: detailPanel.minY + (historyHeaderHeight - SharedActionButtonMetrics.controlHeight) / 2,
+                width: pickerWidth,
+                height: SharedActionButtonMetrics.controlHeight
+            ),
+            radius: SharedActionButtonMetrics.cornerRadius,
+            style: .outline
+        ))
+        bones.append(contentsOf: chatBones(in: chatArea(of: detailPanel, headerHeight: historyHeaderHeight)))
+        return bones
+    }
+
+    /// A list panel: its title in the header, then, 18 points in, a search
+    /// field with its button over cards that stack until the panel ends.
+    private static func listBones(
+        in panel: CGRect,
+        headerHeight: CGFloat,
+        titleWidth: CGFloat,
+        cardHeights: [CGFloat],
+        cardLines: (CGRect) -> [SkeletonBone]
+    ) -> [SkeletonBone] {
+        var bones = [SkeletonBone(
+            rect: CGRect(x: panel.minX + 22, y: panel.minY + headerHeight / 2 - 6, width: min(titleWidth, panel.width - 44), height: 12),
+            radius: 6,
+            style: .fill
+        )]
+        let list = CGRect(x: panel.minX, y: panel.minY + headerHeight, width: panel.width, height: panel.height - headerHeight)
+            .insetBy(dx: 18, dy: 18)
+        bones.append(contentsOf: searchBones(at: CGPoint(x: list.minX, y: list.minY), width: list.width))
+        var y = list.minY + ProgramTicketPanelStyle.compactFieldHeight + 12
+        for height in cardHeights {
+            let card = CGRect(x: list.minX, y: y, width: list.width, height: height)
+            guard card.maxY <= list.maxY else { break }
+            bones.append(SkeletonBone(rect: card, radius: BoardDarkSurfaceStyle.nestedCardCornerRadius, style: .outline))
+            bones.append(contentsOf: cardLines(card))
+            y = card.maxY + 8
+        }
+        return bones
+    }
+
+    /// A field `width` wide with its square button at the end, as the list
+    /// search and the chat composer are.
+    private static func searchBones(at origin: CGPoint, width: CGFloat) -> [SkeletonBone] {
+        let field = ProgramTicketPanelStyle.compactFieldHeight
+        let button = SharedActionButtonMetrics.controlHeight
+        let search = CGRect(x: origin.x, y: origin.y, width: max(0, width - 8 - button), height: field)
+        return [
+            SkeletonBone(rect: search, radius: SharedActionButtonMetrics.cornerRadius, style: .outline),
+            SkeletonBone(
+                rect: CGRect(x: search.maxX + 8, y: search.midY - button / 2, width: button, height: button),
+                radius: SharedActionButtonMetrics.cornerRadius,
+                style: .outline
+            ),
+        ]
+    }
+
+    /// Where a panel's chat sits: under the header, 20 points in.
+    private static func chatArea(of panel: CGRect, headerHeight: CGFloat) -> CGRect {
+        CGRect(x: panel.minX, y: panel.minY + headerHeight, width: panel.width, height: panel.height - headerHeight)
+            .insetBy(dx: 20, dy: 20)
+    }
+
+    /// A chat with no messages yet: its hint, a title over a supporting
+    /// line, centred above the composer at the bottom.
+    private static func chatBones(in area: CGRect) -> [SkeletonBone] {
+        let field = ProgramTicketPanelStyle.compactFieldHeight
+        guard area.width > 120, area.height > field + 12 + 40 else { return [] }
+        var bones = searchBones(at: CGPoint(x: area.minX, y: area.maxY - field), width: area.width)
+        let hint = CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height - field - 12)
+        let titleWidth = min(200, hint.width - 40)
+        let detailWidth = min(280, hint.width - 40)
+        let top = hint.midY - (12 + 10 + 8) / 2
+        bones.append(SkeletonBone(
+            rect: CGRect(x: hint.midX - titleWidth / 2, y: top, width: titleWidth, height: 12),
             radius: 6,
             style: .fill
         ))
-        let subtitleWidth = min(260, detail.width - 56)
         bones.append(SkeletonBone(
-            rect: CGRect(x: detail.midX - subtitleWidth / 2, y: top + 60, width: subtitleWidth, height: 8),
+            rect: CGRect(x: hint.midX - detailWidth / 2, y: top + 22, width: detailWidth, height: 8),
             radius: 4,
             style: .fill
         ))
         return bones
     }
 
-    static let settingsFooterHeight: CGFloat = 54
+    /// The footer under the settings: its divider, padding and status line.
+    static let settingsFooterHeight: CGFloat = 43
 
-    /// Mirrors the Settings tab: the category sidebar, a column of settings
-    /// with their controls above the footer, and the agent card.
+    /// Mirrors the Settings tab: "Settings" over the categories in their
+    /// panel; section titles over rows of a label and a control, above the
+    /// save status; and the four agent cards, each with its name and Work
+    /// style picker over the orb.
     private static func settingsBones(panels: [CGRect]) -> [SkeletonBone] {
-        guard panels.count == 2 else { return [] }
-        let pane = panels[0]
-        let card = panels[1]
+        guard panels.count == 2 + SessionAgent.allCases.count else { return [] }
+        let sidebar = panels[0]
+        let pane = panels[1]
         let style = SettingsContentStyle.workspace
         var bones: [SkeletonBone] = []
 
-        // The sidebar's heading and categories.
+        // The title and the categories, placed like the board's project rows.
         bones.append(SkeletonBone(
-            rect: CGRect(x: pane.minX + 16, y: pane.minY + 22, width: 72, height: 14),
-            radius: 7,
+            rect: CGRect(x: sidebar.minX + 22, y: sidebar.minY + notesHeaderHeight / 2 - 6, width: min(64, sidebar.width - 44), height: 12),
+            radius: 6,
             style: .fill
         ))
-        let rowWidth = style.sidebarWidth - 20
+        let rowWidth = sidebar.width - ProgramBoardLayout.panelHorizontalPadding * 2
         for index in 0..<SettingsCategory.allCases.count {
             let row = CGRect(
-                x: pane.minX + 10,
-                y: pane.minY + 78 + CGFloat(index) * (SettingsLayout.sidebarRowHeight + 4),
+                x: sidebar.minX + ProgramBoardLayout.panelHorizontalPadding,
+                y: sidebar.minY + ProgramBoardLayout.projectListTopOffset
+                    + CGFloat(index) * (ProgramBoardLayout.projectRowHeight + ProgramBoardLayout.projectCardSpacing),
                 width: rowWidth,
-                height: SettingsLayout.sidebarRowHeight
+                height: ProgramBoardLayout.projectRowHeight
             )
-            guard row.maxY <= pane.maxY - 16 else { break }
+            guard row.maxY <= sidebar.maxY - 12 else { break }
+            let iconMinX = row.minX + ProgramBoardLayout.projectRowHorizontalInset - 4 + 4
             bones.append(SkeletonBone(
-                rect: CGRect(x: row.minX + 10, y: row.midY - 6, width: 12, height: 12),
-                radius: 3,
+                rect: CGRect(x: iconMinX, y: row.midY - 8, width: 16, height: 16),
+                radius: 4,
                 style: .fill
             ))
             bones.append(SkeletonBone(
-                rect: CGRect(x: row.minX + 32, y: row.midY - 5, width: rowWidth * (index.isMultiple(of: 2) ? 0.55 : 0.45), height: 10),
+                rect: CGRect(x: iconMinX + 16 + 4 + 8, y: row.midY - 5, width: min(120, rowWidth * (index.isMultiple(of: 2) ? 0.55 : 0.42)), height: 10),
                 radius: 5,
                 style: .fill
             ))
         }
 
         // The settings: section titles, each over rows of a label and a control.
-        let detailMinX = pane.minX + style.sidebarWidth + 1
-        let columnWidth = min(style.detailMaxWidth, pane.maxX - detailMinX)
-        let contentMinX = detailMinX + style.detailPadding.leading
-        let contentWidth = columnWidth - style.detailPadding.leading - style.detailPadding.trailing
+        let contentMinX = pane.minX + style.detailPadding.leading
+        let contentWidth = pane.width - style.detailPadding.leading - style.detailPadding.trailing
         let footerTop = pane.maxY - settingsFooterHeight
-        let controlWidth = min(160, contentWidth * 0.3)
+        let controlWidth = min(SettingsLayout.controlMaxWidth, contentWidth * 0.4)
         let rowHeight = SharedActionButtonMetrics.controlHeight + SettingsLayout.rowVerticalPadding * 2
         var y = pane.minY + style.detailPadding.top
         sections: for rowCount in [3, 2, 3] {
@@ -646,7 +725,7 @@ final class SkeletonLoaderView: NSView {
                 guard y + rowHeight <= footerTop - style.detailPadding.bottom else { break sections }
                 let midY = y + rowHeight / 2
                 bones.append(SkeletonBone(
-                    rect: CGRect(x: contentMinX, y: midY - 5, width: min(220, contentWidth * (row.isMultiple(of: 2) ? 0.4 : 0.3)), height: 10),
+                    rect: CGRect(x: contentMinX, y: midY - 5, width: min(220, contentWidth * (row.isMultiple(of: 2) ? 0.3 : 0.22)), height: 10),
                     radius: 5,
                     style: .fill
                 ))
@@ -657,7 +736,7 @@ final class SkeletonLoaderView: NSView {
                         width: controlWidth,
                         height: SharedActionButtonMetrics.controlHeight
                     ),
-                    radius: 6,
+                    radius: SharedActionButtonMetrics.cornerRadius,
                     style: .outline
                 ))
                 y += rowHeight
@@ -665,39 +744,39 @@ final class SkeletonLoaderView: NSView {
             y += SettingsLayout.sectionSpacing
         }
 
-        // The footer: a status on the left and an action on the right.
-        let footerMidY = footerTop + settingsFooterHeight / 2
-        let footerMinX = detailMinX + style.footerPadding.leading
-        let footerMaxX = pane.maxX - style.footerPadding.trailing
+        // The footer: the save status's icon and line.
+        let footerMidY = footerTop + 1 + style.footerPadding.top + 7
+        let footerMinX = pane.minX + style.footerPadding.leading
         bones.append(SkeletonBone(
-            rect: CGRect(x: footerMinX, y: footerMidY - 5, width: 10, height: 10),
-            radius: 5,
+            rect: CGRect(x: footerMinX, y: footerMidY - 6, width: 12, height: 12),
+            radius: 6,
             style: .fill
         ))
         bones.append(SkeletonBone(
-            rect: CGRect(x: footerMinX + 18, y: footerMidY - 4, width: min(160, (footerMaxX - footerMinX) * 0.4), height: 8),
+            rect: CGRect(x: footerMinX + 24, y: footerMidY - 4, width: min(160, contentWidth * 0.4), height: 8),
             radius: 4,
             style: .fill
         ))
-        bones.append(SkeletonBone(
-            rect: CGRect(x: footerMaxX - 72, y: footerMidY - SharedActionButtonMetrics.controlHeight / 2, width: 72, height: SharedActionButtonMetrics.controlHeight),
-            radius: 6,
-            style: .outline
-        ))
 
-        // The agent card's name and subtitle.
-        let nameWidth = min(160, card.width * 0.6)
-        bones.append(SkeletonBone(
-            rect: CGRect(x: card.midX - nameWidth / 2, y: card.minY + 64, width: nameWidth, height: 18),
-            radius: 9,
-            style: .fill
-        ))
-        let subtitleWidth = min(120, card.width * 0.45)
-        bones.append(SkeletonBone(
-            rect: CGRect(x: card.midX - subtitleWidth / 2, y: card.minY + 64 + 18 + 12, width: subtitleWidth, height: 10),
-            radius: 5,
-            style: .fill
-        ))
+        // Each agent card: the name, the Work style picker, and the orb.
+        let inset = SettingsAgentCardLayout.contentInset
+        for card in panels.dropFirst(2) {
+            let pickerWidth = min(112, card.width - inset * 2)
+            let picker = CGRect(x: card.maxX - inset - pickerWidth, y: card.minY + inset, width: pickerWidth, height: SharedActionButtonMetrics.controlHeight)
+            bones.append(SkeletonBone(rect: picker, radius: SharedActionButtonMetrics.cornerRadius, style: .outline))
+            bones.append(SkeletonBone(
+                rect: CGRect(x: card.minX + inset, y: picker.midY - 7, width: max(0, min(72, picker.minX - SettingsAgentCardLayout.contentGap - card.minX - inset)), height: 14),
+                radius: 7,
+                style: .fill
+            ))
+            let orb = min(card.width - 24, card.height - ParticleFieldRenderer.orbVerticalReserve) * 0.6
+            guard orb > 24 else { continue }
+            bones.append(SkeletonBone(
+                rect: CGRect(x: card.midX - orb / 2, y: card.midY - orb / 2, width: orb, height: orb),
+                radius: orb / 2,
+                style: .fill
+            ))
+        }
         return bones
     }
 }

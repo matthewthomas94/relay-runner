@@ -425,36 +425,67 @@ extension WorkspaceFeed {
     }
 }
 
-/// The list's skeleton: lane headings and ticket cards, each card an outline
-/// with its id, title and owner lines, laid out like the list.
+/// The list's skeleton: lane headings with their counts and ticket cards,
+/// each card an outline with its id, title and owner lines, laid out like
+/// the list, over the project tabs' container (RR-604).
 private struct WorkspaceSkeleton: View {
-    private static let lanes: [(heading: CGFloat, cards: Int)] = [(96, 2), (72, 1), (84, 2)]
+    private static let lanes: [(heading: CGFloat, cards: Int)] = [(84, 2), (60, 1), (68, 1)]
 
     var body: some View {
         SkeletonField(label: "Loading tickets") {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(Self.lanes.enumerated()), id: \.offset) { _, lane in
-                    SkeletonLine(width: lane.heading, height: 14)
-                    VStack(spacing: 8) {
-                        ForEach(0..<lane.cards, id: \.self) { card in
-                            VStack(alignment: .leading, spacing: 10) {
-                                SkeletonLine(width: 110, height: 8)
-                                SkeletonLine(fraction: card == 0 ? 0.78 : 0.6, height: 12)
-                                SkeletonLine(width: 56, height: 8)
-                            }
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .skeletonOutline(radius: 20)
-                        }
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
-                }
-                Spacer(minLength: 0)
+            ZStack(alignment: .bottom) {
+                // Pinned to the top: a list taller than the screen runs off
+                // its bottom, as the real list does, instead of centring.
+                Color.clear.overlay(alignment: .top) { list }
+                tabs
             }
-            .padding(.horizontal, RelayMetrics.screenMargin)
-            .padding(.top, 72)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(Self.lanes.enumerated()), id: \.offset) { _, lane in
+                HStack(spacing: 8) {
+                    SkeletonLine(width: lane.heading, height: 14)
+                    SkeletonLine(width: 10, height: 10)
+                }
+                VStack(spacing: 8) {
+                    ForEach(0..<lane.cards, id: \.self) { card in
+                        VStack(alignment: .leading, spacing: 8) {
+                            SkeletonLine(width: 130, height: 8).padding(.vertical, 2)
+                            // The title's and owner's line heights.
+                            SkeletonLine(fraction: card == 0 ? 0.78 : 0.6, height: 12).padding(.vertical, 8)
+                            SkeletonLine(width: 56, height: 10).padding(.vertical, 6)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .skeletonOutline(radius: 20)
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, RelayMetrics.screenMargin)
+        .padding(.top, 72)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// "All" and two projects in the tabs' container above the tab bar.
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach([44, 92, 84], id: \.self) { width in
+                SkeletonLine(width: CGFloat(width), height: 10)
+                    .padding(.horizontal, 14)
+                    .frame(height: AgentTabStrip.height)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(ProjectTabStrip.padding)
+        .frame(maxWidth: .infinity)
+        .skeletonOutline(radius: ProjectTabStrip.cornerRadius)
+        .padding(.horizontal, RelayMetrics.barMargin)
+        .padding(.bottom, ProjectTabStrip.bottomGap)
     }
 }
