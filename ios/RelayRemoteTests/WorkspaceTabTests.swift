@@ -169,15 +169,50 @@ final class WorkspaceTabTests: XCTestCase {
         XCTAssertEqual(WorkspacePhase(WorkspaceFeed(sample: nil, isUnreachable: true), project: nil), .loading)
     }
 
-    /// RR-585: a list the Mac could not refresh still shows its tickets,
-    /// with the "couldn't refresh" note over them.
-    func testAStaleListKeepsItsTicketsUnderTheNote() {
+    /// RR-585/606: a list the Mac could not refresh still shows its tickets,
+    /// under the Retrying banner.
+    func testAStaleListKeepsItsTicketsUnderTheRetryingBanner() {
         let state = WorkspaceState(projects: projects, tickets: [ticket], stale: true)
         guard case .list(let listing) = WorkspacePhase(WorkspaceFeed(sample: state), project: nil) else {
             return XCTFail("a stale list is still a list")
         }
         XCTAssertTrue(listing.stale)
         XCTAssertEqual(listing.groups.flatMap(\.tickets).map(\.id), ["RR-1"])
+        XCTAssertTrue(WorkspaceFeed(sample: state).isStale)
+        XCTAssertTrue(WorkspaceTabView.retryingBanner.isBusy)
+        XCTAssertEqual(WorkspaceTabView.retryingBanner.title, "Retrying now")
+        XCTAssertNil(WorkspaceTabView.retryingBanner.action)
+    }
+
+    /// RR-606: a fresh answer hides the banner; unreachable leaves only its own.
+    func testFreshHidesTheBannerAndUnreachableWins() {
+        XCTAssertFalse(WorkspaceFeed(sample: WorkspaceState(projects: projects, tickets: [ticket])).isStale)
+        let stale = WorkspaceState(projects: projects, tickets: [ticket], stale: true)
+        XCTAssertFalse(WorkspaceFeed(sample: stale, isUnreachable: true).isStale)
+    }
+
+    /// RR-606: requests repeat on 2, 4, 8 s then every 15 s, and stop when cancelled.
+    @MainActor
+    func testRetryRepeatsOnTheBackoffAndStopsWhenCancelled() async {
+        var delays: [Duration] = []
+        var asks = 0
+        let task = Task { @MainActor in
+            await WorkspaceRetry.run(refresh: { asks += 1 }, sleep: { delay in
+                delays.append(delay)
+                if delays.count == 6 { withUnsafeCurrentTask { $0?.cancel() } }
+            })
+        }
+        await task.value
+        XCTAssertEqual(delays, [.seconds(2), .seconds(4), .seconds(8), .seconds(15), .seconds(15), .seconds(15)])
+        XCTAssertEqual(asks, 5, "cancelled during the last sleep, so that one never asks")
+    }
+
+    /// RR-606: a cancelled sleep (fresh list, backgrounded) asks nothing more.
+    @MainActor
+    func testRetryStopsWhenTheSleepIsCancelled() async {
+        var asks = 0
+        await WorkspaceRetry.run(refresh: { asks += 1 }, sleep: { _ in throw CancellationError() })
+        XCTAssertEqual(asks, 0)
     }
 
     /// RR-585: the full-screen error shows only when no list ever loaded; an
