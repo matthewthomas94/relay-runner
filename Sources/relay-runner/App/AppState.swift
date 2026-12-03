@@ -685,6 +685,82 @@ final class AppState {
         permissionSetupCoordinator.request(kind, source: source, purpose: purpose)
     }
 
+    enum DeniedPermissionChoice: Equatable {
+        case relaunch
+        case openSettings
+        case cancel
+    }
+
+    /// A denied mic or camera can only be asked for again by a relaunched
+    /// Relay Runner (see `PermissionsManager.onAskAgainAfterDenial`).
+    /// Onboarding relaunches straight away and asks again when it is back;
+    /// anywhere else the person chooses first, since a relaunch stops any
+    /// running agents.
+    private func askAgainAfterDenial(_ kind: PermissionKind) {
+        let duringOnboarding = isFirstRunExperienceActive
+        if !duringOnboarding {
+            switch confirmRelaunchToAskAgain(kind) {
+            case .relaunch:
+                break
+            case .openSettings:
+                permissions.openSettings(for: kind)
+                return
+            case .cancel:
+                return
+            }
+        }
+        guard permissions.resetEntryForPromptAfterRelaunch(kind) else {
+            permissions.openSettings(for: kind)
+            return
+        }
+        if duringOnboarding, kind == .microphone {
+            OnboardingResumeState.markMicrophonePromptAfterRelaunch()
+        } else {
+            PermissionsManager.markPromptAfterRelaunch(kind)
+        }
+        // Without the watcher the next launch still asks.
+        guard permissionRelaunchGuard.arm(reason: "the \(kind.displayName) prompt") else { return }
+        NSApp.terminate(nil)
+    }
+
+    private func confirmRelaunchToAskAgain(_ kind: PermissionKind) -> DeniedPermissionChoice {
+        let alert = NSAlert()
+        alert.messageText = Self.deniedPermissionTitle(kind)
+        alert.informativeText = Self.deniedPermissionDetail(kind, agentsRunning: !runningAgents.isEmpty)
+        alert.addButton(withTitle: "Relaunch")
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .relaunch
+        case .alertSecondButtonReturn: return .openSettings
+        default: return .cancel
+        }
+    }
+
+    static func deniedPermissionTitle(_ kind: PermissionKind) -> String {
+        "Relaunch Relay Runner to allow the \(kind.displayName.lowercased())?"
+    }
+
+    static func deniedPermissionDetail(_ kind: PermissionKind, agentsRunning: Bool) -> String {
+        let base = "\(kind.displayName) access was turned off for Relay Runner. macOS asks again only after "
+            + "Relay Runner relaunches, or you can turn it on in System Settings."
+        return agentsRunning ? base + " Relaunching stops the running agents." : base
+    }
+
+    /// Asks for a mic or camera that a relaunch reset. Onboarding asks for
+    /// its own mic step.
+    private func askForPermissionAfterRelaunch() {
+        switch PermissionsManager.consumePromptAfterRelaunch() {
+        case .microphone:
+            permissions.requestMicrophonePrompt { _ in }
+        case .camera:
+            permissions.requestCameraPrompt { _ in }
+        case .accessibility, .inputMonitoring, .screenRecording, nil:
+            break
+        }
+    }
+
     private func prepareForPermissionExternalWindow(_ kind: PermissionKind) {
         guard kind.opensSystemSettingsDuringSetup else { return }
         suspendWorkspaceForExternalWindow()
@@ -1206,6 +1282,9 @@ final class AppState {
         // when mic/global-event access comes back (the STT engine binds to the
         // mic + installs NSEvent monitors at start, so neither recovers
         // without a restart).
+        permissions.onAskAgainAfterDenial = { [weak self] kind in
+            self?.askAgainAfterDenial(kind)
+        }
         permissions.onChange = { [weak self] kind, old, new in
             guard let self else { return }
             self.permissionNotifier.recordChange(kind, from: old, to: new)
@@ -1226,6 +1305,7 @@ final class AppState {
         // Start awareness on next run loop tick (after app finishes launching)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.askForPermissionAfterRelaunch()
             let launchPlan = Self.launchPlan(for: self.permissions.microphone)
             if launchPlan.startsOverlay {
                 // Keep Workspace routing and the no-session/Work surfaces

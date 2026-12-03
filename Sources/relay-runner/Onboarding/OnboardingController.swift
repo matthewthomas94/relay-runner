@@ -151,6 +151,7 @@ final class OnboardingController {
     private var tutorialKeyMonitorTimer: Timer?
     private var tutorialKeyMonitorPending = false
     private var tutorialIntroSpeechWaitLogged = false
+    private var tutorialAwaitsMicrophone = false
     private var freshPermissionState: FreshPermissionState?
     private var freshWorkspaceSelectionInFlight = false
     private var permissionGrantObserver: NSObjectProtocol?
@@ -589,6 +590,9 @@ final class OnboardingController {
             skipAction: { [weak self] in self?.skipFreshPermissions() },
             managedActions: managedActions
         )
+        if permission == .microphone, OnboardingResumeState.consumeMicrophonePromptAfterRelaunch() {
+            startFreshPermissionSetup(permission)
+        }
     }
 
     /// RR-514: Skip on a permission step moves past every permission. The
@@ -628,6 +632,7 @@ final class OnboardingController {
             self?.requestPermissionSetup(permission, .onboarding, purpose)
         }
         guard permission != .microphone else {
+            // A denied mic relaunches Relay Runner, which asks again here.
             request()
             return
         }
@@ -1440,6 +1445,7 @@ final class OnboardingController {
         guard let state = tutorialState,
               let intro = introController else { return }
         cancelTutorialIntroAdvance()
+        tutorialAwaitsMicrophone = false
         if screen != .recording {
             stopTutorialRecordingWatch()
         }
@@ -1627,6 +1633,21 @@ final class OnboardingController {
     /// Caps Lock does nothing until the speech model has loaded, which on a
     /// fresh install includes downloading it, so hold the intro until then.
     private func advanceTutorialIntroWhenSpeechReady(provider: GeneralConfig.AgentProvider) {
+        // Speech recognition only starts once the mic is granted, so without
+        // it the intro would wait for ever. Ask for the mic instead.
+        guard permissionStatus(.microphone) == .granted else {
+            if !tutorialAwaitsMicrophone {
+                tutorialAwaitsMicrophone = true
+                diagnosticLog("[OnboardingTutorial] waiting for microphone access before the recording step")
+                presentTutorialMicrophonePrompt()
+            }
+            scheduleTutorialIntroAdvance(provider: provider, after: tutorialRecordingCheckInterval)
+            return
+        }
+        if tutorialAwaitsMicrophone {
+            tutorialAwaitsMicrophone = false
+            tutorialIntroSpeechWaitLogged = false
+        }
         switch tutorialSpeechReadiness() {
         case .ready:
             tutorialIntroSpeechWaitLogged = false
@@ -1648,6 +1669,40 @@ final class OnboardingController {
             }
             scheduleTutorialIntroAdvance(provider: provider, after: tutorialRecordingCheckInterval)
         }
+    }
+
+    private func presentTutorialMicrophonePrompt() {
+        guard let intro = introController, let state = tutorialState else { return }
+        // The intro's poll, and a relaunch, carry on from the intro.
+        OnboardingResumeState.save(
+            step: .tutorialIntro,
+            provider: state.provider,
+            parentPermissionsReviewed: true
+        )
+        let prompt = OnboardingPermissionTreatment.presentation(
+            permission: .microphone,
+            status: permissionStatus(.microphone),
+            explanation: OnboardingPermissionTreatment.explanation(for: .microphone),
+            likelyRestricted: permissionLikelyRestricted(.microphone)
+        )
+        intro.presentPermissionPrompt(
+            prompt,
+            action: { [weak self] in self?.askForTutorialMicrophone() },
+            skipAction: { [weak self] in self?.skipSessionControlsTutorial() }
+        )
+        if OnboardingResumeState.consumeMicrophonePromptAfterRelaunch() {
+            askForTutorialMicrophone()
+        }
+    }
+
+    /// The intro's poll notices the grant and moves on.
+    private func askForTutorialMicrophone() {
+        guard tutorialAwaitsMicrophone else { return }
+        requestPermissionSetup(
+            .microphone,
+            .onboarding,
+            OnboardingPermissionTreatment.explanation(for: .microphone)
+        )
     }
 
     static let tutorialSpeechPreparingMessage =

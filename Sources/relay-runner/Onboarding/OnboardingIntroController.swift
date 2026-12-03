@@ -2454,14 +2454,7 @@ private struct OnboardingIntroPermissionControlsView: View {
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 24) {
-                OnboardingIntroWhiteActionButton(
-                    title: presentation.buttonTitle,
-                    accessibilityLabel: presentation.buttonTitle,
-                    action: action
-                )
-                .keyboardShortcut(.defaultAction)
-                .disabled(!presentation.isButtonEnabled)
-
+                // The subtitle sits directly under the title, above the button.
                 if let supportingCopy = presentation.supportingCopy {
                     RelaySwap(supportingCopy, style: .text, alignment: .center) { supportingCopy in
                         Text(supportingCopy)
@@ -2473,6 +2466,14 @@ private struct OnboardingIntroPermissionControlsView: View {
                     }
                     .transition(.relayText)
                 }
+
+                OnboardingIntroWhiteActionButton(
+                    title: presentation.buttonTitle,
+                    accessibilityLabel: presentation.buttonTitle,
+                    action: action
+                )
+                .keyboardShortcut(.defaultAction)
+                .disabled(!presentation.isButtonEnabled)
 
                 if let managedNotice = presentation.managedNotice, let managedActions {
                     VStack(spacing: 18) {

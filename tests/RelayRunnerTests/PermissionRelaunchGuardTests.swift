@@ -117,4 +117,43 @@ final class PermissionRelaunchGuardTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: sentinel.path))
     }
+
+    // A denied mic or camera can be asked for again only after a relaunch,
+    // since macOS caches the denial in the running process.
+
+    func testGuardArmsForARelaunchTheAppStartsForAnyPermission() {
+        var launches = 0
+        let guardController = PermissionRelaunchGuard(
+            currentProcessID: { 4242 },
+            currentBundleURL: { URL(fileURLWithPath: "/Applications/Relay Runner.app", isDirectory: true) },
+            launchWatcher: { _, _, _ in
+                launches += 1
+                return NSObject()
+            },
+            log: { _ in }
+        )
+
+        XCTAssertFalse(guardController.armIfNeeded(for: .microphone))
+        XCTAssertTrue(guardController.arm(reason: "the Microphone prompt"))
+        XCTAssertTrue(guardController.arm(reason: "the Camera prompt"))
+        XCTAssertEqual(launches, 1)
+    }
+
+    func testPromptAfterRelaunchIsAskedOnce() {
+        _ = PermissionsManager.consumePromptAfterRelaunch()
+        PermissionsManager.markPromptAfterRelaunch(.camera)
+
+        XCTAssertEqual(PermissionsManager.consumePromptAfterRelaunch(), .camera)
+        XCTAssertNil(PermissionsManager.consumePromptAfterRelaunch())
+    }
+
+    func testDeniedPermissionDialogMentionsAgentsOnlyWhileTheyRun() {
+        XCTAssertEqual(
+            AppState.deniedPermissionTitle(.microphone),
+            "Relaunch Relay Runner to allow the microphone?"
+        )
+        XCTAssertFalse(AppState.deniedPermissionDetail(.camera, agentsRunning: false).contains("agents"))
+        XCTAssertTrue(AppState.deniedPermissionDetail(.camera, agentsRunning: true)
+            .hasSuffix("Relaunching stops the running agents."))
+    }
 }
