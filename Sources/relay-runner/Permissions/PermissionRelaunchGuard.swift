@@ -53,6 +53,13 @@ final class PermissionRelaunchGuard {
     @discardableResult
     func armIfNeeded(for permission: PermissionKind) -> Bool {
         guard permission.requiresAutomaticRelaunchGuard else { return false }
+        return arm(reason: permission.displayName)
+    }
+
+    /// Reopens Relay Runner once this process exits, for a relaunch the app
+    /// starts itself.
+    @discardableResult
+    func arm(reason: String) -> Bool {
         if watcherToken != nil { return true }
 
         let appBundleURL = currentBundleURL().standardizedFileURL.resolvingSymlinksInPath()
@@ -67,7 +74,7 @@ final class PermissionRelaunchGuard {
             return false
         }
         self.watcherToken = watcherToken
-        log("Permission relaunch watcher armed for \(permission.displayName).")
+        log("Permission relaunch watcher armed for \(reason).")
         return true
     }
 

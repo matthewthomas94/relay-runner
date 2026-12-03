@@ -284,18 +284,15 @@ final class PermissionsManager {
         }
     }
 
-    /// Ask for microphone access without sending the user through System
-    /// Settings. If the user previously denied access, reset only this app's
-    /// Microphone TCC entry first so macOS can show the normal in-app prompt
-    /// again. That prompt applies immediately and avoids the Settings
-    /// "Quit & Reopen" sheet shown when a running app is toggled externally.
+    /// Ask for microphone access with the in-app macOS prompt, which applies
+    /// immediately, instead of sending the user through System Settings.
     func requestMicrophonePrompt(completion: @escaping (Bool) -> Void) {
         refresh()
         switch microphone {
         case .notDetermined:
             requestMicrophone(completion: completion)
         case .denied:
-            resetMicrophoneAndRequest(completion: completion)
+            askAgainAfterDenial(.microphone, completion: completion)
         case .granted:
             completion(true)
         case .restricted:
@@ -303,15 +300,46 @@ final class PermissionsManager {
         }
     }
 
-    private func resetMicrophoneAndRequest(completion: @escaping (Bool) -> Void) {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.relayrunner.app"
-        Task.detached(priority: .userInitiated) { [weak self] in
-            _ = Self.resetTCC(service: "Microphone", bundleID: bundleID)
-            DispatchQueue.main.async {
-                self?.refresh()
-                self?.requestMicrophone(completion: completion)
-            }
+    /// macOS caches a microphone or camera denial in the process that saw
+    /// it, so asking again here never shows its prompt, not even after the
+    /// entry is reset: the request is answered from the cache. Only a
+    /// relaunched Relay Runner can ask. AppState decides how to offer that;
+    /// without it, System Settings opens on the permission.
+    var onAskAgainAfterDenial: ((PermissionKind) -> Void)?
+
+    private func askAgainAfterDenial(_ kind: PermissionKind, completion: @escaping (Bool) -> Void) {
+        if let onAskAgainAfterDenial {
+            onAskAgainAfterDenial(kind)
+        } else {
+            openSettings(for: kind)
         }
+        completion(false)
+    }
+
+    /// Resets only this app's Microphone or Camera entry, so a relaunched
+    /// Relay Runner can ask for it again.
+    func resetEntryForPromptAfterRelaunch(_ kind: PermissionKind) -> Bool {
+        let service: String
+        switch kind {
+        case .microphone: service = "Microphone"
+        case .camera: service = "Camera"
+        case .accessibility, .inputMonitoring, .screenRecording: return false
+        }
+        return Self.resetTCC(service: service, bundleID: Bundle.main.bundleIdentifier ?? "com.relayrunner.app")
+    }
+
+    private static let promptAfterRelaunchKey = "com.relayrunner.permissions.promptAfterRelaunch"
+
+    /// Relay Runner relaunched so macOS can ask for `kind` again.
+    static func markPromptAfterRelaunch(_ kind: PermissionKind) {
+        UserDefaults.standard.set(kind.rawValue, forKey: promptAfterRelaunchKey)
+    }
+
+    static func consumePromptAfterRelaunch() -> PermissionKind? {
+        let defaults = UserDefaults.standard
+        guard let raw = defaults.string(forKey: promptAfterRelaunchKey) else { return nil }
+        defaults.removeObject(forKey: promptAfterRelaunchKey)
+        return PermissionKind(rawValue: raw)
     }
 
     private static func resetTCC(service: String, bundleID: String) -> Bool {
@@ -358,22 +386,14 @@ final class PermissionsManager {
         }
     }
 
-    /// Ask for camera access in-app, like `requestMicrophonePrompt`: a prior
-    /// denial resets only this app's Camera TCC entry so macOS can prompt again.
+    /// Ask for camera access in-app, like `requestMicrophonePrompt`.
     func requestCameraPrompt(completion: @escaping (Bool) -> Void) {
         refresh()
         switch camera {
         case .notDetermined:
             requestCamera(completion: completion)
         case .denied:
-            let bundleID = Bundle.main.bundleIdentifier ?? "com.relayrunner.app"
-            Task.detached(priority: .userInitiated) { [weak self] in
-                _ = Self.resetTCC(service: "Camera", bundleID: bundleID)
-                DispatchQueue.main.async {
-                    self?.refresh()
-                    self?.requestCamera(completion: completion)
-                }
-            }
+            askAgainAfterDenial(.camera, completion: completion)
         case .granted:
             completion(true)
         case .restricted:

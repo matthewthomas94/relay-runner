@@ -54,6 +54,21 @@ enum OnboardingResumeState {
         UserDefaults.standard.set(true, forKey: permissionsSkippedKey)
     }
 
+    private static let microphonePromptAfterRelaunchKey = "com.relayrunner.onboarding.resume.microphonePromptAfterRelaunch"
+
+    /// Relay Runner relaunched to ask for a denied mic again, so the
+    /// relaunched onboarding asks without another click.
+    static func markMicrophonePromptAfterRelaunch() {
+        UserDefaults.standard.set(true, forKey: microphonePromptAfterRelaunchKey)
+    }
+
+    static func consumeMicrophonePromptAfterRelaunch() -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: microphonePromptAfterRelaunchKey) else { return false }
+        defaults.removeObject(forKey: microphonePromptAfterRelaunchKey)
+        return true
+    }
+
     static func save(step: OnboardingStepID,
                      provider: GeneralConfig.AgentProvider,
                      parentPermissionsReviewed: Bool) {
@@ -86,5 +101,6 @@ enum OnboardingResumeState {
         defaults.removeObject(forKey: providerKey)
         defaults.removeObject(forKey: parentReviewedKey)
         defaults.removeObject(forKey: permissionsSkippedKey)
+        defaults.removeObject(forKey: microphonePromptAfterRelaunchKey)
     }
 }

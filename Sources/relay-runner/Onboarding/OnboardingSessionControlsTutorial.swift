@@ -158,22 +158,26 @@ struct OnboardingTutorialView: View {
     private var content: some View {
         switch presentation.screen {
         case .intro:
-            ZStack {
-                OnboardingBlinkingTitle(
-                    "Great, now lets learn the basics /",
-                    reduceMotion: presentation.reduceMotion
-                )
-                if presentation.screen.showsLoadingIndicator {
-                    ProgressView()
-                        .controlSize(OnboardingSetupActivityIndicatorStyle.controlSize)
-                        .tint(.white)
-                        .offset(y: 72)
-                        .accessibilityLabel("Preparing voice session")
+            // The title stays centred; the subtitle hangs directly under it
+            // and the spinner under the subtitle.
+            OnboardingBlinkingTitle(
+                "Great, now lets learn the basics /",
+                reduceMotion: presentation.reduceMotion
+            )
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 28) {
+                    if let message = presentation.message {
+                        supportingText(message)
+                    }
+                    if presentation.screen.showsLoadingIndicator {
+                        ProgressView()
+                            .controlSize(OnboardingSetupActivityIndicatorStyle.controlSize)
+                            .tint(.white)
+                            .accessibilityLabel("Preparing voice session")
+                    }
                 }
-                if let message = presentation.message {
-                    supportingText(message)
-                        .offset(y: 124)
-                }
+                .fixedSize(horizontal: false, vertical: true)
+                .alignmentGuide(.bottom) { $0[.top] - 20 }
             }
         case .recording:
             VStack(spacing: 28) {

@@ -174,6 +174,68 @@ final class OnboardingTutorialRecordingHelpTests: XCTestCase {
         XCTAssertEqual(OnboardingResumeState.load()?.step, .tutorialRecording)
     }
 
+    // MARK: - Fixed cause: the intro spun for ever without the mic
+
+    func testTutorialIntroAsksForMissingMicrophoneThenContinuesAfterGrant() {
+        var microphone = PermissionStatus.notDetermined
+        var requests: [PermissionKind] = []
+        var logs: [String] = []
+        let intro = RecordingIntroPresenter()
+        let controller = makeController(
+            intro: intro,
+            speechReadiness: { microphone == .granted ? .ready : .notStarted },
+            checkInterval: 0.01,
+            log: { logs.append($0) },
+            permissionStatus: { $0 == .microphone ? microphone : .granted },
+            requestPermissionSetup: { kind, _, _ in requests.append(kind) }
+        )
+        resume(at: .tutorialIntro)
+        // The permission steps were skipped, as in the report.
+        OnboardingResumeState.markPermissionsSkipped()
+
+        controller.showIfNeeded()
+        waitForMainQueue(after: 0.1)
+
+        // Before the fix the intro showed "Getting speech recognition ready"
+        // until Skip, since speech never starts without the mic.
+        XCTAssertEqual(intro.presentations.map(\.screen), [.intro])
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
+        XCTAssertTrue(logs.contains { $0.contains("waiting for microphone access") })
+
+        intro.permissionAction?()
+        XCTAssertEqual(requests, [.microphone])
+
+        microphone = .granted
+        waitForMainQueue(after: 0.1)
+
+        XCTAssertEqual(intro.presentations.map(\.screen), [.intro, .recording])
+        XCTAssertEqual(intro.permissionPrompts.count, 1)
+    }
+
+    func testTutorialAsksForMicrophoneWithoutAClickAfterRelaunch() {
+        var requests: [PermissionKind] = []
+        let intro = RecordingIntroPresenter()
+        let controller = makeController(
+            intro: intro,
+            speechReadiness: { .notStarted },
+            checkInterval: 0.01,
+            permissionStatus: { $0 == .microphone ? .notDetermined : .granted },
+            requestPermissionSetup: { kind, _, _ in requests.append(kind) }
+        )
+        resume(at: .tutorialIntro)
+        OnboardingResumeState.markPermissionsSkipped()
+        // A denied mic relaunched Relay Runner, since macOS caches the denial
+        // in the process that saw it and never prompts there again.
+        OnboardingResumeState.markMicrophonePromptAfterRelaunch()
+
+        controller.showIfNeeded()
+        waitForMainQueue(after: 0.05)
+
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
+        XCTAssertEqual(requests, [.microphone])
+        XCTAssertFalse(OnboardingResumeState.consumeMicrophonePromptAfterRelaunch())
+    }
+
     func testTutorialSpeechSetupFailureOffersRetryThatRestartsSpeech() {
         var readiness = SetupRuntimeReadiness.failed("Could not reach Hugging Face")
         var retries = 0
@@ -415,7 +477,9 @@ final class OnboardingTutorialRecordingHelpTests: XCTestCase {
         checkInterval: TimeInterval = 3_600,
         openSettings: @escaping (URL) -> Void = { _ in },
         onOpenExternalWindow: @escaping () -> Void = {},
-        log: @escaping (String) -> Void = { _ in }
+        log: @escaping (String) -> Void = { _ in },
+        permissionStatus: @escaping (PermissionKind) -> PermissionStatus = { _ in .granted },
+        requestPermissionSetup: @escaping (PermissionKind, PermissionSetupSource, String) -> Void = { _, _, _ in }
     ) -> OnboardingController {
         OnboardingController(
             permissions: PermissionsManager(),
@@ -428,7 +492,8 @@ final class OnboardingTutorialRecordingHelpTests: XCTestCase {
                 manualRedo: directory.appendingPathComponent(".onboarding-manual-redo")
             ),
             setWorkingDirectory: { _ in },
-            permissionStatus: { _ in .granted },
+            requestPermissionSetup: requestPermissionSetup,
+            permissionStatus: permissionStatus,
             makeIntroController: { intro },
             makeSetupInstaller: { InstalledRuntime() },
             isAgentAuthenticated: { _ in true },
@@ -490,8 +555,14 @@ private final class RecordingIntroPresenter: OnboardingIntroPresenting {
     private(set) var retryAction: (() -> Void)?
 
     func present(completion: @escaping () -> Void) {}
+    private(set) var permissionPrompts: [OnboardingPermissionPromptPresentation] = []
+    private(set) var permissionAction: (() -> Void)?
+
     func presentPermissionPrompt(_ presentation: OnboardingPermissionPromptPresentation,
-                                 action: @escaping () -> Void) {}
+                                 action: @escaping () -> Void) {
+        permissionPrompts.append(presentation)
+        permissionAction = action
+    }
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,
                                   codexAction: @escaping () -> Void,
                                   claudeAction: @escaping () -> Void) {}
