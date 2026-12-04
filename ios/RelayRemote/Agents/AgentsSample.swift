@@ -25,17 +25,17 @@ enum AgentsSample: String, CaseIterable {
         let today = Calendar.current.startOfDay(for: .now)
         func at(_ hour: Int, _ minute: Int) -> Date { today.addingTimeInterval(Double(hour * 3600 + minute * 60)) }
         var george = [
-            ChatMessage(role: .user, text: "Line up the Registered projects buttons with Locate folder and Remove.",
+            ChatMessage(role: .user, text: "Show each trail’s distance and climb on one line in the list.",
                         date: at(9, 31)),
-            ChatMessage(role: .agent, text: "Done. Add project and Create now match the widths of the buttons below them, and both rows use the same 8 pt gap.",
+            ChatMessage(role: .agent, text: "Done. Each row now shows distance and climb together, and long trail names wrap onto a second line.",
                         date: at(9, 33), seq: 11),
-            ChatMessage(role: .status, text: "Created RR-531 in relay-runner", date: at(9, 33), seq: 12),
-            ChatMessage(role: .user, text: "Great. Cut a new release once both are done.", date: at(9, 35)),
+            ChatMessage(role: .status, text: "Created TJ-43 in trail-journal", date: at(9, 33), seq: 12),
+            ChatMessage(role: .user, text: "Great. Run the tests once both are done.", date: at(9, 35)),
         ]
         if self == .ready || self == .playing {
             george.append(ChatMessage(role: .agent,
-                                      text: "Both are merged. 0.8.1 is building now and I’ll put it in Applications when it’s done.",
-                                      date: Date.now.addingTimeInterval(-18), seq: 13))
+                                      text: "Both are merged and every test passes. I’ll start on the GPX export next.",
+                                      date: at(9, 38), seq: 13))
         }
         agents.setSample(activities: ["puck": .off, "isabella": .off, "george": .ready, "sky": .working],
                          marked: [], reachability: self == .unreachable ? .unreachable : .reachable,
@@ -49,7 +49,7 @@ enum AgentsSample: String, CaseIterable {
         case .ready: voice.waitingSeqs = [13]
         case .holding:
             voice.isTalking = true
-            voice.transcript = "Could you put the latest build in my Applications as well"
+            voice.transcript = "Could you add a dark mode preview to the trail card as well"
         case .playing: voice.playingSeq = 13
         case .notRunning, .unreachable, .longDraft: break
         }
@@ -58,7 +58,7 @@ enum AgentsSample: String, CaseIterable {
 
     var draft: String {
         guard self == .longDraft else { return "" }
-        return "Could you put the latest build in my Applications as well, then open it and check that the agent tabs, the dock and the Workspace all line up with the designs before you cut the next release for the team"
+        return "Could you add a dark mode preview to the trail card as well, then check that the list, the map and the trip summary all line up with the designs before you run the tests again"
     }
 }
 

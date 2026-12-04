@@ -239,7 +239,7 @@ enum PairingDebug {
 
 extension PairingFlowModel {
     func showSampleCheck() {
-        debugShow(.check(PairingCheckInfo(macName: "MacBook Pro", detail: "matthewthomas · MacBook-Pro.local",
+        debugShow(.check(PairingCheckInfo(macName: "Studio Mac", detail: "alex · Studio-Mac.local",
                                           hostKey: "SHA256:K7QXM2PD9FHTkLm0pQrStUvWxYz1234567890abcdb81Q")),
                   expiresAt: Date().addingTimeInterval(9 * 60 + 42))
     }

@@ -396,16 +396,16 @@ extension WorkspaceFeed {
     static func debugSample(_ name: String?) -> WorkspaceFeed? {
         #if DEBUG
         guard let name else { return nil }
-        let projects = [WorkspaceProject(id: "p1", name: "relay-runner"), WorkspaceProject(id: "p2", name: "cad-engine"),
-                        WorkspaceProject(id: "p3", name: "hidpress-web")]
+        let projects = [WorkspaceProject(id: "p1", name: "trail-journal"), WorkspaceProject(id: "p2", name: "pantry-app"),
+                        WorkspaceProject(id: "p3", name: "portfolio-site")]
         let tickets = [
-            WorkspaceTicket(id: "RR-532", title: "Relay Remote: tab bar and Agents tab", status: .inProgress,
+            WorkspaceTicket(id: "TJ-42", title: "Offline map tiles for saved trails", status: .inProgress,
                             projectId: "p1", agent: "george"),
-            WorkspaceTicket(id: "CE-88", title: "Fillet edges on imported STEP bodies", status: .inProgress,
+            WorkspaceTicket(id: "PA-17", title: "Scan a barcode to add a pantry item", status: .inProgress,
                             projectId: "p2", agent: "sky"),
-            WorkspaceTicket(id: "RR-533", title: "Workspace tab lists tickets by project", status: .queued,
+            WorkspaceTicket(id: "TJ-43", title: "Export a trip as a GPX file", status: .queued,
                             projectId: "p1", agent: "george"),
-            WorkspaceTicket(id: "RR-531", title: "Danger buttons use the glass secondary surface with a red label",
+            WorkspaceTicket(id: "TJ-41", title: "Trail cards follow the system text size",
                             status: .backlog, projectId: "p1", agent: "george"),
         ]
         switch name {

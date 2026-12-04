@@ -319,18 +319,18 @@ extension TicketSample {
     static func debugSample(_ name: String?, unreachable: Bool = false) -> TicketSample? {
         #if DEBUG
         guard let name else { return nil }
-        let row = WorkspaceTicket(id: "RR-532", title: "Relay Remote: tab bar and Agents tab", status: .inProgress,
+        let row = WorkspaceTicket(id: "TJ-42", title: "Offline map tiles for saved trails", status: .inProgress,
                                   projectId: "p1", agent: "george")
         var workspace = WorkspaceState(
-            projects: [WorkspaceProject(id: "p1", name: "relay-runner")], tickets: [row])
+            projects: [WorkspaceProject(id: "p1", name: "trail-journal")], tickets: [row])
         func reply(_ markdown: String? = nil, truncated: Bool? = nil, error: String? = nil) -> WorkspaceTicketDetail {
-            WorkspaceTicketDetail(projectId: "p1", ticketId: "RR-532", title: row.title, status: .inProgress,
+            WorkspaceTicketDetail(projectId: "p1", ticketId: "TJ-42", title: row.title, status: .inProgress,
                                   agent: "george", markdown: markdown, truncated: truncated, error: error)
         }
         var sample = TicketSample(row: row, workspace: workspace, reply: nil, isUnreachable: unreachable)
         switch name {
         case "loading": break
-        case "error": sample.reply = WorkspaceTicketDetail(projectId: "p1", ticketId: "RR-532", error: "That ticket no longer exists.")
+        case "error": sample.reply = WorkspaceTicketDetail(projectId: "p1", ticketId: "TJ-42", error: "That ticket no longer exists.")
         case "unsupported": sample.unsupported = true
         case "long": sample.reply = reply(sampleMarkdown + "\n" + sampleMarkdown)
         case "truncated": sample.reply = reply(sampleMarkdown, truncated: true)
@@ -354,19 +354,19 @@ extension TicketSample {
     static let sampleMarkdown = """
     ## Description
 
-    On the **Workspace** tab, tapping a ticket opens it here. The text keeps its *emphasis*, `inline code` and a [link to the docs](https://example.com/docs).
+    Saved trails should open with their map when there is **no signal**. Download the tiles *when the trail is saved*, keep them in `Caches`, and follow the [tile usage policy](https://example.com/tiles).
 
     ### Acceptance criteria
 
-    - The tab bar stays reachable
-    - The agent tabs scroll sideways
-    - Each ticket opens in a modal
+    - A saved trail's map opens offline
+    - Tiles older than 30 days are refreshed
+    - Removing a trail frees its tiles
 
-    - [x] Header filled from the row
-    - [ ] Body rendered from Markdown
+    - [x] Download tiles on save
+    - [ ] Show download progress on the card
 
     ```swift
-    let tickets = workspace.tickets.filter { $0.status == .inProgress }
+    let missing = trail.tiles.filter { !cache.contains($0) }
     ```
     """
     #endif
