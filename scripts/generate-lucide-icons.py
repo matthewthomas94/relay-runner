@@ -129,6 +129,7 @@ ICONS = [
     "square-terminal",
     "sticky-note",
     "terminal",
+    "ticket-plus",
     "trash",
     "triangle-exclamation-point",
     "undo-2",
