@@ -1449,15 +1449,26 @@ mod tests {
         harness.event();
         harness.event();
         harness.server.close();
+        // The device's reader thread reports the dropped connection as
+        // "disconnected" at its own pace, before or after close's events.
+        let next = || loop {
+            match harness.event() {
+                Event::Device {
+                    state: "disconnected",
+                    ..
+                } => continue,
+                event => break event,
+            }
+        };
         assert_eq!(
-            harness.event(),
+            next(),
             Event::DetachSink {
                 device_id: "D1".into(),
                 reason: "closed".into()
             }
         );
         assert_eq!(
-            harness.event(),
+            next(),
             Event::DetachMirror {
                 device_id: "D1".into()
             }
