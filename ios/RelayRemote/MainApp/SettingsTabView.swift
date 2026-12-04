@@ -39,7 +39,7 @@ private enum SettingsSample {
     @MainActor static func make() -> (session: RemoteSession, mac: PairedMac, state: SettingsState)? {
         guard let key = try? DeviceKeyStore.loadOrCreate(in: InMemorySecretStore(), secureEnclaveAvailable: false)
         else { return nil }
-        let mac = PairedMac(deviceID: "sample", deviceName: "Matthew’s MacBook Pro", user: "me", hosts: [], port: 22,
+        let mac = PairedMac(deviceID: "sample", deviceName: "Studio Mac", user: "me", hosts: [], port: 22,
                             hostKeyFingerprints: ["SHA256:Q2v8aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789k1Rm"])
         let session = RemoteSession(
             configuration: SessionConfiguration(deviceID: "sample", deviceName: "iPhone", appVersion: "0",
