@@ -64,69 +64,71 @@ final class SessionWheelHapticsTests: XCTestCase {
 
     func testOnlyEnabledVisibleControlsResolveAsTargets() {
         let model = SessionWheelModel()
+        let session = geometry.sessionSlots[0]
+        let noteTaker = SessionWheelShortcut.noteTaker.rawValue
+        let settings = SessionWheelShortcut.settings.rawValue
         func target(slot: Int, radius: CGFloat = 119, offset: CGFloat = 0) -> SessionWheelHaptics.Target? {
             let point = geometry.position(slot: slot, radius: radius, offset: offset)
             model.hover(at: point)
             return SessionWheelHaptics.target(at: point, model: model)
         }
-        // The session slot and the four shortcuts are all targets.
+        // The session slot and the three shortcuts are all targets.
         for slot in 0..<geometry.slotCount {
             XCTAssertEqual(target(slot: slot), .slot(slot))
         }
         XCTAssertEqual(SessionWheelHaptics.target(at: geometry.center, model: model), .center)
-        XCTAssertNil(target(slot: 0, radius: geometry.segmentInnerRadius - 2))
-        XCTAssertNil(target(slot: 0, offset: geometry.sliceAngle / 2), "Between wedges")
+        XCTAssertNil(target(slot: session, radius: geometry.segmentInnerRadius - 2))
+        XCTAssertNil(target(slot: session, offset: geometry.sliceAngle / 2), "Between wedges")
 
         // RR-521: the four agents are targets with no session running; a start
-        // is silent while another is starting, and stopping never is.
-        _ = target(slot: 0)
+        // is silent while another is starting, and switching never is.
+        _ = target(slot: session)
         func agent(_ index: Int) -> SessionWheelHaptics.Target? {
             let arc = geometry.sessionItemArc(index)
-            return target(slot: 0, radius: geometry.actionRadius, offset: arc.start + arc.width / 2)
+            return target(slot: session, radius: geometry.actionRadius, offset: arc.start + arc.width / 2)
         }
         for index in 0..<4 {
-            XCTAssertEqual(agent(index), .action(slot: 0, index: index))
+            XCTAssertEqual(agent(index), .action(slot: session, index: index))
         }
         model.startUnavailableReason = "Agent starting"
         XCTAssertNil(agent(0))
         model.refresh(sessions: [.init(id: "a", name: "A")])
         model.runningAgents = [.puck]
         model.activeAgent = .puck
-        let stop = geometry.sessionGlyphPoint(0, label: "Puck")
-        model.hover(at: stop)
-        XCTAssertEqual(SessionWheelHaptics.target(at: stop, model: model), .action(slot: 0, index: 0))
+        XCTAssertEqual(agent(0), .action(slot: session, index: 0), "Switching to a running agent is always a target")
         XCTAssertNil(agent(1))
         model.startUnavailableReason = nil
-        XCTAssertEqual(agent(1), .action(slot: 0, index: 1))
-        XCTAssertNil(target(slot: 0, radius: geometry.wheelRadius + 4), "The radial gap is silent")
+        XCTAssertEqual(agent(1), .action(slot: session, index: 1))
+        XCTAssertNil(target(slot: session, radius: geometry.wheelRadius + 4), "The radial gap is silent")
 
         for phase in [MeetingNoteCoordinatorPhase.idle, .recording, .paused, .transcribing] {
             model.notePhase = phase
-            _ = target(slot: 3)
+            _ = target(slot: noteTaker)
             for action in SessionWheelNoteAction.allCases {
-                let resolved = target(slot: 3, radius: geometry.actionRadius,
+                let resolved = target(slot: noteTaker, radius: geometry.actionRadius,
                                       offset: geometry.actionOffset(action.rawValue))
-                XCTAssertEqual(resolved, action.isEnabled(for: phase) ? .action(slot: 3, index: action.rawValue) : nil)
+                XCTAssertEqual(resolved, action.isEnabled(for: phase) ? .action(slot: noteTaker, index: action.rawValue) : nil)
             }
         }
 
-        _ = target(slot: 2)
+        _ = target(slot: settings)
         for (index, expected) in [(0, 0), (1, 0), (2, 0), (3, 0), (4, 4), (5, 5)] {
-            XCTAssertEqual(target(slot: 2, radius: geometry.actionRadius, offset: geometry.actionOffset(index, subdivisions: 6)),
-                           .action(slot: 2, index: expected), "The slider is one target across its subdivisions")
+            XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(index, subdivisions: 6)),
+                           .action(slot: settings, index: expected), "The slider is one target across its subdivisions")
         }
         model.keepAwake = .enabling
-        XCTAssertNil(target(slot: 2, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)))
-        XCTAssertEqual(target(slot: 2, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)),
-                       .action(slot: 2, index: 5), "Auto-play is independent of Keep Awake approval")
+        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)))
+        XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)),
+                       .action(slot: settings, index: 5), "Auto-play is independent of Keep Awake approval")
         model.particleFieldEnabled = false
-        XCTAssertNil(target(slot: 2, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
+        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
 
-        XCTAssertEqual(target(slot: 0), .slot(0))
-        XCTAssertEqual(target(slot: 1), .slot(1), "History stays a target while a session runs")
+        XCTAssertEqual(target(slot: session), .slot(session))
+        XCTAssertEqual(target(slot: SessionWheelShortcut.workspace.rawValue), .slot(SessionWheelShortcut.workspace.rawValue),
+                       "Workspace stays a target while a session runs")
         model.refresh(sessions: [])
         model.startUnavailableReason = "Agent starting"
-        XCTAssertEqual(target(slot: 0), .slot(0), "The session slot only opens the terminal, so it is always a target")
+        XCTAssertEqual(target(slot: session), .slot(session), "The session slot only opens the terminal, so it is always a target")
     }
 
     @MainActor
@@ -153,7 +155,8 @@ final class SessionWheelHapticsTests: XCTestCase {
         controller.refresh?(controller.model)
         controller.performAgentAction(.start(.puck)) // Rejected launch.
         XCTAssertTrue(pulses.isEmpty)
-        controller.selectSlot(0, fromPointer: false) // Opens the terminal.
+        let terminal = SessionWheelGeometry.sessionSlots[0]
+        controller.selectSlot(terminal, fromPointer: false) // Opens the terminal.
         XCTAssertEqual(pulses, [.generic])
         controller.model.startUnavailableReason = "Agent starting"
         controller.performAgentAction(.start(.puck)) // Disabled.
@@ -164,8 +167,8 @@ final class SessionWheelHapticsTests: XCTestCase {
         accepted = true
         controller.performAgentAction(.start(.puck)) // Accepted launch.
         controller.performNoteAction(.recording)
-        controller.selectSlot(0, fromPointer: false) // Opens the terminal.
-        controller.selectSlot(3, fromPointer: false) // Notetaker shortcut.
+        controller.selectSlot(terminal, fromPointer: false) // Opens the terminal.
+        controller.selectSlot(SessionWheelShortcut.noteTaker.rawValue, fromPointer: false) // Notetaker shortcut.
         XCTAssertEqual(pulses, Array(repeating: .generic, count: 5))
         XCTAssertTrue(controller.isVisible)
         controller.refresh?(controller.model)

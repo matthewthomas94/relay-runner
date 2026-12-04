@@ -5,7 +5,6 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
     case work
     case terminal
     case notes
-    case history
     case systemSettings
 
     var id: String { rawValue }
@@ -15,13 +14,12 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
         case .work: return "Workspace"
         case .notes: return "Notetaker"
         case .terminal: return "Terminal"
-        case .history: return "History"
         case .systemSettings: return "Settings"
         }
     }
 
     var requiresKeyWindow: Bool {
-        self == .notes || self == .terminal || self == .history || self == .systemSettings
+        self == .notes || self == .terminal || self == .systemSettings
     }
 
     func allowsEscapeDismissal(terminalHasFocus: Bool) -> Bool {
@@ -89,8 +87,6 @@ final class WorkspaceViewModel {
         if showsWorkTab { tabs.append(.work) }
         if showsTerminalTab { tabs.append(.terminal) }
         tabs.append(.notes)
-        // History lists a project's archived tickets, so it only shows with the Workspace tab.
-        if showsWorkTab { tabs.append(.history) }
         if showsSettingsTab { tabs.append(.systemSettings) }
         return tabs
     }

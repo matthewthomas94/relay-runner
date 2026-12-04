@@ -81,7 +81,7 @@ final class AppMCPTests: XCTestCase {
         let noteActions = ((schemas["notetaker"]?["properties"] as? [String: Any])?["action"] as? [String: Any])?["enum"] as? [String]
         XCTAssertEqual(noteActions, ["start", "pause", "resume", "save", "cancel"])
         let destinations = ((schemas["navigate"]?["properties"] as? [String: Any])?["destination"] as? [String: Any])?["enum"] as? [String]
-        XCTAssertEqual(destinations, ["workspace", "notetaker", "terminal", "history", "settings"])
+        XCTAssertEqual(destinations, ["workspace", "notetaker", "terminal", "settings"])
         // RR-588: only the path is required; the agent defaults to the session's.
         XCTAssertEqual(schemas["relay_remote_send_media"]?["required"] as? [String], ["path"])
         let pages = ((schemas["navigate"]?["properties"] as? [String: Any])?["settings_page"] as? [String: Any])?["enum"] as? [String]

@@ -74,17 +74,6 @@ final class SkeletonLoaderTests: XCTestCase {
         XCTAssertEqual(start.rect.maxX, panels[1].maxX - 22, accuracy: 0.001, "Start Notetaker sits at the header's right")
     }
 
-    func testHistorySkeletonSketchesTheListAndTheHistoryChat() throws {
-        let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
-        let panels = SkeletonLoaderView.panels(for: .history, in: bounds)
-        XCTAssertEqual(panels, SkeletonLoaderView.panels(for: .notes, in: bounds), "History's panels are the Note taker's")
-        let bones = SkeletonLoaderView.bones(for: .history, in: bounds)
-        try assertListAndChat(bones, panels: panels, headerHeight: SkeletonLoaderView.historyHeaderHeight, bounds: bounds)
-        let picker = try XCTUnwrap(bones.first { $0.style == .outline && $0.rect.maxY <= SkeletonLoaderView.historyHeaderHeight })
-        XCTAssertEqual(picker.rect.width, SettingsLayout.controlMaxWidth, "The project picker")
-        XCTAssertEqual(picker.rect.maxX, panels[1].maxX - 22, accuracy: 0.001)
-    }
-
     /// A title, a search field and its button over cards in the list panel;
     /// a centred hint over a composer and its button in the chat panel.
     private func assertListAndChat(_ bones: [SkeletonBone], panels: [CGRect], headerHeight: CGFloat, bounds: CGRect) throws {
@@ -173,7 +162,6 @@ final class SkeletonLoaderTests: XCTestCase {
             (.terminal, CGSize(width: 900, height: 420)),
             (.notes, CGSize(width: 1_400, height: 760)),
             (.settings, CGSize(width: 1_400, height: 760)),
-            (.history, CGSize(width: 1_400, height: 760)),
             (.chat, CGSize(width: 700, height: 420)),
         ] {
             let view = SkeletonLoaderView(layout: layout, label: BoardUpdateStatus.workingLabel)

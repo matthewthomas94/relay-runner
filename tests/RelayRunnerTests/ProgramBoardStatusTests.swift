@@ -371,9 +371,8 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertTrue(contents.contains("ProgramBoardBackdropStyle.backdropHeight"))
         XCTAssertTrue(contents.contains("ProgramBoardBackdropShape("))
         let modalLayerReferences = contents.components(separatedBy: "ProgramBoardModalLayer").count - 1
-        // Exclude the generic type declaration; History is a tab. RR-595 adds
-        // History's View ticket and the Note taker's View note.
-        XCTAssertEqual(modalLayerReferences - 1, 6)
+        // Exclude the generic type declaration. RR-595 adds the Note taker's View note.
+        XCTAssertEqual(modalLayerReferences - 1, 5)
         XCTAssertTrue(contents.contains("ProgramTicketPanelStyle.width"))
         XCTAssertTrue(contents.contains("ProgramTicketPanelStyle.height"))
 

@@ -430,53 +430,6 @@ enum OrchestratorClient {
         return try await response(NoteChatResponse.self, for: request)
     }
 
-    struct HistoryChatResponse: Decodable, Equatable {
-        let reply: String
-        let artifactIDs: [String]
-
-        private enum CodingKeys: String, CodingKey {
-            case reply
-            case artifactIDs = "artifact_ids"
-        }
-    }
-
-    /// RR-550: one Workspace History chat question; `artifactID` nil asks
-    /// about the repository's whole history. The route reads tickets offline
-    /// only, so the request carries no online or GitHub exposure flags.
-    static func historyChatRequest(
-        artifactID: String?,
-        messages: [NoteChatMessage],
-        repoPath: String,
-        projectScopeToken: String?,
-        port: Int
-    ) -> URLRequest? {
-        var payload = artifactPayload(repoPath: repoPath, projectScopeToken: projectScopeToken)
-        if let artifactID { payload["artifact_id"] = artifactID }
-        payload["messages"] = messages.map { ["role": $0.role.rawValue, "text": $0.text] }
-        return postRequest(
-            path: "/v1/artifacts/history/chat",
-            payload: payload,
-            port: port,
-            timeout: noteChatTimeout
-        )
-    }
-
-    static func chatAboutHistory(
-        artifactID: String?,
-        messages: [NoteChatMessage],
-        repoPath: String,
-        projectScopeToken: String?
-    ) async throws -> HistoryChatResponse {
-        guard let request = historyChatRequest(
-            artifactID: artifactID,
-            messages: messages,
-            repoPath: repoPath,
-            projectScopeToken: projectScopeToken,
-            port: readPort()
-        ) else { throw OrchestratorClientError.invalidRequest }
-        return try await response(HistoryChatResponse.self, for: request)
-    }
-
     static func artifactRequest(
         path: String,
         repoPath: String,
@@ -522,80 +475,6 @@ enum OrchestratorClient {
             payload: payload,
             port: port,
             timeout: artifactMutationTimeout
-        )
-    }
-
-    static func fetchArtifactHistory(
-        repoPath: String,
-        query: String,
-        projectScopeToken: String?
-    ) async throws -> ArtifactHistorySearchResponse {
-        try await artifactGet(
-            ArtifactHistorySearchResponse.self,
-            path: "/v1/artifacts/history/search",
-            repoPath: repoPath,
-            projectScopeToken: projectScopeToken,
-            values: [URLQueryItem(name: "query", value: query)]
-        )
-    }
-
-    static func fetchArtifactHistoryDetail(
-        repoPath: String,
-        artifactID: String,
-        online: Bool,
-        confirmGitHubExposure: Bool,
-        projectScopeToken: String?
-    ) async throws -> ArtifactHistoryDetailResponse {
-        try await artifactGet(
-            ArtifactHistoryDetailResponse.self,
-            path: "/v1/artifacts/history/\(pathComponent(artifactID))",
-            repoPath: repoPath,
-            projectScopeToken: projectScopeToken,
-            values: [
-                URLQueryItem(name: "online", value: online ? "true" : "false"),
-                URLQueryItem(
-                    name: "confirm_github_exposure",
-                    value: confirmGitHubExposure ? "true" : "false"
-                ),
-            ]
-        )
-    }
-
-    static func fetchArtifactDependencySummary(
-        repoPath: String,
-        ticketID: String,
-        projectScopeToken: String?
-    ) async throws -> ArtifactDependencySummary {
-        try await artifactGet(
-            ArtifactDependencySummary.self,
-            path: "/v1/artifacts/dependencies/\(pathComponent(ticketID))",
-            repoPath: repoPath,
-            projectScopeToken: projectScopeToken
-        )
-    }
-
-    static func restoreArtifactHistory(
-        repoPath: String,
-        artifactID: String,
-        reopen: Bool,
-        online: Bool,
-        confirmGitHubExposure: Bool,
-        projectScopeToken: String?
-    ) async throws -> ArtifactOperationResponse {
-        var values: [String: Any] = [
-            "artifact_id": artifactID,
-            "request_id": UUID().uuidString,
-            "online": online,
-            "confirm_github_exposure": confirmGitHubExposure,
-        ]
-        if let projectScopeToken, !projectScopeToken.isEmpty {
-            values["project_scope_token"] = projectScopeToken
-        }
-        values["repo_path"] = repoPath
-        return try await artifactPost(
-            ArtifactOperationResponse.self,
-            path: "/v1/artifacts/history/\(pathComponent(artifactID))/\(reopen ? "reopen" : "restore")",
-            payload: values
         )
     }
 
@@ -1142,21 +1021,6 @@ enum OrchestratorClient {
             repoPath: repoPath,
             projectScopeToken: projectScopeToken,
             values: values,
-            port: readPort()
-        ) else {
-            throw OrchestratorClientError.invalidRequest
-        }
-        return try await response(type, for: request)
-    }
-
-    private static func artifactPost<Value: Decodable>(
-        _ type: Value.Type,
-        path: String,
-        payload: [String: Any]
-    ) async throws -> Value {
-        guard let request = artifactPostRequest(
-            path: path,
-            payload: payload,
             port: readPort()
         ) else {
             throw OrchestratorClientError.invalidRequest
