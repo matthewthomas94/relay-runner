@@ -362,7 +362,7 @@ struct ProgramBoardOverlayView: View {
 
     /// The Notes page: the list in a left panel as wide as the Workspace's
     /// Projects panel, and the open note in its own panel beside it, with
-    /// Start Notetaker at its top right.
+    /// the note's actions at its top left and Start Notetaker at its top right.
     private var notesLibraryContent: some View {
         GeometryReader { geometry in
             HStack(alignment: .top, spacing: BoardSurfaceLayout.columnSpacing) {
@@ -453,8 +453,26 @@ struct ProgramBoardOverlayView: View {
 
     private var notesDetailPanel: some View {
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
+            HStack(spacing: 12) {
+                // The open note's actions lead the header, left aligned.
+                if let detail = model.selectedNoteDetail {
+                    ProgramNoteActions(
+                        detail: detail,
+                        captureSnapshot: model.noteCaptureSnapshot,
+                        recoveryOffer: model.selectedNoteRecoveryOffer,
+                        recoveryInFlight: model.noteRecoveryInFlight,
+                        onStop: onStopNoteTaker,
+                        onRetry: { onNoteOpen(detail.item) },
+                        onMetadataRetry: { onNoteMetadataRetry(detail.item) },
+                        onDelete: { onNoteDelete(detail.item) },
+                        onViewNote: { model.viewedNoteID = detail.item.id },
+                        onRecover: onNoteRecovery,
+                        onResume: onResumeRecoveredNote
+                    )
+                    .id(detail.item.id)
+                    .transition(.relayElement)
+                }
+                Spacer(minLength: 0)
                 let ownsNote = model.noteCaptureSnapshot.phase.ownsForeground
                 let note = ProgramNoteToolbarPresentation.resolve(phase: model.noteCaptureSnapshot.phase)
                 // Starting is the page's primary action; Stop steps back to secondary.
@@ -470,8 +488,10 @@ struct ProgramBoardOverlayView: View {
                     action: ownsNote ? onStopNoteTaker : onStartNoteTaker
                 )
             }
-            .padding(.horizontal, 22)
+            .padding(.leading, 20)
+            .padding(.trailing, 22)
             .frame(height: 60)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.selectedNoteDetail?.item.id)
             notesDetailContent
         }
     }
@@ -485,16 +505,8 @@ struct ProgramBoardOverlayView: View {
                     captureSnapshot: model.noteCaptureSnapshot,
                     theme: model.theme,
                     onClose: onNoteClose,
-                    onStop: onStopNoteTaker,
-                    onRetry: { onNoteOpen(detail.item) },
-                    onMetadataRetry: { onNoteMetadataRetry(detail.item) },
-                    onDelete: { onNoteDelete(detail.item) },
-                    onViewNote: { model.viewedNoteID = detail.item.id },
                     recoveryOffer: model.selectedNoteRecoveryOffer,
-                    recoveryInFlight: model.noteRecoveryInFlight,
-                    recoveryErrorMessage: model.noteRecoveryErrorMessage,
-                    onRecover: onNoteRecovery,
-                    onResume: onResumeRecoveredNote
+                    recoveryErrorMessage: model.noteRecoveryErrorMessage
                 )
                 .id(detail.item.id)
                 .transition(.programBoardLeaving(.surface, replacing: true))
@@ -2720,39 +2732,12 @@ private struct ProgramNoteDetailPanel: View {
     let captureSnapshot: MeetingNoteCoordinatorSnapshot
     let theme: ParticleFieldRenderer.Theme?
     let onClose: () -> Void
-    let onStop: () -> Void
-    let onRetry: () -> Void
-    let onMetadataRetry: () -> Void
-    let onDelete: () -> Void
-    /// RR-595: opens the note's full text over the Workspace.
-    let onViewNote: () -> Void
     let recoveryOffer: MeetingNoteRecoveryOffer?
-    let recoveryInFlight: Bool
     let recoveryErrorMessage: String?
-    let onRecover: (MeetingNoteRecoveryResolution, STTModel?) -> Void
-    let onResume: () -> Void
-    @State private var chosenTranscriptionModel: STTModel?
-
-    /// Replay waits for an explicit model when the tail has no reproducible one.
-    private var awaitsTranscriptionModel: Bool {
-        recoveryOffer?.requiresTranscriptionModelChoice == true && chosenTranscriptionModel == nil
-    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isCurrentCapture: Bool {
-        guard captureSnapshot.noteID == (detail.item.card.legacyRecovery?.noteID ?? detail.item.card.noteID),
-              let project = captureSnapshot.project else { return false }
-        return ProgramBoardProjectPath.matches(project.repositoryPath, detail.item.card.legacyRecovery?.repositoryPath ?? detail.item.projectPath)
-    }
-
-    private var showsStop: Bool {
-        isCurrentCapture && captureSnapshot.phase.ownsForeground && captureSnapshot.phase != .cancelling
-    }
-
-    private var noteFileURL: URL? {
-        guard detail.item.card.materialized, !detail.item.isArchived else { return nil }
-        let url = detail.item.card.reference.materializedFileURL(repositoryPath: detail.item.projectPath)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        ProgramNoteActions.isCurrentCapture(detail: detail, snapshot: captureSnapshot)
     }
 
     var body: some View {
@@ -2784,141 +2769,6 @@ private struct ProgramNoteDetailPanel: View {
                 }
                 Spacer(minLength: 0)
                 ProgramIconButton(icon: .x, help: "Close note", action: onClose)
-            }
-
-            HStack(alignment: .center, spacing: 8) {
-                ProgramDetailActionButton(
-                    icon: .notebookText, title: "View note",
-                    disabled: !detail.canViewNote,
-                    help: detail.canViewNote ? "View full note" : "No note text yet"
-                ) {
-                    onViewNote()
-                }
-                ConfirmDeleteButton(
-                    disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
-                    help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
-                    action: onDelete
-                )
-                ProgramDetailActionButton(
-                    icon: .copy, title: "Copy note",
-                    disabled: !detail.canCopyNote,
-                    help: "Copy Markdown"
-                ) {
-                    detail.copyNote()
-                }
-                ProgramDetailActionButton(
-                    icon: .fileText, title: "Copy transcript",
-                    disabled: !detail.canCopyTranscript,
-                    help: detail.canCopyTranscript ? "Copy transcript text" : "No transcript yet"
-                ) {
-                    detail.copyTranscript()
-                }
-                ProgramDetailActionButton(
-                    icon: .folder, title: "Reveal",
-                    disabled: noteFileURL == nil,
-                    help: noteFileURL == nil ? "No local file" : "Reveal transcript"
-                ) {
-                    guard let url = noteFileURL else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                }
-                if detail.item.card.metadata?.statusLabel != nil, !detail.item.isArchived {
-                    ProgramDetailActionButton(
-                        icon: .refreshCw,
-                        title: "Retry summary",
-                        disabled: false,
-                        help: "Regenerate summary"
-                    ) {
-                        onMetadataRetry()
-                    }
-                    .transition(.relayElement)
-                }
-                if showsStop {
-                    ProgramDetailActionButton(
-                        icon: .square,
-                        title: "Stop",
-                        disabled: false,
-                        help: "Stop and save"
-                    ) {
-                        onStop()
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if recoveryOffer != nil,
-                   isCurrentCapture,
-                   captureSnapshot.phase == .paused {
-                    ProgramDetailActionButton(
-                        icon: .play,
-                        title: "Resume",
-                        disabled: recoveryInFlight,
-                        help: "Resume capture"
-                    ) {
-                        onResume()
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase == .cancelling {
-                    ProgramDetailActionButton(
-                        icon: .circleX, title: "Retry cancellation",
-                        disabled: recoveryInFlight,
-                        help: "Discard note",
-                        destructive: true
-                    ) {
-                        onRecover(.discardIncompleteTail, nil)
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase != .cancelling {
-                    if recoveryOffer.requiresTranscriptionModelChoice {
-                        SettingsMenuPicker(
-                            "Transcription model",
-                            selection: $chosenTranscriptionModel,
-                            options: [("Choose model", nil)]
-                                + recoveryOffer.transcriptionModelChoices.map { ($0.displayName, Optional($0)) }
-                        )
-                        .frame(width: 200)
-                        .disabled(recoveryInFlight)
-                        .notchHint("Choose transcription model")
-                        .transition(.relayReplacing(.element))
-                    }
-                    ProgramDetailActionButton(
-                        icon: .pause,
-                        title: "Recover paused",
-                        disabled: recoveryInFlight || awaitsTranscriptionModel,
-                        help: "Replay tail"
-                    ) {
-                        onRecover(.recoverPaused, chosenTranscriptionModel)
-                    }
-                    .transition(.relayReplacing(.element))
-                    ProgramDetailActionButton(
-                        icon: .check,
-                        title: "Finalize",
-                        disabled: recoveryInFlight || awaitsTranscriptionModel,
-                        help: "Replay and finish"
-                    ) {
-                        onRecover(.finalize, chosenTranscriptionModel)
-                    }
-                    .transition(.relayReplacing(.element))
-                    ProgramDetailActionButton(
-                        icon: .trash,
-                        title: "Discard tail",
-                        disabled: recoveryInFlight,
-                        help: "Finish without replay"
-                    ) {
-                        onRecover(.discardIncompleteTail, nil)
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if detail.errorMessage != nil {
-                    ProgramDetailActionButton(
-                        icon: .refreshCw,
-                        title: "Retry",
-                        disabled: false,
-                        help: "Reload note"
-                    ) {
-                        onRetry()
-                    }
-                    .transition(.relayElement)
-                }
             }
 
             if let status = detail.item.card.metadata?.statusLabel {
@@ -2982,7 +2832,6 @@ private struct ProgramNoteDetailPanel: View {
     /// Everything that inserts or removes a control, notice or the summary above the chat.
     private var motionState: [AnyHashable] {
         [
-            showsStop,
             recoveryOffer != nil,
             isCurrentCapture,
             captureSnapshot.phase,
@@ -3011,6 +2860,201 @@ private struct ProgramNoteDetailPanel: View {
             return "This note could not be saved locally. Free space or restore project access, then press Stop again."
         }
         return "Recording could not continue. Press Stop to preserve any recoverable transcript."
+    }
+}
+
+/// An open note's actions. They sit in the Notes detail panel's header,
+/// left aligned and inline with Start Notetaker.
+private struct ProgramNoteActions: View {
+    let detail: ProgramBoardNoteDetail
+    let captureSnapshot: MeetingNoteCoordinatorSnapshot
+    let recoveryOffer: MeetingNoteRecoveryOffer?
+    let recoveryInFlight: Bool
+    let onStop: () -> Void
+    let onRetry: () -> Void
+    let onMetadataRetry: () -> Void
+    let onDelete: () -> Void
+    /// RR-595: opens the note's full text over the Workspace.
+    let onViewNote: () -> Void
+    let onRecover: (MeetingNoteRecoveryResolution, STTModel?) -> Void
+    let onResume: () -> Void
+    @State private var chosenTranscriptionModel: STTModel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func isCurrentCapture(detail: ProgramBoardNoteDetail, snapshot: MeetingNoteCoordinatorSnapshot) -> Bool {
+        guard snapshot.noteID == (detail.item.card.legacyRecovery?.noteID ?? detail.item.card.noteID),
+              let project = snapshot.project else { return false }
+        return ProgramBoardProjectPath.matches(project.repositoryPath, detail.item.card.legacyRecovery?.repositoryPath ?? detail.item.projectPath)
+    }
+
+    private var isCurrentCapture: Bool {
+        Self.isCurrentCapture(detail: detail, snapshot: captureSnapshot)
+    }
+
+    /// Replay waits for an explicit model when the tail has no reproducible one.
+    private var awaitsTranscriptionModel: Bool {
+        recoveryOffer?.requiresTranscriptionModelChoice == true && chosenTranscriptionModel == nil
+    }
+
+    private var showsStop: Bool {
+        isCurrentCapture && captureSnapshot.phase.ownsForeground && captureSnapshot.phase != .cancelling
+    }
+
+    private var noteFileURL: URL? {
+        guard detail.item.card.materialized, !detail.item.isArchived else { return nil }
+        let url = detail.item.card.reference.materializedFileURL(repositoryPath: detail.item.projectPath)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Everything that inserts or removes an action.
+    private var motionState: [AnyHashable] {
+        [
+            showsStop,
+            recoveryOffer != nil,
+            isCurrentCapture,
+            captureSnapshot.phase,
+            detail.item.isArchived,
+            detail.item.card.metadata?.statusLabel,
+            detail.errorMessage,
+        ]
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ProgramDetailActionButton(
+                icon: .notebookText, title: "View note",
+                disabled: !detail.canViewNote,
+                help: detail.canViewNote ? "View full note" : "No note text yet"
+            ) {
+                onViewNote()
+            }
+            ConfirmDeleteButton(
+                disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
+                help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
+                action: onDelete
+            )
+            ProgramDetailActionButton(
+                icon: .copy, title: "Copy note",
+                disabled: !detail.canCopyNote,
+                help: "Copy Markdown"
+            ) {
+                detail.copyNote()
+            }
+            ProgramDetailActionButton(
+                icon: .fileText, title: "Copy transcript",
+                disabled: !detail.canCopyTranscript,
+                help: detail.canCopyTranscript ? "Copy transcript text" : "No transcript yet"
+            ) {
+                detail.copyTranscript()
+            }
+            ProgramDetailActionButton(
+                icon: .folder, title: "Reveal",
+                disabled: noteFileURL == nil,
+                help: noteFileURL == nil ? "No local file" : "Reveal transcript"
+            ) {
+                guard let url = noteFileURL else { return }
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+            if detail.item.card.metadata?.statusLabel != nil, !detail.item.isArchived {
+                ProgramDetailActionButton(
+                    icon: .refreshCw,
+                    title: "Retry summary",
+                    disabled: false,
+                    help: "Regenerate summary"
+                ) {
+                    onMetadataRetry()
+                }
+                .transition(.relayElement)
+            }
+            if showsStop {
+                ProgramDetailActionButton(
+                    icon: .square,
+                    title: "Stop",
+                    disabled: false,
+                    help: "Stop and save"
+                ) {
+                    onStop()
+                }
+                .transition(.relayReplacing(.element))
+            }
+            if recoveryOffer != nil,
+               isCurrentCapture,
+               captureSnapshot.phase == .paused {
+                ProgramDetailActionButton(
+                    icon: .play,
+                    title: "Resume",
+                    disabled: recoveryInFlight,
+                    help: "Resume capture"
+                ) {
+                    onResume()
+                }
+                .transition(.relayReplacing(.element))
+            }
+            if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase == .cancelling {
+                ProgramDetailActionButton(
+                    icon: .circleX, title: "Retry cancellation",
+                    disabled: recoveryInFlight,
+                    help: "Discard note",
+                    destructive: true
+                ) {
+                    onRecover(.discardIncompleteTail, nil)
+                }
+                .transition(.relayReplacing(.element))
+            }
+            if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase != .cancelling {
+                if recoveryOffer.requiresTranscriptionModelChoice {
+                    SettingsMenuPicker(
+                        "Transcription model",
+                        selection: $chosenTranscriptionModel,
+                        options: [("Choose model", nil)]
+                            + recoveryOffer.transcriptionModelChoices.map { ($0.displayName, Optional($0)) }
+                    )
+                    .frame(width: 200)
+                    .disabled(recoveryInFlight)
+                    .notchHint("Choose transcription model")
+                    .transition(.relayReplacing(.element))
+                }
+                ProgramDetailActionButton(
+                    icon: .pause,
+                    title: "Recover paused",
+                    disabled: recoveryInFlight || awaitsTranscriptionModel,
+                    help: "Replay tail"
+                ) {
+                    onRecover(.recoverPaused, chosenTranscriptionModel)
+                }
+                .transition(.relayReplacing(.element))
+                ProgramDetailActionButton(
+                    icon: .check,
+                    title: "Finalize",
+                    disabled: recoveryInFlight || awaitsTranscriptionModel,
+                    help: "Replay and finish"
+                ) {
+                    onRecover(.finalize, chosenTranscriptionModel)
+                }
+                .transition(.relayReplacing(.element))
+                ProgramDetailActionButton(
+                    icon: .trash,
+                    title: "Discard tail",
+                    disabled: recoveryInFlight,
+                    help: "Finish without replay"
+                ) {
+                    onRecover(.discardIncompleteTail, nil)
+                }
+                .transition(.relayReplacing(.element))
+            }
+            if detail.errorMessage != nil {
+                ProgramDetailActionButton(
+                    icon: .refreshCw,
+                    title: "Retry",
+                    disabled: false,
+                    help: "Reload note"
+                ) {
+                    onRetry()
+                }
+                .transition(.relayElement)
+            }
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: motionState)
     }
 }
 
