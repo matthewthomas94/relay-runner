@@ -13,6 +13,8 @@ final class SessionWheelController {
     /// Docks an open Workspace back into the notch.
     var closeWorkspace: (() -> Void)?
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
+    /// RR-614: the Workspace submenu: a new ticket, a new project or an existing one.
+    var workspaceAction: ((SessionWheelWorkspaceAction) -> Void)?
     /// Live particle preview while dragging; `commitIntensity` persists the final value.
     var previewIntensity: ((Double) -> Void)?
     var commitIntensity: ((Double) -> Void)?
@@ -61,6 +63,7 @@ final class SessionWheelController {
                 selectCenter: { [weak self] in self?.selectCenter() },
                 dismiss: { [weak self] in self?.dismiss() },
                 performNoteAction: { [weak self] in self?.performNoteAction($0) },
+                performWorkspaceAction: { [weak self] in self?.performWorkspaceAction($0) },
                 hoverFeedback: { [weak self] point, target in self?.hoverFeedback(at: point, target: target) },
                 adjustIntensity: { [weak self] in self?.adjustIntensity(to: $0) },
                 finishIntensity: { [weak self] in self?.finishIntensity(at: $0) },
@@ -235,6 +238,16 @@ final class SessionWheelController {
         haptics.activate()
         refresh?(model)
         panel?.orderFrontRegardless()
+    }
+
+    /// RR-614: each action hands off to the ticket modal or a folder picker,
+    /// which the wheel and its click shields would cover, so the wheel closes
+    /// first. A picker can run modally inside the call.
+    func performWorkspaceAction(_ action: SessionWheelWorkspaceAction) {
+        guard isVisible, model.isEnabled(action), let workspaceAction else { return }
+        haptics.activate()
+        dismiss()
+        workspaceAction(action)
     }
 
     func adjustIntensity(to point: CGPoint) {

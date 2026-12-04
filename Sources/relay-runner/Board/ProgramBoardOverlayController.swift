@@ -644,6 +644,18 @@ final class ProgramBoardOverlayController {
         return show(initialTab: .work)
     }
 
+    /// RR-614: the rule that shows the lane header's "Create new ticket" button.
+    var canCreateTicket: Bool { !model.projectTargets.isEmpty }
+
+    /// RR-614: the session wheel's New ticket: opens Work, then the lane
+    /// header plus button's create-ticket modal for the project it shows.
+    @discardableResult
+    func showCreateTicket(activating: Bool = false) -> Bool {
+        guard canCreateTicket, showWork(activating: activating) else { return false }
+        beginCreate(in: .backlog)
+        return model.creating != nil
+    }
+
     @discardableResult
     private func show(
         initialTab: WorkspaceTab,

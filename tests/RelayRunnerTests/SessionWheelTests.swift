@@ -10,7 +10,7 @@ final class SessionWheelTests: XCTestCase {
     private func session(_ id: String) -> SessionWheelSession { .init(id: id, name: id) }
     private let agents = SessionAgent.allCases
     private var bounds: CGRect { CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter)) }
-    /// RR-613: the Terminal session slot, on the left.
+    /// RR-614: the Terminal session slot, at the top.
     private var sessionSlot: Int { geometry.sessionSlots[0] }
     private func itemPoint(_ index: Int) -> CGPoint {
         let arc = geometry.sessionItemArc(index)
@@ -144,19 +144,19 @@ final class SessionWheelTests: XCTestCase {
         }
     }
 
-    /// RR-613: four segments, clockwise from the top: Workspace, Settings,
-    /// Notetaker, then Terminal on the left. History is gone.
-    func testRootHasFourSegmentsWorkspaceSettingsNotetakerAndTerminalClockwise() {
+    /// RR-614: four segments, clockwise from the top: Terminal, Settings,
+    /// Notetaker, then Workspace on the left. History is gone.
+    func testRootHasFourSegmentsTerminalSettingsNotetakerAndWorkspaceClockwise() {
         let model = SessionWheelModel()
         XCTAssertEqual(geometry.slotCount, 4)
-        XCTAssertEqual(geometry.sessionSlots, [3])
+        XCTAssertEqual(geometry.sessionSlots, [0])
         XCTAssertEqual(geometry.sliceAngle, .pi / 2, accuracy: 0.0001)
-        XCTAssertEqual((0..<4).filter { model.shortcut(at: $0) == nil }, [3])
-        XCTAssertEqual((0..<3).compactMap { model.shortcut(at: $0) }, [.workspace, .settings, .noteTaker])
+        XCTAssertEqual((0..<4).filter { model.shortcut(at: $0) == nil }, [0])
+        XCTAssertEqual((1..<4).compactMap { model.shortcut(at: $0) }, [.settings, .noteTaker, .workspace])
         XCTAssertEqual(SessionWheelShortcut.allCases.count, 3)
         XCTAssertFalse(SessionWheelShortcut.allCases.map(\.title).contains("History"))
         let positions = (0..<4).map { geometry.position(slot: $0, radius: 119) }
-        // Workspace at the top, Settings on the right, Notetaker at the bottom, Terminal on the left.
+        // Terminal at the top, Settings on the right, Notetaker at the bottom, Workspace on the left.
         XCTAssertEqual(positions[0].x, geometry.center.x, accuracy: 0.0001)
         XCTAssertLessThan(positions[0].y, geometry.center.y)
         XCTAssertGreaterThan(positions[1].x, geometry.center.x)
@@ -172,14 +172,14 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
         XCTAssertEqual(SessionWheelIntensity.slot, 1)
         model.refresh(sessions: [session("a")])
-        XCTAssertEqual(model.slots[3]?.id, "a")
-        XCTAssertTrue([0, 1, 2].allSatisfy { model.slots[$0] == nil })
+        XCTAssertEqual(model.slots[0]?.id, "a")
+        XCTAssertTrue([1, 2, 3].allSatisfy { model.slots[$0] == nil })
     }
 
     /// RR-613: every slice is hit, hovered and named where it is drawn, and
     /// nowhere else; its centre and both sides of it, at every radius.
     func testEachSliceIsHitWhereItIsDrawn() {
-        let names = ["Open workspace tab", "Open settings tab", "Open notetaker tab", "Open terminal tab"]
+        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
         for slot in 0..<geometry.slotCount {
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.segmentInnerRadius,
                                            outerRadius: geometry.segmentOuterRadius).path(in: bounds)
@@ -363,7 +363,7 @@ final class SessionWheelTests: XCTestCase {
             return true
         }
         controller.toggle()
-        for slot in [0, 2, 1] {
+        for slot in [3, 2, 1] {
             controller.selectSlot(slot, fromPointer: false)
             XCTAssertTrue(controller.isVisible)
         }
@@ -386,6 +386,152 @@ final class SessionWheelTests: XCTestCase {
         controller.dismiss()
         controller.selectSlot(noteTaker, fromPointer: false)
         XCTAssertEqual(shortcuts.count, 3)
+    }
+
+    /// RR-614: the Workspace slice's submenu: three icon-only actions whose
+    /// short captions name them in the notch and to VoiceOver, reading top to
+    /// bottom down the left side.
+    func testWorkspaceSubmenuHasThreeIconActionsReadingDownTheLeft() throws {
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases, [.newTicket, .newProject, .addProject])
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.caption), ["New ticket", "New project", "Add project"])
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.title),
+                       ["Create new ticket", "Create new project", "Add existing project"])
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.symbol), [.ticketPlus, .folderPlus, .folderOpen])
+        XCTAssertEqual(LucideIcon.ticketPlus.rawValue, "ticket-plus")
+        for action in SessionWheelWorkspaceAction.allCases {
+            XCTAssertTrue(NotchHoverDescriptor.isValid(action.caption), action.caption)
+            XCTAssertLessThanOrEqual(action.caption.split(separator: " ").count, 3)
+        }
+        let positions = SessionWheelWorkspaceAction.allCases.map {
+            geometry.position(slot: SessionWheelShortcut.workspace.rawValue, radius: geometry.actionRadius,
+                              offset: geometry.actionOffset($0.rawValue))
+        }
+        XCTAssertEqual(positions.map(\.y), positions.map(\.y).sorted(), "New ticket, New project, Add project read down")
+        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x - geometry.wheelRadius / 2 }, "Along the left")
+        // Icons only: the cells pass a symbol and no label glyphs.
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/Board/SessionWheelView.swift"), encoding: .utf8)
+        let button = try XCTUnwrap(source.range(of: "private func workspaceActionButton"))
+        let body = String(source[button.lowerBound...].prefix(700))
+        XCTAssertTrue(body.contains("title: action.caption"), "The caption is the VoiceOver name")
+        XCTAssertTrue(body.contains("symbol: action.symbol"))
+        XCTAssertFalse(body.contains("labelGlyphs"))
+    }
+
+    /// RR-614: hovering Workspace opens its submenu; each cell is hovered,
+    /// named and hit where it is drawn; New ticket is disabled without a project.
+    func testWorkspaceSubmenuCellsAreHitWhereTheyAreDrawn() {
+        let slot = SessionWheelShortcut.workspace.rawValue
+        for canCreate in [true, false] {
+            let model = SessionWheelModel()
+            model.canCreateTicket = canCreate
+            model.hover(at: geometry.position(slot: slot, radius: 119))
+            XCTAssertTrue(model.isHoveringWorkspace)
+            XCTAssertEqual(model.submenuSlot, slot)
+            XCTAssertNil(model.hoveredWorkspaceAction)
+            model.hover(at: geometry.position(slot: slot, radius: geometry.wheelRadius + 4))
+            XCTAssertEqual(model.submenuSlot, slot, "The radial gap keeps the submenu open")
+            let edge = (geometry.segmentGap / 2 + 2) / geometry.actionRadius
+            for action in SessionWheelWorkspaceAction.allCases {
+                let centre = geometry.actionOffset(action.rawValue)
+                let half = geometry.sliceAngle / 6
+                for offset in [centre - half + edge, centre, centre + half - edge] {
+                    let point = geometry.position(slot: slot, radius: geometry.actionRadius, offset: offset)
+                    model.hover(at: point)
+                    XCTAssertEqual(model.hoveredWorkspaceAction, action, "\(action), offset \(offset)")
+                    XCTAssertNil(model.hoveredNoteAction)
+                    XCTAssertNil(model.hoveredSessionItem)
+                    XCTAssertEqual(model.submenuSlot, slot)
+                    XCTAssertTrue(geometry.contains(point, submenuSlot: slot))
+                    XCTAssertEqual(geometry.submenuSlot(at: point) { $0 == slot }, slot)
+                    XCTAssertEqual(model.hoverDescriptor(at: point), action.caption)
+                    let enabled = action != .newTicket || canCreate
+                    XCTAssertEqual(model.isEnabled(action), enabled)
+                    let target = SessionWheelHaptics.target(at: point, model: model)
+                    if offset == centre {
+                        XCTAssertEqual(target, enabled ? .action(slot: slot, index: action.rawValue) : nil, "\(action)")
+                    }
+                }
+            }
+        }
+        // Without hovering Workspace, its cells are not hovered.
+        let model = SessionWheelModel()
+        model.hover(at: geometry.position(slot: SessionWheelShortcut.noteTaker.rawValue, radius: 119))
+        model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius))
+        XCTAssertNil(model.hoveredWorkspaceAction)
+    }
+
+    /// RR-614: each Workspace action reaches its entry point once, closing the
+    /// wheel first because it hands off to a modal or folder picker; New
+    /// ticket does nothing while the Workspace has no project for it.
+    @MainActor
+    func testWorkspaceActionsCallTheirEntryPointsAndCloseTheWheel() {
+        _ = NSApplication.shared
+        let controller = makeController()
+        defer { controller.dismiss() }
+        var canCreate = true
+        controller.refresh = { model in model.canCreateTicket = canCreate }
+        var performed: [SessionWheelWorkspaceAction] = []
+        controller.workspaceAction = { action in
+            XCTAssertFalse(controller.isVisible, "The wheel closes before the hand-off")
+            performed.append(action)
+        }
+        var shortcuts: [SessionWheelShortcut] = []
+        controller.openShortcut = { shortcuts.append($0) }
+        for action in SessionWheelWorkspaceAction.allCases {
+            controller.toggle()
+            controller.performWorkspaceAction(action)
+            XCTAssertFalse(controller.isVisible)
+            XCTAssertEqual(performed.last, action)
+        }
+        XCTAssertEqual(performed, [.newTicket, .newProject, .addProject])
+        controller.performWorkspaceAction(.newProject)
+        XCTAssertEqual(performed.count, 3, "Nothing runs while the wheel is closed")
+
+        canCreate = false
+        controller.toggle()
+        // A reopen during the close reuses the panel; the refresh timer catches up.
+        controller.refresh?(controller.model)
+        controller.performWorkspaceAction(.newTicket)
+        XCTAssertTrue(controller.isVisible, "A disabled New ticket keeps the wheel open")
+        XCTAssertEqual(performed.count, 3)
+        controller.performWorkspaceAction(.addProject)
+        XCTAssertEqual(performed.last, .addProject)
+
+        // Clicking the slice itself still only opens the Workspace.
+        controller.toggle()
+        controller.selectSlot(SessionWheelShortcut.workspace.rawValue, fromPointer: true)
+        XCTAssertEqual(shortcuts, [.workspace])
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(performed.count, 4)
+    }
+
+    /// RR-614: the app routes each action to the Workspace's own entry points,
+    /// and New ticket follows the lane header plus button's rule.
+    @MainActor
+    func testWorkspaceActionsUseTheWorkspaceEntryPoints() throws {
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/App/AppState.swift"), encoding: .utf8)
+        let wiring = try XCTUnwrap(source.range(of: "sessionWheel.workspaceAction = "))
+        let body = String(source[wiring.lowerBound...].prefix(600))
+        XCTAssertTrue(body.contains("case .newTicket: self.programBoardOverlay.showCreateTicket(activating: true)"))
+        XCTAssertTrue(body.contains("case .newProject: self.createProject()"))
+        XCTAssertTrue(body.contains("case .addProject: self.addExistingProject()"))
+        XCTAssertTrue(source.contains("model.canCreateTicket = programBoardOverlay.canCreateTicket"))
+        let board = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/Board/ProgramBoardOverlayView.swift"), encoding: .utf8)
+        XCTAssertTrue(board.contains("canCreate: !model.projectTargets.isEmpty"), "The lane header's rule")
+
+        // With no project, the Workspace offers no new ticket and opens nothing.
+        let model = ProgramBoardViewModel()
+        let workspace = ProgramBoardOverlayController(boardRouteResolver: { .unavailable }, model: model)
+        XCTAssertFalse(workspace.canCreateTicket)
+        XCTAssertFalse(workspace.showCreateTicket(activating: true))
+        XCTAssertFalse(workspace.isVisible)
+        XCTAssertNil(model.creating)
     }
 
     @MainActor
@@ -510,7 +656,7 @@ final class SessionWheelTests: XCTestCase {
                 }
                 controller.agentAction = { _ in XCTFail("The session slot never starts an agent"); return false }
                 controller.toggle()
-                for shortcut in [0, 1, 2] { controller.selectSlot(shortcut, fromPointer: fromPointer) }
+                for shortcut in [1, 2, 3] { controller.selectSlot(shortcut, fromPointer: fromPointer) }
                 XCTAssertEqual(opens, 0, "Only the session slot opens the terminal")
                 controller.selectSlot(sessionSlot, fromPointer: fromPointer)
                 XCTAssertTrue(controller.isVisible)
@@ -643,8 +789,8 @@ final class SessionWheelTests: XCTestCase {
 
     /// RR-613: each name is centred in its segment with the same padding
     /// either side, curves with the arc, and all four read one way round the
-    /// ring: clockwise, so up the left side from Puck to Sky, never turning
-    /// over between two agents.
+    /// ring: clockwise, so left to right above Terminal from Puck to Sky,
+    /// never turning over between two agents.
     func testAgentSegmentCentresItsNameAndTheRingReadsOneWay() {
         let radius = geometry.actionRadius
         var rotations: [CGFloat] = []
@@ -691,10 +837,12 @@ final class SessionWheelTests: XCTestCase {
             XCTAssertEqual(SessionWheelIntensity.shortestTurn(from: rotations[index - 1], to: rotations[index]),
                            geometry.sessionItemArc(index).width, accuracy: 0.0001, "No turn-over before item \(index)")
         }
-        // On the left the names read upward, with their tops facing out of the wheel.
+        // RR-614: above the top slice the names read left to right, upright,
+        // with their tops facing out of the wheel.
         let points = (0..<4).map { geometry.sessionAgentLayout($0, label: agents[$0].name).label.point }
-        XCTAssertEqual(points.map(\.y), points.map(\.y).sorted(by: >), "Puck at the bottom, Sky at the top")
-        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), -.pi / 2, accuracy: 0.0001)
+        XCTAssertEqual(points.map(\.x), points.map(\.x).sorted(), "Puck on the left, Sky on the right")
+        XCTAssertTrue(points.allSatisfy { $0.y < geometry.center.y - geometry.wheelRadius / 2 }, "Above the top slice")
+        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), 0, accuracy: 0.0001)
     }
 
     func testWorkspaceGlyphUsesNotchColoursAndMotionForEveryStatus() {
@@ -746,7 +894,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertLessThan(intensity.minAngle, CGFloat(slot) * geometry.sliceAngle + geometry.sliceAngle * 2 / 3)
         XCTAssertLessThan(geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)).y,
                           geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(2)).y,
-                          "The high end sits at the top, towards Workspace; the toggles below it")
+                          "The high end sits at the top, towards Terminal; the toggles below it")
         XCTAssertGreaterThan(geometry.position(slot: slot, radius: geometry.actionRadius).x, geometry.center.x, "On the right")
 
         for (angle, expected) in [(intensity.maxAngle, 1.0), (intensity.minAngle, 0.1),
@@ -1243,7 +1391,8 @@ final class SessionWheelTests: XCTestCase {
                       "settings-keep-awake-off-idle", "settings-keep-awake-on-idle",
                       "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                       "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
-                      "settings-restore", "settings-particles-off", "settings-dragging"]
+                      "settings-restore", "settings-particles-off", "settings-dragging",
+                      "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project"]
             + geometry.sessionSlots.map({ "contour-\($0)" }) {
             switch state {
             case "session-notice": model.notice = "Session could not start"
@@ -1303,6 +1452,22 @@ final class SessionWheelTests: XCTestCase {
                     model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius,
                                                                 offset: -geometry.sliceAngle / 6))
                     model.endAdjustingIntensity()
+                }
+            case "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project":
+                // RR-614's visual evidence: no submenu, then the Workspace submenu.
+                model.reset(at: geometry.center)
+                model.notePhase = .idle
+                model.refresh(sessions: [.init(id: "pm", name: "Puck", isFocused: true)])
+                model.runningAgents = [.puck, .isabella]
+                model.activeAgent = .isabella
+                model.canCreateTicket = state != "workspace-no-project"
+                if state != "wheel-closed" {
+                    let slot = SessionWheelShortcut.workspace.rawValue
+                    model.hover(at: geometry.position(slot: slot, radius: 119))
+                    if state == "workspace-ticket-hover" {
+                        model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
+                                                          offset: geometry.actionOffset(SessionWheelWorkspaceAction.newTicket.rawValue)))
+                    }
                 }
             case "overflow-sessions":
                 model.reset(at: geometry.center)

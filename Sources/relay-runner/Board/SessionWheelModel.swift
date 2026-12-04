@@ -58,10 +58,10 @@ struct SessionWheelAgent: Identifiable, Equatable {
     var labelAction: SessionWheelAgentAction { isRunning ? .switchTo(agent) : .start(agent) }
 }
 
-/// RR-613: clockwise from the top: Workspace, Settings, Notetaker, then the
-/// Terminal session slot on the left.
+/// RR-614: clockwise from the top: the Terminal session slot, then Settings,
+/// Notetaker, and Workspace on the left.
 enum SessionWheelShortcut: Int, CaseIterable {
-    case workspace = 0, settings = 1, noteTaker = 2
+    case settings = 1, noteTaker = 2, workspace = 3
 
     var title: String {
         switch self {
@@ -94,6 +94,43 @@ enum SessionWheelShortcut: Int, CaseIterable {
 enum SessionWheelSessionSlot {
     static let title = "Terminal"
     static let symbol: LucideIcon = .squareTerminal
+}
+
+/// RR-614: the Workspace slice's submenu. Its clockwise subdivisions climb
+/// the left side, so the arc reads top to bottom against them.
+enum SessionWheelWorkspaceAction: Int, CaseIterable {
+    case newTicket = 2, newProject = 1, addProject = 0
+
+    var title: String {
+        switch self {
+        case .newTicket: return "Create new ticket"
+        case .newProject: return "Create new project"
+        case .addProject: return "Add existing project"
+        }
+    }
+
+    /// The notch hover descriptor and VoiceOver name, three words at most.
+    var caption: String {
+        switch self {
+        case .newTicket: return "New ticket"
+        case .newProject: return "New project"
+        case .addProject: return "Add project"
+        }
+    }
+
+    var symbol: LucideIcon {
+        switch self {
+        case .newTicket: return .ticketPlus
+        case .newProject: return .folderPlus
+        case .addProject: return .folderOpen
+        }
+    }
+
+    /// A ticket needs a project the Workspace can create it in, the rule that
+    /// hides the lane header's plus button.
+    func isEnabled(canCreateTicket: Bool) -> Bool {
+        self != .newTicket || canCreateTicket
+    }
 }
 
 enum SessionWheelNoteAction: Int, CaseIterable {
@@ -196,10 +233,10 @@ enum SessionWheelIntensity {
 }
 
 enum SessionWheelGeometry {
-    /// RR-613: four segments: the three shortcuts from the top, clockwise,
-    /// then the Terminal session slot on the left.
+    /// RR-614: four segments: the Terminal session slot at the top, then the
+    /// three shortcuts clockwise.
     static let slotCount = 4
-    static let sessionSlots = [3]
+    static let sessionSlots = [0]
     static let diameter: CGFloat = 528
     static let hubRadius: CGFloat = 52
     static let wheelRadius: CGFloat = 180
@@ -416,6 +453,8 @@ final class SessionWheelModel {
     var notePhase: MeetingNoteCoordinatorPhase = .idle
     var particleIntensity = 0.6
     var particleFieldEnabled = true
+    /// RR-614: whether the Workspace has a project a new ticket could go in.
+    var canCreateTicket = true
     var keepAwake: KeepAwakeState = .off
     var autoPlay = false
     var autoPlayActionTitle: String { autoPlay ? "Turn off voice auto-play" : "Turn on voice auto-play" }
@@ -470,13 +509,22 @@ final class SessionWheelModel {
     var hoveredNoteAction: SessionWheelNoteAction? {
         isHoveringNoteTaker ? hoveredControl.flatMap(SessionWheelNoteAction.init(rawValue:)) : nil
     }
+    var hoveredWorkspaceAction: SessionWheelWorkspaceAction? {
+        isHoveringWorkspace ? hoveredControl.flatMap(SessionWheelWorkspaceAction.init(rawValue:)) : nil
+    }
+    var isHoveringWorkspace: Bool { hoveredSlot == SessionWheelShortcut.workspace.rawValue }
+    func isEnabled(_ action: SessionWheelWorkspaceAction) -> Bool {
+        action.isEnabled(canCreateTicket: canCreateTicket)
+    }
     var isHoveringNoteTaker: Bool { hoveredSlot == SessionWheelShortcut.noteTaker.rawValue }
     var isHoveringSettings: Bool { hoveredSlot == SessionWheelShortcut.settings.rawValue }
     var hoveredSettingsControl: SessionWheelSettingsControl? {
         isHoveringSettings ? hoveredControl.map(SessionWheelSettingsControl.init(subdivision:)) : nil
     }
     var isHoveringSession: Bool { hoveredSlot == SessionWheelGeometry.sessionSlots.first }
-    var submenuSlot: Int? { isHoveringSession || isHoveringNoteTaker || isHoveringSettings ? hoveredSlot : nil }
+    var submenuSlot: Int? {
+        isHoveringSession || isHoveringNoteTaker || isHoveringSettings || isHoveringWorkspace ? hoveredSlot : nil
+    }
     /// Hovering or dragging the enabled slider previews the particle field.
     var isPreviewingIntensity: Bool {
         particleFieldEnabled && (isAdjustingIntensity || hoveredSettingsControl == .intensity)
@@ -496,6 +544,7 @@ final class SessionWheelModel {
         }
         if let action = hoveredAgentAction { return caption(for: action) }
         if let action = hoveredNoteAction { return action.caption(for: notePhase) }
+        if let action = hoveredWorkspaceAction { return action.caption }
         if let control = hoveredSettingsControl {
             switch control {
             case .intensity:

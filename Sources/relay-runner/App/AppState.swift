@@ -1216,6 +1216,16 @@ final class AppState {
         }
         sessionWheel.closeWorkspace = { [weak self] in self?.programBoardOverlay.hide() }
         sessionWheel.noteAction = { [weak self] in self?.performNoteWheelAction($0) ?? false }
+        // RR-614: the Workspace submenu takes the Workspace's own create paths.
+        sessionWheel.workspaceAction = { [weak self] action in
+            guard let self, self.allowsAppShellAccess else { return }
+            if self.overlayController == nil { self.startOverlay() }
+            switch action {
+            case .newTicket: self.programBoardOverlay.showCreateTicket(activating: true)
+            case .newProject: self.createProject()
+            case .addProject: self.addExistingProject()
+            }
+        }
         sessionWheel.previewIntensity = { [weak self] value in
             guard let self else { return }
             var awareness = self.config.awareness
@@ -3776,6 +3786,7 @@ final class AppState {
         model.keepAwake = keepAwake.state
         model.autoPlay = config.tts.auto_play
         model.particleFieldEnabled = config.awareness.screen_glow
+        model.canCreateTicket = programBoardOverlay.canCreateTicket
         if !model.isAdjustingIntensity { model.particleIntensity = config.awareness.glow_intensity }
         if pendingSessionLaunchID != nil {
             model.startUnavailableReason = "Agent starting"

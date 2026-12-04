@@ -7,6 +7,7 @@ struct SessionWheelView: View {
     let selectCenter: () -> Void
     let dismiss: () -> Void
     var performNoteAction: (SessionWheelNoteAction) -> Void = { _ in }
+    var performWorkspaceAction: (SessionWheelWorkspaceAction) -> Void = { _ in }
     var hoverFeedback: (CGPoint?, SessionWheelHaptics.Target?) -> Void = { _, _ in }
     var adjustIntensity: (CGPoint) -> Void = { _ in }
     var finishIntensity: (CGPoint) -> Void = { _ in }
@@ -90,6 +91,20 @@ struct SessionWheelView: View {
                         .opacity(frame.controlsOpacity)
                         .allowsHitTesting(model.isHoveringNoteTaker && (reduceMotion || frame.progress >= 0.95))
                         .accessibilityHidden(!model.isHoveringNoteTaker)
+                        .transition(.identity)
+                        .transaction { $0.animation = nil }
+                    } else if index == SessionWheelShortcut.workspace.rawValue,
+                              menu.shortcut(at: index) == .workspace, frame.progress > 0 {
+                        ZStack {
+                            ForEach(SessionWheelWorkspaceAction.allCases, id: \.rawValue) { action in
+                                workspaceActionButton(action)
+                            }
+                        }
+                        .compositingGroup()
+                        .scaleEffect(frame.scale)
+                        .opacity(frame.controlsOpacity)
+                        .allowsHitTesting(model.isHoveringWorkspace && (reduceMotion || frame.progress >= 0.95))
+                        .accessibilityHidden(!model.isHoveringWorkspace)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
                     } else if index == SessionWheelIntensity.slot,
@@ -209,6 +224,7 @@ struct SessionWheelView: View {
         .accessibilityLabel(session.map { "\(title), \($0.name)" } ?? title)
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
+            : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
             : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice auto-play."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
@@ -219,6 +235,13 @@ struct SessionWheelView: View {
                 ForEach(SessionWheelNoteAction.allCases, id: \.rawValue) { action in
                     if action.isEnabled(for: model.notePhase) {
                         Button(action.title(for: model.notePhase)) { performNoteAction(action) }
+                    }
+                }
+            }
+            if shortcut == .workspace {
+                ForEach(SessionWheelWorkspaceAction.allCases, id: \.rawValue) { action in
+                    if model.isEnabled(action) {
+                        Button(action.caption) { performWorkspaceAction(action) }
                     }
                 }
             }
@@ -273,6 +296,17 @@ struct SessionWheelView: View {
                       hovered: model.hoveredNoteAction == action, destructive: action == .cancel) {
             guard model.isHoveringNoteTaker else { return }
             performNoteAction(action)
+        }
+    }
+
+    /// RR-614: icon-only cells; the caption is the VoiceOver name and the notch descriptor.
+    private func workspaceActionButton(_ action: SessionWheelWorkspaceAction) -> some View {
+        submenuButton(index: action.rawValue, slot: SessionWheelShortcut.workspace.rawValue,
+                      title: action.caption, help: action.title,
+                      symbol: action.symbol, enabled: model.isEnabled(action),
+                      hovered: model.hoveredWorkspaceAction == action, destructive: false) {
+            guard model.isHoveringWorkspace else { return }
+            performWorkspaceAction(action)
         }
     }
 

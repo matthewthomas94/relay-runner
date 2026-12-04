@@ -10,11 +10,11 @@ that cannot act names why (Finish notes first). Nothing is drawn beside the poin
 Near a display edge, the complete wheel and its outer controls move inside the usable
 screen area.
 
-The wheel has four segments. Clockwise from the top they are **Workspace**,
-**Settings** on the right, **Notetaker** at the bottom and the session, **Terminal**,
-on the left. Terminal is drawn with the terminal icon: it opens Workspace on the
+The wheel has four segments. RR-614: clockwise from the top they are the session,
+**Terminal**, then **Settings** on the right, **Notetaker** at the bottom and
+**Workspace** on the left. Terminal is drawn with the terminal icon: it opens Workspace on the
 Terminal tab and never starts a session. Its submenu is a ring of the four agents,
-centred on it, each cell showing only the agent's name: clicking a name starts a
+centred above it, each cell showing only the agent's name: clicking a name starts a
 stopped agent or switches to a running one. The wheel does not stop agents; Relay
 App's `stop_agent` and the Workspace's terminal tabs do. There is no project picker,
 project page, or **More sessions** slot: the one general session reaches every
@@ -25,6 +25,14 @@ registered project.
 - Click Workspace, Notetaker or Settings to open that Workspace tab, including
   when the Workspace is already open. The wheel stays open and above Workspace,
   even when a tab takes keyboard focus.
+- Hover Workspace to reveal three icon-only controls, from top to bottom (RR-614):
+  **New ticket** (ticket plus) opens the Workspace on Work with the lane header's
+  create-ticket modal for the project it shows; **New project** (folder plus) and
+  **Add project** (folder open) run the Workspace's own Create Project and Add
+  Existing Project folder pickers. The notch names each in those words, which are
+  also their VoiceOver names. New ticket is disabled while the Workspace has no
+  project to create it in, the rule that hides the lane header's plus button. Each
+  control closes the wheel first, since it hands off to a modal or folder picker.
 - Hover Note Taker to reveal **Pause / Resume**, **Start / Save**, and **Cancel**,
   from left to right, on the same liquid submenu used for sessions. Start uses
   the session microphone icon and becomes the app's Save checkmark while recording
@@ -37,7 +45,7 @@ registered project.
   app's recorder and its existing session restrictions without another capture
   or provider process. The wheel remains open throughout.
 - Hover Settings to reveal one continuous curved **Particle intensity** slider
-  across the upper two thirds of its outer arc, nearest Workspace, and **Keep Awake**
+  across the upper two thirds of its outer arc, nearest Terminal, and **Keep Awake**
   and **Autoplay** in the lower third. Click or drag anywhere along the slider: the thumb follows the
   pointer's travel around the wheel and stops at 10% and 100% instead of wrapping.
   Hovering the slider animates in the message-playback particle field at the current
@@ -66,7 +74,7 @@ registered project.
 - Hover the session (**Terminal**) to reveal its agents (RR-521). Relay Runner runs up
   to four fixed, named agents — **Puck**, **Isabella**, **George** and **Sky** — each
   with its own conversation. The submenu always holds exactly four segments, in that
-  order clockwise (up the left side, from Puck at the bottom to Sky at the top),
+  order clockwise (left to right above Terminal, from Puck to Sky),
   whether or not a session is running. RR-613: each segment shows only the agent's
   full name, centred, and is as narrow as the longest name and its padding allow; the
   ring is centred on the Terminal cell and reads one way round, so no name turns over
@@ -278,7 +286,7 @@ checks. `scripts/build-dmg.sh` runs `app_signing.py check-helper` on every build
 and verifies the helper's Developer ID requirement on signed builds.
 
 Set `RELAY_WHEEL_RENDER_DIR` to an output directory to export SwiftUI previews
-from `SessionWheelTests.testWheelRendering`, including the `settings-*` and `agents-*` states (`agents-mockup` matches the RR-521 mockup). The motion tests also export each
+from `SessionWheelTests.testWheelRendering`, including the `settings-*`, `agents-*` and `workspace-*` states (`agents-mockup` matches the RR-521 mockup; `wheel-closed`, `agents-two-running` and `workspace-submenu` are RR-614's evidence). The motion tests also export each
 submenu's liquid keyframes and a GIF sampled from the native hover/reversal spring.
 Tests use fake capture and temporary
 spools; they do not open the microphone or send commands to live sessions.
