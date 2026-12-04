@@ -14,9 +14,6 @@ enum SkeletonLoaderLayout: Equatable {
     case notes
     /// The Settings tab: the categories, their settings, and the agent cards.
     case settings
-    /// Workspace History: the archived tickets in their panel beside the
-    /// panel that chats with the project's history.
-    case history
     /// The chat that fills an open note's or ticket's pane while the note
     /// or ticket opens.
     case chat
@@ -266,7 +263,7 @@ final class SkeletonLoaderView: NSView {
     // MARK: Geometry
 
     /// The surfaces behind the bones: the board's columns; the list and
-    /// chat panels of the Note taker and History; or the Settings
+    /// chat panels of the Note taker; or the Settings
     /// categories, settings and four agent cards. The terminal and an
     /// opening chat sit inside a panel already, so they need none.
     static func panels(for layout: SkeletonLoaderLayout, in bounds: CGRect) -> [CGRect] {
@@ -275,7 +272,7 @@ final class SkeletonLoaderView: NSView {
             return boardPanels(columnTop: top, in: bounds)
         case .terminal, .chat:
             return []
-        case .notes, .history:
+        case .notes:
             return listAndChatPanels(in: bounds)
         case .settings:
             let gridWidth = SettingsAgentCardLayout.width(availableWidth: bounds.width)
@@ -294,7 +291,7 @@ final class SkeletonLoaderView: NSView {
     }
 
     /// A list panel as wide as the board's Projects column, and a chat
-    /// panel taking the rest, as the Note taker and History lay them out.
+    /// panel taking the rest, as the Note taker lays them out.
     private static func listAndChatPanels(in bounds: CGRect) -> [CGRect] {
         guard bounds.width > 0, bounds.height > 0 else { return [] }
         let listWidth = BoardSurfaceLayout.boardColumnWidth(rowWidth: bounds.width)
@@ -335,8 +332,6 @@ final class SkeletonLoaderView: NSView {
             return notesBones(panels: panels(for: layout, in: bounds))
         case .settings:
             return settingsBones(panels: panels(for: layout, in: bounds))
-        case .history:
-            return historyBones(panels: panels(for: layout, in: bounds))
         case .chat:
             return chatBones(in: bounds)
         }
@@ -496,11 +491,8 @@ final class SkeletonLoaderView: NSView {
     }
 
     static let notesHeaderHeight: CGFloat = 60
-    static let historyHeaderHeight: CGFloat = 70
     /// A note card: its number and date, then a title of one or two lines.
     private static let noteCardHeights: [CGFloat] = [98, 78, 98, 78, 78, 98, 78, 98]
-    /// An archived ticket: its id and status, then a title of one or two lines.
-    private static let historyCardHeights: [CGFloat] = [85, 65, 85, 65, 65, 85, 85, 65, 85, 65]
 
     /// Mirrors the Note taker: "Notes" over the search and the notes, and
     /// beside them Start Notetaker over the chat with the library.
@@ -545,54 +537,6 @@ final class SkeletonLoaderView: NSView {
             style: .outline
         ))
         bones.append(contentsOf: chatBones(in: chatArea(of: detailPanel, headerHeight: notesHeaderHeight)))
-        return bones
-    }
-
-    /// Mirrors Workspace History: its title over the search and the archived
-    /// tickets, and beside them the project picker over the chat with the
-    /// project's history.
-    private static func historyBones(panels: [CGRect]) -> [SkeletonBone] {
-        guard panels.count == 2 else { return [] }
-        let listPanel = panels[0]
-        let detailPanel = panels[1]
-        guard listPanel.width > 120, detailPanel.width > 160, listPanel.height > historyHeaderHeight + 120 else { return [] }
-        var bones = listBones(
-            in: listPanel,
-            headerHeight: historyHeaderHeight,
-            titleWidth: 136,
-            cardHeights: historyCardHeights
-        ) { card in
-            // The id and status on one line, then the title.
-            let inset: CGFloat = 12
-            let available = card.width - inset * 2
-            var lines = [
-                SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 3, width: 48, height: 8), radius: 4, style: .fill),
-                SkeletonBone(rect: CGRect(x: card.maxX - inset - 32, y: card.minY + inset + 3, width: 32, height: 8), radius: 4, style: .fill),
-            ]
-            let fractions: [Double] = card.height > 75 ? [0.92, 0.5] : [0.72]
-            for (index, fraction) in fractions.enumerated() {
-                lines.append(SkeletonBone(
-                    rect: CGRect(x: card.minX + inset, y: card.minY + inset + 26 + CGFloat(index) * 20, width: available * fraction, height: 10),
-                    radius: 5,
-                    style: .fill
-                ))
-            }
-            return lines
-        }
-
-        // The project picker at the header's right, over the chat.
-        let pickerWidth = min(SettingsLayout.controlMaxWidth, detailPanel.width - 44)
-        bones.append(SkeletonBone(
-            rect: CGRect(
-                x: detailPanel.maxX - 22 - pickerWidth,
-                y: detailPanel.minY + (historyHeaderHeight - SharedActionButtonMetrics.controlHeight) / 2,
-                width: pickerWidth,
-                height: SharedActionButtonMetrics.controlHeight
-            ),
-            radius: SharedActionButtonMetrics.cornerRadius,
-            style: .outline
-        ))
-        bones.append(contentsOf: chatBones(in: chatArea(of: detailPanel, headerHeight: historyHeaderHeight)))
         return bones
     }
 

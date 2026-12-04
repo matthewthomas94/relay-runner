@@ -267,17 +267,19 @@ final class RelayAppCommandsTests: XCTestCase {
         try await ok("navigate", ["destination": "workspace"])
         try await ok("navigate", ["destination": "notetaker"])
         try await ok("navigate", ["destination": "terminal"])
-        try await ok("navigate", ["destination": "history"])
         try await ok("navigate", ["destination": "settings"])
         let page = try await ok("navigate", ["destination": "settings", "settings_page": "relay_remote"])
         XCTAssertEqual(page["settings_page"] as? String, "relay_remote")
-        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .terminal, .history, .settings(nil), .settings(.relayRemote)])
+        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .terminal, .settings(nil), .settings(.relayRemote)])
         for (name, category) in RelayAppCommands.settingsPages {
             try await ok("navigate", ["destination": "settings", "settings_page": name])
             XCTAssertEqual(app.destinations.last, .settings(category))
         }
         XCTAssertEqual(Set(RelayAppCommands.settingsPages.values), Set(SettingsCategory.allCases))
 
+        // RR-613: History is no longer a destination; it is refused like any unknown one.
+        let history = await refused("navigate", ["destination": "history"])
+        XCTAssertEqual(history, "Unknown destination 'history'. Destinations: workspace, notetaker, terminal, settings.")
         let unknownPage = await refused("navigate", ["destination": "settings", "settings_page": "secrets"])
         XCTAssertTrue(unknownPage.hasPrefix("Unknown settings_page 'secrets'"))
         let misplaced = await refused("navigate", ["destination": "workspace", "settings_page": "general"])
@@ -585,12 +587,12 @@ final class RelayAppCommandsTests: XCTestCase {
 
     func testAppStatusReportsTheFocusedAgentNotetakerWorkspaceAndUpdate() async throws {
         app.notePhase = .paused
-        app.window = .init(state: .detached, tab: "history")
+        app.window = .init(state: .detached, tab: "notes")
         app.update = .init(updaterAvailable: true, availableVersion: "9.9.10")
         let status = try await ok("app_status")
         XCTAssertEqual(status["focused_agent"] as? String, "isabella")
         XCTAssertEqual(status["notetaker"] as? NSDictionary, ["phase": "paused", "taking_notes": true])
-        XCTAssertEqual(status["workspace"] as? NSDictionary, ["state": "detached", "open": true, "tab": "history"])
+        XCTAssertEqual(status["workspace"] as? NSDictionary, ["state": "detached", "open": true, "tab": "notes"])
         XCTAssertEqual(status["update"] as? NSDictionary, ["updater_available": true, "available_version": "9.9.10"])
 
         app.agents = SessionAgent.statuses(liveContextIDs: [], activeContextID: nil)
@@ -922,7 +924,7 @@ final class RelayAppCommandsTests: XCTestCase {
         let pending = try await call("relay_remote_pending_approval")
         XCTAssertTrue(pending.text.contains(#""pending" : false"#), pending.text)
 
-        // RR-609: switching agents, a note, History and closing the Workspace all go over the socket.
+        // RR-609: switching agents, a note, the Terminal and closing the Workspace all go over the socket.
         let switched = try await call("switch_agent", ["agent": "puck"])
         XCTAssertFalse(switched.isError, switched.text)
         XCTAssertEqual(app.agentActions, [.switchTo(.puck)])
@@ -932,10 +934,10 @@ final class RelayAppCommandsTests: XCTestCase {
         let savedNote = try await call("notetaker", ["action": "save"])
         XCTAssertFalse(savedNote.isError, savedNote.text)
         XCTAssertEqual(app.noteActions, [.recording, .recording])
-        let history = try await call("navigate", ["destination": "history"])
-        XCTAssertFalse(history.isError, history.text)
-        XCTAssertEqual(app.destinations.last, .history)
-        app.window = .init(state: .detached, tab: "history")
+        let terminal = try await call("navigate", ["destination": "terminal"])
+        XCTAssertFalse(terminal.isError, terminal.text)
+        XCTAssertEqual(app.destinations.last, .terminal)
+        app.window = .init(state: .detached, tab: "terminal")
         let closed = try await call("close_workspace")
         XCTAssertTrue(closed.text.contains(#""closed" : true"#), closed.text)
         let refusedStop = try await call("stop_agent", ["agent": "puck"])

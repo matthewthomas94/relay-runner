@@ -108,7 +108,6 @@ final class ProgramBoardOverlayController {
     private var projectScopeProvider: () -> [String] = { [] }
     private var generalContextProvider: () -> Bool = { true }
     private var contextPathProvider: () -> String? = { nil }
-    private var historyProjectsProvider: () -> [ProgramBoardProjectTarget] = { [] }
     private var noSessionHandler: (() -> Void)?
     private var loadingStateHandler: ((ProgramBoardLoadingState) -> Void)?
     private var addExistingProjectHandler: (() -> Void)?
@@ -201,9 +200,6 @@ final class ProgramBoardOverlayController {
 
     func setGeneralContextProvider(_ provider: @escaping () -> Bool) { generalContextProvider = provider }
     func setContextPathProvider(_ provider: @escaping () -> String?) { contextPathProvider = provider }
-    func setHistoryProjectsProvider(_ provider: @escaping () -> [ProgramBoardProjectTarget]) {
-        historyProjectsProvider = provider
-    }
 
     func setBoardRouteResolver(_ resolver: @escaping () -> ProjectResolver.BoardRoute) {
         boardRouteResolver = resolver
@@ -306,14 +302,6 @@ final class ProgramBoardOverlayController {
             let token = GlobalNoteStore.requestPath(repoPath).isEmpty ? nil : provider(repoPath)
             return try await OrchestratorClient.chatAboutNotes(
                 note: note, messages: messages, repoPath: repoPath, projectScopeToken: token
-            ).reply
-        }
-        model.historyChat.setAnswer { scope, messages in
-            try await OrchestratorClient.chatAboutHistory(
-                artifactID: scope.artifactID,
-                messages: messages,
-                repoPath: scope.repoPath,
-                projectScopeToken: provider(scope.repoPath)
             ).reply
         }
     }
@@ -575,7 +563,7 @@ final class ProgramBoardOverlayController {
                    terminalHasFocus: terminalHasFocusProvider()
                ) {
                 let action: () -> Void
-                if model.historyTicketModal != nil || model.noteBodyModal != nil {
+                if model.noteBodyModal != nil {
                     action = { [weak self] in self?.model.closeViewedDetail() }
                 } else if model.editing != nil {
                     action = { [weak self] in self?.cancelEdit() }
@@ -906,13 +894,6 @@ final class ProgramBoardOverlayController {
         }
         contentLoadBlocked = opening.contentLoadBlocked
         model.prepareForOpening()
-        // Opening resets History. Start it here and load its list in the
-        // background, so the History tab opens on its list rather than a
-        // skeleton, and the cached view gets it without a fresh onAppear.
-        beginHistory()
-        if let history = model.history, !history.historyLoaded {
-            Task { await history.refresh(quiet: true) }
-        }
         model.theme = themeResolver?()
         model.hasActiveSession = sessionActiveProvider()
         model.runningSessionPaths = runningSessionPathsProvider()
@@ -941,10 +922,6 @@ final class ProgramBoardOverlayController {
                 onRefresh: { [weak self] in self?.retryLoad() },
                 onCreateDiagnostics: { [weak self] in self?.exportSupportBundle() },
                 onFinishSetup: { [weak self] in self?.finishSetupHandler?() },
-                onHistoryStart: { [weak self] in self?.beginHistory() },
-                onSelectHistoryProject: { [weak self] repoPath in self?.beginHistory(repoPath: repoPath) },
-                onHistoryClose: { [weak self] in self?.closeHistory() },
-                onHistoryChanged: { [weak self] in self?.checkForUpdates(inBackground: true) },
                 onAddExistingProject: { [weak self] in self?.addExistingProjectHandler?() },
                 onCreateProject: { [weak self] in self?.createProjectHandler?() },
                 onStartSession: { [weak self] agent in self?.startSession(agent) },
@@ -1206,15 +1183,6 @@ final class ProgramBoardOverlayController {
             bringDetachedWindowForward(activating: activating)
         } else {
             show(initialTab: .terminal)
-        }
-    }
-
-    func showHistory(activating: Bool = false) {
-        if isVisible {
-            selectWorkspaceTab(.history)
-            bringDetachedWindowForward(activating: activating)
-        } else {
-            show(initialTab: .history)
         }
     }
 
@@ -1751,44 +1719,6 @@ final class ProgramBoardOverlayController {
         }
     }
 
-    /// Shows a project's history on the History tab straight away: the one
-    /// chosen in History's own dropdown, else the board's selected project,
-    /// else the current session's project, else the first registered one.
-    private func beginHistory(repoPath requested: String? = nil) {
-        let registered = historyProjectsProvider()
-        let projects = registered.isEmpty ? model.projectTargets : registered
-        model.historyProjects = projects
-        guard let target = Self.historyTarget(
-            in: projects,
-            preferring: [requested, model.selectedProjectPath, model.history?.repoPath, workspace.contextPath]
-        ) else {
-            closeHistory()
-            return
-        }
-        guard model.history?.repoPath != target.path else { return }
-        model.presentHistory(
-            repoPath: target.path,
-            projectName: target.name,
-            projectScopeToken: projectScopeTokenProvider(target.path)
-        )
-        updatePanelKeyEligibility()
-    }
-
-    /// The first preferred path that names a known project, else the first project.
-    static func historyTarget(
-        in projects: [ProgramBoardProjectTarget],
-        preferring paths: [String?]
-    ) -> ProgramBoardProjectTarget? {
-        paths.lazy.compactMap { path in
-            projects.first { ProgramBoardProjectPath.matches(path, $0.path) }
-        }.first ?? projects.first
-    }
-
-    private func closeHistory() {
-        model.closeHistory()
-        updatePanelKeyEligibility()
-    }
-
     private func cancelCreate() {
         model.cancelCreate()
         updatePanelKeyEligibility()
@@ -1976,7 +1906,6 @@ final class ProgramBoardOverlayController {
         setPanelKeyEligible(
             model.creating != nil
                 || model.editing != nil
-                || (model.history != nil && workspace.selectedTab == .history)
                 || model.selectedNoteDetail != nil
                 || workspace.selectedTab.requiresKeyWindow
         )

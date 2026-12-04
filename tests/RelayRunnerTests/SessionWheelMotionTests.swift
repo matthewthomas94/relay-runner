@@ -180,14 +180,14 @@ final class SessionWheelMotionTests: XCTestCase {
         model.refresh(sessions: [.init(id: "a", name: "First")])
         let change = Task { await menus.update(to: SessionWheelMenu(model), reduceMotion: true) }
         try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(menus.displayed?.sessions[0]?.name, "First")
+        XCTAssertEqual(menus.displayed?.sessions[SessionWheelGeometry.sessionSlots[0]]?.name, "First")
         XCTAssertTrue(menus.motion.isPresented)
         change.cancel()
         await change.value
         model.refresh(sessions: [.init(id: "a", name: "Updated", isFocused: true)])
         await menus.update(to: SessionWheelMenu(model), reduceMotion: true)
-        XCTAssertEqual(menus.displayed?.sessions[0]?.name, "Updated")
-        XCTAssertEqual(menus.displayed?.sessions[0]?.isFocused, true)
+        XCTAssertEqual(menus.displayed?.sessions[SessionWheelGeometry.sessionSlots[0]]?.name, "Updated")
+        XCTAssertEqual(menus.displayed?.sessions[SessionWheelGeometry.sessionSlots[0]]?.isFocused, true)
         XCTAssertFalse(menus.motion.isAnimating)
         let frame = SessionWheelPresentation(progress: menus.motion.progress(at: ProcessInfo.processInfo.systemUptime),
                                              reduceMotion: true)
@@ -338,25 +338,26 @@ final class SessionWheelMotionTests: XCTestCase {
         window.orderBack(nil)
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
-        model.hover(at: SessionWheelGeometry.position(slot: 0, radius: 119))
+        let session = SessionWheelGeometry.sessionSlots[0]
+        model.hover(at: SessionWheelGeometry.position(slot: session, radius: 119))
         try await Task.sleep(for: .milliseconds(90))
-        let opening = try XCTUnwrap(frames.last)[0]
+        let opening = try XCTUnwrap(frames.last)[session]
         XCTAssertGreaterThan(opening, 0)
         XCTAssertLessThan(opening, 1)
         let reversal = frames.count
         model.clearHover()
         try await Task.sleep(for: .milliseconds(65))
-        let closing = try XCTUnwrap(frames.last)[0]
+        let closing = try XCTUnwrap(frames.last)[session]
         XCTAssertGreaterThan(closing, 0, "Removal keeps its outgoing surface alive")
         XCTAssertLessThan(closing, 1)
-        XCTAssertEqual(try XCTUnwrap(frames.dropFirst(reversal).first)[0], opening, accuracy: 0.2)
+        XCTAssertEqual(try XCTUnwrap(frames.dropFirst(reversal).first)[session], opening, accuracy: 0.2)
         let noteTaker = SessionWheelShortcut.noteTaker.rawValue
         model.hover(at: SessionWheelGeometry.position(slot: noteTaker, radius: 119))
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(frames.contains { $0[0] > 0.01 && $0[noteTaker] > 0.01 },
+        XCTAssertTrue(frames.contains { $0[session] > 0.01 && $0[noteTaker] > 0.01 },
                       "Old and new slots share the liquid layer during handoff")
         try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(try XCTUnwrap(frames.last)[0], 0, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(frames.last)[session], 0, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(frames.last)[noteTaker], 1, accuracy: 0.001)
         let settled = frames.count
         model.refresh(sessions: [.init(id: "a", name: "First")])

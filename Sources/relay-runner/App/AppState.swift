@@ -1087,11 +1087,6 @@ final class AppState {
         }
         programBoardOverlay.setGeneralContextProvider { [weak self] in self?.shownContext.isGeneral ?? true }
         programBoardOverlay.setContextPathProvider { [weak self] in self?.shownContext.repositoryPath }
-        programBoardOverlay.setHistoryProjectsProvider { [weak self] in
-            (self?.registeredProjectsV2() ?? [])
-                .filter { $0.availability == .available }
-                .map { ProgramBoardProjectTarget(name: $0.displayName, path: $0.lastResolvedPath) }
-        }
         programBoardOverlay.setWorkerSizingDefaultsProvider { [weak self] in
             guard let self else { return nil }
             return TicketWriter.WorkerSizingDefaults.from(self.config.general)
@@ -1217,7 +1212,6 @@ final class AppState {
             case .workspace: self.programBoardOverlay.showWork(activating: true)
             case .noteTaker: self.programBoardOverlay.showNotes(activating: true)
             case .settings: self.programBoardOverlay.showSettings(activating: true)
-            case .history: self.programBoardOverlay.showHistory(activating: true)
             }
         }
         sessionWheel.closeWorkspace = { [weak self] in self?.programBoardOverlay.hide() }
@@ -5915,7 +5909,6 @@ final class AppState {
         case .workspace: programBoardOverlay.showWork()
         case .notetaker: programBoardOverlay.showNotes()
         case .terminal: programBoardOverlay.showTerminal()
-        case .history: programBoardOverlay.showHistory()
         case .settings(let page):
             if let page { requestedSettingsCategory = page }
             programBoardOverlay.showSettings()

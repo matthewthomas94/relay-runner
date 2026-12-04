@@ -7,7 +7,8 @@ struct SessionWheelSession: Identifiable, Equatable {
     var isFocused = false
 }
 
-/// RR-521: what a click in the session submenu asks for. Each title is
+/// RR-521: what a click in the session submenu asks for: a start or a
+/// switch (RR-613). `stop` is relay-app's `stop_agent`. Each title is
 /// also the notch hover descriptor and the VoiceOver action's name.
 enum SessionWheelAgentAction: Equatable {
     case start(SessionAgent)
@@ -39,8 +40,7 @@ enum SessionWheelAgentAction: Equatable {
 }
 
 /// RR-521: one of the four agents' segments in the session slot's submenu,
-/// there whether or not it runs. It shows the agent's full name and a
-/// glyph: a plus while the agent is stopped, an X while it runs.
+/// there whether or not it runs. RR-613: it shows only the agent's full name.
 struct SessionWheelAgent: Identifiable, Equatable {
     let agent: SessionAgent
     var isRunning = false
@@ -53,23 +53,21 @@ struct SessionWheelAgent: Identifiable, Equatable {
     var name: String { agent.name }
     var label: String { agent.name }
 
-    /// The label starts a stopped agent and switches to a running one.
+    /// The label starts a stopped agent and switches to a running one. RR-613:
+    /// it is the segment's only action; the wheel no longer stops agents.
     var labelAction: SessionWheelAgentAction { isRunning ? .switchTo(agent) : .start(agent) }
-    /// The plus starts a stopped agent; the X stops a running one.
-    var glyphAction: SessionWheelAgentAction { isRunning ? .stop(agent) : .start(agent) }
-    var glyph: LucideIcon { isRunning ? .x : .plus }
 }
 
-/// Clockwise from the top session slot: History, Settings, Notetaker, Workspace.
+/// RR-613: clockwise from the top: Workspace, Settings, Notetaker, then the
+/// Terminal session slot on the left.
 enum SessionWheelShortcut: Int, CaseIterable {
-    case workspace = 4, noteTaker = 3, settings = 2, history = 1
+    case workspace = 0, settings = 1, noteTaker = 2
 
     var title: String {
         switch self {
         case .workspace: return "Workspace"
         case .noteTaker: return "Notetaker"
         case .settings: return "Settings"
-        case .history: return "History"
         }
     }
 
@@ -79,7 +77,6 @@ enum SessionWheelShortcut: Int, CaseIterable {
         case .workspace: return "Open workspace tab"
         case .noteTaker: return "Open notetaker tab"
         case .settings: return "Open settings tab"
-        case .history: return "Open history tab"
         }
     }
 
@@ -88,20 +85,19 @@ enum SessionWheelShortcut: Int, CaseIterable {
         case .workspace: return .columns3
         case .noteTaker: return .notebookText
         case .settings: return .settings
-        case .history: return .rotateCcwClock
         }
     }
 }
 
 /// RR-521: the one session slot always reads Terminal and opens Workspace on
-/// the Terminal tab; agents start and stop from its submenu.
+/// the Terminal tab; agents start and switch from its submenu.
 enum SessionWheelSessionSlot {
     static let title = "Terminal"
     static let symbol: LucideIcon = .squareTerminal
 }
 
 enum SessionWheelNoteAction: Int, CaseIterable {
-    // The bottom arc reads left to right, opposite the top session arc.
+    // The bottom arc reads left to right, against the clockwise subdivisions.
     case pause = 2, recording = 1, cancel = 0
 
     func title(for phase: MeetingNoteCoordinatorPhase) -> String {
@@ -157,7 +153,7 @@ enum SessionWheelSettingsControl: Int, CaseIterable {
 }
 
 /// Maps the curved slider to `awareness.glow_intensity`. Angles use `SessionWheelGeometry.angle(at:)`:
-/// the slider's high end is nearest the sessions and its low end meets Keep Awake.
+/// the slider's high end is at the slice's clockwise start and its low end meets Keep Awake.
 enum SessionWheelIntensity {
     static let range: ClosedRange<Double> = 0.1...1.0
     static let step = 0.05
@@ -200,9 +196,10 @@ enum SessionWheelIntensity {
 }
 
 enum SessionWheelGeometry {
-    /// Five segments: the session at the top, then the four shortcuts.
-    static let slotCount = 5
-    static let sessionSlots = [0]
+    /// RR-613: four segments: the three shortcuts from the top, clockwise,
+    /// then the Terminal session slot on the left.
+    static let slotCount = 4
+    static let sessionSlots = [3]
     static let diameter: CGFloat = 528
     static let hubRadius: CGFloat = 52
     static let wheelRadius: CGFloat = 180
@@ -239,7 +236,7 @@ enum SessionWheelGeometry {
     }
 
     /// The open submenu a point outside the wheel belongs to: the session
-    /// submenu over its whole arc, which reaches past its own cell, else the
+    /// submenu over its whole arc, which can reach past its own cell, else the
     /// cell's own submenu.
     static func submenuSlot(at point: CGPoint, isOpen: (Int) -> Bool) -> Int? {
         if let session = sessionSlots.first, isOpen(session), isInSessionSubmenuArc(point) { return session }
@@ -255,35 +252,25 @@ enum SessionWheelGeometry {
     /// always, each labelled with the agent's full name.
     static let sessionItemCount = SessionAgent.allCases.count
 
-    /// The session submenu's whole arc. Every segment is as wide as the
-    /// longest name needs, so the arc reaches past the session's own cell
-    /// over History and Workspace; it is never narrower than the cell.
+    /// The session submenu's whole arc, centred on the session's cell. RR-613:
+    /// every segment is as wide as the longest name and its padding need; the
+    /// arc is never narrower than the cell, and wider only if the names need it.
     static let sessionSubmenuArc: CGFloat = {
         let longest = SessionAgent.allCases.map { trackedLetters($0.name).width }.max() ?? 0
-        let segment = longest + agentGlyphDiameter + 3 * agentContentPadding + segmentGap
+        let segment = longest + 2 * agentContentPadding + segmentGap
         return max(sliceAngle, CGFloat(sessionItemCount) * segment / actionRadius)
     }()
 
-    /// An agent segment spaces its label and glyph like `space-between`: the
-    /// label starts `agentContentPadding` inside the segment's leading edge
-    /// and the glyph's circle ends that far inside its trailing edge, in
-    /// reading order. A segment too narrow for both shrinks the padding.
+    /// The space either side of an agent's name, which is centred in its segment.
     static let agentContentPadding: CGFloat = 10
-    /// The plus or X's hover circle, which is also where the glyph is hit.
-    static let agentGlyphDiameter: CGFloat = 20
-    static var agentGlyphHitRadius: CGFloat { agentGlyphDiameter / 2 }
     /// An agent that wants attention carries a small white dot after its
     /// name, as its Workspace tab does (user, 2026-11-28). Small enough to
-    /// fit before the plus or X in the longest name's segment.
+    /// fit inside the padding of the longest name's segment.
     static let agentAttentionDotDiameter: CGFloat = 5
     static let agentAttentionDotGap: CGFloat = 3
 
     /// Extra space between an agent label's letters.
     static let agentLabelTracking: CGFloat = 1
-    /// How far an agent label turns clockwise about its middle. The label starts
-    /// near the segment's leading end, where the arc is steeper, so without
-    /// this it reads as leaning anticlockwise of the cell.
-    static let agentLabelTilt: CGFloat = 1 * .pi / 180
 
     /// One letter of an agent label set on the arc: its outline, already in
     /// place, and the point on the arc its middle sits on.
@@ -324,51 +311,38 @@ enum SessionWheelGeometry {
         return (letters, width, CTFontGetCapHeight(font))
     }
 
-    /// Where agent segment `index` draws its label and glyph. Each sits on
-    /// the arc at its own angle and turns with the segment, so the two read
-    /// the same way. The label curves with the cell: `glyphs` sets each
-    /// letter's outline on the arc, and `label` is the label's middle.
+    /// Where agent segment `index` draws its label, centred in the segment.
+    /// The label curves with the cell: `glyphs` sets each letter's outline on
+    /// the arc, and `label` is the label's middle.
     static func sessionAgentLayout(_ index: Int, label: String)
-        -> (label: (point: CGPoint, rotation: CGFloat), glyphs: [Glyph], glyph: (point: CGPoint, rotation: CGFloat),
-            attentionDot: CGPoint) {
+        -> (label: (point: CGPoint, rotation: CGFloat), glyphs: [Glyph], attentionDot: CGPoint) {
         let slot = sessionSlots.first ?? 0
         let arc = sessionItemArc(index)
         let centre = arc.start + arc.width / 2
-        let rotation = labelRotation(slot: slot, offset: centre)
-        // Reading order runs clockwise, or anticlockwise where labelRotation turns labels over.
+        let rotation = sessionLabelRotation(offset: centre)
+        // Reading order runs clockwise, or anticlockwise where sessionLabelRotation turns labels over.
         let direction: CGFloat = cos(rotation - (CGFloat(slot) * sliceAngle + centre)) >= 0 ? 1 : -1
-        let half = arc.width / 2 * actionRadius - segmentGap / 2
         let text = trackedLetters(label)
-        let padding = min(agentContentPadding, max(0, (2 * half - text.width - agentGlyphDiameter) / 2))
         func place(_ distance: CGFloat) -> (point: CGPoint, rotation: CGFloat) {
             let offset = centre + direction * distance / actionRadius
             return (position(slot: slot, radius: actionRadius, offset: offset), rotation + offset - centre)
         }
-        let start = -(half - padding)
-        let middle = place(start + text.width / 2)
-        let tilt = CGAffineTransform(translationX: middle.point.x, y: middle.point.y)
-            .rotated(by: agentLabelTilt)
-            .translatedBy(x: -middle.point.x, y: -middle.point.y)
+        let start = -text.width / 2
+        let middle = place(0)
         let glyphs = text.letters.map { letter in
             let placement = place(start + letter.x + letter.advance / 2)
             // Centre the letter on its point, flip the font's y-up outline,
-            // drop it so the cap height straddles the arc, then tilt the label.
+            // and drop it so the cap height straddles the arc.
             var transform = CGAffineTransform(translationX: placement.point.x, y: placement.point.y)
                 .rotated(by: placement.rotation)
                 .translatedBy(x: -letter.advance / 2, y: text.capHeight / 2)
                 .scaledBy(x: 1, y: -1)
-                .concatenating(tilt)
             return Glyph(outline: letter.outline.copy(using: &transform) ?? letter.outline,
-                         point: placement.point.applying(tilt), rotation: placement.rotation + agentLabelTilt)
+                         point: placement.point, rotation: placement.rotation)
         }
         // The attention dot sits just after the label's last letter.
-        let dot = place(start + text.width + agentAttentionDotGap + agentAttentionDotDiameter / 2).point.applying(tilt)
-        return (middle, glyphs, place(half - padding - agentGlyphDiameter / 2), dot)
-    }
-
-    /// Where the plus or X inside agent segment `index` is drawn and hit.
-    static func sessionGlyphPoint(_ index: Int, label: String) -> CGPoint {
-        sessionAgentLayout(index, label: label).glyph.point
+        let dot = place(start + text.width + agentAttentionDotGap + agentAttentionDotDiameter / 2).point
+        return (middle, glyphs, dot)
     }
 
     /// One segment's start and width, relative to the session cell's centre.
@@ -410,6 +384,17 @@ enum SessionWheelGeometry {
         return atan2(sin(2 * angle), cos(2 * angle)) / 2
     }
 
+    /// RR-613: the agent ring keeps one orientation along its whole arc, so
+    /// its names never turn over between two agents where the tangent is
+    /// vertical, as it is on the left. Tops face outward and the names read
+    /// clockwise, unless the ring's slot is on the lower half, where they
+    /// turn over to stay upright.
+    static func sessionLabelRotation(offset: CGFloat) -> CGFloat {
+        let centre = CGFloat(sessionSlots.first ?? 0) * sliceAngle
+        let rotation = centre + offset - (cos(centre) < -0.001 ? .pi : 0)
+        return atan2(sin(rotation), cos(rotation))
+    }
+
     /// Reserve the outer controls too; near an edge the entire menu stays reachable.
     static func frame(at cursor: CGPoint, visibleFrame: CGRect) -> CGRect {
         let size = min(diameter, visibleFrame.width, visibleFrame.height)
@@ -448,7 +433,6 @@ final class SessionWheelModel {
     var notice: String?
     private(set) var hoveredSlot: Int?
     private var hoveredControl: Int?
-    private var hoveringGlyph = false
 
     /// The session submenu's segments: all four agents in table order,
     /// whether or not any session runs.
@@ -465,16 +449,10 @@ final class SessionWheelModel {
         return sessionItems[hoveredControl]
     }
 
-    /// The agent whose plus or X is under the pointer.
-    var hoveredGlyph: SessionWheelAgent? { hoveringGlyph ? hoveredSessionItem : nil }
+    /// The action a click on the pointer's session submenu segment takes.
+    var hoveredAgentAction: SessionWheelAgentAction? { hoveredSessionItem?.labelAction }
 
-    /// The action a click on the pointer's session submenu target takes.
-    var hoveredAgentAction: SessionWheelAgentAction? {
-        guard let item = hoveredSessionItem else { return nil }
-        return hoveringGlyph ? item.glyphAction : item.labelAction
-    }
-
-    /// Starts wait for a start in progress; switching and stopping are always available.
+    /// Starts wait for a start in progress; switching is always available.
     func isEnabled(_ action: SessionWheelAgentAction) -> Bool {
         if case .start = action { return canStartSession }
         return true
@@ -539,7 +517,7 @@ final class SessionWheelModel {
     }
 
     /// RR-521: hover is kept, so the session submenu stays open while its
-    /// agents start and stop, including the first start and the last stop.
+    /// agents start and switch, including the first start.
     func refresh(sessions: [SessionWheelSession]) {
         // Preserve positions as sessions stop/start, including while a submenu is open.
         for index in self.sessions.indices {
@@ -564,7 +542,6 @@ final class SessionWheelModel {
     func clearHover() {
         hoveredSlot = nil
         hoveredControl = nil
-        hoveringGlyph = false
     }
 
     func hover(at pointer: CGPoint) {
@@ -576,7 +553,6 @@ final class SessionWheelModel {
         let geometry = SessionWheelGeometry.self
         let distance = hypot(pointer.x - geometry.center.x, pointer.y - geometry.center.y)
         hoveredControl = nil
-        hoveringGlyph = false
         if distance <= geometry.hubRadius || distance > geometry.actionOuterRadius + 8 {
             hoveredSlot = nil
         } else if distance <= geometry.wheelRadius {
@@ -584,10 +560,6 @@ final class SessionWheelModel {
         } else if isHoveringSession,
                   distance >= geometry.actionInnerRadius, distance <= geometry.actionOuterRadius {
             hoveredControl = geometry.sessionItem(at: pointer)
-            if let index = hoveredControl, sessionItems.indices.contains(index) {
-                let glyph = geometry.sessionGlyphPoint(index, label: sessionItems[index].label)
-                hoveringGlyph = hypot(pointer.x - glyph.x, pointer.y - glyph.y) <= geometry.agentGlyphHitRadius
-            }
         } else if submenuSlot != nil,
                   geometry.slot(at: pointer) == hoveredSlot,
                   distance >= geometry.actionInnerRadius, distance <= geometry.actionOuterRadius {

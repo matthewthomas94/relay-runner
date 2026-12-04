@@ -1408,9 +1408,6 @@ struct ProgramTicketDetail: Equatable, Identifiable {
     let acceptanceCriteria: String?
     let imageAttachments: [ProgramTicketImageAttachment]
     let unavailableMessage: String?
-    /// RR-595: an archived ticket opened from History. It has no file on
-    /// this Mac, so the modal shows it without file or board actions.
-    var isArchived = false
 
     var id: String { item.id }
 
@@ -1487,44 +1484,6 @@ struct ProgramTicketDetail: Equatable, Identifiable {
                 unavailableMessage: "Ticket file could not be read: \(error)."
             )
         }
-    }
-
-    /// RR-595: History's View ticket, read from the archive's verified text.
-    /// `waitingOn` lists the dependencies the archive reports unsatisfied.
-    static func archived(
-        markdown: String,
-        ticketID: String,
-        projectName: String,
-        projectPath: String,
-        waitingOn: [String] = []
-    ) -> ProgramTicketDetail {
-        let ticket = try? TicketParser.parse(contents: markdown)
-        let item = ProgramStatusItem(
-            project: ProgramStatusProject(name: projectName, path: projectPath),
-            ticketID: ticketID,
-            title: ticket?.title,
-            status: ticket?.status.rawValue,
-            priority: ticket?.priority.rawValue,
-            executionMode: ticket?.executionMode.rawValue,
-            runID: ticket?.runId.map(String.init),
-            workerModel: ticket?.workerModel,
-            workerEffort: ticket?.workerEffort,
-            workerSizingRationale: ticket?.workerSizingRationale,
-            workerProviderNotes: ticket?.workerProviderNotes,
-            dependsOn: ticket?.dependsOn ?? [],
-            blockedBy: waitingOn
-        )
-        return ProgramTicketDetail(
-            item: item,
-            identity: ProgramTicketIdentity(item: item),
-            ticket: ticket,
-            ticketPath: nil,
-            description: ticket.flatMap { TicketParser.extractFullDescription($0.body) },
-            acceptanceCriteria: ticket.flatMap { TicketParser.extractAcceptanceCriteria($0.body) },
-            imageAttachments: [],
-            unavailableMessage: ticket == nil ? "The archived ticket text could not be read." : nil,
-            isArchived: true
-        )
     }
 
     private static func resolveImageAttachments(
@@ -1721,15 +1680,8 @@ final class ProgramBoardViewModel {
         syncState: nil,
         errorMessage: nil
     )
-    var history: WorkspaceHistoryViewModel?
     /// RR-595: the open note whose full text View note shows.
     var viewedNoteID: String?
-    /// RR-550: the History chat, one conversation per repository and per
-    /// historical ticket, kept while History switches repositories.
-    @ObservationIgnored let historyChat = WorkspaceHistoryChatModel()
-    /// Projects History can show. Read from the project registry, so History
-    /// opens before the Work board has loaded its snapshot.
-    var historyProjects: [ProgramBoardProjectTarget] = []
     var spikeFollowupBatch: SpikeFollowupBatch?
     var creating: ProgramBoardCreateDraft?
     var editing: ProgramBoardEditDraft?
@@ -1794,7 +1746,6 @@ final class ProgramBoardViewModel {
         selectedNoteRecoveryOffer = nil
         noteRecoveryInFlight = false
         noteRecoveryErrorMessage = nil
-        history = nil
         spikeFollowupBatch = nil
         creating = nil
         editing = nil
@@ -1872,7 +1823,6 @@ final class ProgramBoardViewModel {
         }
         if scopeChanged || selectionChanged {
             selectedTicketDetail = nil
-            history = nil
             spikeFollowupBatch = nil
         }
     }
@@ -2037,13 +1987,11 @@ final class ProgramBoardViewModel {
         } else {
             selectedProjectPaths.append(path)
         }
-        history = nil
         reconcileDetailsAfterSelectionChange()
     }
 
     func selectProject(path: String) {
         selectedProjectPaths = [path]
-        history = nil
         reconcileDetailsAfterSelectionChange()
     }
 
@@ -2105,20 +2053,16 @@ final class ProgramBoardViewModel {
         }
     }
 
-    /// RR-595: History's View ticket modal.
-    var historyTicketModal: ProgramTicketDetail? { history?.viewedTicket }
-
     /// RR-595: the View note modal, shown only while that note is still open.
     var noteBodyModal: ProgramBoardNoteDetail? {
         guard let detail = selectedNoteDetail, detail.item.id == viewedNoteID else { return nil }
         return detail
     }
 
-    /// Closes the View ticket or View note modal; false when neither is open.
+    /// Closes the View note modal; false when it is not open.
     @discardableResult
     func closeViewedDetail() -> Bool {
-        guard historyTicketModal != nil || noteBodyModal != nil else { return false }
-        history?.viewedTicket = nil
+        guard noteBodyModal != nil else { return false }
         viewedNoteID = nil
         return true
     }
@@ -2227,26 +2171,6 @@ final class ProgramBoardViewModel {
         selectedNoteRecoveryOffer = nil
         noteRecoveryInFlight = false
         noteRecoveryErrorMessage = nil
-    }
-
-    func presentHistory(
-        repoPath: String,
-        projectName: String,
-        projectScopeToken: String?
-    ) {
-        selectedTicketDetail = nil
-        creating = nil
-        editing = nil
-        spikeFollowupBatch = nil
-        history = WorkspaceHistoryViewModel(
-            repoPath: repoPath,
-            projectName: projectName,
-            projectScopeToken: projectScopeToken
-        )
-    }
-
-    func closeHistory() {
-        history = nil
     }
 
     func beginCreate(in lane: ProgramBoardLane) {

@@ -112,10 +112,6 @@ struct SessionWheelView: View {
                             ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
                                 agentItemButton(item, index: position, slot: index)
                             }
-                            // Above the segments, so a click on the glyph takes its own action.
-                            ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
-                                agentGlyphButton(item, index: position)
-                            }
                         }
                         .compositingGroup()
                         .scaleEffect(frame.scale)
@@ -188,7 +184,7 @@ struct SessionWheelView: View {
         // the notch names the action a click takes. RR-521: the session tile
         // always reads Terminal and never starts a session.
         let title = shortcut?.title ?? SessionWheelSessionSlot.title
-        let sessionHint = "Open Workspace on the Terminal tab. Move outward to start, switch to or stop an agent."
+        let sessionHint = "Open Workspace on the Terminal tab. Move outward to start or switch to an agent."
         let presentation = ProgramBoardInteractionPresentation.resolve(
             surface: .projectCard,
             // RR-521: the session tile is always Terminal, so a running
@@ -233,15 +229,11 @@ struct SessionWheelView: View {
                 Button(model.autoPlayActionTitle) { performAutoPlay() }
             }
             if shortcut == nil {
-                // RR-521: each agent's label and glyph, named as the notch names
-                // them. A stopped agent's label and plus both start it, so it
-                // has one action; the active agent has nothing to switch to.
+                // RR-521: each agent's segment, named as the notch names it.
+                // RR-613: one action each; the active agent has nothing to switch to.
                 ForEach(model.sessionItems) { item in
                     if !item.isActive, model.isEnabled(item.labelAction) {
                         Button(item.labelAction.title) { performAgentAction(item.labelAction) }
-                    }
-                    if item.glyphAction != item.labelAction {
-                        Button(item.glyphAction.title) { performAgentAction(item.glyphAction) }
                     }
                 }
             }
@@ -249,20 +241,19 @@ struct SessionWheelView: View {
     }
 
     /// The active agent's label is orange, another running agent's is the
-    /// primary text colour and a stopped agent's is grey. The plus and the X
-    /// are always the primary text colour.
+    /// primary text colour and a stopped agent's is grey.
     static func agentLabelColor(_ item: SessionWheelAgent) -> Color {
         if item.isActive { return ProgramBoardStyle.activeTrayOrange }
         return item.isRunning ? ProgramBoardStyle.primaryText : ProgramBoardStyle.mutedText
     }
 
-    /// RR-521: an agent segment shows the agent's name then its plus or X.
+    /// RR-613: an agent segment shows only the agent's name.
     private func agentItemButton(_ item: SessionWheelAgent, index: Int, slot: Int) -> some View {
         let action = item.labelAction
         let layout = geometry.sessionAgentLayout(index, label: item.label)
         return submenuButton(index: index, slot: slot, title: action.title, help: model.caption(for: action),
                              symbol: nil, enabled: true,
-                             hovered: model.hoveredSessionItem == item && model.hoveredGlyph == nil,
+                             hovered: model.hoveredSessionItem == item,
                              destructive: false,
                              labelGlyphs: layout.glyphs,
                              selected: item.isActive, labelColor: Self.agentLabelColor(item),
@@ -273,33 +264,6 @@ struct SessionWheelView: View {
         }
         .accessibilityValue(item.needsAttention ? "Needs attention" : "")
         .accessibilityAddTraits(item.isActive ? .isSelected : [])
-    }
-
-    /// The plus that starts a stopped agent, or the X that stops a running
-    /// one, both in the primary text colour; the glyph swaps in place, and
-    /// hovering fills a circle behind it.
-    private func agentGlyphButton(_ item: SessionWheelAgent, index: Int) -> some View {
-        let placement = geometry.sessionAgentLayout(index, label: item.label).glyph
-        let hovered = model.hoveredGlyph == item
-        let size = geometry.agentGlyphDiameter
-        let action = item.glyphAction
-        return Button {
-            guard model.isHoveringSession else { return }
-            performAgentAction(action)
-        } label: {
-            LucideImage(item.glyph, size: Self.submenuIconSize)
-                .contentTransition(.opacity)
-                .foregroundStyle(ProgramBoardStyle.primaryText)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: item.isRunning)
-                .frame(width: size, height: size)
-                .background(Circle().fill(GraphicalTheme.neutral5).opacity(hovered ? 1 : 0))
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: hovered)
-                .contentShape(Circle())
-                .rotationEffect(.radians(placement.rotation))
-        }
-        .buttonStyle(SessionWheelActionButtonStyle())
-        .position(placement.point)
-        .accessibilityLabel(action.title)
     }
 
     private func noteActionButton(_ action: SessionWheelNoteAction) -> some View {
@@ -422,8 +386,8 @@ struct SessionWheelView: View {
         .accessibilityValue(model.autoPlay ? "On" : "Off")
     }
 
-    /// An agent segment passes `labelGlyphs` (its label set along the arc
-    /// beside its glyph) and no symbol.
+    /// An agent segment passes `labelGlyphs` (its label set along the arc)
+    /// and no symbol.
     private func submenuButton(index: Int, slot: Int, title: String, help: String, symbol: LucideIcon?,
                                enabled: Bool, hovered: Bool, destructive: Bool,
                                keepAwake: KeepAwakeState? = nil,
