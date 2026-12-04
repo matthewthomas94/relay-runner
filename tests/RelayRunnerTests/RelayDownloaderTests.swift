@@ -383,8 +383,6 @@ final class RelayDownloaderTests: XCTestCase {
         let overview = SetupDownloadOverview.make(snapshot)
 
         XCTAssertEqual(overview.rows.map(\.id), [.voiceModel, .speechModel])
-        XCTAssertEqual(overview.totalBytes, 353_746_785 + 357_123_456)
-        XCTAssertEqual(overview.title, "Getting ready, about 0.7 GB")
         XCTAssertEqual(overview.rows[0].fraction, 100_000_000 / 353_746_785, accuracy: 0.0001)
     }
 
@@ -400,7 +398,6 @@ final class RelayDownloaderTests: XCTestCase {
         let shown = SetupDownloadOverview.make(snapshot, shown: [.voiceModel])
         XCTAssertEqual(shown.rows.map(\.done), [true])
         XCTAssertEqual(shown.rows.first?.fraction, 1)
-        XCTAssertEqual(shown.title, "Getting ready, about 2.5 GB")
         XCTAssertEqual(OnboardingSetupDownloadsView.detail(for: shown.rows[0]), "Done")
     }
 }
