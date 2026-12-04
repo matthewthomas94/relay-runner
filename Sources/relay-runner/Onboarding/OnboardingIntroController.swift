@@ -2144,18 +2144,13 @@ private struct OnboardingIntroRuntimePromptView: View {
     }
 }
 
-/// RR-570: "Getting ready, about N GB" with a bar for each item setup
-/// downloads.
+/// RR-570: a bar for each item setup downloads.
 struct OnboardingSetupDownloadsView: View {
     let overview: SetupDownloadOverview
     let reduceMotion: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(overview.title)
-                .font(AppTypography.font(.body))
-                .foregroundStyle(.white.opacity(0.82))
-                .frame(maxWidth: .infinity, alignment: .center)
             ForEach(overview.rows, id: \.id) { row in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {

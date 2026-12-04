@@ -1802,28 +1802,12 @@ final class ProgramBoardStatusTests: XCTestCase {
         let panel = String(board[start.upperBound..<end.lowerBound])
         XCTAssertFalse(panel.contains("\"Summary\""), "No separate Summary heading")
         XCTAssertFalse(panel.contains("ScrollView"), "The chat is the pane's only scroll view")
+        XCTAssertTrue(panel.contains("title: \"View note\""))
         let title = try XCTUnwrap(panel.range(of: "RelaySwap(detail.item.title"))
         let summary = try XCTUnwrap(panel.range(of: "metadata?.summary"))
-        XCTAssertTrue(title.lowerBound < summary.lowerBound, "The summary sits directly under the title")
-        XCTAssertFalse(panel.contains("ProgramDetailActionButton("), "The note's actions moved to the header")
-    }
-
-    func testNoteActionsSitInTheHeaderLeftOfStartNotetaker() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
-        let board = try String(contentsOf: root, encoding: .utf8)
-        let start = try XCTUnwrap(board.range(of: "private var notesDetailPanel: some View {"))
-        let end = try XCTUnwrap(board.range(of: "private var notesDetailContent", range: start.upperBound..<board.endIndex))
-        let header = String(board[start.upperBound..<end.lowerBound])
-        let actions = try XCTUnwrap(header.range(of: "ProgramNoteActions("))
-        let spacer = try XCTUnwrap(header.range(of: "Spacer(minLength: 0)"))
-        let startButton = try XCTUnwrap(header.range(of: "SettingsActionButton("))
-        XCTAssertTrue(actions.lowerBound < spacer.lowerBound && spacer.lowerBound < startButton.lowerBound,
-                      "The note's actions lead the header, left aligned, with Start Notetaker on the right")
-        let actionsStart = try XCTUnwrap(board.range(of: "private struct ProgramNoteActions: View {"))
-        let actionsEnd = try XCTUnwrap(board.range(of: "/// RR-595: an open note's full text", range: actionsStart.upperBound..<board.endIndex))
-        XCTAssertTrue(board[actionsStart.upperBound..<actionsEnd.lowerBound].contains("title: \"View note\""))
+        let actions = try XCTUnwrap(panel.range(of: "ProgramDetailActionButton("))
+        XCTAssertTrue(title.lowerBound < summary.lowerBound && summary.lowerBound < actions.lowerBound,
+                      "The summary sits directly under the title, above the actions")
     }
 
     @MainActor

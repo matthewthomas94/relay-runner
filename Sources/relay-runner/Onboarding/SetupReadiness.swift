@@ -193,8 +193,7 @@ enum SetupGate {
 }
 
 /// RR-570: the "Getting ready" list. Every item that fetches something gets
-/// a row with its bar, and the headline total comes from the items' real
-/// sizes rather than a fixed number.
+/// a row with its bar.
 struct SetupDownloadOverview: Equatable {
     struct Row: Equatable {
         let id: SetupItemID
@@ -212,10 +211,6 @@ struct SetupDownloadOverview: Equatable {
 
     var isEmpty: Bool { rows.isEmpty }
 
-    var totalBytes: Int64 { rows.reduce(0) { $0 + $1.totalBytes } }
-
-    var title: String { "Getting ready, about \(Self.gigabytes(totalBytes))" }
-
     /// Items that still need their download, plus those in `shown` (listed
     /// earlier in the same step), so a finished item keeps its full bar.
     /// Items not checked yet are left out until their probe answers.
@@ -232,11 +227,6 @@ struct SetupDownloadOverview: Equatable {
                 done: done
             )
         })
-    }
-
-    /// Decimal gigabytes, as Finder counts them, to one place.
-    static func gigabytes(_ bytes: Int64) -> String {
-        String(format: "%.1f GB", max(0.1, Double(bytes) / 1_000_000_000))
     }
 }
 
