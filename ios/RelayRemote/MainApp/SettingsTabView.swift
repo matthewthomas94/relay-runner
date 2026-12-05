@@ -39,7 +39,7 @@ private enum SettingsSample {
     @MainActor static func make() -> (session: RemoteSession, mac: PairedMac, state: SettingsState)? {
         guard let key = try? DeviceKeyStore.loadOrCreate(in: InMemorySecretStore(), secureEnclaveAvailable: false)
         else { return nil }
-        let mac = PairedMac(deviceID: "sample", deviceName: "Matthew’s MacBook Pro", user: "me", hosts: [], port: 22,
+        let mac = PairedMac(deviceID: "sample", deviceName: "Studio Mac", user: "me", hosts: [], port: 22,
                             hostKeyFingerprints: ["SHA256:Q2v8aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789k1Rm"])
         let session = RemoteSession(
             configuration: SessionConfiguration(deviceID: "sample", deviceName: "iPhone", appVersion: "0",
@@ -88,6 +88,7 @@ private struct SettingsContent: View {
             // detail panel (RR-552, Figma 27).
             VStack(alignment: .leading, spacing: 24) {
                 voice
+                RingSection(ring: model.ring)
                 orchestrator
                 macSection
                 pairing
@@ -358,6 +359,73 @@ private struct SettingsContent: View {
         guard let fingerprint = mac.hostKeyFingerprints.first else { return "Unknown" }
         guard fingerprint.count > 16 else { return fingerprint }
         return fingerprint.prefix(12) + "…" + fingerprint.suffix(4)
+    }
+}
+
+// MARK: - Relay Ring (RR-616)
+
+/// "Pair a ring" until a ring is paired, then the ring's connection, battery
+/// and charging with Forget ring. Bluetooth is asked for only on the first tap.
+private struct RingSection: View {
+    let ring: RingController
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        SettingsSection("Relay Ring") {
+            SettingsRow(isLast: true) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).relayTextStyle(.body).foregroundStyle(RelayColor.neutral10)
+                        Text(ring.settingsLine).relayTextStyle(.caption)
+                            .foregroundStyle(isFailure ? RelayColor.error : RelayColor.neutral7)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .contentTransition(.opacity)
+                            .animation(RelayMotion.enter, value: ring.settingsLine)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    action
+                }
+            }
+        }
+    }
+
+    private var title: String {
+        switch ring.phase {
+        case .unpaired, .searching, .failed(.notFound), .failed(.notPaired): return "Pair a ring"
+        default: return "Relay Ring"
+        }
+    }
+
+    private var isFailure: Bool {
+        if case .failed = ring.phase { return true }
+        return false
+    }
+
+    @ViewBuilder private var action: some View {
+        switch ring.phase {
+        case .unpaired, .failed(.notFound), .failed(.notPaired):
+            Button { ring.pair() } label: { RelayButtonLabel(isFailure ? "Try again" : "Pair") }
+                .buttonStyle(.relaySecondary)
+        case .searching:
+            Button { ring.cancelPairing() } label: { RelayButtonLabel("Cancel") }
+                .buttonStyle(.relaySecondary)
+        case .failed(.staleBond):
+            Button { ring.pair() } label: { RelayButtonLabel("Pair again") }
+                .buttonStyle(.relaySecondary)
+        case .bluetoothDenied:
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            } label: { RelayButtonLabel("Settings") }
+                .buttonStyle(.relaySecondary)
+        case .connecting, .connected, .waiting, .bluetoothOff, .failed(.unsupported):
+            if ring.isPaired {
+                Button { ring.forget() } label: { RelayButtonLabel("Forget ring") }
+                    .buttonStyle(.relayDanger)
+            } else if ring.phase == .connecting || ring.phase == .bluetoothOff {
+                Button { ring.cancelPairing() } label: { RelayButtonLabel("Cancel") }
+                    .buttonStyle(.relaySecondary)
+            }
+        }
     }
 }
 

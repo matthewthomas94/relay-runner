@@ -5,24 +5,35 @@ The menu bar also has **Show Session Wheel**. The wheel remains open after the
 fingers lift; selection requires a click. Tap again or click outside to dismiss.
 Wheel actions and clicks in its gaps keep it open. Segments show only their icon.
 Hovering a segment or an outer control names, in the notch, the action a click takes,
-in one to three words (Open history tab, Turn on autoplay, Keep Mac awake); a control
+in one to three words (Open settings tab, Turn on autoplay, Keep Mac awake); a control
 that cannot act names why (Finish notes first). Nothing is drawn beside the pointer.
 Near a display edge, the complete wheel and its outer controls move inside the usable
 screen area.
 
-The wheel has five segments. The top segment is the session, **Terminal**, drawn with
-the terminal icon: it opens Workspace on the Terminal tab and never starts a session.
-Its submenu is where agents start and stop. Clockwise from the top, the other four are
-**History**, **Settings**, **Notetaker** and **Workspace**, so Workspace and Notetaker
-sit on the left and History and Settings on the right. There is no project picker,
+The wheel has four segments, diagonal quadrants with the gaps between them running
+vertically and horizontally through the centre (RR-615). Clockwise they are the session,
+**Terminal**, at the top right, then **Settings** at the bottom right, **Notetaker** at
+the bottom left and **Workspace** at the top left. Every icon stays upright. Terminal is drawn with the terminal icon: it opens Workspace on the
+Terminal tab and never starts a session. Its submenu is a ring of the four agents,
+centred outside it, each cell showing only the agent's name: clicking a name starts a
+stopped agent or switches to a running one. The wheel does not stop agents; Relay
+App's `stop_agent` and the Workspace's terminal tabs do. There is no project picker,
 project page, or **More sessions** slot: the one general session reaches every
 registered project.
 
 - Click the wheel's centre to close the wheel. Escape is consumed and does not
   close it.
-- Click Workspace, Notetaker, History, or Settings to open that Workspace tab, including
+- Click Workspace, Notetaker or Settings to open that Workspace tab, including
   when the Workspace is already open. The wheel stays open and above Workspace,
   even when a tab takes keyboard focus.
+- Hover Workspace to reveal three icon-only controls, from top to bottom (RR-614):
+  **New ticket** (square pen) opens the Workspace on Work with the lane header's
+  create-ticket modal for the project it shows; **New project** (folder) and
+  **Add project** (folder open) run the Workspace's own Create Project and Add
+  Existing Project folder pickers. The notch names each in those words, which are
+  also their VoiceOver names. New ticket is disabled while the Workspace has no
+  project to create it in, the rule that hides the lane header's plus button. Each
+  control closes the wheel first, since it hands off to a modal or folder picker.
 - Hover Note Taker to reveal **Pause / Resume**, **Start / Save**, and **Cancel**,
   from left to right, on the same liquid submenu used for sessions. Start uses
   the session microphone icon and becomes the app's Save checkmark while recording
@@ -35,8 +46,8 @@ registered project.
   app's recorder and its existing session restrictions without another capture
   or provider process. The wheel remains open throughout.
 - Hover Settings to reveal one continuous curved **Particle intensity** slider
-  across the two thirds of its outer arc nearest the sessions, and **Keep Awake**
-  in the left third. Click or drag anywhere along the slider: the thumb follows the
+  across the upper two thirds of its outer arc, nearest Terminal, and **Keep Awake**
+  and **Autoplay** in the lower third. Click or drag anywhere along the slider: the thumb follows the
   pointer's travel around the wheel and stops at 10% and 100% instead of wrapping.
   Hovering the slider animates in the message-playback particle field at the current
   intensity, even when the overlay is idle, as a preview. It stays up while dragging,
@@ -64,36 +75,31 @@ registered project.
 - Hover the session (**Terminal**) to reveal its agents (RR-521). Relay Runner runs up
   to four fixed, named agents — **Puck**, **Isabella**, **George** and **Sky** — each
   with its own conversation. The submenu always holds exactly four segments, in that
-  order, whether or not a session is running. Each shows the agent's two-letter label
-  (**PK**, **IS**, **GE**, **SK**) followed by one glyph, in reading order: a **plus**
-  for a stopped agent and an **X** for a running one. The glyph swaps in place when the
-  agent starts or stops. Full names are used in the notch, VoiceOver and everywhere
-  outside the wheel. There is no Add control, and there are no Play / Replay, Record
-  or Stop session controls on the wheel.
-  - Click a stopped agent's label or plus to **start** it, resuming its last
-    conversation, and make it the active agent. With no session running this is how
-    the wheel starts a session. Starting does not open Workspace. While an agent is
-    still starting, or a note is recording, the notch names why a start must wait
-    (*Agent starting*, *Finish notes first*).
-  - Click a running agent's label to **switch** to it: voice turns, replies and TTS go
+  order clockwise (left to right above Terminal, from Puck to Sky),
+  whether or not a session is running. RR-613: each segment shows only the agent's
+  full name, centred, and is as narrow as the longest name and its padding allow; the
+  ring is centred on the Terminal cell and reads one way round, so no name turns over
+  between two agents. There is no plus or X, no Add control, and there are no
+  Play / Replay, Record or Stop controls on the wheel.
+  - Click a stopped agent's name to **start** it, resuming its last conversation, and
+    make it the active agent. With no session running this is how the wheel starts a
+    session. Starting does not open Workspace. While an agent is still starting, or a
+    note is recording, the notch names why a start must wait (*Agent starting*,
+    *Finish notes first*).
+  - Click a running agent's name to **switch** to it: voice turns, replies and TTS go
     to it, and the notch confirms the switch.
-  - Click a running agent's **X** to **stop** it, as the tab strip's x and Command-W
-    do: its provider ends and its conversation is kept, so starting it again resumes
-    where it left off. Stopping the active agent moves activity to another running
-    one; stopping the last running agent ends the session, as End does, and End keeps
-    every agent's conversation too.
-  - Labels use the primary text colour, and the active agent's label is orange. A
-    stopped agent's label is not dimmed: its plus, also in the primary text colour,
-    marks it. A running agent's X is the secondary (grey) text colour; hovering it
-    fills a circle behind it.
-  - Hovering names the action in the notch: *Start Puck*, *Switch to Puck* or *Stop
-    Puck*; the active agent's label reads *Puck active*. Each label and glyph is also
-    a VoiceOver action on the session slot with the same wording (a stopped agent's
-    label and plus share one *Start* action, and the active agent has no *Switch*).
-  - The four segments fit the submenu's standard size over the session's own cell,
-    on the detached black backdrop, with the usual submenu corners and spacing.
-  - Every agent action keeps the wheel open, and starting, switching or stopping
-    agents does not close or replay the submenu.
+  - Stopping an agent is not offered on the wheel. The tab strip's x, Command-W and
+    Relay App's `stop_agent` stop one: its provider ends and its conversation is kept,
+    so starting it again resumes where it left off.
+  - A running agent's name uses the primary text colour, a stopped agent's is grey,
+    and the active agent's is orange.
+  - Hovering names the action in the notch: *Start Puck* or *Switch to Puck*; the
+    active agent's name reads *Puck active*. Each segment is also one VoiceOver action
+    on the session slot with the same wording (the active agent has none).
+  - The four segments sit on the detached black backdrop, with the usual submenu
+    corners and spacing.
+  - Every agent action keeps the wheel open, and starting or switching agents does
+    not close or replay the submenu.
   - Every other start names its agent too (RR-523): Start Session and the tab
     strip's "+" open an agent menu, and `start_session` requires `agent`. Only a
     Relay Remote start without `agent`, the double-tap session prompt and the
@@ -281,7 +287,7 @@ checks. `scripts/build-dmg.sh` runs `app_signing.py check-helper` on every build
 and verifies the helper's Developer ID requirement on signed builds.
 
 Set `RELAY_WHEEL_RENDER_DIR` to an output directory to export SwiftUI previews
-from `SessionWheelTests.testWheelRendering`, including the `settings-*` and `agents-*` states (`agents-mockup` matches the RR-521 mockup). The motion tests also export each
+from `SessionWheelTests.testWheelRendering`, including the `settings-*`, `agents-*` and `workspace-*` states (`agents-mockup` matches the RR-521 mockup; `wheel-closed`, `agents-two-running` and `workspace-submenu` are RR-614's evidence). The motion tests also export each
 submenu's liquid keyframes and a GIF sampled from the native hover/reversal spring.
 Tests use fake capture and temporary
 spools; they do not open the microphone or send commands to live sessions.

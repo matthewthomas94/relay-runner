@@ -92,6 +92,12 @@ final class SessionWheelHaptics {
                                            outerRadius: geometry.actionOuterRadius, subdivision: index)
             return enabled && shape.path(in: bounds).contains(point) ? .action(slot: slot, index: index) : nil
         }
+        if let action = model.hoveredWorkspaceAction {
+            let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
+                                           outerRadius: geometry.actionOuterRadius, subdivision: action.rawValue)
+            return model.isEnabled(action) && shape.path(in: bounds).contains(point)
+                ? .action(slot: slot, index: action.rawValue) : nil
+        }
         // Every main segment is enabled: the session opens the terminal, the rest their tabs.
         let shape = SessionWheelSector(slot: slot, innerRadius: geometry.segmentInnerRadius,
                                        outerRadius: geometry.segmentOuterRadius)

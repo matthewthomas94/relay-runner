@@ -126,6 +126,7 @@ ICONS = [
     "square",
     "square-arrow-out-up-right",
     "square-dashed",
+    "square-pen",
     "square-terminal",
     "sticky-note",
     "terminal",

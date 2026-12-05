@@ -2,6 +2,39 @@ import XCTest
 @testable import relay_runner
 
 final class OrchestratorClientTests: XCTestCase {
+    func testArtifactGETRequestCarriesProjectScopeAndQuery() throws {
+        let request = try XCTUnwrap(OrchestratorClient.artifactGetRequest(
+            path: "/v1/artifacts/history/search",
+            repoPath: "/tmp/My Project",
+            projectScopeToken: "scope-token",
+            values: [URLQueryItem(name: "query", value: "canceled release")],
+            port: 7634
+        ))
+        let components = try XCTUnwrap(URLComponents(url: request.url!, resolvingAgainstBaseURL: false))
+        let values = Dictionary(uniqueKeysWithValues: components.queryItems!.map { ($0.name, $0.value) })
+
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(values["repo_path"], "/tmp/My Project")
+        XCTAssertEqual(values["project_scope_token"], "scope-token")
+        XCTAssertEqual(values["query"], "canceled release")
+        XCTAssertEqual(request.timeoutInterval, 120)
+    }
+
+    func testRetentionMutationRequestAllowsVerifiedLargeCorpusCleanup() throws {
+        let request = try XCTUnwrap(OrchestratorClient.artifactPostRequest(
+            path: "/v1/artifacts/retention/apply",
+            payload: [
+                "repo_path": "/tmp/My Project",
+                "project_scope_token": "scope-token",
+                "request_id": "retention-1",
+            ],
+            port: 7634
+        ))
+
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.timeoutInterval, 600)
+    }
+
     func testDispatchRequestUsesRunsEndpointForReadyTransition() throws {
         let request = try XCTUnwrap(OrchestratorClient.dispatchRequest(
             ticketId: "RR-1",

@@ -88,6 +88,7 @@ enum LucideIcon: String, CaseIterable {
     case square = "square"
     case squareArrowOutUpRight = "square-arrow-out-up-right"
     case squareDashed = "square-dashed"
+    case squarePen = "square-pen"
     case squareTerminal = "square-terminal"
     case stickyNote = "sticky-note"
     case terminal = "terminal"
@@ -583,6 +584,11 @@ enum LucideIcon: String, CaseIterable {
                 .path("M21 9v1"),
                 .path("M3 14v1"),
                 .path("M21 14v1"),
+            ]
+        case .squarePen:
+            return [
+                .path("M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"),
+                .path("M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"),
             ]
         case .squareTerminal:
             return [

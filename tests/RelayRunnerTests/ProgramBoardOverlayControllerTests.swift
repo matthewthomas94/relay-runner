@@ -416,7 +416,7 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
         )
 
         // No Workspace control switches the board's context and jumps to Work:
-        // project rows filter in place and History picks its own project.
+        // project rows filter in place.
         XCTAssertFalse(controller.contains("projectSelectionHandler"))
         XCTAssertFalse(overlayView.contains("onSelectProject"))
         XCTAssertFalse(appState.contains("programBoardOverlay.setProjectSelectionHandler"))
@@ -491,9 +491,9 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
         XCTAssertEqual(opening?.reloadsWork, false)
     }
 
-    func testTabOrderIsWorkspaceTerminalNotetakerHistorySettings() {
-        XCTAssertEqual(WorkspaceTab.allCases, [.work, .terminal, .notes, .history, .systemSettings])
-        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: true, showsTerminalTab: true, showsSettingsTab: true), [.work, .terminal, .notes, .history, .systemSettings])
+    func testTabOrderIsWorkspaceTerminalNotetakerSettings() {
+        XCTAssertEqual(WorkspaceTab.allCases, [.work, .terminal, .notes, .systemSettings])
+        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: true, showsTerminalTab: true, showsSettingsTab: true), [.work, .terminal, .notes, .systemSettings])
         XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: false, showsTerminalTab: false, showsSettingsTab: false), [.notes])
         XCTAssertFalse(WorkspaceTab.work.requiresKeyWindow)
         XCTAssertTrue(WorkspaceTab.notes.requiresKeyWindow)

@@ -124,9 +124,9 @@ enum AppTools {
             ),
             AppTool(
                 name: "navigate",
-                description: "Show a Relay Runner surface: the Workspace board, the Notetaker, the session Terminal, History, or Settings, optionally on a specific page. Idempotent; it only opens or focuses the surface. close_workspace closes it.",
+                description: "Show a Relay Runner surface: the Workspace board, the Notetaker, the session Terminal, or Settings, optionally on a specific page. Idempotent; it only opens or focuses the surface. close_workspace closes it.",
                 properties: [
-                    "destination": ["type": "string", "enum": ["workspace", "notetaker", "terminal", "history", "settings"]],
+                    "destination": ["type": "string", "enum": ["workspace", "notetaker", "terminal", "settings"]],
                     "settings_page": ["type": "string", "enum": settingsPages, "description": "Only with destination settings. speech_to_text opens the Transcription page, text_to_speech the Speech page and awareness the Interface page; without a page Settings opens on General."],
                 ],
                 required: ["destination"],

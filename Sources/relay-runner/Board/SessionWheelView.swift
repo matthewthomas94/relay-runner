@@ -7,6 +7,7 @@ struct SessionWheelView: View {
     let selectCenter: () -> Void
     let dismiss: () -> Void
     var performNoteAction: (SessionWheelNoteAction) -> Void = { _ in }
+    var performWorkspaceAction: (SessionWheelWorkspaceAction) -> Void = { _ in }
     var hoverFeedback: (CGPoint?, SessionWheelHaptics.Target?) -> Void = { _, _ in }
     var adjustIntensity: (CGPoint) -> Void = { _ in }
     var finishIntensity: (CGPoint) -> Void = { _ in }
@@ -92,6 +93,20 @@ struct SessionWheelView: View {
                         .accessibilityHidden(!model.isHoveringNoteTaker)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
+                    } else if index == SessionWheelShortcut.workspace.rawValue,
+                              menu.shortcut(at: index) == .workspace, frame.progress > 0 {
+                        ZStack {
+                            ForEach(SessionWheelWorkspaceAction.allCases, id: \.rawValue) { action in
+                                workspaceActionButton(action)
+                            }
+                        }
+                        .compositingGroup()
+                        .scaleEffect(frame.scale)
+                        .opacity(frame.controlsOpacity)
+                        .allowsHitTesting(model.isHoveringWorkspace && (reduceMotion || frame.progress >= 0.95))
+                        .accessibilityHidden(!model.isHoveringWorkspace)
+                        .transition(.identity)
+                        .transaction { $0.animation = nil }
                     } else if index == SessionWheelIntensity.slot,
                               menu.shortcut(at: index) == .settings, frame.progress > 0 {
                         ZStack {
@@ -111,10 +126,6 @@ struct SessionWheelView: View {
                         ZStack {
                             ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
                                 agentItemButton(item, index: position, slot: index)
-                            }
-                            // Above the segments, so a click on the glyph takes its own action.
-                            ForEach(Array(items.enumerated()), id: \.element.id) { position, item in
-                                agentGlyphButton(item, index: position)
                             }
                         }
                         .compositingGroup()
@@ -188,7 +199,7 @@ struct SessionWheelView: View {
         // the notch names the action a click takes. RR-521: the session tile
         // always reads Terminal and never starts a session.
         let title = shortcut?.title ?? SessionWheelSessionSlot.title
-        let sessionHint = "Open Workspace on the Terminal tab. Move outward to start, switch to or stop an agent."
+        let sessionHint = "Open Workspace on the Terminal tab. Move outward to start or switch to an agent."
         let presentation = ProgramBoardInteractionPresentation.resolve(
             surface: .projectCard,
             // RR-521: the session tile is always Terminal, so a running
@@ -213,6 +224,7 @@ struct SessionWheelView: View {
         .accessibilityLabel(session.map { "\(title), \($0.name)" } ?? title)
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
+            : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
             : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice auto-play."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
@@ -226,6 +238,13 @@ struct SessionWheelView: View {
                     }
                 }
             }
+            if shortcut == .workspace {
+                ForEach(SessionWheelWorkspaceAction.allCases, id: \.rawValue) { action in
+                    if model.isEnabled(action) {
+                        Button(action.caption) { performWorkspaceAction(action) }
+                    }
+                }
+            }
             if shortcut == .settings {
                 if !model.keepAwake.isPending {
                     Button(model.keepAwake.actionTitle) { performKeepAwake() }
@@ -233,15 +252,11 @@ struct SessionWheelView: View {
                 Button(model.autoPlayActionTitle) { performAutoPlay() }
             }
             if shortcut == nil {
-                // RR-521: each agent's label and glyph, named as the notch names
-                // them. A stopped agent's label and plus both start it, so it
-                // has one action; the active agent has nothing to switch to.
+                // RR-521: each agent's segment, named as the notch names it.
+                // RR-613: one action each; the active agent has nothing to switch to.
                 ForEach(model.sessionItems) { item in
                     if !item.isActive, model.isEnabled(item.labelAction) {
                         Button(item.labelAction.title) { performAgentAction(item.labelAction) }
-                    }
-                    if item.glyphAction != item.labelAction {
-                        Button(item.glyphAction.title) { performAgentAction(item.glyphAction) }
                     }
                 }
             }
@@ -249,20 +264,19 @@ struct SessionWheelView: View {
     }
 
     /// The active agent's label is orange, another running agent's is the
-    /// primary text colour and a stopped agent's is grey. The plus and the X
-    /// are always the primary text colour.
+    /// primary text colour and a stopped agent's is grey.
     static func agentLabelColor(_ item: SessionWheelAgent) -> Color {
         if item.isActive { return ProgramBoardStyle.activeTrayOrange }
         return item.isRunning ? ProgramBoardStyle.primaryText : ProgramBoardStyle.mutedText
     }
 
-    /// RR-521: an agent segment shows the agent's name then its plus or X.
+    /// RR-613: an agent segment shows only the agent's name.
     private func agentItemButton(_ item: SessionWheelAgent, index: Int, slot: Int) -> some View {
         let action = item.labelAction
         let layout = geometry.sessionAgentLayout(index, label: item.label)
         return submenuButton(index: index, slot: slot, title: action.title, help: model.caption(for: action),
                              symbol: nil, enabled: true,
-                             hovered: model.hoveredSessionItem == item && model.hoveredGlyph == nil,
+                             hovered: model.hoveredSessionItem == item,
                              destructive: false,
                              labelGlyphs: layout.glyphs,
                              selected: item.isActive, labelColor: Self.agentLabelColor(item),
@@ -275,33 +289,6 @@ struct SessionWheelView: View {
         .accessibilityAddTraits(item.isActive ? .isSelected : [])
     }
 
-    /// The plus that starts a stopped agent, or the X that stops a running
-    /// one, both in the primary text colour; the glyph swaps in place, and
-    /// hovering fills a circle behind it.
-    private func agentGlyphButton(_ item: SessionWheelAgent, index: Int) -> some View {
-        let placement = geometry.sessionAgentLayout(index, label: item.label).glyph
-        let hovered = model.hoveredGlyph == item
-        let size = geometry.agentGlyphDiameter
-        let action = item.glyphAction
-        return Button {
-            guard model.isHoveringSession else { return }
-            performAgentAction(action)
-        } label: {
-            LucideImage(item.glyph, size: Self.submenuIconSize)
-                .contentTransition(.opacity)
-                .foregroundStyle(ProgramBoardStyle.primaryText)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: item.isRunning)
-                .frame(width: size, height: size)
-                .background(Circle().fill(GraphicalTheme.neutral5).opacity(hovered ? 1 : 0))
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: hovered)
-                .contentShape(Circle())
-                .rotationEffect(.radians(placement.rotation))
-        }
-        .buttonStyle(SessionWheelActionButtonStyle())
-        .position(placement.point)
-        .accessibilityLabel(action.title)
-    }
-
     private func noteActionButton(_ action: SessionWheelNoteAction) -> some View {
         submenuButton(index: action.rawValue, slot: SessionWheelShortcut.noteTaker.rawValue,
                       title: action.title(for: model.notePhase), help: action.caption(for: model.notePhase),
@@ -309,6 +296,17 @@ struct SessionWheelView: View {
                       hovered: model.hoveredNoteAction == action, destructive: action == .cancel) {
             guard model.isHoveringNoteTaker else { return }
             performNoteAction(action)
+        }
+    }
+
+    /// RR-614: icon-only cells; the caption is the VoiceOver name and the notch descriptor.
+    private func workspaceActionButton(_ action: SessionWheelWorkspaceAction) -> some View {
+        submenuButton(index: action.rawValue, slot: SessionWheelShortcut.workspace.rawValue,
+                      title: action.caption, help: action.title,
+                      symbol: action.symbol, enabled: model.isEnabled(action),
+                      hovered: model.hoveredWorkspaceAction == action, destructive: false) {
+            guard model.isHoveringWorkspace else { return }
+            performWorkspaceAction(action)
         }
     }
 
@@ -326,6 +324,7 @@ struct SessionWheelView: View {
                                        subdivision: SessionWheelSettingsControl.intensity.rawValue,
                                        span: SessionWheelSettingsControl.intensity.span,
                                        subdivisions: SessionWheelSettingsControl.subdivisionCount)
+        // Slider angles are the wheel's own (`angle(at:)`), rotation taken out.
         let thumb = SessionWheelIntensity.angle(for: value)
         let highEnd = CGFloat(slot) * geometry.sliceAngle
         let lowEnd = highEnd + geometry.sliceAngle * 2 / 3
@@ -422,8 +421,8 @@ struct SessionWheelView: View {
         .accessibilityValue(model.autoPlay ? "On" : "Off")
     }
 
-    /// An agent segment passes `labelGlyphs` (its label set along the arc
-    /// beside its glyph) and no symbol.
+    /// An agent segment passes `labelGlyphs` (its label set along the arc)
+    /// and no symbol.
     private func submenuButton(index: Int, slot: Int, title: String, help: String, symbol: LucideIcon?,
                                enabled: Bool, hovered: Bool, destructive: Bool,
                                keepAwake: KeepAwakeState? = nil,
@@ -469,7 +468,7 @@ struct SessionWheelView: View {
                     .frame(width: geometry.actionLabelSize.width, height: geometry.actionLabelSize.height)
                     .foregroundStyle(foreground)
                     .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isOn)
-                    .rotationEffect(.radians(geometry.labelRotation(slot: slot, offset: offset)))
+                    // RR-615: icons stay upright wherever their cell sits on the arc.
                     .position(geometry.position(slot: slot, radius: geometry.actionRadius, offset: offset))
                 }
                 if let attentionDot {
@@ -582,12 +581,14 @@ struct SessionWheelSector: Shape {
         let halfGap = SessionWheelGeometry.segmentGap / 2 - padding
         let width: CGFloat
         let start: CGFloat
+        // Screen angles here run clockwise from the +x axis, a quarter turn behind the wheel's.
+        let centre = SessionWheelGeometry.screenAngle(slot: slot) - .pi / 2
         if let arcStart, let arcWidth {
             width = arcWidth
-            start = CGFloat(slot) * step - .pi / 2 + arcStart
+            start = centre + arcStart
         } else {
             width = subdivision == nil ? step : subdivisionWidth * CGFloat(span)
-            start = CGFloat(slot) * step - .pi / 2 - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
+            start = centre - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
         }
         let end = start + width
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -627,12 +628,13 @@ struct SessionWheelSector: Shape {
 }
 
 /// The slider's radial thumb, inset from both edges of the outer arc.
+/// `angle` is the wheel's own, from `SessionWheelGeometry.angle(at:)`.
 struct SessionWheelThumb: Shape {
     let angle: CGFloat
 
     func path(in rect: CGRect) -> Path {
         let geometry = SessionWheelGeometry.self
-        let screen = angle - .pi / 2 - geometry.sliceAngle / 2
+        let screen = geometry.screenAngle(slot: 0, offset: angle - geometry.sliceAngle / 2) - .pi / 2
         let center = CGPoint(x: rect.midX, y: rect.midY)
         func point(_ radius: CGFloat) -> CGPoint {
             CGPoint(x: center.x + radius * cos(screen), y: center.y + radius * sin(screen))

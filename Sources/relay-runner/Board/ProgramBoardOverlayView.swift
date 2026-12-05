@@ -250,10 +250,6 @@ struct ProgramBoardOverlayView: View {
     var onCreateDiagnostics: () -> Void = {}
     /// RR-566: opens setup at its first unfinished step.
     var onFinishSetup: (() -> Void)? = nil
-    var onHistoryStart: () -> Void = {}
-    var onSelectHistoryProject: (String) -> Void = { _ in }
-    var onHistoryClose: () -> Void = {}
-    var onHistoryChanged: () -> Void = {}
     var onAddExistingProject: () -> Void = {}
     var onCreateProject: () -> Void = {}
     /// RR-523: starts the agent chosen from the Start Session menu.
@@ -298,46 +294,6 @@ struct ProgramBoardOverlayView: View {
     /// since the detail panel only shows errors for a selected note.
     private var noteStartFailureMessage: String? {
         ProgramNoteStartFailurePresentation.message(for: model.noteCaptureSnapshot)
-    }
-
-    /// The History tab opens straight onto a project's archived tickets. Its
-    /// dropdown only switches History's project: it never changes the board's
-    /// selection, the session context, or the tab.
-    private var historyTab: some View {
-        let picker = SettingsMenuPicker(
-            "History project",
-            selection: Binding(
-                get: { model.history?.repoPath },
-                set: { if let path = $0 { onSelectHistoryProject(path) } }
-            ),
-            options: model.historyProjects.map { ($0.name, Optional($0.path)) }
-        )
-        .frame(width: SettingsLayout.controlMaxWidth)
-        return ZStack {
-            if let history = model.history {
-                WorkspaceHistoryView(
-                    model: history,
-                    chat: model.historyChat,
-                    onClose: onHistoryClose,
-                    onWorkspaceChanged: onHistoryChanged,
-                    isEmbedded: true,
-                    accessory: AnyView(picker)
-                )
-                .id(history.repoPath)
-                .transition(.relayReplacing(.surface))
-            } else {
-                // Only when no project is registered at all.
-                Text("No projects yet")
-                    .font(AppTypography.font(.programEmptyState))
-                    .foregroundStyle(ProgramBoardStyle.mutedText)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(BoardDarkSurfaceBackground(cornerRadius: BoardDarkSurfaceStyle.floatingPanelCornerRadius, panelGlass: true))
-                .transition(.relayReplacing(.surface))
-            }
-        }
-        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.history?.repoPath)
-        .onAppear(perform: onHistoryStart)
-        .onChange(of: model.selectedProjectPath) { _, _ in onHistoryStart() }
     }
 
     private var notesLibrary: some View {
@@ -526,7 +482,6 @@ struct ProgramBoardOverlayView: View {
         )
         let modalPresentation = ProgramWorkspaceModalPresentation.resolve(
             showsTicketDetail: model.selectedTicketDetail != nil
-                || model.historyTicketModal != nil
                 || model.noteBodyModal != nil,
             showsCreateTicket: model.creating != nil,
             showsEditTicket: model.editing != nil,
@@ -612,13 +567,6 @@ struct ProgramBoardOverlayView: View {
                     .blur(radius: backgroundBlurRadius)
                     .allowsHitTesting(!modalPresentation.isVisible)
                     .transition(.workspaceTabPage)
-                } else if workspace.selectedTab == .history {
-                    historyTab
-                        .padding(.top, BoardSurfaceLayout.columnTopPadding)
-                        .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
-                        .padding(.bottom, 20)
-                        .frame(height: surfaceHeight)
-                        .transition(.workspaceTabPage)
                 } else if workspace.selectedTab == .notes {
                     notesLibrary
                         .padding(.top, BoardSurfaceLayout.columnTopPadding)
@@ -705,23 +653,6 @@ struct ProgramBoardOverlayView: View {
                 .transition(modalTransition)
             }
 
-            if let detail = model.historyTicketModal {
-                ProgramBoardModalLayer(
-                    onDismiss: { model.closeViewedDetail() },
-                    availableHeight: detailSurfaceSize.height
-                ) {
-                    ProgramTicketDetailPanel(
-                        detail: detail,
-                        theme: model.theme,
-                        onClose: { model.closeViewedDetail() },
-                        onEdit: {},
-                        onDelete: { _ in },
-                        onSpikeFollowup: {},
-                        panelSize: ProgramTicketPanelStyle.detailSize(fitting: detailSurfaceSize)
-                    )
-                }
-                .transition(modalTransition)
-            }
 
             if let detail = model.noteBodyModal {
                 ProgramBoardModalLayer(
@@ -3098,48 +3029,44 @@ struct ProgramTicketDetailPanel: View {
                 ProgramIconButton(icon: .x, help: "Close details", action: onClose)
             }
 
-            // RR-595: an archived ticket from History has no file or board
-            // place to act on; History's own pane restores or reopens it.
-            if !detail.isArchived {
-                HStack(alignment: .center, spacing: 8) {
-                    if detail.item.showsProgramBoardEditButton {
-                        ProgramEditCapsuleButton(
-                            presentation: ProgramEditButtonPresentation.resolve(
-                                isEnabled: detail.ticket != nil,
-                                help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
-                            )
-                        ) {
-                            onEdit()
-                        }
-                        .transition(.relayElement)
-                    }
-                    ConfirmDeleteButton(
-                        disabled: deleteRequest == nil,
-                        help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
+            HStack(alignment: .center, spacing: 8) {
+                if detail.item.showsProgramBoardEditButton {
+                    ProgramEditCapsuleButton(
+                        presentation: ProgramEditButtonPresentation.resolve(
+                            isEnabled: detail.ticket != nil,
+                            help: detail.ticket == nil ? "Ticket unavailable" : "Edit child ticket"
+                        )
                     ) {
-                        if let deleteRequest {
-                            onDelete(deleteRequest)
-                        }
+                        onEdit()
                     }
+                    .transition(.relayElement)
+                }
+                ConfirmDeleteButton(
+                    disabled: deleteRequest == nil,
+                    help: deleteRequest == nil ? "Ticket unavailable" : "Delete child ticket"
+                ) {
+                    if let deleteRequest {
+                        onDelete(deleteRequest)
+                    }
+                }
+                ProgramDetailActionButton(
+                    icon: .folder,
+                    title: "Reveal in Finder",
+                    disabled: detail.ticket == nil,
+                    help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
+                ) {
+                    revealTicket()
+                }
+                if canProposeSpikeFollowups {
                     ProgramDetailActionButton(
-                        icon: .folder,
-                        title: "Reveal in Finder",
-                        disabled: detail.ticket == nil,
-                        help: detail.ticket == nil ? "Ticket unavailable" : "Reveal ticket file"
+                        icon: .gitBranch,
+                        title: "Follow-ups",
+                        disabled: false,
+                        help: "Propose follow-ups"
                     ) {
-                        revealTicket()
+                        onSpikeFollowup()
                     }
-                    if canProposeSpikeFollowups {
-                        ProgramDetailActionButton(
-                            icon: .gitBranch,
-                            title: "Follow-ups",
-                            disabled: false,
-                            help: "Propose follow-ups"
-                        ) {
-                            onSpikeFollowup()
-                        }
-                        .transition(.relayElement)
-                    }
+                    .transition(.relayElement)
                 }
             }
 
