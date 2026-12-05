@@ -33,6 +33,8 @@ final class AppModel {
     let phonon: PhononModel
     /// The Agents tab's chats, selection and per-agent state (RR-540).
     let agents: AgentsModel
+    /// RR-616: the Relay Ring, whose buttons talk, play and cancel.
+    let ring: RingController
     private(set) var pairingState = PairingState.idle
     /// Set when the device key could not be created; pairing reports it.
     @ObservationIgnored private var keyFailure: String?
@@ -91,6 +93,8 @@ final class AppModel {
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var bootstrapped = false
     @ObservationIgnored private var isForeground = true
+    /// RR-616: the audio session is held in the background for the ring.
+    @ObservationIgnored private var ringHeld = false
     @ObservationIgnored private let remoteModePreference: RemoteModePreference
     @ObservationIgnored private let playbackModePreference: PlaybackModePreference
     @ObservationIgnored private let backgroundPlaybackPreference: BackgroundPlaybackPreference
@@ -100,8 +104,10 @@ final class AppModel {
          backgroundPlaybackPreference: BackgroundPlaybackPreference = BackgroundPlaybackPreference(),
          agents: AgentsModel? = nil,
          notificationCenter: LocalNotificationCenter? = nil,
-         phonon: PhononModel? = nil) {
+         phonon: PhononModel? = nil,
+         ring: RingController? = nil) {
         self.phonon = phonon ?? PhononModel()
+        self.ring = ring ?? RingController()
         self.remoteModePreference = remoteModePreference
         self.playbackModePreference = playbackModePreference
         self.backgroundPlaybackPreference = backgroundPlaybackPreference
@@ -114,6 +120,8 @@ final class AppModel {
         notifier.holdAudio = { [weak self] on, reason in
             self?.voice?.setKeepAlive(on, for: reason) ?? false
         }
+        self.ring.onAction = { [weak self] action in self?.ringPressed(action) }
+        self.ring.onConnectionChange = { [weak self] _ in self?.syncRingHold() }
     }
 
     /// RR-545: a tapped reply notification opens that agent's chat on the Agents tab.
@@ -256,6 +264,77 @@ final class AppModel {
         }
     }
 
+    // MARK: - Relay Ring (RR-616)
+
+    /// One press of a Relay Ring button, with the haptic of the matching
+    /// on-screen control. The screen follows the voice layer's state as it
+    /// does for those controls.
+    func ringPressed(_ action: RingAction) {
+        guard let voice else {
+            RelayHaptics.failure()
+            return
+        }
+        let context = RingCommand.Context(isTalking: voice.isListening,
+                                          isPlaying: voice.isSpeaking || voice.isPreparing,
+                                          hasWaiting: !voice.waitingSeqs.isEmpty)
+        let command = RingCommand.decide(action, context)
+        LifecycleLog.note("ring \(action) \(command) foreground \(isForeground)")
+        switch command {
+        case .startTalking:
+            guard remoteMode else {
+                // The Mac owns the microphone.
+                RelayHaptics.failure()
+                return
+            }
+            voice.pressToTalkBegan(agent: agents.selected)
+            RelayHaptics.press()
+        case .sendTalking:
+            voice.pressToTalkEnded()
+            RelayHaptics.release()
+        case .cancelTalking:
+            voice.cancelTalking()
+            RelayHaptics.tap()
+        case .play:
+            voice.play()
+            RelayHaptics.tap()
+        case .replay:
+            agents.replayRequested(for: agents.selected)
+            voice.replay(agent: agents.selected)
+            RelayHaptics.tap()
+        case .stopPlayback:
+            // As the Stop control: the selected agent and the one playing.
+            var targets = [agents.selected]
+            if let playing = agents.agent(ofSeq: voice.currentSeq), playing != agents.selected {
+                targets.append(playing)
+            }
+            voice.stop(agents: targets)
+            RelayHaptics.tap()
+        case .nothing:
+            break
+        }
+    }
+
+    /// Away from the app with a ring connected, holds the audio session, so a
+    /// Record press can start the microphone with the phone locked, and keeps
+    /// the channel to the Mac open, so the request can be sent. Released in
+    /// the foreground and when the ring goes away.
+    private func syncRingHold() {
+        // A launch iOS made in the background for the ring has no scene phase change.
+        let away = !isForeground || UIApplication.shared.applicationState == .background
+        let wanted = away && ring.isConnected && isSessionUsable
+        guard wanted != ringHeld else { return }
+        if wanted {
+            ringHeld = voice?.setKeepAlive(true, for: .relayRing) ?? false
+            LifecycleLog.note("background: ring hold \(ringHeld)")
+            if ringHeld { session?.start() }
+        } else {
+            // Cleared first, so the release that makes the audio idle closes
+            // the channel unless something else keeps it.
+            ringHeld = false
+            voice?.setKeepAlive(false, for: .relayRing)
+        }
+    }
+
     /// Keeps the agents' state current whichever tab is on screen, so a
     /// waiting spoken message goes as soon as the Mac and its agent are ready.
     /// A session not tried yet is left alone rather than shown unreachable.
@@ -298,6 +377,10 @@ final class AppModel {
     /// Forgets the Mac on this phone. The Mac keeps its `authorized_keys`
     /// line until the device is unpaired in Relay Runner's Settings.
     func forget() {
+        if ringHeld {
+            ringHeld = false
+            voice?.setKeepAlive(false, for: .relayRing)
+        }
         voice?.shutdown()
         voice = nil
         session?.stop()
@@ -317,6 +400,7 @@ final class AppModel {
             if voice != nil { startPhononIfChosen() }
             if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
+            syncRingHold()
             voice?.appBecameActive()
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
@@ -335,9 +419,12 @@ final class AppModel {
             // reply still playing, or an utterance still recording, keeps it
             // open and `audioBecameIdle` closes it afterwards.
             let speaks = backgroundPlayback && remoteMode && playbackMode == .autoPlay
-            let keptAlive = notifier.enteredBackground(sessionUsable: isSessionUsable, backgroundPlayback: speaks)
+            let notifying = notifier.enteredBackground(sessionUsable: isSessionUsable, backgroundPlayback: speaks)
+            // RR-616: a connected ring keeps the session and the channel too.
+            syncRingHold()
+            let keptAlive = notifying || ringHeld
             LifecycleLog.note("background: playback \(speaks) speaking \(notifier.isSpeakingReplies) "
-                              + "notifying \(notifier.isNotifying) audio \(voice?.isAudioActive == true)")
+                              + "notifying \(notifier.isNotifying) ring \(ringHeld) audio \(voice?.isAudioActive == true)")
             // Auto-play waits away from the app, unless replies are spoken there.
             if !notifier.isSpeakingReplies { voice?.pauseAutoPlay() }
             if !keptAlive, voice?.isAudioActive != true {
@@ -412,7 +499,7 @@ final class AppModel {
     }
 
     private func audioBecameIdle() {
-        guard !isForeground, !notifier.isKeepingAlive else { return }
+        guard !isForeground, !notifier.isKeepingAlive, !ringHeld else { return }
         LifecycleLog.note("audio idle in the background: closing the channel")
         saveResumePoint()
         session?.stop()
