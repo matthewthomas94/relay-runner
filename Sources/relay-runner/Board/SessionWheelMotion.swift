@@ -56,9 +56,9 @@ struct SessionWheelPresentation: Equatable {
     }
 
     /// Straight toward the hub from the tile's centre: slot 0 sits at the top
-    /// and the slots run clockwise.
+    /// right (RR-615) and the slots run clockwise.
     func segmentOffset(_ index: Int) -> CGSize {
-        let angle = CGFloat(index) * SessionWheelGeometry.sliceAngle - .pi / 2
+        let angle = SessionWheelGeometry.screenAngle(slot: index) - .pi / 2
         let distance = Self.convergenceDistance * segmentConvergence
         return CGSize(width: -cos(angle) * distance, height: -sin(angle) * distance)
     }
