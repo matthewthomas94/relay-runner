@@ -10,11 +10,12 @@ that cannot act names why (Finish notes first). Nothing is drawn beside the poin
 Near a display edge, the complete wheel and its outer controls move inside the usable
 screen area.
 
-The wheel has four segments. RR-614: clockwise from the top they are the session,
-**Terminal**, then **Settings** on the right, **Notetaker** at the bottom and
-**Workspace** on the left. Terminal is drawn with the terminal icon: it opens Workspace on the
+The wheel has four segments, diagonal quadrants with the gaps between them running
+vertically and horizontally through the centre (RR-615). Clockwise they are the session,
+**Terminal**, at the top right, then **Settings** at the bottom right, **Notetaker** at
+the bottom left and **Workspace** at the top left. Every icon stays upright. Terminal is drawn with the terminal icon: it opens Workspace on the
 Terminal tab and never starts a session. Its submenu is a ring of the four agents,
-centred above it, each cell showing only the agent's name: clicking a name starts a
+centred outside it, each cell showing only the agent's name: clicking a name starts a
 stopped agent or switches to a running one. The wheel does not stop agents; Relay
 App's `stop_agent` and the Workspace's terminal tabs do. There is no project picker,
 project page, or **More sessions** slot: the one general session reaches every
@@ -26,8 +27,8 @@ registered project.
   when the Workspace is already open. The wheel stays open and above Workspace,
   even when a tab takes keyboard focus.
 - Hover Workspace to reveal three icon-only controls, from top to bottom (RR-614):
-  **New ticket** (ticket plus) opens the Workspace on Work with the lane header's
-  create-ticket modal for the project it shows; **New project** (folder plus) and
+  **New ticket** (square pen) opens the Workspace on Work with the lane header's
+  create-ticket modal for the project it shows; **New project** (folder) and
   **Add project** (folder open) run the Workspace's own Create Project and Add
   Existing Project folder pickers. The notch names each in those words, which are
   also their VoiceOver names. New ticket is disabled while the Workspace has no

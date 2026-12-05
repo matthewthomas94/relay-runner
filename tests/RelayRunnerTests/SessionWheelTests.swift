@@ -10,7 +10,7 @@ final class SessionWheelTests: XCTestCase {
     private func session(_ id: String) -> SessionWheelSession { .init(id: id, name: id) }
     private let agents = SessionAgent.allCases
     private var bounds: CGRect { CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter)) }
-    /// RR-614: the Terminal session slot, at the top.
+    /// RR-614: the Terminal session slot, at the top right since RR-615.
     private var sessionSlot: Int { geometry.sessionSlots[0] }
     private func itemPoint(_ index: Int) -> CGPoint {
         let arc = geometry.sessionItemArc(index)
@@ -144,8 +144,9 @@ final class SessionWheelTests: XCTestCase {
         }
     }
 
-    /// RR-614: four segments, clockwise from the top: Terminal, Settings,
-    /// Notetaker, then Workspace on the left. History is gone.
+    /// RR-614: four segments, clockwise: Terminal, Settings, Notetaker, then
+    /// Workspace. History is gone. RR-615: diagonal quadrants, Terminal at the
+    /// top right, turned 45° clockwise.
     func testRootHasFourSegmentsTerminalSettingsNotetakerAndWorkspaceClockwise() {
         let model = SessionWheelModel()
         XCTAssertEqual(geometry.slotCount, 4)
@@ -155,16 +156,16 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual((1..<4).compactMap { model.shortcut(at: $0) }, [.settings, .noteTaker, .workspace])
         XCTAssertEqual(SessionWheelShortcut.allCases.count, 3)
         XCTAssertFalse(SessionWheelShortcut.allCases.map(\.title).contains("History"))
+        XCTAssertEqual(geometry.rotation, .pi / 4, accuracy: 0.0001)
         let positions = (0..<4).map { geometry.position(slot: $0, radius: 119) }
-        // Terminal at the top, Settings on the right, Notetaker at the bottom, Workspace on the left.
-        XCTAssertEqual(positions[0].x, geometry.center.x, accuracy: 0.0001)
-        XCTAssertLessThan(positions[0].y, geometry.center.y)
-        XCTAssertGreaterThan(positions[1].x, geometry.center.x)
-        XCTAssertEqual(positions[1].y, geometry.center.y, accuracy: 0.0001)
-        XCTAssertEqual(positions[2].x, geometry.center.x, accuracy: 0.0001)
-        XCTAssertGreaterThan(positions[2].y, geometry.center.y)
-        XCTAssertLessThan(positions[3].x, geometry.center.x)
-        XCTAssertEqual(positions[3].y, geometry.center.y, accuracy: 0.0001)
+        // Terminal top right, Settings bottom right, Notetaker bottom left,
+        // Workspace top left, each on its quadrant's diagonal.
+        let diagonal = 119 / 2.squareRoot()
+        let quadrants: [(x: CGFloat, y: CGFloat)] = [(1, -1), (1, 1), (-1, 1), (-1, -1)]
+        for (slot, quadrant) in quadrants.enumerated() {
+            XCTAssertEqual(positions[slot].x, geometry.center.x + quadrant.x * diagonal, accuracy: 0.0001, "slot \(slot)")
+            XCTAssertEqual(positions[slot].y, geometry.center.y + quadrant.y * diagonal, accuracy: 0.0001, "slot \(slot)")
+        }
         XCTAssertEqual(SessionWheelShortcut.workspace.title, "Workspace")
         XCTAssertEqual(SessionWheelShortcut.settings.title, "Settings")
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
@@ -200,6 +201,39 @@ final class SessionWheelTests: XCTestCase {
                     XCTAssertEqual(model.hoverDescriptor(at: point), names[slot])
                     XCTAssertEqual(SessionWheelHaptics.target(at: point, model: model), .slot(slot))
                 }
+            }
+        }
+    }
+
+    /// RR-615: hit testing in plain screen terms. Each quadrant owns its
+    /// diagonal and both sides of it up to the vertical and horizontal gaps
+    /// through the hub, which belong to the quadrants either side.
+    func testEachQuadrantIsHitAtItsCentreAndNearBothEdges() {
+        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
+        // Screen angles clockwise from straight up: each quadrant's anticlockwise edge.
+        let edges: [CGFloat] = [0, .pi / 2, .pi, 3 * .pi / 2]
+        let near = (geometry.segmentGap / 2 + 3) / geometry.segmentInnerRadius
+        for (slot, edge) in edges.enumerated() {
+            for angle in [edge + near, edge + .pi / 4, edge + .pi / 2 - near] {
+                for radius in [geometry.segmentInnerRadius + 4, 119, geometry.segmentOuterRadius - 4] {
+                    let point = CGPoint(x: geometry.center.x + sin(angle) * radius,
+                                        y: geometry.center.y - cos(angle) * radius)
+                    XCTAssertEqual(geometry.slot(at: point), slot, "slot \(slot), angle \(angle), radius \(radius)")
+                    let model = SessionWheelModel()
+                    model.hover(at: point)
+                    XCTAssertEqual(model.hoveredSlot, slot)
+                    XCTAssertEqual(model.hoverDescriptor(at: point), names[slot])
+                    XCTAssertEqual(SessionWheelHaptics.target(at: point, model: model), .slot(slot),
+                                   "slot \(slot), angle \(angle), radius \(radius)")
+                }
+            }
+            // The gap on the axis is inside the wheel but on no tile.
+            let gap = CGPoint(x: geometry.center.x + sin(edge) * 119, y: geometry.center.y - cos(edge) * 119)
+            XCTAssertTrue(geometry.contains(gap))
+            for other in 0..<geometry.slotCount {
+                XCTAssertFalse(SessionWheelSector(slot: other, innerRadius: geometry.segmentInnerRadius,
+                                                  outerRadius: geometry.segmentOuterRadius)
+                    .path(in: bounds).contains(gap), "The gap at \(edge) is clear of slot \(other)")
             }
         }
     }
@@ -337,7 +371,7 @@ final class SessionWheelTests: XCTestCase {
                               offset: geometry.actionOffset($0.rawValue))
         }
         XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "Pause/Resume, Start/Save, Cancel read left to right")
-        XCTAssertTrue(positions.allSatisfy { $0.y > geometry.center.y + geometry.wheelRadius / 2 }, "Along the bottom")
+        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y > geometry.center.y }, "Bottom left")
         XCTAssertEqual(SessionWheelNoteAction.pause.title(for: .paused), "Resume Notetaker")
         XCTAssertEqual(SessionWheelNoteAction.pause.symbol(for: .paused), .play)
         XCTAssertEqual(SessionWheelNoteAction.pause.symbol(for: .recording), .pause)
@@ -390,14 +424,16 @@ final class SessionWheelTests: XCTestCase {
 
     /// RR-614: the Workspace slice's submenu: three icon-only actions whose
     /// short captions name them in the notch and to VoiceOver, reading top to
-    /// bottom down the left side.
+    /// bottom down the top-left quadrant (RR-615).
     func testWorkspaceSubmenuHasThreeIconActionsReadingDownTheLeft() throws {
         XCTAssertEqual(SessionWheelWorkspaceAction.allCases, [.newTicket, .newProject, .addProject])
         XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.caption), ["New ticket", "New project", "Add project"])
         XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.title),
                        ["Create new ticket", "Create new project", "Add existing project"])
-        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.symbol), [.ticketPlus, .folderPlus, .folderOpen])
-        XCTAssertEqual(LucideIcon.ticketPlus.rawValue, "ticket-plus")
+        // RR-615: New ticket is a square pen and New project a plain folder.
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.symbol), [.squarePen, .folder, .folderOpen])
+        XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.symbol.rawValue), ["square-pen", "folder", "folder-open"])
+        XCTAssertNil(LucideIcon(rawValue: "ticket-plus"), "No longer bundled")
         for action in SessionWheelWorkspaceAction.allCases {
             XCTAssertTrue(NotchHoverDescriptor.isValid(action.caption), action.caption)
             XCTAssertLessThanOrEqual(action.caption.split(separator: " ").count, 3)
@@ -407,7 +443,7 @@ final class SessionWheelTests: XCTestCase {
                               offset: geometry.actionOffset($0.rawValue))
         }
         XCTAssertEqual(positions.map(\.y), positions.map(\.y).sorted(), "New ticket, New project, Add project read down")
-        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x - geometry.wheelRadius / 2 }, "Along the left")
+        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y < geometry.center.y }, "Top left")
         // Icons only: the cells pass a symbol and no label glyphs.
         let source = try String(contentsOfFile: #filePath
             .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
@@ -570,25 +606,29 @@ final class SessionWheelTests: XCTestCase {
         }
     }
 
-    func testContourLabelsStayUprightAndFitInsideEveryThinActionSegment() {
-        let bounds = CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter))
+    /// RR-615: submenu icons are drawn upright wherever their cell sits, and
+    /// each icon, with padding, fits inside its thin cell.
+    func testSubmenuIconsStayUprightAndFitInsideEveryThinActionSegment() throws {
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/Board/SessionWheelView.swift"), encoding: .utf8)
+        let button = try XCTUnwrap(source.range(of: "private func submenuButton"))
+        let end = try XCTUnwrap(source.range(of: "private var hub", range: button.upperBound..<source.endIndex))
+        XCTAssertFalse(source[button.lowerBound..<end.lowerBound].contains("rotationEffect"), "Submenu icons are upright")
+        let half = SessionWheelView.submenuIconSize / 2 + 2
         for slot in 0..<geometry.slotCount {
-            for action in 0..<3 {
-                let rotation = geometry.actionLabelRotation(slot: slot, index: action)
-                let center = geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(action))
-                XCTAssertLessThanOrEqual(abs(rotation), .pi / 2, "Labels must never turn upside down")
-                let radialAngle = CGFloat(slot) * geometry.sliceAngle + geometry.actionOffset(action)
-                XCTAssertEqual(sin(radialAngle) * cos(rotation) - cos(radialAngle) * sin(rotation), 0, accuracy: 0.0001)
-                let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                               outerRadius: geometry.actionOuterRadius, subdivision: action)
-                // Include padding in the check so the labels do not crowd the rounded edges.
-                let halfWidth = geometry.actionLabelSize.width / 2 + 2
-                let halfHeight = geometry.actionLabelSize.height / 2 + 2
-                for x in [-halfWidth, halfWidth] {
-                    for y in [-halfHeight, halfHeight] {
-                        let corner = CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation),
-                                             y: center.y + x * sin(rotation) + y * cos(rotation))
-                        XCTAssertTrue(shape.path(in: bounds).contains(corner), "Label clips at slot \(slot), action \(action)")
+            for (subdivisions, indices) in [(3, Array(0..<3)), (SessionWheelSettingsControl.subdivisionCount, [4, 5])] {
+                for index in indices {
+                    let center = geometry.position(slot: slot, radius: geometry.actionRadius,
+                                                   offset: geometry.actionOffset(index, subdivisions: subdivisions))
+                    let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
+                                                   outerRadius: geometry.actionOuterRadius, subdivision: index,
+                                                   subdivisions: subdivisions).path(in: bounds)
+                    for x in [-half, half] {
+                        for y in [-half, half] {
+                            XCTAssertTrue(shape.contains(CGPoint(x: center.x + x, y: center.y + y)),
+                                          "Icon clips at slot \(slot), cell \(index) of \(subdivisions)")
+                        }
                     }
                 }
             }
@@ -837,12 +877,18 @@ final class SessionWheelTests: XCTestCase {
             XCTAssertEqual(SessionWheelIntensity.shortestTurn(from: rotations[index - 1], to: rotations[index]),
                            geometry.sessionItemArc(index).width, accuracy: 0.0001, "No turn-over before item \(index)")
         }
-        // RR-614: above the top slice the names read left to right, upright,
-        // with their tops facing out of the wheel.
+        // RR-615: the ring is centred on the top-right quadrant, its names
+        // reading clockwise from Puck near the top down to Sky near the right,
+        // tops facing out of the wheel.
         let points = (0..<4).map { geometry.sessionAgentLayout($0, label: agents[$0].name).label.point }
-        XCTAssertEqual(points.map(\.x), points.map(\.x).sorted(), "Puck on the left, Sky on the right")
-        XCTAssertTrue(points.allSatisfy { $0.y < geometry.center.y - geometry.wheelRadius / 2 }, "Above the top slice")
-        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(points.map(\.x), points.map(\.x).sorted(), "Puck first, Sky last")
+        XCTAssertEqual(points.map(\.y), points.map(\.y).sorted(), "Running down the top-right arc")
+        XCTAssertTrue(points.allSatisfy { $0.x > geometry.center.x && $0.y < geometry.center.y }, "Top right")
+        let first = geometry.sessionItemArc(0), last = geometry.sessionItemArc(3)
+        XCTAssertEqual(first.start + last.start + last.width, 0, accuracy: 0.0001, "Centred on its quadrant")
+        let middle = geometry.position(slot: sessionSlot, radius: geometry.actionRadius)
+        XCTAssertEqual(middle.x - geometry.center.x, geometry.center.y - middle.y, accuracy: 0.0001, "On the diagonal")
+        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), .pi / 4, accuracy: 0.0001)
     }
 
     func testWorkspaceGlyphUsesNotchColoursAndMotionForEveryStatus() {

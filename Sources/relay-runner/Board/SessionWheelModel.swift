@@ -58,8 +58,9 @@ struct SessionWheelAgent: Identifiable, Equatable {
     var labelAction: SessionWheelAgentAction { isRunning ? .switchTo(agent) : .start(agent) }
 }
 
-/// RR-614: clockwise from the top: the Terminal session slot, then Settings,
-/// Notetaker, and Workspace on the left.
+/// RR-614: clockwise from the Terminal session slot: Settings, Notetaker,
+/// then Workspace. RR-615: the slices are diagonal quadrants, Terminal at the
+/// top right and Workspace at the top left.
 enum SessionWheelShortcut: Int, CaseIterable {
     case settings = 1, noteTaker = 2, workspace = 3
 
@@ -97,7 +98,7 @@ enum SessionWheelSessionSlot {
 }
 
 /// RR-614: the Workspace slice's submenu. Its clockwise subdivisions climb
-/// the left side, so the arc reads top to bottom against them.
+/// from the left towards the top, so the arc reads top to bottom against them.
 enum SessionWheelWorkspaceAction: Int, CaseIterable {
     case newTicket = 2, newProject = 1, addProject = 0
 
@@ -120,8 +121,8 @@ enum SessionWheelWorkspaceAction: Int, CaseIterable {
 
     var symbol: LucideIcon {
         switch self {
-        case .newTicket: return .ticketPlus
-        case .newProject: return .folderPlus
+        case .newTicket: return .squarePen
+        case .newProject: return .folder
         case .addProject: return .folderOpen
         }
     }
@@ -134,7 +135,7 @@ enum SessionWheelWorkspaceAction: Int, CaseIterable {
 }
 
 enum SessionWheelNoteAction: Int, CaseIterable {
-    // The bottom arc reads left to right, against the clockwise subdivisions.
+    // The lower-left arc reads from the left down to the bottom, against the clockwise subdivisions.
     case pause = 2, recording = 1, cancel = 0
 
     func title(for phase: MeetingNoteCoordinatorPhase) -> String {
@@ -189,8 +190,9 @@ enum SessionWheelSettingsControl: Int, CaseIterable {
     }
 }
 
-/// Maps the curved slider to `awareness.glow_intensity`. Angles use `SessionWheelGeometry.angle(at:)`:
-/// the slider's high end is at the slice's clockwise start and its low end meets Keep Awake.
+/// Maps the curved slider to `awareness.glow_intensity`. Angles use `SessionWheelGeometry.angle(at:)`,
+/// so they already have the wheel's rotation taken out: the slider's high end is at the slice's
+/// clockwise start and its low end meets Keep Awake.
 enum SessionWheelIntensity {
     static let range: ClosedRange<Double> = 0.1...1.0
     static let step = 0.05
@@ -233,8 +235,8 @@ enum SessionWheelIntensity {
 }
 
 enum SessionWheelGeometry {
-    /// RR-614: four segments: the Terminal session slot at the top, then the
-    /// three shortcuts clockwise.
+    /// RR-614: four segments: the Terminal session slot, then the three
+    /// shortcuts clockwise.
     static let slotCount = 4
     static let sessionSlots = [0]
     static let diameter: CGFloat = 528
@@ -253,10 +255,25 @@ enum SessionWheelGeometry {
     static let actionLabelSize = CGSize(width: 52, height: 21)
     static let center = CGPoint(x: diameter / 2, y: diameter / 2)
     static let sliceAngle = 2 * CGFloat.pi / CGFloat(slotCount)
+    /// RR-615: the whole wheel's turn clockwise from straight up. Slot 0's
+    /// centre sits this far round, so the slices are diagonal quadrants and the
+    /// gaps between them run vertically and horizontally through the hub.
+    /// Every slot angle goes through `screenAngle(slot:offset:)`.
+    static let rotation: CGFloat = .pi / 4
 
+    /// The on-screen angle, clockwise from straight up, of `offset` from slot
+    /// `slot`'s centre.
+    static func screenAngle(slot: Int, offset: CGFloat = 0) -> CGFloat {
+        rotation + CGFloat(slot) * sliceAngle + offset
+    }
+
+    /// The wheel's own angle of a point: clockwise, with the rotation taken
+    /// out, and zero at slot 0's anticlockwise edge, so slot `n` covers
+    /// `n * sliceAngle ..< (n + 1) * sliceAngle`.
     static func angle(at point: CGPoint) -> CGFloat {
-        let radians = atan2(point.x - center.x, center.y - point.y) + sliceAngle / 2
-        return (radians + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        let radians = atan2(point.x - center.x, center.y - point.y) - screenAngle(slot: 0) + sliceAngle / 2
+        let turn = 2 * CGFloat.pi
+        return (radians.truncatingRemainder(dividingBy: turn) + turn).truncatingRemainder(dividingBy: turn)
     }
 
     static func slot(at point: CGPoint) -> Int {
@@ -358,7 +375,7 @@ enum SessionWheelGeometry {
         let centre = arc.start + arc.width / 2
         let rotation = sessionLabelRotation(offset: centre)
         // Reading order runs clockwise, or anticlockwise where sessionLabelRotation turns labels over.
-        let direction: CGFloat = cos(rotation - (CGFloat(slot) * sliceAngle + centre)) >= 0 ? 1 : -1
+        let direction: CGFloat = cos(rotation - screenAngle(slot: slot, offset: centre)) >= 0 ? 1 : -1
         let text = trackedLetters(label)
         func place(_ distance: CGFloat) -> (point: CGPoint, rotation: CGFloat) {
             let offset = centre + direction * distance / actionRadius
@@ -403,7 +420,7 @@ enum SessionWheelGeometry {
     }
 
     static func position(slot: Int, radius: CGFloat, offset: CGFloat = 0) -> CGPoint {
-        let angle = CGFloat(slot) * sliceAngle + offset
+        let angle = screenAngle(slot: slot, offset: offset)
         return CGPoint(x: center.x + sin(angle) * radius, y: center.y - cos(angle) * radius)
     }
 
@@ -412,22 +429,18 @@ enum SessionWheelGeometry {
     }
 
     /// Follow the tangent, reversing the lower half so labels stay upright.
-    static func actionLabelRotation(slot: Int, index: Int) -> CGFloat {
-        labelRotation(slot: slot, offset: actionOffset(index))
-    }
-
     static func labelRotation(slot: Int, offset: CGFloat) -> CGFloat {
-        let angle = CGFloat(slot) * sliceAngle + offset
+        let angle = screenAngle(slot: slot, offset: offset)
         return atan2(sin(2 * angle), cos(2 * angle)) / 2
     }
 
     /// RR-613: the agent ring keeps one orientation along its whole arc, so
     /// its names never turn over between two agents where the tangent is
-    /// vertical, as it is on the left. Tops face outward and the names read
-    /// clockwise, unless the ring's slot is on the lower half, where they
-    /// turn over to stay upright.
+    /// vertical, as it is on the right. Tops face outward and the names read
+    /// clockwise, unless the ring's slot centre is on the lower half, where
+    /// they turn over to stay upright.
     static func sessionLabelRotation(offset: CGFloat) -> CGFloat {
-        let centre = CGFloat(sessionSlots.first ?? 0) * sliceAngle
+        let centre = screenAngle(slot: sessionSlots.first ?? 0)
         let rotation = centre + offset - (cos(centre) < -0.001 ? .pi : 0)
         return atan2(sin(rotation), cos(rotation))
     }

@@ -31,7 +31,11 @@ final class SessionWheelMotionTests: XCTestCase {
             let sine = (inward.dx * offset.height - inward.dy * offset.width)
                 / (hypot(inward.dx, inward.dy) * length)
             XCTAssertEqual(sine, 0, accuracy: 0.001, "Tile \(index) heads straight for the hub")
+            // RR-615: diagonal quadrants converge diagonally.
+            XCTAssertEqual(abs(offset.width), abs(offset.height), accuracy: 0.001, "Tile \(index) moves diagonally")
             let first = convergence.segmentOffset(0)
+            XCTAssertLessThan(first.width, 0, "Terminal, top right, moves left")
+            XCTAssertGreaterThan(first.height, 0, "and down toward the hub")
             XCTAssertEqual(length, hypot(first.width, first.height), accuracy: 0.001,
                            "Every tile travels the same distance")
         }

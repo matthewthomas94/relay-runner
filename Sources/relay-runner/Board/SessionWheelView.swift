@@ -324,6 +324,7 @@ struct SessionWheelView: View {
                                        subdivision: SessionWheelSettingsControl.intensity.rawValue,
                                        span: SessionWheelSettingsControl.intensity.span,
                                        subdivisions: SessionWheelSettingsControl.subdivisionCount)
+        // Slider angles are the wheel's own (`angle(at:)`), rotation taken out.
         let thumb = SessionWheelIntensity.angle(for: value)
         let highEnd = CGFloat(slot) * geometry.sliceAngle
         let lowEnd = highEnd + geometry.sliceAngle * 2 / 3
@@ -467,7 +468,7 @@ struct SessionWheelView: View {
                     .frame(width: geometry.actionLabelSize.width, height: geometry.actionLabelSize.height)
                     .foregroundStyle(foreground)
                     .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isOn)
-                    .rotationEffect(.radians(geometry.labelRotation(slot: slot, offset: offset)))
+                    // RR-615: icons stay upright wherever their cell sits on the arc.
                     .position(geometry.position(slot: slot, radius: geometry.actionRadius, offset: offset))
                 }
                 if let attentionDot {
@@ -580,12 +581,14 @@ struct SessionWheelSector: Shape {
         let halfGap = SessionWheelGeometry.segmentGap / 2 - padding
         let width: CGFloat
         let start: CGFloat
+        // Screen angles here run clockwise from the +x axis, a quarter turn behind the wheel's.
+        let centre = SessionWheelGeometry.screenAngle(slot: slot) - .pi / 2
         if let arcStart, let arcWidth {
             width = arcWidth
-            start = CGFloat(slot) * step - .pi / 2 + arcStart
+            start = centre + arcStart
         } else {
             width = subdivision == nil ? step : subdivisionWidth * CGFloat(span)
-            start = CGFloat(slot) * step - .pi / 2 - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
+            start = centre - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
         }
         let end = start + width
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -625,12 +628,13 @@ struct SessionWheelSector: Shape {
 }
 
 /// The slider's radial thumb, inset from both edges of the outer arc.
+/// `angle` is the wheel's own, from `SessionWheelGeometry.angle(at:)`.
 struct SessionWheelThumb: Shape {
     let angle: CGFloat
 
     func path(in rect: CGRect) -> Path {
         let geometry = SessionWheelGeometry.self
-        let screen = angle - .pi / 2 - geometry.sliceAngle / 2
+        let screen = geometry.screenAngle(slot: 0, offset: angle - geometry.sliceAngle / 2) - .pi / 2
         let center = CGPoint(x: rect.midX, y: rect.midY)
         func point(_ radius: CGFloat) -> CGPoint {
             CGPoint(x: center.x + radius * cos(screen), y: center.y + radius * sin(screen))
