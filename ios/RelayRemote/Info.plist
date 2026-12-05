@@ -26,6 +26,8 @@
 	<array>
 		<string>_ssh._tcp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Relay Remote connects to your Relay Ring so its buttons can start talking, play replies and cancel.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Relay Remote uses the camera to scan the pairing code Relay Runner shows on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
@@ -47,6 +49,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>bluetooth-central</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

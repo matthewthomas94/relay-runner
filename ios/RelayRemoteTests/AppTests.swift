@@ -9,14 +9,16 @@ final class AppTests: XCTestCase {
     func testInfoPlistDeclaresUsageStringsAndBonjourServices() {
         let info = Bundle.main.infoDictionary ?? [:]
         for key in ["NSMicrophoneUsageDescription",
-                    "NSLocalNetworkUsageDescription", "NSCameraUsageDescription"] {
+                    "NSLocalNetworkUsageDescription", "NSCameraUsageDescription",
+                    "NSBluetoothAlwaysUsageDescription"] {
             XCTAssertFalse((info[key] as? String ?? "").isEmpty, key)
         }
         XCTAssertNil(info["NSSpeechRecognitionUsageDescription"],
                      "SpeechTranscriber needs only the microphone; nothing uses SFSpeechRecognizer")
         XCTAssertEqual(info["NSBonjourServices"] as? [String], ["_ssh._tcp"])
-        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio"],
-                       "audio keeps a reply playing with the screen locked; the session is active only while recording or playing")
+        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central"],
+                       "audio keeps a reply playing with the screen locked; the session is active only while recording or playing; "
+                       + "bluetooth-central (RR-616) reconnects the Relay Ring and delivers its presses in the background")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Relay Remote")
     }
 

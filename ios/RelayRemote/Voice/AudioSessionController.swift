@@ -10,6 +10,10 @@ enum KeepAliveReason: Hashable {
     case replyNotifications
     /// RR-568: Background playback is on, so replies are spoken away from the app.
     case backgroundPlayback
+    /// RR-616: a Relay Ring is connected. iOS starts the microphone from the
+    /// background only for an app whose audio session is already active, so
+    /// the hold is what lets a ring press start talking with the phone locked.
+    case relayRing
 }
 
 /// Owns the shared `AVAudioSession`. The session is active while the app
@@ -146,6 +150,8 @@ final class AudioSessionController {
                 try RelayPerf.measure("TalkAudioSession") { try Self.applyVoice(AVAudioSession.sharedInstance()) }
             }.value
         } catch {
+            // RR-616: names what iOS refused, for example recording from the background.
+            LifecycleLog.note("audio session voice failed: \((error as NSError).code)")
             recording = false
             updateSilence()
             throw error
