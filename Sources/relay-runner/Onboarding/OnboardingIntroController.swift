@@ -86,11 +86,13 @@ protocol OnboardingIntroPresenting: AnyObject {
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void,
                               finishLaterAction: (() -> Void)?)
+    /// RR-620: `continueAction` is the signed-in step's Continue; nil while
+    /// not signed in.
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void)
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void,
                                  continueWithoutSignInAction: (() -> Void)?)
     /// Shows the provider's login command running in the embedded terminal.
@@ -155,12 +157,12 @@ extension OnboardingIntroPresenting {
 
     /// Presenters without a "Continue without sign-in" affordance ignore it.
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void,
                                  continueWithoutSignInAction: (() -> Void)?) {
         presentAgentLoginPrompt(
             presentation,
-            fullyRendered: fullyRendered,
+            continueAction: continueAction,
             signInAction: signInAction
         )
     }
@@ -231,7 +233,6 @@ enum OnboardingPromptTiming {
     static let typingInterval: TimeInterval = 0.065 / 2.25
     static let initialHold: TimeInterval = 0.36
     static let finalHold: TimeInterval = 0.32
-    static let agentLoginDwell: TimeInterval = 1.25
 }
 
 enum OnboardingPostTitleTransition {
@@ -859,18 +860,18 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void) {
         presentAgentLoginPrompt(
             presentation,
-            fullyRendered: fullyRendered,
+            continueAction: continueAction,
             signInAction: signInAction,
             continueWithoutSignInAction: nil
         )
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void,
                                  continueWithoutSignInAction: (() -> Void)?) {
         timelineTimer?.invalidate()
@@ -882,7 +883,7 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         surface.rootView.showAgentLoginPrompt(
             presentation,
             transitionFrom: lastPromptText,
-            fullyRendered: fullyRendered,
+            continueAction: continueAction,
             signInAction: signInAction,
             continueWithoutSignInAction: continueWithoutSignInAction
         )
@@ -1307,7 +1308,7 @@ final class OnboardingIntroRootView: NSView {
 
     func showAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
                               transitionFrom: String,
-                              fullyRendered: @escaping () -> Void,
+                              continueAction: (() -> Void)?,
                               signInAction: @escaping () -> Void,
                               continueWithoutSignInAction: (() -> Void)? = nil) {
         runtimeModel = nil
@@ -1320,10 +1321,10 @@ final class OnboardingIntroRootView: NSView {
                 OnboardingIntroAgentLoginPromptView(
                     presentation: presentation,
                     signInAction: signInAction,
+                    continueAction: continueAction,
                     finishLaterAction: continueWithoutSignInAction
                 )
-            ),
-            completion: fullyRendered
+            )
         )
     }
 
@@ -2201,8 +2202,12 @@ struct OnboardingFinishLaterButton: View {
 struct OnboardingIntroAgentLoginPromptView: View {
     let presentation: OnboardingAgentLoginPromptPresentation
     let signInAction: () -> Void
+    /// RR-620: the signed-in step's Continue.
+    var continueAction: (() -> Void)? = nil
     var finishLaterAction: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let signInAgainTitle = "Sign in again"
 
     /// RR-514: the step's one line under the title. A failed attempt puts its
     /// reason here in place of the subtitle; nothing else is shown.
@@ -2235,10 +2240,20 @@ struct OnboardingIntroAgentLoginPromptView: View {
 
                 ZStack {
                     if presentation.signedIn {
-                        Text("Signed in.")
-                            .font(AppTypography.font(.body))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .transition(.relayReplacing(.text))
+                        VStack(spacing: 24) {
+                            Text("Signed in.")
+                                .font(AppTypography.font(.body))
+                                .foregroundStyle(.white.opacity(0.72))
+                            if let continueAction {
+                                OnboardingIntroWhiteActionButton(title: "Continue", action: continueAction)
+                            }
+                            Button(Self.signInAgainTitle, action: signInAction)
+                                .buttonStyle(.graphicalPress)
+                                .font(AppTypography.font(.body))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .accessibilityHint("Signs in to \(presentation.provider.displayName) again")
+                        }
+                        .transition(.relayReplacing(.element))
                     } else {
                         VStack(spacing: 24) {
                             OnboardingIntroWhiteActionButton(

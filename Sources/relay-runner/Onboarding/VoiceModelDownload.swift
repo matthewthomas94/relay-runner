@@ -82,17 +82,18 @@ final class VoiceModelDownload {
         }
     }
 
-    /// Starts the download, or joins the one running. Answers on the main thread.
-    func ensure(completion: @escaping (Result<Void, Error>) -> Void) {
+    /// Starts the download, or joins the one running. Answers on the main
+    /// thread. RR-620: `redownload` fetches files already in place again.
+    func ensure(redownload: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
         waiting.append(completion)
         guard task == nil else { return }
-        state = .downloading(received: RelayDownloader.bytesOnDisk(files))
+        state = .downloading(received: RelayDownloader.bytesOnDisk(files, countingPlaced: !redownload))
         let files = files
         let downloader = downloader
         task = Task.detached { [weak self] in
             let result: Result<Void, Error>
             do {
-                try await downloader.download(files) { received in
+                try await downloader.download(files, redownload: redownload) { received in
                     DispatchQueue.main.async {
                         guard let self, case .downloading = self.state else { return }
                         self.state = .downloading(received: received)

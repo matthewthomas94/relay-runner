@@ -164,13 +164,15 @@ enum SetupReadinessItems {
         provider: GeneralConfig.AgentProvider,
         install: ProviderCLIInstall.State
     ) -> SetupItemState {
+        // RR-620: onboarding installs the CLI again even when it is in
+        // place, and that install shows too.
         switch install {
         case .idle, .finished:
             return probed
         case .working(let installing, let message):
-            return installing == provider && !probed.isReady ? .installing(message) : probed
+            return installing == provider ? .installing(message) : probed
         case .downloading(let received, let total):
-            return probed.isReady || provider != .claude
+            return provider != .claude
                 ? probed
                 : .installing("\(RelayDownloadError.size(received)) of \(RelayDownloadError.size(total))")
         case .failed(let failed, let message):

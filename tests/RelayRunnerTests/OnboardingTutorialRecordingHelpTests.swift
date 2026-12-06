@@ -500,7 +500,6 @@ final class OnboardingTutorialRecordingHelpTests: XCTestCase {
             onOpenExternalWindow: onOpenExternalWindow,
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true },
             scheduleWorkspaceOpenAfterTutorialDismissal: { $0() },
             tutorialSpeechReadiness: speechReadiness,
@@ -546,7 +545,7 @@ private final class FakeClock {
 
 private final class InstalledRuntime: OnboardingRuntimeInstalling {
     var status: RelaySetupInstaller.Status = .succeeded
-    func install(for provider: GeneralConfig.AgentProvider?) {}
+    func install(for provider: GeneralConfig.AgentProvider?, reinstall: Bool) {}
 }
 
 private final class RecordingIntroPresenter: OnboardingIntroPresenting {
@@ -569,7 +568,7 @@ private final class RecordingIntroPresenter: OnboardingIntroPresenting {
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void) {}
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void) {}
     func presentAgentLoginTerminal(_ login: any ProviderLoginRunning,
                                    cancelAction: @escaping () -> Void) {}
