@@ -79,6 +79,8 @@ struct RelayAppCommandHost {
     var exportDiagnostics: @MainActor () async -> Result<URL, RelayAppCommandError> = {
         .failure(RelayAppCommandError("Diagnostics export is not available."))
     }
+    /// RR-617: shows a snippet in the notch's card, never spoken.
+    var showSnippet: (RelayRemoteSnippet, SessionAgent?) -> Void = { _, _ in }
     /// False once the app that supplies these closures is gone; every command then refuses.
     var isAvailable: () -> Bool = { true }
 }
@@ -106,6 +108,8 @@ protocol RelayAppCommandOwner: AnyObject {
     @MainActor func checkRelayAppUpdate() async -> RelayAppUpdateStatus
     func installRelayAppUpdate() -> String?
     @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError>
+    /// RR-617: the notch's snippet card.
+    func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?)
 }
 
 extension RelayAppCommandHost {
@@ -148,6 +152,7 @@ extension RelayAppCommandHost {
                 guard let owner else { return .failure(RelayAppCommandError(Self.quittingMessage)) }
                 return await owner.exportRelayAppDiagnostics()
             },
+            showSnippet: { [weak owner] snippet, agent in owner?.showRelayAppSnippet(snippet, agent: agent) },
             isAvailable: { [weak owner] in owner != nil }
         )
     }
@@ -167,7 +172,7 @@ final class RelayAppCommands {
         "list_projects", "select_project", "start_session", "end_session",
         "relay_remote_devices", "relay_remote_unpair", "relay_remote_begin_pairing",
         "relay_remote_pending_approval", "relay_remote_approve", "relay_remote_deny",
-        "keep_awake", "set_working_on", "relay_remote_send_media",
+        "keep_awake", "set_working_on", "relay_remote_send_media", "send_snippet",
         "switch_agent", "stop_agent", "notetaker", "close_workspace",
         "check_for_update", "install_update", "export_diagnostics",
     ]
@@ -326,6 +331,9 @@ final class RelayAppCommands {
         case "relay_remote_send_media":
             try a.only(["path", "caption", "agent"])
             return try await sendMedia(a)
+        case "send_snippet":
+            try a.only(["text", "title", "language", "agent"])
+            return try await sendSnippet(a)
         case "keep_awake":
             try a.only(["on"])
             guard let on = try a.bool("on") else { throw RelayAppCommandError("keep_awake needs on: true or false.") }
@@ -545,6 +553,53 @@ final class RelayAppCommands {
             "message": message,
         ]
         if let agent { result["agent"] = agent.slug }
+        return result
+    }
+
+    /// RR-617: text the user can copy, never spoken: shown at once in the
+    /// notch's card on the Mac, and sent to `agent`'s conversation on the
+    /// phone through the media outbox, queued while no phone is connected.
+    private func sendSnippet(_ a: Arguments) async throws -> [String: Any] {
+        guard let text = try a.optionalText("text") else { throw RelayAppCommandError("send_snippet needs text.") }
+        let title = try a.optionalText("title")
+        let language = try a.optionalText("language")
+        var agent: SessionAgent?
+        if let given = try a.string("agent") {
+            guard let known = SessionAgent(choice: given) else {
+                throw RelayAppCommandError("Unknown agent '\(given)'. Choose Puck, Isabella, George or Sky.")
+            }
+            agent = known
+        }
+        let snippet: RelayRemoteSnippet
+        do {
+            snippet = try RelayRemoteSnippet(text: text, title: title, language: language)
+        } catch let refusal as RelayRemoteMediaFile.Refusal {
+            throw RelayAppCommandError(refusal.message)
+        }
+        host.showSnippet(snippet, agent)
+        guard let media else { throw RelayAppCommandError("Sending snippets to Relay Remote is not available.") }
+        let sent: RelayRemoteMedia.Sent
+        do {
+            sent = try await media.send(snippet, agent: agent?.slug)
+        } catch let refusal as RelayRemoteMediaFile.Refusal {
+            throw RelayAppCommandError(refusal.message)
+        }
+        let phone: String
+        switch sent.delivery {
+        case .delivered: phone = "The phone has it in the conversation, with Copy."
+        case .sending: phone = "The phone is receiving it. It stays on this Mac until the phone confirms it."
+        case .queued: phone = "No phone has taken it yet. It waits on this Mac for up to 24 hours and goes out when the phone next connects."
+        }
+        var result: [String: Any] = [
+            "status": sent.delivery.rawValue,
+            "media_id": sent.header.mediaId,
+            "byte_size": sent.header.byteSize,
+            "shown_on_mac": true,
+            "spoken": false,
+            "message": "Shown in the notch on the Mac with Copy. \(phone) Nothing was spoken: say only what you sent, such as \"I've sent you the command to copy\".",
+        ]
+        if let agent { result["agent"] = agent.slug }
+        if let title = snippet.title { result["title"] = title }
         return result
     }
 

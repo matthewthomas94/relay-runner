@@ -146,6 +146,34 @@ final class RelayDownloaderTests: XCTestCase {
         XCTAssertTrue(server.requests.isEmpty)
     }
 
+    /// RR-620: onboarding downloads a verified file again, from its first byte.
+    func testRedownloadFetchesAVerifiedFileInPlaceAgain() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try body.write(to: file.destination)
+        let reported = ProgressLog()
+
+        try await downloader().download([file], redownload: true) { reported.append($0) }
+
+        try assertPlaced()
+        XCTAssertEqual(server.requests.map(\.range), [nil])
+        XCTAssertEqual(reported.values.first, 0, "progress starts from nothing, not from the old copy")
+        XCTAssertEqual(reported.values.last, Int64(body.count))
+    }
+
+    /// A download again that fails leaves the copy in place untouched.
+    func testFailedRedownloadKeepsTheFileInPlace() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try body.write(to: file.destination)
+        server.plan = [.corrupt, .corrupt, .corrupt]
+
+        do {
+            try await downloader().download([file], redownload: true)
+            XCTFail("a checksum that never matches fails")
+        } catch {}
+
+        XCTAssertEqual(try Data(contentsOf: file.destination), body)
+    }
+
     func testChecksumThatNeverMatchesFailsWithoutPlacingAnything() async throws {
         server.plan = [.corrupt, .corrupt, .corrupt]
 
@@ -348,6 +376,25 @@ final class RelayDownloaderTests: XCTestCase {
         XCTAssertTrue(model.isInstalled)
         XCTAssertEqual(model.state, .finished)
         XCTAssertEqual(model.receivedBytes, Int64(body.count))
+    }
+
+    /// RR-620: onboarding's voice model download runs again over a model in place.
+    func testVoiceModelRedownloadStartsFromNothingAndFinishes() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try body.write(to: file.destination)
+        let model = VoiceModelDownload(files: [file], downloader: downloader())
+        XCTAssertTrue(model.isInstalled)
+
+        let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                model.ensure(redownload: true) { continuation.resume(returning: $0) }
+                XCTAssertEqual(model.state, .downloading(received: 0))
+            }
+        }
+
+        XCTAssertNoThrow(try result.get())
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertEqual(model.state, .finished)
     }
 
     func testVoiceModelStateReportsBytesAndFailures() {

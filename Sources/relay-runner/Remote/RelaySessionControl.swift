@@ -325,6 +325,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let commands: RelayAppCommands?
     private let workspace: RelayRemoteWorkspaceFeed?
     private let media: RelayRemoteMedia?
+    /// RR-617: the previews the phone asks for with `link_preview_request`.
+    private let linkPreviews: RelayLinkPreviews?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -338,13 +340,15 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// (RR-535), so a burst of changes becomes one push.
     /// RR-588: `media` is the outbox of images, GIFs and videos agents send
     /// the phone; this server offers them to each phone connection.
+    /// RR-617: `linkPreviews` answers the phone's `link_preview_request`.
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
-         media: RelayRemoteMedia? = nil, path: String = defaultSocketPath, bridgePath: String = defaultBridgeSocketPath,
-         tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
+         media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil, path: String = defaultSocketPath,
+         bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
         self.commands = commands
         self.workspace = workspace
         self.media = media
+        self.linkPreviews = linkPreviews
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -437,7 +441,10 @@ final class RelaySessionControlServer: @unchecked Sendable {
             client.buffer = Data(client.buffer[client.buffer.index(after: newline)...])
             if !line.isEmpty { lines.append(line) }
         }
-        guard client.buffer.count <= RelayRemoteProtocol.maxLineBytes else { return drop(client) }
+        // RR-617: Relay App's own client may send a 64 KB snippet, which JSON
+        // escaping makes longer than a phone's line; it is local and owner-only.
+        let lineLimit = client.role == .remote ? RelayRemoteProtocol.maxLineBytes : Self.maxAppLineBytes
+        guard client.buffer.count <= lineLimit else { return drop(client) }
         guard !lines.isEmpty else { return }
         var sessionLines: [Data] = []
         var identified = false
@@ -453,6 +460,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
             }
             if client.role == .remote, object?["type"] as? String == "media_ack" {
                 receiveMediaAck(line, from: client)
+            } else if client.role == .remote, object?["type"] as? String == "link_preview_request" {
+                serveLinkPreview(line, to: client)
             } else if isAppCommand {
                 perform(object ?? [:], for: client)
             } else if client.role == .remote, object?["type"] as? String == "workspace_command",
@@ -529,6 +538,28 @@ final class RelaySessionControlServer: @unchecked Sendable {
             media.delivered(header.mediaId)
         case .failed(let reason):
             NSLog("[RelayRemoteMedia] the phone could not take %@: %@", header.mediaId, String(reason.prefix(80)))
+        }
+    }
+
+    // MARK: Link previews (RR-617)
+
+    /// Answers the phone's `link_preview_request` with the page's preview,
+    /// fetched here so the phone never contacts the site. A link that is not
+    /// previewable, or takes longer than `RelayLinkPreviews.timeout`, comes
+    /// back with its URL alone.
+    private func serveLinkPreview(_ line: Data, to client: Client) {
+        guard case .linkPreviewRequest(let request)? = try? FrameCodec.decode(line) else {
+            let reply = try? FrameCodec.encode(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
+            return write([reply].compactMap { $0 }, to: client)
+        }
+        let previews = linkPreviews
+        Task { [self] in
+            let preview = await previews?.preview(for: request.url) ?? LinkPreview(url: request.url)
+            let line = try? FrameCodec.encode(.linkPreview(preview))
+            queue.async { [self] in
+                guard clients[ObjectIdentifier(client)] === client, let line else { return }
+                write([line], to: client)
+            }
         }
     }
 
@@ -641,6 +672,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// media transfer keeps at most `RelayRemoteProtocol.mediaWindow` chunks
     /// here, so only a helper that stopped reading reaches it.
     static let maxPendingBytes = 1024 * 1024
+    /// RR-617: the longest line Relay App's client may send (a 64 KB snippet, escaped).
+    static let maxAppLineBytes = 1024 * 1024
 
     /// Lines go out in order; what the socket cannot take now waits and is
     /// retried shortly. A client that errors, or leaves too much unread, is

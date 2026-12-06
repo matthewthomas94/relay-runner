@@ -78,6 +78,22 @@ enum RingCommand: Equatable {
         var hasWaiting = false
     }
 
+    /// How a Record press opens the microphone.
+    enum TalkRoute: Equatable {
+        /// The app's own recording, as the on-screen Talk control does.
+        case direct
+        /// Through the Push to Talk channel (`RingTalkChannel`): away from the
+        /// app iOS starts the microphone only for a transmission.
+        case pushToTalk
+    }
+
+    /// RR-616: in the app the press records as the Talk control does; away
+    /// from it, through the joined Push to Talk channel. Without one it
+    /// tries the app's own recording, which iOS refuses there.
+    static func talkRoute(away: Bool, channelJoined: Bool) -> TalkRoute {
+        away && channelJoined ? .pushToTalk : .direct
+    }
+
     static func decide(_ action: RingAction, _ context: Context) -> RingCommand {
         switch action {
         case .record:

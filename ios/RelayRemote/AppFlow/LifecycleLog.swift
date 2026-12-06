@@ -1,4 +1,5 @@
 import os
+import UIKit
 
 /// RR-578: what the app does about the background (scene phases, the audio
 /// hold, interruptions and closing the channel), in the unified log under
@@ -10,5 +11,17 @@ enum LifecycleLog {
 
     static func note(_ event: String) {
         logger.notice("\(event, privacy: .public)")
+    }
+
+    /// RR-616: UIKit's application state, which also covers a launch iOS
+    /// made in the background (no scene phase change).
+    @MainActor
+    static var appState: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown"
+        }
     }
 }

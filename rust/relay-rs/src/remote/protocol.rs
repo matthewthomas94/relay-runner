@@ -46,7 +46,7 @@ const TICKET_STATUSES: &[&str] = &["in_progress", "queued", "backlog"];
 const TICKET_DETAIL_STATUSES: &[&str] = &["in_progress", "queued", "backlog", "done"];
 const SETTINGS_ACTIONS: &[&str] = &["get", "set"];
 /// RR-588: what a `media` frame carries.
-const MEDIA_KINDS: &[&str] = &["image", "gif", "video"];
+const MEDIA_KINDS: &[&str] = &["image", "gif", "video", "snippet"];
 /// `speech_coordinator.SPEECH_KINDS` and `SPEECH_SOURCES`.
 const SPEECH_KINDS: &[&str] = &[
     "handoff",
@@ -355,6 +355,8 @@ pub struct Media {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// RR-617: a snippet's language, for display only.
+    pub language: Option<String>,
 }
 
 /// RR-588: one slice of a `media` item's bytes.
@@ -679,6 +681,7 @@ impl Frame {
                 opt(&mut out, "width", &f.width);
                 opt(&mut out, "height", &f.height);
                 opt(&mut out, "duration_ms", &f.duration_ms);
+                opt(&mut out, "language", &f.language);
             }
             Frame::MediaChunk(f) => {
                 out.insert("media_id", f.media_id.as_str());
@@ -976,6 +979,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     opt("width", Int),
                     opt("height", Int),
                     opt("duration_ms", Int),
+                    opt("language", Str),
                 ]
             }
         }
@@ -1479,6 +1483,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             width: int("width"),
             height: int("height"),
             duration_ms: int("duration_ms"),
+            language: os("language"),
         }),
         "media_chunk" => Frame::MediaChunk(MediaChunk {
             media_id: s("media_id"),

@@ -9,6 +9,9 @@ enum ProviderLoginOutcome: Equatable {
     case exited(Int32?)
     /// The person canceled and Relay Runner stopped the login command.
     case cancelled
+    /// RR-619: sign-in worked while the login command was still running: it
+    /// printed its success line, or readiness already passes.
+    case signedIn
 }
 
 /// One provider sign-in that onboarding runs inside Relay Runner (RR-513).
@@ -22,6 +25,9 @@ protocol ProviderLoginRunning: AnyObject {
     /// onboarding can step aside first. `open` is nil when the login command
     /// opened its sign-in page itself; otherwise calling it opens the page.
     var onBrowserHandoff: ((_ open: (() -> Void)?) -> Void)? { get set }
+    /// RR-619: called once, on the main thread, when the login command prints
+    /// its success line. The command may keep running after that.
+    var onSignInReported: (() -> Void)? { get set }
     /// Throws when the embedded terminal cannot start the command.
     /// `onExit` is called once, on the main thread.
     func start(onExit: @escaping (ProviderLoginOutcome) -> Void) throws
@@ -39,13 +45,16 @@ struct ProviderLoginCommand: Equatable {
     var arguments: [String]
     /// Printed into the terminal before the command starts.
     var banner: String
+    /// RR-619: the line the command prints once sign-in has worked.
+    var successLine: String? = nil
 
     static func claude(binary: String) -> ProviderLoginCommand {
         // `auth login` exits on its own, unlike `/login`; `--claudeai` picks
         // subscription sign-in over Console. The gate still rechecks the plan.
         launchShell(
             "exec \(ProcessManager.shellQuoted(binary)) auth login --claudeai",
-            banner: "[Relay Runner] Sign in with the Claude.ai account that has your Pro, Max, Team or Enterprise subscription. Relay Runner does not use Anthropic Console or API billing."
+            banner: "[Relay Runner] Sign in with the Claude.ai account that has your Pro, Max, Team or Enterprise subscription. Relay Runner does not use Anthropic Console or API billing.",
+            successLine: "Login successful."
         )
     }
 
@@ -53,7 +62,8 @@ struct ProviderLoginCommand: Equatable {
         // The same ChatGPT-only login the Start Session gate runs.
         launchShell(
             "exec \(ProcessManager.shellQuoted(binary)) -c 'forced_login_method=\"chatgpt\"' login",
-            banner: "[Relay Runner] Sign in with the ChatGPT account that has your subscription. Relay Runner does not use OpenAI API billing."
+            banner: "[Relay Runner] Sign in with the ChatGPT account that has your subscription. Relay Runner does not use OpenAI API billing.",
+            successLine: "Successfully logged in"
         )
     }
 
@@ -66,30 +76,47 @@ struct ProviderLoginCommand: Equatable {
         }
     }
 
-    private static func launchShell(_ login: String, banner: String) -> ProviderLoginCommand {
+    private static func launchShell(_ login: String, banner: String, successLine: String) -> ProviderLoginCommand {
         let script = [
             ProcessManager.inheritedHostSessionScrub,
             ProcessManager.shellProfileSource(),
             login,
         ].joined(separator: "\n")
-        return ProviderLoginCommand(executable: "/bin/bash", arguments: ["-c", script], banner: banner)
+        return ProviderLoginCommand(
+            executable: "/bin/bash",
+            arguments: ["-c", script],
+            banner: banner,
+            successLine: successLine
+        )
     }
 }
 
 /// Picks sign-in links out of raw PTY output: OSC 8 hyperlinks and plain
 /// `http(s)` URLs on completed lines, so a link the terminal wraps across rows
 /// still comes through whole. Local callback servers are not sign-in pages.
+/// RR-619: it also notes the command's success line, styling removed.
 struct ProviderLoginURLScanner {
+    var successLine: String?
+    /// A completed line has contained `successLine`.
+    private(set) var reportedSuccess = false
     private var pending: [UInt8] = []
     private static let pendingLimit = 64 * 1024
+
+    init(successLine: String? = nil) {
+        self.successLine = successLine
+    }
 
     /// Returns the last sign-in URL found in the lines `bytes` completed.
     mutating func consume<S: Sequence>(_ bytes: S) -> String? where S.Element == UInt8 {
         var found: String?
         for byte in bytes {
             if byte == 0x0A || byte == 0x0D {
-                if let url = Self.lastURL(in: String(decoding: pending, as: UTF8.self)) {
+                let line = String(decoding: pending, as: UTF8.self)
+                if let url = Self.lastURL(in: line) {
                     found = url
+                }
+                if let successLine, !reportedSuccess, Self.plainText(line).contains(successLine) {
+                    reportedSuccess = true
                 }
                 pending.removeAll(keepingCapacity: true)
             } else if pending.count < Self.pendingLimit {
@@ -104,14 +131,18 @@ struct ProviderLoginURLScanner {
         for match in line.matches(of: #/\x1B\]8;[^;\x07\x1B]*;([^\x07\x1B]+)/#) {
             candidates.append(String(match.1))
         }
-        let plain = line
-            .replacing(#/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/#, with: "")
-            .replacing(#/\x1B\[[0-?]*[ -\/]*[@-~]/#, with: "")
-            .replacing(#/\x1B[@-_]/#, with: "")
-        for match in plain.matches(of: #/https?:\/\/[^\s<>"'`]+/#) {
+        for match in plainText(line).matches(of: #/https?:\/\/[^\s<>"'`]+/#) {
             candidates.append(String(match.0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}'\"")))
         }
         return candidates.last(where: isSignInURL)
+    }
+
+    /// The line without escape sequences (OSC, CSI and single-character ones).
+    static func plainText(_ line: String) -> String {
+        line
+            .replacing(#/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/#, with: "")
+            .replacing(#/\x1B\[[0-?]*[ -\/]*[@-~]/#, with: "")
+            .replacing(#/\x1B[@-_]/#, with: "")
     }
 
     private static func isSignInURL(_ candidate: String) -> Bool {
@@ -140,6 +171,7 @@ final class ProviderLoginTerminal: ProviderLoginRunning, TerminalViewDelegate, L
     @ObservationIgnored private let openURL: (URL) -> Void
     @ObservationIgnored private let copyString: (String) -> Void
     @ObservationIgnored var onBrowserHandoff: ((_ open: (() -> Void)?) -> Void)?
+    @ObservationIgnored var onSignInReported: (() -> Void)?
 
     init(
         provider: GeneralConfig.AgentProvider,
@@ -168,6 +200,7 @@ final class ProviderLoginTerminal: ProviderLoginRunning, TerminalViewDelegate, L
         view.linkHighlightMode = .hover
         view.terminalDelegate = self
         localProcess = LocalProcess(delegate: self)
+        scanner.successLine = command.successLine
     }
 
     /// Released while the login still runs (onboarding torn down): stop its
@@ -256,6 +289,10 @@ final class ProviderLoginTerminal: ProviderLoginRunning, TerminalViewDelegate, L
             if isFirstPage {
                 onBrowserHandoff?(nil)
             }
+        }
+        if scanner.reportedSuccess, let onSignInReported {
+            self.onSignInReported = nil
+            onSignInReported()
         }
     }
 

@@ -27,6 +27,8 @@ enum RelayRemoteMediaFile {
         let width: Int?
         let height: Int?
         let durationMs: Int?
+        /// RR-617: a snippet's language.
+        var language: String? = nil
     }
 
     struct Refusal: Error, Equatable {
@@ -280,7 +282,7 @@ final class RelayRemoteMediaOutbox: @unchecked Sendable {
         let header = Media(seq: nextSeq, mediaId: id, agent: agent, kind: prepared.kind, mime: prepared.mime,
                            filename: prepared.filename, byteSize: prepared.byteSize, sha256: prepared.sha256,
                            caption: caption, width: prepared.width, height: prepared.height,
-                           durationMs: prepared.durationMs)
+                           durationMs: prepared.durationMs, language: prepared.language)
         let item = Item(header: header, createdAt: now())
         try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: prepared.url, to: fileURL(id))
@@ -470,6 +472,29 @@ final class RelayRemoteMedia: @unchecked Sendable {
             throw error
         }
         let header = try outbox.add(prepared, id: id, agent: agent, caption: caption?.isEmpty == false ? caption : nil)
+        return await deliver(header)
+    }
+
+    /// RR-617: text the user can copy, sent as a `snippet` item through the
+    /// same outbox, offer and confirmation as an image. `text` goes exactly as
+    /// given, never trimmed, so what the phone copies is byte-identical.
+    func send(_ snippet: RelayRemoteSnippet, agent: String?) async throws -> Sent {
+        let id = UUID().uuidString.lowercased()
+        let staged = outbox.stagingURL(id)
+        let prepared: RelayRemoteMediaFile.Prepared
+        do {
+            prepared = try snippet.prepare(to: staged)
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
+        }
+        let header = try outbox.add(prepared, id: id, agent: agent, caption: snippet.title)
+        return await deliver(header)
+    }
+
+    /// Offers a new item to the phones and waits briefly for one to confirm it.
+    private func deliver(_ header: Media) async -> Sent {
+        let id = header.mediaId
         NSLog("[RelayRemoteMedia] queued %@ (%@, %d bytes)", id, header.kind.rawValue, header.byteSize)
         _ = lock.withLock { watching.insert(id) }
         if offer(header) > 0 { await waitForDelivery(id) }
@@ -518,5 +543,61 @@ final class RelayRemoteMedia: @unchecked Sendable {
         if watching.contains(id) { delivered.insert(id) }
         lock.unlock()
         wake(id)
+    }
+}
+
+/// RR-617: a snippet `send_snippet` checked and ready for the outbox: the
+/// text exactly as the agent gave it, a short title and a language.
+struct RelayRemoteSnippet: Equatable {
+    static let maxBytes = RelayRemoteProtocol.maxSnippetBytes
+    static let titleLimit = 80
+    static let languageLimit = 32
+    static let mime = "text/plain; charset=utf-8"
+    static let filename = "snippet.txt"
+
+    let text: String
+    let title: String?
+    let language: String?
+
+    /// Refuses empty or oversized text, a long title, or a language that is
+    /// not a short name such as `bash`. Title and language are trimmed and
+    /// dropped when empty; the text is kept exactly.
+    init(text: String, title: String?, language: String?) throws {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RelayRemoteMediaFile.Refusal("text is empty. Send the command, code or text the user should copy.")
+        }
+        let bytes = text.utf8.count
+        guard bytes <= Self.maxBytes else {
+            throw RelayRemoteMediaFile.Refusal(
+                "text is \(bytes) bytes; a snippet can be at most \(Self.maxBytes) bytes (64 KB). Split it into several snippets.")
+        }
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let title, title.count > Self.titleLimit {
+            throw RelayRemoteMediaFile.Refusal("title is \(title.count) characters; keep it to \(Self.titleLimit), such as \"Uninstall command\".")
+        }
+        if let title, title.contains(where: \.isNewline) {
+            throw RelayRemoteMediaFile.Refusal("title must be one line.")
+        }
+        let language = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let language, !language.isEmpty {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+#-_."))
+            guard language.count <= Self.languageLimit, language.unicodeScalars.allSatisfy(allowed.contains) else {
+                throw RelayRemoteMediaFile.Refusal("language must be a short name such as bash, swift or json.")
+            }
+        }
+        self.text = text
+        self.title = title?.isEmpty == false ? title : nil
+        self.language = language?.isEmpty == false ? language : nil
+    }
+
+    /// Writes the text as UTF-8 to `destination`, the outbox's staging file.
+    func prepare(to destination: URL) throws -> RelayRemoteMediaFile.Prepared {
+        let data = Data(text.utf8)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: destination, options: .atomic)
+        return RelayRemoteMediaFile.Prepared(
+            url: destination, kind: .snippet, mime: Self.mime, filename: Self.filename, byteSize: data.count,
+            sha256: try RelayRemoteMediaFile.sha256(of: destination), width: nil, height: nil, durationMs: nil,
+            language: language)
     }
 }

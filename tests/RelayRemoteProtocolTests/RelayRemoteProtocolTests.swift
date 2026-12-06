@@ -401,6 +401,97 @@ final class RelayRemoteProtocolTests: XCTestCase {
         XCTAssertEqual(video.durationMs, 4033)
         XCTAssertEqual(video.parts, 4267)
         XCTAssertEqual(Frame.media(video).agent, "puck")
+        // RR-617: a snippet is a media item of kind `snippet`; its caption is
+        // its title and `language` names its syntax.
+        guard case .media(let snippet) = try FrameCodec.decode(Data((media[3]["line"] as! String).utf8)) else {
+            return XCTFail("media_snippet")
+        }
+        XCTAssertEqual(snippet.kind, .snippet)
+        XCTAssertEqual(snippet.caption, "Uninstall command")
+        XCTAssertEqual(snippet.language, "bash")
+        XCTAssertEqual(snippet.parts, 1)
+        XCTAssertEqual(Frame.media(snippet).agent, "sky")
+    }
+
+    /// RR-617: the phone asks for a link's preview and the Mac answers with it,
+    /// inline and bounded; only `http(s)` URLs are accepted either way.
+    func testLinkPreviewFramesRoundTripAndAreBounded() throws {
+        let request = Frame.linkPreviewRequest(LinkPreviewRequest(url: "https://github.com/example/app/pull/61"))
+        let requestLine = try FrameCodec.encode(request)
+        XCTAssertEqual(String(decoding: requestLine, as: UTF8.self),
+                       #"{"type":"link_preview_request","url":"https://github.com/example/app/pull/61"}"# + "\n")
+        XCTAssertEqual(try FrameCodec.decode(requestLine), request)
+        XCTAssertEqual(request.direction, .phoneToMac)
+        XCTAssertNil(request.seq)
+
+        let image = Data(repeating: 0xAB, count: RelayRemoteProtocol.maxLinkPreviewImageBytes).base64EncodedString()
+        let preview = Frame.linkPreview(LinkPreview(url: "https://github.com/example/app/pull/61",
+                                                    title: "Fix the dividers by example · Pull Request #61",
+                                                    siteName: "GitHub", image: image, imageWidth: 600, imageHeight: 300))
+        let previewLine = try FrameCodec.encode(preview)
+        XCTAssertLessThan(previewLine.count, RelayRemoteProtocol.maxLineBytes)
+        XCTAssertEqual(try FrameCodec.decode(previewLine), preview)
+        XCTAssertEqual(preview.direction, .macToPhone)
+        let object = try JSONSerialization.jsonObject(with: previewLine) as! [String: Any]
+        XCTAssertEqual(Set(object.keys), ["type", "url", "title", "site_name", "image", "image_width", "image_height"])
+
+        let plain = Frame.linkPreview(LinkPreview(url: "http://localhost:3000/"))
+        XCTAssertEqual(String(decoding: try FrameCodec.encode(plain), as: UTF8.self),
+                       #"{"type":"link_preview","url":"http://localhost:3000/"}"# + "\n")
+        guard case .linkPreview(let decoded) = plain else { return XCTFail() }
+        XCTAssertTrue(decoded.isPlain)
+
+        XCTAssertThrowsError(try FrameCodec.encode(.linkPreview(LinkPreview(url: "https://example.com", image: image + "AAAA"))))
+        for bad in ["file:///etc/hosts", "javascript:alert(1)", "https://", "not a url",
+                    "https://example.com/" + String(repeating: "a", count: LinkPreviewRequest.maxURLBytes)] {
+            XCTAssertThrowsError(try FrameCodec.encode(.linkPreviewRequest(LinkPreviewRequest(url: bad))), bad)
+            let line = Data(#"{"type":"link_preview_request","url":"\#(bad)"}"#.utf8)
+            XCTAssertThrowsError(try FrameCodec.decode(line), bad) { error in
+                XCTAssertEqual((error as? FrameError)?.code, "invalid_field", bad)
+            }
+        }
+    }
+
+    /// RR-617: only written-out `http(s)` links get cards, at most three, once each.
+    func testWebLinksAreFoundInText() {
+        let text = """
+        Merged in https://github.com/example/app/pull/61. See README.md, www.example.com and \
+        http://localhost:3000/trails (twice: https://github.com/example/app/pull/61) and https://a.example/1 \
+        and https://b.example/2.
+        """
+        XCTAssertEqual(WebLinks.find(in: text).map(\.absoluteString), [
+            "https://github.com/example/app/pull/61", "http://localhost:3000/trails", "https://a.example/1",
+        ])
+        XCTAssertEqual(WebLinks.find(in: "No links here, just README.md and file:///tmp/a.").count, 0)
+        XCTAssertEqual(WebLinks.find(in: "").count, 0)
+    }
+
+    /// RR-617: previews are fetched only for public hosts.
+    func testOnlyPublicLinksArePreviewable() {
+        for link in ["https://github.com/example/app/pull/61", "http://example.com", "https://8.8.8.8/",
+                     "https://[2606:4700:4700::1111]/", "https://sub.example.co.uk/path?q=1"] {
+            XCTAssertTrue(WebLinks.isPreviewable(URL(string: link)!), link)
+        }
+        for link in ["http://localhost:3000/", "http://LOCALHOST/", "http://app.localhost/", "http://127.0.0.1:8080",
+                     "http://127.1.2.3/", "http://0.0.0.0/", "http://10.1.2.3/", "http://172.16.0.1/", "http://172.31.255.255/",
+                     "http://192.168.1.20/", "http://169.254.169.254/latest/meta-data", "http://100.64.0.1/",
+                     "http://100.127.255.254/", "http://224.0.0.1/", "http://255.255.255.255/", "http://[::1]/",
+                     "http://[::]/", "http://[fe80::1]/", "http://[fd00::1]/", "http://[fc00::1]/", "http://[ff02::1]/",
+                     "http://[::ffff:192.168.1.1]/", "http://[::ffff:127.0.0.1]/", "http://nas.local/", "http://printer.lan/",
+                     "http://router/", "http://intranet/", "file:///etc/hosts", "ftp://example.com/", "mailto:a@example.com"] {
+            XCTAssertFalse(WebLinks.isPreviewable(URL(string: link)!), link)
+        }
+        XCTAssertTrue(WebLinks.isPreviewable(URL(string: "http://172.32.0.1/")!), "just past 172.16/12")
+        XCTAssertTrue(WebLinks.isPreviewable(URL(string: "http://100.128.0.1/")!), "just past 100.64/10")
+        XCTAssertEqual(WebLinks.isPublicAddress("github.com"), nil)
+    }
+
+    func testSnippetTextCollapsesPastItsLineLimit() {
+        let text = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        XCTAssertEqual(SnippetText.collapsed(text, lines: 12).hidden, 8)
+        XCTAssertEqual(SnippetText.collapsed(text, lines: 12).shown.split(separator: "\n").count, 12)
+        XCTAssertEqual(SnippetText.collapsed(text, lines: 20).shown, text)
+        XCTAssertEqual(SnippetText.collapsed("a\r\nb\r\nc", lines: 2).hidden, 1, "CRLF counts as a line break")
     }
 
     /// RR-588: a full chunk stays well inside the line limit, and one byte

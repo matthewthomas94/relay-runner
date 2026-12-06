@@ -25,6 +25,13 @@ public enum RelayRemoteProtocol {
     /// RR-588: chunks the Mac sends ahead of the phone's last `media_ack`, so a
     /// long transfer never queues more than this in front of the next `speech`.
     public static let mediaWindow = 4
+    /// RR-617: the most UTF-8 bytes of text one snippet carries. A snippet
+    /// travels as a `media` item of kind `snippet`, so it is chunked, queued
+    /// and confirmed exactly as an image is.
+    public static let maxSnippetBytes = 64 * 1024
+    /// RR-617: the most bytes of the JPEG a `link_preview` carries inline,
+    /// which keeps the frame well inside `maxLineBytes` once base64-encoded.
+    public static let maxLinkPreviewImageBytes = 40 * 1024
     /// RR-532: the agent slugs an `agent` field names, in the Mac's table order.
     /// The codecs accept any string so a later agent does not break an older
     /// peer; the Mac refuses or ignores a slug it does not know.
@@ -142,9 +149,11 @@ public struct UploadResult: Codable, Equatable, Sendable {
 
 // MARK: - Media from the agent (RR-588)
 
-/// What a `media` frame carries.
+/// What a `media` frame carries. RR-617: `snippet` is UTF-8 text the user
+/// can copy (a command, code, a path), shown monospaced and never spoken; its
+/// `caption` is the snippet's title and `language` names its syntax.
 public enum MediaKind: String, Codable, Sendable {
-    case image, gif, video
+    case image, gif, video, snippet
 }
 
 /// An image, GIF or video an agent sends the phone (RR-588). The app serves it
@@ -167,10 +176,12 @@ public struct Media: Codable, Equatable, Sendable {
     public var width: Int?
     public var height: Int?
     public var durationMs: Int?
+    /// RR-617: a snippet's language, such as `bash`, for display only.
+    public var language: String?
 
     public init(seq: Int, mediaId: String, agent: String? = nil, kind: MediaKind, mime: String, filename: String,
                 byteSize: Int, sha256: String, caption: String? = nil, width: Int? = nil, height: Int? = nil,
-                durationMs: Int? = nil) {
+                durationMs: Int? = nil, language: String? = nil) {
         self.seq = seq
         self.mediaId = mediaId
         self.agent = agent
@@ -183,6 +194,7 @@ public struct Media: Codable, Equatable, Sendable {
         self.width = width
         self.height = height
         self.durationMs = durationMs
+        self.language = language
     }
 
     /// How many `media_chunk` frames carry `byteSize` bytes.
@@ -224,6 +236,52 @@ public struct MediaAck: Codable, Equatable, Sendable {
         self.reason = reason
         self.nextPart = nextPart
     }
+}
+
+// MARK: - Link previews (RR-617)
+
+/// The phone asks the Mac for the preview of a web link in an agent's reply
+/// or snippet. The Mac fetches the page itself, so the phone never contacts a
+/// third-party site, and answers with `link_preview`. Like `file_upload`, it
+/// never reaches the voice bridge, so the Rust twin has no copy of it.
+public struct LinkPreviewRequest: Codable, Equatable, Sendable {
+    /// An `http` or `https` URL, at most `maxURLBytes` of UTF-8.
+    public var url: String
+
+    public static let maxURLBytes = 2048
+
+    public init(url: String) {
+        self.url = url
+    }
+}
+
+/// The Mac's answer to `link_preview_request`: the page's title, its site's
+/// name, and its preview image (`og:image` or `twitter:image`, else the
+/// favicon) as base64 JPEG at most 600 px wide and `maxLinkPreviewImageBytes`.
+/// A link the Mac would not or could not fetch (a private address, a timeout,
+/// a page without a title) comes back with `url` alone, which the phone shows
+/// as a plain link row.
+public struct LinkPreview: Codable, Equatable, Sendable {
+    public var url: String
+    public var title: String?
+    public var siteName: String?
+    /// Base64 JPEG.
+    public var image: String?
+    public var imageWidth: Int?
+    public var imageHeight: Int?
+
+    public init(url: String, title: String? = nil, siteName: String? = nil, image: String? = nil,
+                imageWidth: Int? = nil, imageHeight: Int? = nil) {
+        self.url = url
+        self.title = title
+        self.siteName = siteName
+        self.image = image
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+    }
+
+    /// Nothing to show beyond the link itself.
+    public var isPlain: Bool { title == nil && image == nil }
 }
 
 public struct Control: Codable, Equatable, Sendable {
@@ -765,6 +823,8 @@ public enum Frame: Equatable, Sendable {
     case media(Media)
     case mediaChunk(MediaChunk)
     case mediaAck(MediaAck)
+    case linkPreviewRequest(LinkPreviewRequest)
+    case linkPreview(LinkPreview)
 
     public var typeName: String {
         switch self {
@@ -794,13 +854,15 @@ public enum Frame: Equatable, Sendable {
         case .media: return "media"
         case .mediaChunk: return "media_chunk"
         case .mediaAck: return "media_ack"
+        case .linkPreviewRequest: return "link_preview_request"
+        case .linkPreview: return "link_preview"
         }
     }
 
     public var direction: FrameDirection {
         switch self {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
-             .settingsCommand, .fileUpload, .mediaAck: return .phoneToMac
+             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -867,6 +929,8 @@ extension Frame: Codable {
         case .media(let f): try f.encode(to: encoder)
         case .mediaChunk(let f): try f.encode(to: encoder)
         case .mediaAck(let f): try f.encode(to: encoder)
+        case .linkPreviewRequest(let f): try f.encode(to: encoder)
+        case .linkPreview(let f): try f.encode(to: encoder)
         }
     }
 
@@ -900,6 +964,8 @@ extension Frame: Codable {
         case "media": self = .media(try Media(from: decoder))
         case "media_chunk": self = .mediaChunk(try MediaChunk(from: decoder))
         case "media_ack": self = .mediaAck(try MediaAck(from: decoder))
+        case "link_preview_request": self = .linkPreviewRequest(try LinkPreviewRequest(from: decoder))
+        case "link_preview": self = .linkPreview(try LinkPreview(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

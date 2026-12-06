@@ -12,6 +12,7 @@ struct ChatMessage: Codable, Equatable, Identifiable {
         /// A `status` frame, such as a ticket the agent created.
         case status
         /// RR-588: an image, GIF or video the agent sent; `text` is its caption.
+        /// RR-617: also a snippet to copy, whose `text` is its title.
         case media
     }
 
@@ -38,6 +39,8 @@ struct ChatMedia: Codable, Equatable {
     var width: Int?
     var height: Int?
     var durationMs: Int?
+    /// RR-617: a snippet's language, such as `bash`.
+    var language: String?
 
     init(_ header: Media) {
         id = header.mediaId
@@ -46,6 +49,7 @@ struct ChatMedia: Codable, Equatable {
         width = header.width
         height = header.height
         durationMs = header.durationMs
+        language = header.language
     }
 
     /// Width over height, 4:3 when the Mac did not say.

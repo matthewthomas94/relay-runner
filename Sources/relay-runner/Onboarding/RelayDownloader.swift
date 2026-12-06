@@ -101,23 +101,31 @@ final class RelayDownloader: @unchecked Sendable {
     }
 
     /// Bytes already on disk for `files`: verified files count in full,
-    /// partial ones by their size.
-    static func bytesOnDisk(_ files: [RelayDownloadFile]) -> Int64 {
+    /// partial ones by their size. Without `countingPlaced`, only partial
+    /// bytes count, as when every file is fetched again.
+    static func bytesOnDisk(_ files: [RelayDownloadFile], countingPlaced: Bool = true) -> Int64 {
         files.reduce(0) { sum, file in
-            if let size = fileSize(file.destination), size == file.size { return sum + file.size }
+            if countingPlaced, let size = fileSize(file.destination), size == file.size { return sum + file.size }
             return sum + min(file.size, fileSize(file.partial) ?? 0)
         }
     }
 
     /// Ensures every file is in place and verified. `progress` receives the
-    /// bytes on disk across all files, from any thread.
+    /// bytes on disk across all files, from any thread. RR-620: `redownload`
+    /// fetches every file again; one in place stays until its new copy
+    /// verifies and replaces it.
     func download(
         _ files: [RelayDownloadFile],
+        redownload: Bool = false,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws {
         var pending: [RelayDownloadFile] = []
         for file in files {
             try Task.checkCancellation()
+            if redownload {
+                pending.append(file)
+                continue
+            }
             if Self.fileSize(file.destination) == file.size, Self.sha256(of: file.destination) == file.sha256 {
                 continue
             }
@@ -140,7 +148,7 @@ final class RelayDownloader: @unchecked Sendable {
 
         let done = files.filter { !pending.contains($0) }.reduce(Int64(0)) { $0 + $1.size }
         var completed = done
-        progress(Self.bytesOnDisk(files))
+        progress(done + Self.bytesOnDisk(pending, countingPlaced: false))
         for file in pending {
             let base = completed
             try await fetch(file) { onDisk in progress(base + onDisk) }

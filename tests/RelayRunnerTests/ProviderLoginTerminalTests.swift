@@ -88,6 +88,48 @@ final class ProviderLoginTerminalTests: XCTestCase {
                        "https://b.example/two")
     }
 
+    func testScannerNotesTheSuccessLineOnceTheLineCompletes() {
+        // RR-619: Claude prints it after its paste prompt, on the same line.
+        var scanner = ProviderLoginURLScanner(successLine: "Login successful.")
+        _ = scanner.consume(Array("Paste code here if prompted > \u{1B}[1mLogin succ".utf8))
+        XCTAssertFalse(scanner.reportedSuccess)
+        _ = scanner.consume(Array("essful.\u{1B}[0m\r\n".utf8))
+        XCTAssertTrue(scanner.reportedSuccess)
+
+        var unconfigured = ProviderLoginURLScanner()
+        _ = unconfigured.consume(Array("Login successful.\n".utf8))
+        XCTAssertFalse(unconfigured.reportedSuccess)
+
+        XCTAssertEqual(ProviderLoginCommand.claude(binary: "/x/claude").successLine, "Login successful.")
+        XCTAssertEqual(ProviderLoginCommand.codex(binary: "/x/codex").successLine, "Successfully logged in")
+    }
+
+    func testSuccessLineIsReportedOnceWhileTheLoginKeepsRunning() throws {
+        let fake = try script("login-lingers", """
+        echo 'Login successful.'
+        echo 'Login successful.'
+        exec sleep 30
+        """)
+        let login = ProviderLoginTerminal(
+            provider: .claude,
+            command: ProviderLoginCommand(executable: fake, arguments: [], banner: "banner", successLine: "Login successful."),
+            killGracePeriod: 0.2
+        )
+        var reports = 0
+        login.onSignInReported = { reports += 1 }
+        let outcome = try run(login) {
+            let deadline = Date().addingTimeInterval(5)
+            while reports == 0, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            XCTAssertEqual(reports, 1)
+            XCTAssertTrue(login.isRunning, "reported before the login exits")
+            login.cancel()
+        }
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(reports, 1)
+    }
+
     func testSignInLinkPrintedByTheLoginCanBeOpenedOrCopied() throws {
         let url = "https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz"
         let fake = try script("login-ok", """

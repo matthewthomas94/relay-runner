@@ -15,6 +15,11 @@
   "line": "{\"agent\":\"puck\",\"byte_size\":104857600,\"duration_ms\":4033,\"filename\":\"notch-animation.mp4\",\"height\":1080,\"kind\":\"video\",\"media_id\":\"9b1c0e7a-4d2f-4a8b-b3c6-1f2e3d4c5b6a\",\"mime\":\"video/mp4\",\"seq\":3,\"sha256\":\"3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\",\"type\":\"media\",\"width\":1920}"
  },
  {
+  "name": "media_snippet",
+  "direction": "mac_to_phone",
+  "line": "{\"agent\":\"sky\",\"byte_size\":2000,\"caption\":\"Uninstall command\",\"filename\":\"snippet.txt\",\"kind\":\"snippet\",\"language\":\"bash\",\"media_id\":\"9b1c0e7a-4d2f-4a8b-b3c6-1f2e3d4c5b6a\",\"mime\":\"text/plain; charset=utf-8\",\"seq\":4,\"sha256\":\"3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7\",\"type\":\"media\"}"
+ },
+ {
   "name": "media_chunk",
   "direction": "mac_to_phone",
   "line": "{\"data\":\"iVBORw0KGgo=\",\"media_id\":\"9b1c0e7a-4d2f-4a8b-b3c6-1f2e3d4c5b6a\",\"part\":0,\"parts\":2,\"type\":\"media_chunk\"}"

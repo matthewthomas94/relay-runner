@@ -63,6 +63,8 @@ final class VoiceController {
     var readiness: SpeechRecognizer.Readiness { recognizer.readiness }
     /// True while the audio session is active, that is while recording or playing.
     var isAudioActive: Bool { audio.isActive }
+    /// RR-616: the audio session's hold and state, for the lifecycle log.
+    var audioState: String { audio.stateDescription }
     /// Fires when recording and playback have both ended.
     @ObservationIgnored var onAudioIdle: (() -> Void)?
     /// RR-540: takes a finished transcript and the agent its press named
@@ -159,6 +161,50 @@ final class VoiceController {
             return
         }
         Task { await openUtterance() }
+    }
+
+    // MARK: - Push to Talk (RR-616)
+
+    /// A ring press away from the app: like `pressToTalkBegan`, but the
+    /// microphone waits for Push to Talk. iOS refuses to start it in the
+    /// background otherwise ('what' from the engine, on device); the system
+    /// activates the session for a transmission and `systemAudioActivated`
+    /// opens the utterance.
+    func beginSystemTalk(agent: String? = nil) {
+        guard remoteMode, !isListening else { return }
+        talkStart = RelayPerf.begin("TalkStart")
+        isListening = true
+        closeWhenOpen = nil
+        requestedAgent = agent
+        bargeIn(agent: agent)
+        audio.prepareForSystemVoice()
+        if utteranceOpen || busy { openAfterClose = true }
+    }
+
+    /// The system activated the session for the transmission.
+    func systemAudioActivated() {
+        audio.systemVoiceActivated()
+        guard isListening, !utteranceOpen, !busy else { return }
+        Task { await openUtterance() }
+    }
+
+    /// The system deactivated the session. A transmission the system ended
+    /// (a call, the Stop button in its interface) sends what was said.
+    func systemAudioDeactivated() {
+        audio.endSystemVoice()
+        if isListening { finishTalking(send: true) }
+        if !utteranceOpen, !busy { notifyIfIdle() }
+    }
+
+    /// Push to Talk refused to transmit: the press ends as a failed start.
+    func systemTalkRefused() {
+        audio.endSystemVoice()
+        guard isListening, !utteranceOpen, !busy else { return }
+        lastProblem = "Recording could not start."
+        isListening = false
+        if let talkStart { RelayPerf.end("TalkStart", talkStart) }
+        talkStart = nil
+        notifyIfIdle()
     }
 
     /// The speech speed the Mac reports, applied to the Mac's voice on the phone.
@@ -342,6 +388,8 @@ final class VoiceController {
                 activity = .listening
             }
         } catch {
+            LifecycleLog.note("talk start failed: \(AudioSessionController.describe(error)) "
+                              + "app \(LifecycleLog.appState)")
             lastProblem = "Recording could not start."
             isListening = false
             recognizer.stopCapture()

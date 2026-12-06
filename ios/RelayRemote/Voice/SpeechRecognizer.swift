@@ -304,21 +304,47 @@ final class SpeechRecognizer {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw RecognizerError.noAudioFormat }
         let tap = self.tap
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            let level = VoiceLevelAnalysis.analyse(buffer)
-            tap.feed(buffer)
-            Task { @MainActor [weak self] in self?.onVoiceLevel?(level) }
-        }
-        // RR-561: starting waits on the audio hardware for about 160 ms. Off
-        // the main thread, so the press's own motion is not held up by it.
         let engine = self.engine
-        try await Task.detached(priority: .userInitiated) {
-            try RelayPerf.measure("TalkMicStart") {
-                engine.prepare()
-                try engine.start()
-            }
-        }.value
+        try await Self.startCapture(
+            installTap: {
+                input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                    let level = VoiceLevelAnalysis.analyse(buffer)
+                    tap.feed(buffer)
+                    Task { @MainActor [weak self] in self?.onVoiceLevel?(level) }
+                }
+            },
+            start: {
+                // RR-561: starting waits on the audio hardware for about 160 ms. Off
+                // the main thread, so the press's own motion is not held up by it.
+                try await Task.detached(priority: .userInitiated) {
+                    try RelayPerf.measure("TalkMicStart") {
+                        engine.prepare()
+                        try engine.start()
+                    }
+                }.value
+            },
+            undo: {
+                input.removeTap(onBus: 0)
+                engine.stop()
+                engine.reset()
+            })
         isCapturing = true
+    }
+
+    /// Installs the input tap, then starts the engine. RR-616: a start that
+    /// fails (iOS refusing the microphone in the background) takes the tap
+    /// off again and resets the engine. Left on, the next press's
+    /// `installTap` raised an Objective-C exception that ended the app.
+    static func startCapture(installTap: () -> Void,
+                             start: () async throws -> Void,
+                             undo: () -> Void) async throws {
+        installTap()
+        do {
+            try await start()
+        } catch {
+            undo()
+            throw error
+        }
     }
 
     private func handle(text: String, isFinal: Bool) {

@@ -413,7 +413,8 @@ enum Fixtures {
     static func session(transport: RemoteTransport, clock: TestClock, resumeAfterSeq: Int? = nil,
                         log: RemoteLogger = .silent,
                         endpoints: [NWEndpoint] = [endpoint], autoAck: Bool = true,
-                        remoteMode: Bool = true, mediaInbox: MediaInbox? = nil) -> RemoteSession {
+                        remoteMode: Bool = true, mediaInbox: MediaInbox? = nil,
+                        linkPreviewCache: LinkPreviewCache? = nil) -> RemoteSession {
         var configuration = SessionConfiguration(deviceID: "b6f1c0d2-77a4-4e1b-8c39-2a5d9e0f4b13", deviceName: "Test iPhone",
                                                  appVersion: "0.1", credentials: credentials(),
                                                  resumeAfterSeq: resumeAfterSeq, remoteMode: remoteMode)
@@ -421,8 +422,11 @@ enum Fixtures {
         // RR-588: media lands in a throwaway folder, never the real caches.
         let inbox = mediaInbox ?? MediaInbox(directory: FileManager.default.temporaryDirectory
             .appendingPathComponent("RelayRemoteMediaTests-\(UUID().uuidString)", isDirectory: true))
+        // RR-617: link previews too.
+        let previews = linkPreviewCache ?? LinkPreviewCache(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("RelayRemoteLinkPreviewTests-\(UUID().uuidString)", isDirectory: true))
         let session = RemoteSession(configuration: configuration, transport: transport, endpoints: StaticEndpoints(endpoints),
-                                    environment: clock.environment, log: log, mediaInbox: inbox)
+                                    environment: clock.environment, log: log, mediaInbox: inbox, linkPreviewCache: previews)
         if autoAck {
             session.onInbound = { [weak session] frame in
                 guard let seq = frame.seq else { return }

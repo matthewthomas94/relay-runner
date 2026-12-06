@@ -24,6 +24,9 @@ public struct SessionTiming: Sendable {
     /// `app_unavailable` is sent again, and how many times it is.
     public var workspaceRetryDelay: Double = 1
     public var workspaceRetries = 3
+    /// RR-617: a link preview the Mac has not answered within this shows as
+    /// a plain row. The Mac itself gives up after 5 seconds.
+    public var linkPreviewTimeout: Double = 10
     public var backoff = Backoff()
 
     public init() {}
@@ -31,7 +34,7 @@ public struct SessionTiming: Sendable {
 
 /// Injected time and randomness so reconnect scheduling is testable.
 public struct SessionEnvironment: Sendable {
-    public enum SleepReason: Sendable { case backoff, handshake, ping, grace, workspaceRetry }
+    public enum SleepReason: Sendable { case backoff, handshake, ping, grace, workspaceRetry, linkPreview }
 
     /// Monotonic seconds.
     public var now: @Sendable () -> Double
@@ -157,6 +160,9 @@ public final class RemoteSession {
     /// RR-588: the images, GIFs and videos the agents sent, by media id, as
     /// the chat shows them. Progress moves in whole percent.
     public private(set) var media: [String: ReceivedMedia] = [:]
+    /// RR-617: what each link card in the chat shows, by URL. The Mac fetches
+    /// every preview; the phone never contacts the linked site.
+    public private(set) var linkPreviews: [String: LinkPreviewState] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -185,6 +191,11 @@ public final class RemoteSession {
 
     /// RR-588: where the Mac's media is assembled and kept.
     @ObservationIgnored private let mediaInbox: MediaInbox
+    /// RR-617: the previews the Mac sent, kept across launches.
+    @ObservationIgnored private let linkPreviewCache: LinkPreviewCache
+    /// RR-617: links asked for while no channel was established; sent once one is.
+    @ObservationIgnored private var linkPreviewsWanted: [String] = []
+    @ObservationIgnored private var linkPreviewTimeouts: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let configuration: SessionConfiguration
     @ObservationIgnored private let transport: RemoteTransport
     @ObservationIgnored private let endpoints: EndpointProvider
@@ -212,9 +223,12 @@ public final class RemoteSession {
     @ObservationIgnored private var graceTimer: Task<Void, Never>?
 
     public init(configuration: SessionConfiguration, transport: RemoteTransport, endpoints: EndpointProvider,
-                environment: SessionEnvironment = .live, log: RemoteLogger = .system, mediaInbox: MediaInbox = .standard) {
+                environment: SessionEnvironment = .live, log: RemoteLogger = .system, mediaInbox: MediaInbox = .standard,
+                linkPreviewCache: LinkPreviewCache = .standard) {
         self.mediaInbox = mediaInbox
         self.media = mediaInbox.items
+        self.linkPreviewCache = linkPreviewCache
+        self.linkPreviews = linkPreviewCache.entries.mapValues(LinkPreviewState.ready)
         self.configuration = configuration
         self.transport = transport
         self.endpoints = endpoints
@@ -335,6 +349,56 @@ public final class RemoteSession {
         transmit(.mediaAck(ack), on: connection)
         publishMedia(id)
         return true
+    }
+
+    // MARK: Link previews (RR-617)
+
+    /// The image of a ready preview, from the cache.
+    public func linkPreviewImageURL(_ preview: CachedLinkPreview) -> URL? {
+        linkPreviewCache.imageURL(preview)
+    }
+
+    /// Asks the Mac for `url`'s preview, once. A link to a private or local
+    /// address is never asked for and shows as a plain row; others show the
+    /// plain row until the Mac answers, or for good if it does not answer
+    /// within `linkPreviewTimeout`.
+    public func requestLinkPreview(_ url: URL) {
+        let key = url.absoluteString
+        guard linkPreviews[key] == nil else { return }
+        guard WebLinks.isPreviewable(url), key.utf8.count <= LinkPreviewRequest.maxURLBytes else {
+            linkPreviews[key] = .plain
+            return
+        }
+        linkPreviews[key] = .loading
+        if let connection, core.isEstablished {
+            sendLinkPreviewRequest(key, on: connection)
+        } else {
+            linkPreviewsWanted.append(key)
+        }
+    }
+
+    private func sendLinkPreviewRequest(_ key: String, on connection: RemoteConnection) {
+        transmit(.linkPreviewRequest(LinkPreviewRequest(url: key)), on: connection)
+        linkPreviewTimeouts[key]?.cancel()
+        let wait = configuration.timing.linkPreviewTimeout
+        linkPreviewTimeouts[key] = Task { [environment, weak self] in
+            guard (try? await environment.sleep(.linkPreview, wait)) != nil else { return }
+            guard let self, self.linkPreviews[key] == .loading else { return }
+            self.linkPreviewTimeouts[key] = nil
+            self.linkPreviews[key] = .plain
+        }
+    }
+
+    /// The links asked for while the channel was down.
+    private func sendWantedLinkPreviews(on connection: RemoteConnection) {
+        let wanted = linkPreviewsWanted
+        linkPreviewsWanted.removeAll()
+        for key in wanted where linkPreviews[key] == .loading { sendLinkPreviewRequest(key, on: connection) }
+    }
+
+    private func receive(_ preview: LinkPreview) {
+        linkPreviewTimeouts.removeValue(forKey: preview.url)?.cancel()
+        linkPreviews[preview.url] = linkPreviewCache.store(preview)
     }
 
     private func receiveMedia(_ frame: Frame, on connection: RemoteConnection) {
@@ -654,6 +718,10 @@ public final class RemoteSession {
                 receive(result)
                 continue
             }
+            if case .linkPreview(let preview) = frame {
+                receive(preview)
+                continue
+            }
             // RR-588: chunks are answered here and never recorded; a header
             // also reaches `onInbound` so the chat can show it.
             if case .mediaChunk = frame {
@@ -693,6 +761,7 @@ public final class RemoteSession {
                     workspaceRetriesLeft = configuration.timing.workspaceRetries
                     sendWorkspaceRequest(on: connection)
                 }
+                sendWantedLinkPreviews(on: connection)
                 pinger = startPinger(connection)
             }
             pending = core.pending

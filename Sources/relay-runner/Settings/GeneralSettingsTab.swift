@@ -19,6 +19,7 @@ struct GeneralSettingsTab: View {
     @State private var showOverwriteAlert = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var claudeReadiness: ProcessManager.ClaudeSubscriptionCheck?
+    @State private var resetConfirmation = RelayRunnerResetConfirmation()
 
     var body: some View {
         SettingsStack {
@@ -166,6 +167,32 @@ struct GeneralSettingsTab: View {
                     actions: [GraphicalDialogAction("Overwrite", role: .destructive) { doInstallSkill() }]
                 )
             }
+
+            SettingsSection("Reset") {
+                SettingsRow {
+                    SettingsRowLabel(RelayRunnerReset.title, description: RelayRunnerReset.rowDescription)
+                    Spacer()
+                    SettingsActionButton(
+                        title: RelayRunnerReset.buttonTitle,
+                        icon: .rotateCcw,
+                        prominence: .danger
+                    ) {
+                        resetConfirmation.request()
+                    }
+                }
+                .graphicalAlert(
+                    "\(RelayRunnerReset.title)?",
+                    isPresented: $resetConfirmation.isPresented,
+                    message: RelayRunnerReset.sheetMessage,
+                    accessory: AnyView(RelayRunnerResetSheetContent(
+                        removeApp: $resetConfirmation.removeApp,
+                        needsAdministrator: RelayRunnerReset.needsAdministrator()
+                    )),
+                    actions: Self.resetActions(confirmation: $resetConfirmation) { removeApp in
+                        RelayRunnerReset.perform(appState: projectRegistryAppState, removeApp: removeApp)
+                    }
+                )
+            }
         }
         .animation(
             RelayMotion.change(reduceMotion: reduceMotion),
@@ -176,6 +203,21 @@ struct GeneralSettingsTab: View {
             )
         )
         .task(id: config.provider) { await refreshProviderReadiness() }
+    }
+
+    /// RR-618: the confirmation's buttons. Cancel only closes it; the
+    /// destructive one resets with the remove-app choice.
+    static func resetActions(
+        confirmation: Binding<RelayRunnerResetConfirmation>,
+        perform: @escaping (_ removeApp: Bool) -> Void
+    ) -> [GraphicalDialogAction] {
+        [
+            GraphicalDialogAction("Cancel", role: .cancel) { confirmation.wrappedValue.cancel() },
+            GraphicalDialogAction(RelayRunnerReset.confirmTitle, role: .destructive) {
+                confirmation.wrappedValue.isPresented = false
+                perform(confirmation.wrappedValue.removeApp)
+            },
+        ]
     }
 
     static func keepAwakeDescription(_ state: KeepAwakeState,

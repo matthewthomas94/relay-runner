@@ -16,9 +16,10 @@ final class AppTests: XCTestCase {
         XCTAssertNil(info["NSSpeechRecognitionUsageDescription"],
                      "SpeechTranscriber needs only the microphone; nothing uses SFSpeechRecognizer")
         XCTAssertEqual(info["NSBonjourServices"] as? [String], ["_ssh._tcp"])
-        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central"],
+        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central", "push-to-talk"],
                        "audio keeps a reply playing with the screen locked; the session is active only while recording or playing; "
-                       + "bluetooth-central (RR-616) reconnects the Relay Ring and delivers its presses in the background")
+                       + "bluetooth-central (RR-616) reconnects the Relay Ring and delivers its presses in the background; "
+                       + "push-to-talk (RR-616) lets a ring press record with the phone locked")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Relay Remote")
     }
 
@@ -150,7 +151,9 @@ final class AppTests: XCTestCase {
                                   options: [.allowBluetoothHFP, .defaultToSpeaker]),
             Session.Configuration(category: .playAndRecord, mode: .default,
                                   options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
-        ], "talking pauses other audio, and ducks it only if iOS refuses")
+            Session.Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker]),
+        ], "talking pauses other audio, ducks it only if iOS refuses, and mixes only if both are refused (RR-616)")
     }
 
     @MainActor

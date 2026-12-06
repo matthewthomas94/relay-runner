@@ -121,6 +121,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         })
 
         controller.showIfNeeded()
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), PermissionKind.guidedSetupOrder)
 
         XCTAssertTrue(intro.tutorialScreens.isEmpty, "a fresh install must not open at Caps Lock")
         XCTAssertEqual(intro.agentChoicePrompts, 1)
@@ -212,6 +213,8 @@ final class OnboardingManagedMacTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+        // RR-620: the granted steps before it show too, each with Continue.
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), [.microphone, .inputMonitoring])
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.accessibility])
         XCTAssertNil(intro.permissionPrompts.last?.managedNotice, "the first ask is the normal one")
         XCTAssertNil(intro.managedActions)
@@ -246,6 +249,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         XCTAssertTrue(intro.permissionPrompts.last?.managedNotice?.contains("IT request copied") == true)
 
         intro.managedActions?.continueWithout()
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), [.screenRecording])
         XCTAssertEqual(intro.agentChoicePrompts, 1, "onboarding moves on without Accessibility")
         XCTAssertEqual(requests, [.accessibility])
         XCTAssertTrue(logs.contains { $0.contains("continued without permission=accessibility") })
@@ -594,6 +598,7 @@ final class OnboardingManagedMacTests: XCTestCase {
             requestPermissionSetup: { permission, _, _ in requests.append(permission) }
         )
         controller.showIfNeeded()
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), [.microphone])
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.inputMonitoring])
         intro.permissionAction?()
         XCTAssertEqual(requests, [.inputMonitoring])
@@ -618,6 +623,7 @@ final class OnboardingManagedMacTests: XCTestCase {
             requestPermissionSetup: { permission, _, _ in requests.append(permission) }
         )
         controller.showIfNeeded()
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), [.microphone])
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.inputMonitoring])
         intro.permissionAction?()
         statuses[.inputMonitoring] = .granted
@@ -634,6 +640,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         XCTAssertTrue(intro.permissionPrompts.last?.managedNotice?.contains("Ask IT") == true)
         XCTAssertNotNil(intro.managedActions?.copyITRequest)
         intro.managedActions?.continueWithout()
+        XCTAssertEqual(intro.continueThroughGrantedPermissions(), [.screenRecording])
         XCTAssertEqual(intro.agentChoicePrompts, 1, "onboarding carries on without Accessibility")
         XCTAssertEqual(requests, [.inputMonitoring, .accessibility])
 
@@ -714,7 +721,6 @@ final class OnboardingManagedMacTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true },
             prepareTutorialSpeech: prepareTutorialSpeech,
             scheduleWorkspaceOpenAfterTutorialDismissal: { $0() },
@@ -931,7 +937,7 @@ private final class RouteMonitor: DefaultAudioInputMonitoring {
 
 private final class Runtime: OnboardingRuntimeInstalling {
     var status: RelaySetupInstaller.Status = .succeeded
-    func install(for provider: GeneralConfig.AgentProvider?) {}
+    func install(for provider: GeneralConfig.AgentProvider?, reinstall: Bool) {}
 }
 
 private final class PresenterSpy: OnboardingIntroPresenting {
@@ -960,6 +966,19 @@ private final class PresenterSpy: OnboardingIntroPresenting {
         self.managedActions = managedActions
     }
 
+    /// RR-620: granted permission steps still show. Presses Continue on each
+    /// one shown and drops it from the record; returns the steps passed.
+    @discardableResult
+    func continueThroughGrantedPermissions() -> [PermissionKind] {
+        var passed: [PermissionKind] = []
+        while let last = permissionPrompts.last, last.buttonTitle == "Continue", passed.count < 8 {
+            passed.append(last.permission)
+            permissionPrompts.removeLast()
+            permissionAction?()
+        }
+        return passed
+    }
+
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,
                                   codexAction: @escaping () -> Void,
                                   claudeAction: @escaping () -> Void) {
@@ -969,7 +988,7 @@ private final class PresenterSpy: OnboardingIntroPresenting {
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void) {}
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void) {}
     func presentAgentLoginTerminal(_ login: any ProviderLoginRunning,
                                    cancelAction: @escaping () -> Void) {}

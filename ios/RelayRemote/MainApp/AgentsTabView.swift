@@ -22,6 +22,9 @@ struct AgentsTabView: View {
                 AgentsCycleDemo(state: sample.state, every: every)
             } else {
                 AgentsScreen(state: sample.state, draft: sample.draft)
+                    .environment(\.mediaSource, sample.mediaSource)
+                    .environment(\.linkPreviewSource, sample.linkPreviewSource)
+                    .environment(\.snippetsStartExpanded, sample == .snippetExpanded)
             }
         } else {
             live
@@ -57,7 +60,12 @@ private struct LiveAgentsScreen: View {
                                         ?? agents.activities.first { $0.value == .playing }?.key))
             .onChange(of: MacSessionStatus(session), initial: true) { _, status in agents.update(status) }
             // RR-588: the chat's images, GIFs and videos come from the session's cache.
-            .environment(\.mediaSource, MediaSource(item: { session.media[$0] }, retry: { session.retryMedia($0) }))
+            .environment(\.mediaSource, MediaSource(item: { session.media[$0] }, retry: { session.retryMedia($0) },
+                                                     text: { SnippetFiles.text(of: session.media[$0]) }))
+            // RR-617: link cards' previews, which the Mac fetches.
+            .environment(\.linkPreviewSource, LinkPreviewSource(state: { session.linkPreviews[$0] },
+                                                                 imageURL: { session.linkPreviewImageURL($0) },
+                                                                 request: { session.requestLinkPreview($0) }))
             // RR-559: this screen is where the user talks, so the speech model
             // loads when it comes up, and again when the composer takes focus.
             .onAppear { model.isVoiceSurfaceShown = true }

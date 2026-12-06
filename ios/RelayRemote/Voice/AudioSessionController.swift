@@ -57,6 +57,18 @@ final class AudioSessionController {
     private let silence = AVAudioEngine()
     private var silenceSource: AVAudioSourceNode?
     private var release: Release?
+    /// RR-616: PushToTalk owns the session for a ring press away from the
+    /// app. iOS starts the microphone in the background only for a Push to
+    /// Talk transmission, and then the system activates and deactivates the
+    /// session: the app must do neither, so switches wait until it ends.
+    private(set) var systemVoice: SystemVoice?
+
+    enum SystemVoice: Equatable {
+        /// Transmission asked for; the system has not activated the session yet.
+        case awaiting
+        /// The system activated the session for recording.
+        case active
+    }
 
     enum Hold {
         /// Recording, or a reply that started while recording:
@@ -83,10 +95,15 @@ final class AudioSessionController {
         case .voice:
             // Interrupt other audio, so music never leaks into the recording.
             // If iOS refuses to interrupt from the background, duck it.
+            // RR-616: if both are refused (a ring press in the background),
+            // record mixed with it rather than not at all, as a reply plays
+            // mixed when interrupting and ducking are refused.
             return [Configuration(category: .playAndRecord, mode: .default,
                                   options: [.allowBluetoothHFP, .defaultToSpeaker]),
                     Configuration(category: .playAndRecord, mode: .default,
-                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])]
+                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
+                    Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker])]
         case .silent:
             return [Configuration(category: .playback, mode: .default, options: [.mixWithOthers])]
         case .spoken:
@@ -143,22 +160,61 @@ final class AudioSessionController {
     func startRecording() async throws {
         recording = true
         settle()
-        guard hold != .voice else { return }
+        // RR-616: the system activated the session for Push to Talk.
+        if systemVoice != nil { return }
+        let held = hold
+        guard held != .voice else { return }
         stopSilence()
         do {
+            // RR-616: from the background hold this goes through `apply`, which
+            // deactivates the mixable hold first: iOS refuses to turn an active
+            // mixable session into an interrupting one in the background
+            // ('!int'), which is what a ring press with the phone locked met.
             try await Task.detached(priority: .userInitiated) {
-                try RelayPerf.measure("TalkAudioSession") { try Self.applyVoice(AVAudioSession.sharedInstance()) }
+                try RelayPerf.measure("TalkAudioSession") {
+                    try Self.apply(.voice, from: held, to: AVAudioSession.sharedInstance())
+                }
             }.value
         } catch {
-            // RR-616: names what iOS refused, for example recording from the background.
-            LifecycleLog.note("audio session voice failed: \((error as NSError).code)")
+            // RR-616: names what iOS refused, for example recording from the
+            // background ('!rec', cannot start recording).
+            LifecycleLog.note("audio session voice failed: \(Self.describe(error)) from \(Self.name(held)) "
+                              + "app \(LifecycleLog.appState)")
             recording = false
-            updateSilence()
+            if held == .silent {
+                // The switch let the hold go: take it back, so the app keeps
+                // running and the next press can try again.
+                hold = nil
+                isActive = false
+                try? update()
+            } else {
+                updateSilence()
+            }
             throw error
         }
+        LifecycleLog.note("audio session \(Self.name(held)) to voice app \(LifecycleLog.appState)")
         hold = .voice
         isActive = true
         updateSilence()
+    }
+
+    /// RR-616: the hold, its reasons and the shared session, for the log.
+    var stateDescription: String {
+        let session = AVAudioSession.sharedInstance()
+        let reasons = keepAliveReasons.map { "\($0)" }.sorted().joined(separator: ",")
+        let system = systemVoice.map { " push to talk \($0)" } ?? ""
+        return "hold \(Self.name(hold))\(system) reasons [\(reasons)] silence \(silence.isRunning) "
+            + "category \(session.category.rawValue) other audio \(session.isOtherAudioPlaying)"
+    }
+
+    /// An audio session error's code with its four characters, for example
+    /// `561145187 '!rec'`, as Apple's documentation names them.
+    nonisolated static func describe(_ error: Error) -> String {
+        let code = (error as NSError).code
+        let value = UInt32(truncatingIfNeeded: code)
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> UInt32($0)) }
+        guard bytes.allSatisfy({ (0x20...0x7e).contains($0) }) else { return "\(code)" }
+        return "\(code) '\(String(decoding: bytes, as: UTF8.self))'"
     }
 
     /// Stops recording with the switch back off the main thread, as
@@ -169,6 +225,9 @@ final class AudioSessionController {
     func stopRecording() async {
         recording = false
         settle()
+        // RR-616: the session goes back to the hold once the system
+        // deactivates it (`endSystemVoice`).
+        if systemVoice != nil { return }
         let wanted = wanted
         let held = hold
         guard wanted != held else { return }
@@ -188,6 +247,61 @@ final class AudioSessionController {
         try update()
     }
 
+    // MARK: - Push to Talk (RR-616)
+
+    /// Before asking Push to Talk to transmit: the hold lets the session go
+    /// and it is set to record, inactive, for the system to activate. Apple's
+    /// rule is that the app configures the category and the system activates.
+    func prepareForSystemVoice() {
+        settle()
+        let held = hold
+        systemVoice = .awaiting
+        stopSilence()
+        let session = AVAudioSession.sharedInstance()
+        if held != nil {
+            try? session.setActive(false, options: held == .silent ? [] : .notifyOthersOnDeactivation)
+        }
+        hold = nil
+        isActive = false
+        Self.setVoiceCategory(session)
+        LifecycleLog.note("audio session \(Self.name(held)) to push to talk app \(LifecycleLog.appState)")
+    }
+
+    /// The system activated the session for a transmission. One the user
+    /// started from the system's own Talk button had no `prepareForSystemVoice`,
+    /// so the category is set here if it is not already.
+    func systemVoiceActivated() {
+        settle()
+        systemVoice = .active
+        stopSilence()
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord { Self.setVoiceCategory(session) }
+        hold = .voice
+        isActive = true
+        LifecycleLog.note("audio session activated by push to talk: \(stateDescription)")
+    }
+
+    /// The system deactivated the session, or never activated it (the
+    /// transmission was refused): back to the hold, or to nothing.
+    func endSystemVoice() {
+        guard systemVoice != nil else { return }
+        systemVoice = nil
+        recording = false
+        hold = nil
+        isActive = false
+        try? update()
+    }
+
+    nonisolated private static func setVoiceCategory(_ session: AVAudioSession) {
+        let voice = configurations(for: .voice)[0]
+        do {
+            try session.setCategory(voice.category, mode: voice.mode, options: voice.options)
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        } catch {
+            LifecycleLog.note("audio session push to talk category refused: \(describe(error))")
+        }
+    }
+
     /// Holds or releases the session for `reason` with nothing to record or play.
     func setKeepAlive(_ on: Bool, for reason: KeepAliveReason) throws {
         if on { keepAliveReasons.insert(reason) } else { keepAliveReasons.remove(reason) }
@@ -202,7 +316,7 @@ final class AudioSessionController {
     /// After an interruption ends the system expects the app to reactivate.
     func reactivate() {
         settle()
-        guard isActive else { return }
+        guard isActive, systemVoice == nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSilence()
     }
@@ -225,6 +339,7 @@ final class AudioSessionController {
 
     private func update() throws {
         settle()
+        if systemVoice != nil { return }
         let wanted = wanted
         guard wanted != hold else { return }
         if wanted != .silent { stopSilence() }
@@ -312,10 +427,11 @@ final class AudioSessionController {
                 try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 try session.setActive(true)
                 if let refused {
-                    LifecycleLog.note("audio session voice \(voice.options.rawValue) after \((refused as NSError).code)")
+                    LifecycleLog.note("audio session voice \(voice.options.rawValue) after \(describe(refused))")
                 }
                 return
             } catch {
+                LifecycleLog.note("audio session voice \(voice.options.rawValue) refused: \(describe(error))")
                 refused = error
             }
         }
