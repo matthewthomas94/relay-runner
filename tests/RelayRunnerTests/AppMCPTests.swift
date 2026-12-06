@@ -54,7 +54,7 @@ final class AppMCPTests: XCTestCase {
             "get_relay_instructions", "get_settings", "install_update", "keep_awake", "list_projects",
             "navigate", "notetaker", "relay_remote_approve", "relay_remote_begin_pairing", "relay_remote_deny",
             "relay_remote_devices", "relay_remote_pending_approval", "relay_remote_send_media", "relay_remote_unpair",
-            "select_project",
+            "select_project", "send_snippet",
             "set_settings", "set_working_on", "start_session", "stop_agent", "switch_agent",
         ])
         for tool in tools {
@@ -84,6 +84,16 @@ final class AppMCPTests: XCTestCase {
         XCTAssertEqual(destinations, ["workspace", "notetaker", "terminal", "settings"])
         // RR-588: only the path is required; the agent defaults to the session's.
         XCTAssertEqual(schemas["relay_remote_send_media"]?["required"] as? [String], ["path"])
+        // RR-617: only the text is required; it is never spoken.
+        XCTAssertEqual(schemas["send_snippet"]?["required"] as? [String], ["text"])
+        let snippetProperties = try XCTUnwrap(schemas["send_snippet"]?["properties"] as? [String: Any])
+        XCTAssertEqual(Set(snippetProperties.keys), ["text", "title", "language", "agent"])
+        XCTAssertEqual((snippetProperties["text"] as? [String: Any])?["minLength"] as? Int, 1)
+        XCTAssertEqual((snippetProperties["title"] as? [String: Any])?["maxLength"] as? Int, 80)
+        let snippetDescription = tools.first { $0["name"] as? String == "send_snippet" }?["description"] as? String ?? ""
+        for phrase in ["never spoken", "notch", "Copy", "64 KB", "queued", "I've sent you the command to copy"] {
+            XCTAssertTrue(snippetDescription.contains(phrase), phrase)
+        }
         let pages = ((schemas["navigate"]?["properties"] as? [String: Any])?["settings_page"] as? [String: Any])?["enum"] as? [String]
         XCTAssertEqual(pages, ["permissions", "speech_to_text", "text_to_speech", "general", "awareness", "relay_remote"])
         // RR-528: three or four words under the card's own state line, resent at once when refused.
@@ -137,6 +147,27 @@ final class AppMCPTests: XCTestCase {
         XCTAssertEqual(app.requests.last?["arguments"] as? NSDictionary, ["device_id": "phone-1", "confirm": true])
     }
 
+    /// RR-617: empty or oversized snippet text is refused before anything reaches the app.
+    func testSendSnippetRefusesEmptyOrOversizedTextLocally() async throws {
+        let app = try FakeAppSocket(path: directory + "/app.sock")
+        defer { app.close() }
+        let server = MCPServer(client: AppControlClient(path: app.path), sessionAgent: "george", notify: { _ in })
+        for (arguments, phrase) in [([:], "needs text"), (["text": ""], "text is empty"), (["text": " \n\t"], "text is empty"),
+                                    (["text": 42], "needs text"),
+                                    (["text": String(repeating: "a", count: 64 * 1024 + 1)], "65537 bytes")] as [([String: Any], String)] {
+            let result = try await call(server, "send_snippet", arguments)
+            XCTAssertTrue(result.isError, phrase)
+            XCTAssertTrue(result.text.contains(phrase), result.text)
+        }
+        XCTAssertEqual(app.requests.count, 0)
+        let exact = "  echo \"done\"\r\n" + String(repeating: "a", count: 64 * 1024 - 15)
+        XCTAssertEqual(exact.utf8.count, 64 * 1024)
+        let accepted = try await call(server, "send_snippet", ["text": exact])
+        XCTAssertFalse(accepted.isError, accepted.text)
+        XCTAssertEqual(app.requests.last?["arguments"] as? NSDictionary, ["text": exact, "agent": "george"] as NSDictionary,
+                       "the full 64 KB goes to the app unchanged, for this session's agent")
+    }
+
     func testAnAppRefusalIsReturnedAsAToolError() async throws {
         let app = try FakeAppSocket(path: directory + "/app.sock", refuse: "Unknown setting 'tts.loudness'.")
         defer { app.close() }
@@ -182,6 +213,7 @@ final class AppMCPTests: XCTestCase {
             ("export_diagnostics", [:]),
             ("set_working_on", ["description": "Fixing the dividers"]),
             ("relay_remote_send_media", ["path": "/tmp/shot.png", "caption": "The dividers"]),
+            ("send_snippet", ["text": "brew uninstall --cask example\n", "title": "Uninstall command", "language": "bash"]),
         ]
         for (name, arguments) in calls {
             let result = try await call(server, name, arguments)
@@ -191,7 +223,7 @@ final class AppMCPTests: XCTestCase {
         }
         // set_working_on speaks for the session's own agent, and only in an agent session.
         XCTAssertEqual(
-            app.requests.dropLast().last?["arguments"] as? NSDictionary, ["description": "Fixing the dividers", "agent": "george"]
+            app.requests.dropLast(2).last?["arguments"] as? NSDictionary, ["description": "Fixing the dividers", "agent": "george"]
         )
         let sent = app.requests.count
         let outside = MCPServer(client: AppControlClient(path: app.path), sessionAgent: nil, notify: { _ in })
@@ -202,7 +234,7 @@ final class AppMCPTests: XCTestCase {
         XCTAssertEqual(fired, calls.map(\.0))
         for (request, (name, arguments)) in zip(app.requests, calls) {
             XCTAssertEqual(request["type"] as? String, "app_command")
-            let forAgent = name == "set_working_on" || name == "relay_remote_send_media"
+            let forAgent = ["set_working_on", "relay_remote_send_media", "send_snippet"].contains(name)
             let sent = forAgent ? arguments.merging(["agent": "george"]) { $1 } : arguments
             XCTAssertEqual(request["arguments"] as? NSDictionary, sent as NSDictionary)
         }

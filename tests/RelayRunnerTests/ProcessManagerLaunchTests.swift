@@ -539,6 +539,9 @@ final class ProcessManagerLaunchTests: XCTestCase {
             "the spoken final of a voice turn is one to three short sentences of natural language",
             "Never speak structured text verbatim (file paths, URLs, commit hashes, UUIDs, run or command ids",
             "keep it unshortened in your terminal message and pipe a short spoken version to the reply helper as your last reply of the turn",
+            // RR-617: text to copy goes as a snippet, never spoken, for both providers.
+            "Anything the user must copy (commands, code, paths, ids) goes through mcp__relay-app__send_snippet",
+            "is never spoken; the spoken reply then only says what was sent",
             // RR-607: the final carries on from the messenger as one speaker.
             "the user hears both as one person, you",
             "to read what was already said for this turn",

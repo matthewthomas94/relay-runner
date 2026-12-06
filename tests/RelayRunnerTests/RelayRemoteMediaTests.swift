@@ -428,6 +428,187 @@ final class RelayRemoteMediaTests: XCTestCase {
         XCTAssertEqual(result["agent"] as? String, "puck")
         XCTAssertEqual(result["kind"] as? String, "image")
     }
+
+    // MARK: Snippets (RR-617)
+
+    /// About 2,000 characters over many lines, with quotes, tabs, a CRLF and
+    /// non-ASCII text, as an uninstall command can be.
+    nonisolated static let longCommand: String = {
+        var lines = ["#!/bin/zsh", "set -euo pipefail\r", "echo \"Removing… ✓\"\t# done"]
+        for index in 0..<40 { lines.append("rm -rf \"$HOME/Library/Application Support/Example \\(index)\" || true") }
+        return String(lines.joined(separator: "\n").prefix(2000))
+    }()
+
+    func testASnippetIsRefusedWhenEmptyOversizedOrBadlyLabelled() {
+        func refusal(_ text: String, title: String? = nil, language: String? = nil) -> String? {
+            do {
+                _ = try RelayRemoteSnippet(text: text, title: title, language: language)
+                return nil
+            } catch let refusal as RelayRemoteMediaFile.Refusal {
+                return refusal.message
+            } catch {
+                return "\(error)"
+            }
+        }
+        XCTAssertEqual(refusal(""), "text is empty. Send the command, code or text the user should copy.")
+        XCTAssertEqual(refusal(" \n\t "), "text is empty. Send the command, code or text the user should copy.")
+        let oversized = String(repeating: "a", count: RelayRemoteSnippet.maxBytes + 1)
+        XCTAssertEqual(refusal(oversized),
+                       "text is 65537 bytes; a snippet can be at most 65536 bytes (64 KB). Split it into several snippets.")
+        XCTAssertNil(refusal(String(repeating: "a", count: RelayRemoteSnippet.maxBytes)))
+        // Bytes, not characters: 21,846 three-byte characters are over.
+        XCTAssertNotNil(refusal(String(repeating: "✓", count: 21_846)))
+        XCTAssertNotNil(refusal("ls", title: String(repeating: "t", count: 81)))
+        XCTAssertNotNil(refusal("ls", title: "two\nlines"))
+        XCTAssertNotNil(refusal("ls", language: "bash; rm"))
+        let snippet = try? RelayRemoteSnippet(text: "  ls -la\n", title: "  Listing  ", language: " Bash ")
+        XCTAssertEqual(snippet?.text, "  ls -la\n", "the text is never trimmed")
+        XCTAssertEqual(snippet?.title, "Listing")
+        XCTAssertEqual(snippet?.language, "bash")
+        XCTAssertNil((try? RelayRemoteSnippet(text: "ls", title: " ", language: ""))?.title)
+    }
+
+    /// With no phone connected a snippet is `queued`; when the phone connects
+    /// it is offered as a `snippet` item whose bytes are the exact text.
+    func testASnippetWithNoPhoneIsQueuedAndArrivesByteForByte() async throws {
+        let media = media()
+        let (server, path) = try server(media: media)
+        defer { server.stop() }
+        let snippet = try RelayRemoteSnippet(text: Self.longCommand, title: "Uninstall command", language: "bash")
+        let sent = try await media.send(snippet, agent: "sky")
+        XCTAssertEqual(sent.delivery, .queued)
+        XCTAssertEqual(sent.header.kind, .snippet)
+        XCTAssertEqual(sent.header.caption, "Uninstall command")
+        XCTAssertEqual(sent.header.language, "bash")
+        XCTAssertEqual(sent.header.mime, "text/plain; charset=utf-8")
+        XCTAssertEqual(sent.header.byteSize, Self.longCommand.utf8.count)
+
+        let phone = try PhoneClient(path: path)
+        phone.send(raw: #"{"device_id":"phone-1","type":"identify"}"#)
+        guard case .media(let header) = try await phone.next({ if case .media = $0 { true } else { false } }) else {
+            return XCTFail("expected the snippet")
+        }
+        XCTAssertEqual(header, sent.header)
+        XCTAssertEqual(Frame.media(header).agent, "sky")
+        let data = try await receiveAll(phone, header)
+        XCTAssertEqual(data, Data(Self.longCommand.utf8))
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), Self.longCommand)
+        phone.send(.mediaAck(MediaAck(mediaId: header.mediaId, received: true)))
+        let deadline = Date().addingTimeInterval(5)
+        while !media.outbox.pending().isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(media.outbox.pending(), [])
+    }
+
+    /// `send_snippet` shows the snippet on the Mac first, then reports what
+    /// the phone did, and never reports anything spoken.
+    func testTheSnippetCommandShowsItOnTheMacAndReportsTheStatus() async throws {
+        var shown: [(RelayRemoteSnippet, SessionAgent?)] = []
+        var host = RelayAppCommandHost(status: { [:] }, navigate: { _ in nil }, config: { AppConfig() }, saveConfig: { _ in },
+                                       selectProject: { _ in .failure(.init("no")) }, keepAwakeState: { .off },
+                                       toggleKeepAwake: { false })
+        host.showSnippet = { shown.append(($0, $1)) }
+        let commands = RelayAppCommands(
+            host: host,
+            session: RelaySessionControl(host: RelaySessionControlHost(
+                projects: { [] }, snapshot: { .init() }, start: { _, _ in false }, stop: {}, message: { nil })),
+            remote: RelayRemoteController.shared, media: media(wait: 0.1))
+        let empty = await commands.run("send_snippet", ["text": "   "])
+        XCTAssertEqual(empty.refusal, "text is empty. Send the command, code or text the user should copy.")
+        let missing = await commands.run("send_snippet", ["title": "x"])
+        XCTAssertEqual(missing.refusal, "send_snippet needs text.")
+        let unknown = await commands.run("send_snippet", ["text": "ls", "agent": "zed"])
+        XCTAssertEqual(unknown.refusal, "Unknown agent 'zed'. Choose Puck, Isabella, George or Sky.")
+        let extra = await commands.run("send_snippet", ["text": "ls", "caption": "x"])
+        XCTAssertNotNil(extra.refusal)
+        XCTAssertTrue(shown.isEmpty, "nothing refused reaches the notch")
+
+        guard case .success(let result) = await commands.run(
+            "send_snippet", ["text": Self.longCommand, "title": "Uninstall command", "language": "bash", "agent": "Sky"])
+        else { return XCTFail("expected success") }
+        XCTAssertEqual(result["status"] as? String, "queued")
+        XCTAssertEqual(result["agent"] as? String, "sky")
+        XCTAssertEqual(result["spoken"] as? Bool, false)
+        XCTAssertEqual(result["shown_on_mac"] as? Bool, true)
+        XCTAssertEqual(result["byte_size"] as? Int, Self.longCommand.utf8.count)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown.first?.0.text, Self.longCommand)
+        XCTAssertEqual(shown.first?.1, .sky)
+    }
+
+    /// Relay App's own client may send a full 64 KB snippet, which JSON
+    /// escaping makes longer than a phone's 64 KiB line.
+    func testAFull64KBSnippetFitsThroughTheAppSocket() async throws {
+        let media = media(wait: 0.1)
+        var host = RelayAppCommandHost(status: { [:] }, navigate: { _ in nil }, config: { AppConfig() }, saveConfig: { _ in },
+                                       selectProject: { _ in .failure(.init("no")) }, keepAwakeState: { .off },
+                                       toggleKeepAwake: { false })
+        var shown: [String] = []
+        host.showSnippet = { snippet, _ in shown.append(snippet.text) }
+        let control = RelaySessionControl(host: RelaySessionControlHost(
+            projects: { [] }, snapshot: { .init() }, start: { _, _ in false }, stop: {}, message: { nil }))
+        let commands = RelayAppCommands(host: host, session: control, remote: RelayRemoteController.shared, media: media)
+        let path = directory.appendingPathComponent("c.sock").path
+        let server = RelaySessionControlServer(control: control, commands: commands, media: media, path: path,
+                                               bridgePath: directory.appendingPathComponent("b.sock").path, tickInterval: 0.05)
+        try server.start()
+        defer { server.stop() }
+        // Quotes and backslashes double in JSON: about 96 KB on the wire.
+        let text = String(repeating: "\"\\ab", count: RelayRemoteSnippet.maxBytes / 4)
+        XCTAssertEqual(text.utf8.count, RelayRemoteSnippet.maxBytes)
+        var line = try JSONSerialization.data(withJSONObject: [
+            "type": "app_command", "id": "snippet-1", "command": "send_snippet", "arguments": ["text": text, "agent": "puck"],
+        ] as [String: Any], options: [.sortedKeys])
+        XCTAssertGreaterThan(line.count, RelayRemoteProtocol.maxLineBytes)
+        line.append(0x0A)
+        let app = try PhoneClient(path: path)
+        try await app.sendAll(line)
+        var reply: [String: Any]?
+        // Session state pushed before the line decided the connection's role is skipped.
+        while reply?["type"] as? String != "app_result" {
+            reply = try JSONSerialization.jsonObject(with: try await app.nextLine()) as? [String: Any]
+        }
+        XCTAssertEqual(reply?["ok"] as? Bool, true, "\(reply ?? [:])")
+        XCTAssertEqual((reply?["result"] as? [String: Any])?["status"] as? String, "queued")
+        XCTAssertEqual(shown, [text])
+        let pending = try XCTUnwrap(media.outbox.pending().first)
+        XCTAssertEqual(try Data(contentsOf: media.outbox.fileURL(pending.mediaId)), Data(text.utf8))
+    }
+
+    // MARK: Link previews (RR-617)
+
+    /// The phone's `link_preview_request` is answered from the Mac's previews;
+    /// a private link comes back plain without the fetcher being asked.
+    func testALinkPreviewRequestIsAnsweredOnTheControlSocket() async throws {
+        let fetched = LockedList()
+        let previews = RelayLinkPreviews(timeout: 2) { url in
+            fetched.append(url.absoluteString)
+            return LinkPreview(url: url.absoluteString, title: "Fix the dividers", siteName: "GitHub",
+                               image: Data([0xFF, 0xD8, 0xFF]).base64EncodedString(), imageWidth: 600, imageHeight: 300)
+        }
+        let control = RelaySessionControl(host: RelaySessionControlHost(
+            projects: { [] }, snapshot: { .init() }, start: { _, _ in false }, stop: {}, message: { nil }))
+        let path = directory.appendingPathComponent("c.sock").path
+        let server = RelaySessionControlServer(control: control, linkPreviews: previews, path: path,
+                                               bridgePath: directory.appendingPathComponent("b.sock").path, tickInterval: 0.05)
+        try server.start()
+        defer { server.stop() }
+        let phone = try PhoneClient(path: path)
+        phone.send(raw: #"{"device_id":"phone-1","type":"identify"}"#)
+        let link = "https://github.com/example/app/pull/61"
+        phone.send(.linkPreviewRequest(LinkPreviewRequest(url: link)))
+        guard case .linkPreview(let preview) = try await phone.next({ if case .linkPreview = $0 { true } else { false } })
+        else { return XCTFail("expected a preview") }
+        XCTAssertEqual(preview.url, link)
+        XCTAssertEqual(preview.title, "Fix the dividers")
+        XCTAssertEqual(preview.imageWidth, 600)
+
+        phone.send(.linkPreviewRequest(LinkPreviewRequest(url: "http://localhost:3000/trails")))
+        guard case .linkPreview(let local) = try await phone.next({ if case .linkPreview = $0 { true } else { false } })
+        else { return XCTFail("expected a plain preview") }
+        XCTAssertEqual(local, LinkPreview(url: "http://localhost:3000/trails"))
+        XCTAssertTrue(local.isPlain)
+        XCTAssertEqual(fetched.items, [link], "localhost is never fetched")
+    }
 }
 
 private extension Result where Success == [String: Any], Failure == RelayAppCommandError {
@@ -468,6 +649,34 @@ private final class PhoneClient {
         _ = data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) }
     }
 
+    /// The next raw line, polling so the main actor keeps serving the server.
+    @MainActor
+    func nextLine(timeout: Double = 10) async throws -> Data {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let line = Data(buffer[buffer.startIndex..<newline])
+                buffer = Data(buffer[buffer.index(after: newline)...])
+                return line
+            }
+            var chunk = [UInt8](repeating: 0, count: 65536)
+            let n = read(fd, &chunk, chunk.count)
+            if n > 0 { buffer.append(contentsOf: chunk[0..<n]); continue }
+            if n == 0 { throw POSIXError(.ECONNRESET) }
+            guard Date() < deadline else { throw POSIXError(.ETIMEDOUT) }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    /// Writes all of `data`, waiting while the socket is full.
+    func sendAll(_ data: Data) async throws {
+        var offset = 0
+        while offset < data.count {
+            let n = data.withUnsafeBytes { write(fd, $0.baseAddress! + offset, data.count - offset) }
+            if n > 0 { offset += n } else { try await Task.sleep(nanoseconds: 2_000_000) }
+        }
+    }
+
     /// The next frame `matching`, polling so the main actor keeps serving the server.
     @MainActor
     func next(timeout: Double = 5, _ matching: (Frame) -> Bool) async throws -> Frame {
@@ -487,4 +696,12 @@ private final class PhoneClient {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
     }
+}
+
+/// Strings appended from any thread.
+final class LockedList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    var items: [String] { lock.withLock { values } }
+    func append(_ value: String) { lock.withLock { values.append(value) } }
 }

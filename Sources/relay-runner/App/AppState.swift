@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QuartzCore
+import RelayRemoteProtocol
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -414,6 +415,8 @@ final class AppState {
     @ObservationIgnored private let programBoardOverlay = ProgramBoardOverlayController()
     @ObservationIgnored private let sessionWheel = SessionWheelController()
     @ObservationIgnored private let notchStatusController = NotchStatusController()
+    /// RR-617: the card under the notch for snippets and reply links, made on first use.
+    @ObservationIgnored private var notchCardStorage: AnyObject?
     private var perimeterOverlay: PerimeterOverlayManager?
     private var eventBus: StateEventBus?
     /// `Remote: <device>` while a Relay Remote phone is connected.
@@ -5061,6 +5064,10 @@ final class AppState {
                     tutorial: tutorial
                 )
                 if source == "tts", state == "speaking", !tutorial { self?.followSpeakingAgent() }
+                // RR-617: the links in a reply get cards under the notch.
+                if source == "tts", state == "message_waiting" || state == "speaking", !tutorial, let text {
+                    self?.showReplyLinks(in: text)
+                }
             },
             onRecoveryAction: { [weak self] request in
                 self?.performContinuityRecoveryAction(request)
@@ -5138,7 +5145,8 @@ final class AppState {
                              media: media)
         }
         let sessionControl = RelaySessionControlServer(
-            control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media)
+            control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
+            linkPreviews: .shared)
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl
@@ -5964,6 +5972,26 @@ final class AppState {
             updater.checkForUpdates()
             return nil
         }
+    }
+
+    /// RR-617: the card under the notch, made on the main actor when first needed.
+    @MainActor
+    private var notchCard: NotchCardController {
+        if let existing = notchCardStorage as? NotchCardController { return existing }
+        let created = NotchCardController()
+        notchCardStorage = created
+        return created
+    }
+
+    /// RR-617: `send_snippet` shows the snippet under the notch, never spoken.
+    func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?) {
+        Task { @MainActor [weak self] in self?.notchCard.showSnippet(snippet, agent: agent) }
+    }
+
+    /// RR-617: a reply's web links, as cards under the notch.
+    func showReplyLinks(in text: String) {
+        guard !WebLinks.find(in: text).isEmpty else { return }
+        Task { @MainActor [weak self] in self?.notchCard.showReplyLinks(in: text) }
     }
 
     @MainActor

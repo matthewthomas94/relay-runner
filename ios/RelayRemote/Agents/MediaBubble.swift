@@ -12,6 +12,8 @@ import UIKit
 struct MediaSource {
     var item: (String) -> ReceivedMedia? = { _ in nil }
     var retry: (String) -> Void = { _ in }
+    /// RR-617: a received snippet's text, read from its file.
+    var text: (String) -> String? = { _ in nil }
 }
 
 extension EnvironmentValues {
@@ -143,6 +145,9 @@ struct MediaBubble: View {
             ThumbnailView(url: url, maxPixels: Self.width * 3)
         case .gif:
             InlineGIF(url: url)
+        case .snippet:
+            // Shown by `SnippetBubble`, never as a picture.
+            EmptyView()
         case .video:
             ZStack(alignment: .bottomTrailing) {
                 VideoPoster(url: url)
@@ -183,6 +188,7 @@ extension ChatMedia {
         case .image: return "image"
         case .gif: return "GIF"
         case .video: return "video"
+        case .snippet: return "snippet"
         }
     }
 
@@ -191,6 +197,7 @@ extension ChatMedia {
         case .image: return "Image \(filename)"
         case .gif: return "GIF \(filename)"
         case .video: return "Video \(filename)"
+        case .snippet: return "Snippet"
         }
     }
 }
@@ -369,6 +376,8 @@ struct MediaViewer: View {
                     .onDisappear { player?.pause() }
             case .image, .gif:
                 ZoomableImage(url: url, animated: media.kind == .gif)
+            case .snippet:
+                EmptyView()
             }
         }
         .safeAreaInset(edge: .top) { topBar }
