@@ -150,7 +150,9 @@ final class AppTests: XCTestCase {
                                   options: [.allowBluetoothHFP, .defaultToSpeaker]),
             Session.Configuration(category: .playAndRecord, mode: .default,
                                   options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
-        ], "talking pauses other audio, and ducks it only if iOS refuses")
+            Session.Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker]),
+        ], "talking pauses other audio, ducks it only if iOS refuses, and mixes only if both are refused (RR-616)")
     }
 
     @MainActor

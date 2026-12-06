@@ -144,4 +144,14 @@ final class RelayRingTests: XCTestCase {
         model.ringPressed(.record)
         XCTAssertNil(model.voice)
     }
+
+    /// The log names what iOS refused by its four characters, as Apple's
+    /// documentation does, so a background Record can be read from Console.
+    func testAudioSessionErrorsAreLoggedWithTheirFourCharacterCode() {
+        XCTAssertEqual(AudioSessionController.describe(NSError(domain: NSOSStatusErrorDomain, code: 561_145_187)),
+                       "561145187 '!rec'")
+        XCTAssertEqual(AudioSessionController.describe(NSError(domain: NSOSStatusErrorDomain, code: 560_557_684)),
+                       "560557684 '!int'")
+        XCTAssertEqual(AudioSessionController.describe(NSError(domain: NSOSStatusErrorDomain, code: -50)), "-50")
+    }
 }

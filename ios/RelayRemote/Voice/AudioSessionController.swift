@@ -83,10 +83,15 @@ final class AudioSessionController {
         case .voice:
             // Interrupt other audio, so music never leaks into the recording.
             // If iOS refuses to interrupt from the background, duck it.
+            // RR-616: if both are refused (a ring press in the background),
+            // record mixed with it rather than not at all, as a reply plays
+            // mixed when interrupting and ducking are refused.
             return [Configuration(category: .playAndRecord, mode: .default,
                                   options: [.allowBluetoothHFP, .defaultToSpeaker]),
                     Configuration(category: .playAndRecord, mode: .default,
-                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker])]
+                                  options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
+                    Configuration(category: .playAndRecord, mode: .default,
+                                  options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker])]
         case .silent:
             return [Configuration(category: .playback, mode: .default, options: [.mixWithOthers])]
         case .spoken:
@@ -143,22 +148,58 @@ final class AudioSessionController {
     func startRecording() async throws {
         recording = true
         settle()
-        guard hold != .voice else { return }
+        let held = hold
+        guard held != .voice else { return }
         stopSilence()
         do {
+            // RR-616: from the background hold this goes through `apply`, which
+            // deactivates the mixable hold first: iOS refuses to turn an active
+            // mixable session into an interrupting one in the background
+            // ('!int'), which is what a ring press with the phone locked met.
             try await Task.detached(priority: .userInitiated) {
-                try RelayPerf.measure("TalkAudioSession") { try Self.applyVoice(AVAudioSession.sharedInstance()) }
+                try RelayPerf.measure("TalkAudioSession") {
+                    try Self.apply(.voice, from: held, to: AVAudioSession.sharedInstance())
+                }
             }.value
         } catch {
-            // RR-616: names what iOS refused, for example recording from the background.
-            LifecycleLog.note("audio session voice failed: \((error as NSError).code)")
+            // RR-616: names what iOS refused, for example recording from the
+            // background ('!rec', cannot start recording).
+            LifecycleLog.note("audio session voice failed: \(Self.describe(error)) from \(Self.name(held)) "
+                              + "app \(LifecycleLog.appState)")
             recording = false
-            updateSilence()
+            if held == .silent {
+                // The switch let the hold go: take it back, so the app keeps
+                // running and the next press can try again.
+                hold = nil
+                isActive = false
+                try? update()
+            } else {
+                updateSilence()
+            }
             throw error
         }
+        LifecycleLog.note("audio session \(Self.name(held)) to voice app \(LifecycleLog.appState)")
         hold = .voice
         isActive = true
         updateSilence()
+    }
+
+    /// RR-616: the hold, its reasons and the shared session, for the log.
+    var stateDescription: String {
+        let session = AVAudioSession.sharedInstance()
+        let reasons = keepAliveReasons.map { "\($0)" }.sorted().joined(separator: ",")
+        return "hold \(Self.name(hold)) reasons [\(reasons)] silence \(silence.isRunning) "
+            + "category \(session.category.rawValue) other audio \(session.isOtherAudioPlaying)"
+    }
+
+    /// An audio session error's code with its four characters, for example
+    /// `561145187 '!rec'`, as Apple's documentation names them.
+    nonisolated static func describe(_ error: Error) -> String {
+        let code = (error as NSError).code
+        let value = UInt32(truncatingIfNeeded: code)
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> UInt32($0)) }
+        guard bytes.allSatisfy({ (0x20...0x7e).contains($0) }) else { return "\(code)" }
+        return "\(code) '\(String(decoding: bytes, as: UTF8.self))'"
     }
 
     /// Stops recording with the switch back off the main thread, as
@@ -312,10 +353,11 @@ final class AudioSessionController {
                 try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 try session.setActive(true)
                 if let refused {
-                    LifecycleLog.note("audio session voice \(voice.options.rawValue) after \((refused as NSError).code)")
+                    LifecycleLog.note("audio session voice \(voice.options.rawValue) after \(describe(refused))")
                 }
                 return
             } catch {
+                LifecycleLog.note("audio session voice \(voice.options.rawValue) refused: \(describe(error))")
                 refused = error
             }
         }

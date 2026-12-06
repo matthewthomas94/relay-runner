@@ -63,6 +63,8 @@ final class VoiceController {
     var readiness: SpeechRecognizer.Readiness { recognizer.readiness }
     /// True while the audio session is active, that is while recording or playing.
     var isAudioActive: Bool { audio.isActive }
+    /// RR-616: the audio session's hold and state, for the lifecycle log.
+    var audioState: String { audio.stateDescription }
     /// Fires when recording and playback have both ended.
     @ObservationIgnored var onAudioIdle: (() -> Void)?
     /// RR-540: takes a finished transcript and the agent its press named
@@ -342,6 +344,8 @@ final class VoiceController {
                 activity = .listening
             }
         } catch {
+            LifecycleLog.note("talk start failed: \(AudioSessionController.describe(error)) "
+                              + "app \(LifecycleLog.appState)")
             lastProblem = "Recording could not start."
             isListening = false
             recognizer.stopCapture()
