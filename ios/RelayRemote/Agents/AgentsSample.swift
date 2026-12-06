@@ -1,16 +1,22 @@
 #if DEBUG
 import Foundation
+import RelayRemoteKit
 import RelayRemoteProtocol
+import UIKit
 
 /// Debug-only sample screens for the Agents tab, opened with
 /// `--stage=app --agents-sample=<name>` for simulator screenshots. Each one is
 /// a reference image's state: 21 ready, 22 holding, 23 playing, 24 not-running,
-/// 25 unreachable, and long-draft for the dock at five lines.
+/// 25 unreachable, and long-draft for the dock at five lines. RR-617:
+/// snippet and snippet-expanded show a snippet to copy, link-card a reply's link cards.
 enum AgentsSample: String, CaseIterable {
     case ready, holding, playing
     case notRunning = "not-running"
     case unreachable
     case longDraft = "long-draft"
+    case snippet
+    case snippetExpanded = "snippet-expanded"
+    case linkCard = "link-card"
 
     @MainActor
     var state: AgentsScreenState {
@@ -37,6 +43,25 @@ enum AgentsSample: String, CaseIterable {
                                       text: "Both are merged and every test passes. I’ll start on the GPX export next.",
                                       date: at(9, 38), seq: 13))
         }
+        if self == .snippet || self == .snippetExpanded {
+            george = [
+                ChatMessage(role: .user, text: "How do I remove the old build from my Mac?", date: at(9, 40)),
+                ChatMessage(role: .agent, text: "I’ve sent you the command to copy.", date: at(9, 41), seq: 14),
+                ChatMessage(role: .media, text: "Uninstall command", date: at(9, 41),
+                            media: ChatMedia(Media(seq: 1, mediaId: Self.snippetID, agent: "george", kind: .snippet,
+                                                   mime: "text/plain; charset=utf-8", filename: "snippet.txt",
+                                                   byteSize: Self.snippetText.utf8.count, sha256: String(repeating: "0", count: 64),
+                                                   caption: "Uninstall command", language: "bash"))),
+            ]
+        }
+        if self == .linkCard {
+            george = [
+                ChatMessage(role: .user, text: "Where are the release notes?", date: at(9, 40)),
+                ChatMessage(role: .agent, text: "They’re in the pull request: \(Self.pullRequest)", date: at(9, 41), seq: 14),
+                ChatMessage(role: .agent, text: "The local preview at http://localhost:3000/trails stays a plain link.",
+                            date: at(9, 42), seq: 15),
+            ]
+        }
         agents.setSample(activities: ["puck": .off, "isabella": .off, "george": .ready, "sky": .working],
                          marked: [], reachability: self == .unreachable ? .unreachable : .reachable,
                          chats: ["george": george])
@@ -51,9 +76,66 @@ enum AgentsSample: String, CaseIterable {
             voice.isTalking = true
             voice.transcript = "Could you add a dark mode preview to the trail card as well"
         case .playing: voice.playingSeq = 13
-        case .notRunning, .unreachable, .longDraft: break
+        case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard: break
         }
         return voice
+    }
+
+    // MARK: RR-617 snippet and link card
+
+    static let snippetID = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+    static let pullRequest = "https://github.com/apple/swift/pull/1"
+
+    /// A long uninstall command, about 2,000 characters, as an agent would send it.
+    static let snippetText: String = {
+        var lines = ["#!/bin/zsh", "# Remove Trail Journal and everything it left behind", "set -euo pipefail",
+                     "osascript -e 'tell application \"Trail Journal\" to quit' 2>/dev/null || true"]
+        for folder in ["Application Support", "Caches", "Preferences", "Logs", "Saved Application State",
+                       "HTTPStorages", "WebKit", "Containers", "Group Containers", "LaunchAgents"] {
+            lines.append("rm -rf \"$HOME/Library/\(folder)/com.example.trail-journal\"* \"$HOME/Library/\(folder)/TrailJournal\"*  # \(folder.lowercased())")
+        }
+        lines += ["defaults delete com.example.trail-journal 2>/dev/null || true",
+                  "launchctl bootout gui/$(id -u)/com.example.trail-journal.helper 2>/dev/null || true",
+                  "sudo rm -rf /Applications/Trail\\ Journal.app /Library/PrivilegedHelperTools/com.example.trail-journal.helper",
+                  "sudo pkgutil --forget com.example.trail-journal 2>/dev/null || true",
+                  "echo \"Trail Journal removed. Restart to clear its menu bar item.\""]
+        return lines.joined(separator: "\n")
+    }()
+
+    var mediaSource: MediaSource {
+        MediaSource(text: { $0 == Self.snippetID ? Self.snippetText : nil })
+    }
+
+    /// The pull request's card. Its picture is the one the Mac fetched, when
+    /// the simulator's caches hold `rr617-sample-link.jpg`, else a drawn one.
+    var linkPreviewSource: LinkPreviewSource {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let picture = caches.appendingPathComponent("rr617-sample-link.jpg")
+        if !FileManager.default.fileExists(atPath: picture.path) {
+            let drawn = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 300)).jpegData(withCompressionQuality: 0.8) { context in
+                UIColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 600, height: 300))
+                let title = NSAttributedString(string: "apple/swift · Pull request #1", attributes: [
+                    .font: UIFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: UIColor.white])
+                title.draw(at: CGPoint(x: 40, y: 120))
+            }
+            try? drawn.write(to: picture)
+        }
+        let preview = CachedLinkPreview(url: Self.pullRequest, title: "Sample pull request title", siteName: "GitHub",
+                                        imageFile: picture.lastPathComponent, imageWidth: 600, imageHeight: 300)
+        return LinkPreviewSource(state: { url in
+            if url == Self.pullRequest { return .ready(Self.samplePreview ?? preview) }
+            return .plain
+        }, imageURL: { _ in picture })
+    }
+
+    /// The title and site the Mac fetched, when the simulator's caches hold `rr617-sample-link.json`.
+    private static var samplePreview: CachedLinkPreview? {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        guard let data = try? Data(contentsOf: caches.appendingPathComponent("rr617-sample-link.json")),
+              let preview = try? JSONDecoder().decode(LinkPreview.self, from: data), let title = preview.title else { return nil }
+        return CachedLinkPreview(url: pullRequest, title: title, siteName: preview.siteName, imageFile: "rr617-sample-link.jpg",
+                                 imageWidth: preview.imageWidth, imageHeight: preview.imageHeight)
     }
 
     var draft: String {

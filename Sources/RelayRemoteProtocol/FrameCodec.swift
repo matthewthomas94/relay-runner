@@ -98,12 +98,27 @@ public enum FrameCodec {
         case .mediaAck(let f):
             try requireMediaID(f.mediaId)
             if let next = f.nextPart, next < 0 { throw FrameError.invalidField("next_part") }
+        case .linkPreviewRequest(let f):
+            try requireWebURL(f.url)
+        case .linkPreview(let f):
+            try requireWebURL(f.url)
+            if let image = f.image, image.utf8.count > (RelayRemoteProtocol.maxLinkPreviewImageBytes + 2) / 3 * 4 {
+                throw FrameError.invalidField("image")
+            }
         default: break
         }
     }
 
     private static func requireMediaID(_ value: String) throws {
         guard UUID(uuidString: value) != nil else { throw FrameError.invalidField("media_id") }
+    }
+
+    /// RR-617: an absolute `http` or `https` URL of bounded length.
+    private static func requireWebURL(_ value: String) throws {
+        guard value.utf8.count <= LinkPreviewRequest.maxURLBytes, let url = URL(string: value),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false else {
+            throw FrameError.invalidField("url")
+        }
     }
 
     private static func requireUUID(_ value: String) throws {

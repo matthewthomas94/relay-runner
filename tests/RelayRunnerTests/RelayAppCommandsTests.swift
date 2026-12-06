@@ -325,6 +325,7 @@ final class RelayAppCommandsTests: XCTestCase {
         @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError> {
             .success(URL(fileURLWithPath: "/tmp/x.zip"))
         }
+        func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?) {}
     }
 
     private func bind(_ owner: WeakOwner) {

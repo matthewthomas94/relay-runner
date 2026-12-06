@@ -71,6 +71,8 @@ struct AppTool: MCPTool {
     /// RR-588: an `agent` the caller leaves out is the session's own.
     var defaultsToSessionAgent = false
     var sessionAgent: String? = nil
+    /// RR-617: refuses bad arguments here, before anything reaches the app.
+    var validate: (([String: Any]) throws -> Void)? = nil
     let client: AppControlClient
 
     var inputSchema: [String: Any] {
@@ -90,6 +92,7 @@ struct AppTool: MCPTool {
         if requiresConfirm, (arguments["confirm"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue }) != true {
             throw MCPToolError(message: "Refused: \(name) is destructive. Ask the user if unsure, then pass confirm: true.")
         }
+        try validate?(arguments)
         var arguments = arguments
         if forSessionAgent {
             guard let agent = sessionAgent, !agent.isEmpty else {
@@ -108,6 +111,23 @@ struct AppTool: MCPTool {
 enum AppTools {
     /// `SessionAgent.workDescriptionLimit` in the app, which refuses longer text.
     private static let workingOnLimit = 40
+    /// RR-617: `RelayRemoteProtocol.maxSnippetBytes`, the most UTF-8 bytes of one snippet.
+    static let snippetLimit = 64 * 1024
+    static let snippetTitleLimit = 80
+
+    /// RR-617: `send_snippet`'s own checks; the app checks again.
+    static func checkSnippet(_ arguments: [String: Any]) throws {
+        guard let text = arguments["text"] as? String else {
+            throw MCPToolError(message: "send_snippet needs text: the command, code or text the user should copy.")
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MCPToolError(message: "Refused: text is empty. Send the command, code or text the user should copy.")
+        }
+        guard text.utf8.count <= snippetLimit else {
+            throw MCPToolError(message: "Refused: text is \(text.utf8.count) bytes; a snippet can be at most \(snippetLimit) bytes (64 KB). Split it into several snippets.")
+        }
+    }
+
     private static let settingsPages = ["permissions", "speech_to_text", "text_to_speech", "general", "awareness", "relay_remote"]
 
     /// `sessionAgent` is the agent this server's session belongs to, if any.
@@ -287,6 +307,21 @@ enum AppTools {
                 required: ["path"],
                 defaultsToSessionAgent: true,
                 sessionAgent: sessionAgent,
+                client: client
+            ),
+            AppTool(
+                name: "send_snippet",
+                description: "Send the user text to copy that is never spoken: a command, code, a path, an id, a link, anything they must paste. It shows at once in the notch on the Mac as a card with Copy, and in your conversation on the Relay Remote iPhone app as a monospaced block with Copy; web links in it get a preview card. Your spoken reply should only say what you sent, e.g. \"I've sent you the command to copy\", never read it out. text goes exactly as given, up to 64 KB; empty text is refused. Returns status delivered (the phone has it), sending (the phone is receiving it) or queued (no phone took it yet; it waits up to 24 hours and goes out when the phone next connects).",
+                properties: [
+                    "text": ["type": "string", "minLength": 1, "description": "The exact text to copy, kept byte for byte, up to 64 KB of UTF-8."],
+                    "title": ["type": "string", "maxLength": snippetTitleLimit, "description": "Optional short label, e.g. \"Uninstall command\"."],
+                    "language": ["type": "string", "maxLength": 32, "description": "Optional syntax name for display only, e.g. bash, swift or json."],
+                    "agent": ["type": "string", "description": "The conversation it appears in: puck, isabella, george or sky. Defaults to this session's agent."],
+                ],
+                required: ["text"],
+                defaultsToSessionAgent: true,
+                sessionAgent: sessionAgent,
+                validate: checkSnippet,
                 client: client
             ),
             AppTool(

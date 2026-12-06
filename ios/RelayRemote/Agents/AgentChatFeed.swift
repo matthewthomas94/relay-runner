@@ -1,4 +1,5 @@
 import RelayRemoteKit
+import RelayRemoteProtocol
 import SwiftUI
 
 /// The selected agent's chat, newest at the bottom. It fades out at its top
@@ -214,6 +215,8 @@ struct AgentChatFeed: View {
                     // purples only, matching the dock's Play (`playbackBeam`).
                     .playbackBeam(active: waiting, cornerRadius: RelayMetrics.panelRadius,
                                   lap: PlaybackBeam.replyLap, strength: 1)
+                // RR-617: a card per web link, its preview fetched by the Mac.
+                LinkCardList(text: message.text)
                 // "speaking" swaps in and out without the two lines overlapping.
                 ZStack(alignment: .leading) {
                     Text(speaking ? "\(name) · speaking" : "\(name) · \(Self.time(message.date))")
@@ -227,7 +230,10 @@ struct AgentChatFeed: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .media:
             // RR-588: an image, GIF or video the agent sent, its caption under it.
-            if let media = message.media {
+            // RR-617: a snippet to copy, its title above it.
+            if let media = message.media, media.kind == .snippet {
+                SnippetBubble(media: media, title: message.text, meta: "\(name) · \(Self.time(message.date))")
+            } else if let media = message.media {
                 MediaBubble(media: media, caption: message.text, meta: "\(name) · \(Self.time(message.date))")
             }
         case .status:

@@ -71,7 +71,7 @@ private final class Link: @unchecked Sendable {
                 case .backoff: try await wait { !self.backoffHeld }
                 case .grace: try await wait { self.graceOver }
                 case .workspaceRetry: try await wait { !self.retryHeld }
-                case .handshake, .ping: try await Task.sleep(nanoseconds: 3_600_000_000_000)
+                case .handshake, .ping, .linkPreview: try await Task.sleep(nanoseconds: 3_600_000_000_000)
                 }
             },
             random: { $0.upperBound }, wallClock: { 0 })

@@ -265,9 +265,9 @@ public struct SessionCore: Sendable {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
              .settingsCommand, .fileUpload:
             break
-        case .uploadResult, .media, .mediaChunk, .mediaAck:
+        case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview:
             // `RemoteSession` answers its uploads and the Mac's media (RR-588)
-            // itself; the core keeps no state for them.
+            // and keeps the link previews (RR-617) itself; the core keeps no state for them.
             break
         }
         return reaction
