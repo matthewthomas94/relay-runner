@@ -35,6 +35,8 @@ final class AppModel {
     let agents: AgentsModel
     /// RR-616: the Relay Ring, whose buttons talk, play and cancel.
     let ring: RingController
+    /// RR-616: the Push to Talk channel a ring press records through away from the app.
+    @ObservationIgnored let ringChannel = RingTalkChannel()
     private(set) var pairingState = PairingState.idle
     /// Set when the device key could not be created; pairing reports it.
     @ObservationIgnored private var keyFailure: String?
@@ -121,7 +123,12 @@ final class AppModel {
             self?.voice?.setKeepAlive(on, for: reason) ?? false
         }
         self.ring.onAction = { [weak self] action in self?.ringPressed(action) }
-        self.ring.onConnectionChange = { [weak self] _ in self?.syncRingHold() }
+        self.ring.onConnectionChange = { [weak self] connected in
+            self?.syncRingHold()
+            if connected { self?.joinRingChannel() }
+        }
+        self.ring.onForget = { [weak self] in self?.ringChannel.leave() }
+        wireRingChannel()
     }
 
     /// RR-545: a tapped reply notification opens that agent's chat on the Agents tab.
@@ -195,6 +202,12 @@ final class AppModel {
                 self.phonon.release()
             }
         }
+    }
+
+    /// RR-616: Apple asks for the Push to Talk channel manager at launch, so
+    /// the system restores the channel. Without a paired ring it is not made.
+    func setUpRingChannel() {
+        if ring.isPaired { ringChannel.setUp() }
     }
 
     /// RR-616: a launch iOS made in the background to hand back the ring's
@@ -300,7 +313,14 @@ final class AppModel {
                 RelayHaptics.failure()
                 return
             }
-            voice.pressToTalkBegan(agent: agents.selected)
+            let route = RingCommand.talkRoute(away: isAway, channelJoined: ringChannel.isJoined)
+            LifecycleLog.note("ring record route \(route)")
+            if route == .pushToTalk {
+                voice.beginSystemTalk(agent: agents.selected)
+                if !ringChannel.beginTransmitting() { voice.systemTalkRefused() }
+            } else {
+                voice.pressToTalkBegan(agent: agents.selected)
+            }
             RelayHaptics.press()
         case .sendTalking:
             voice.pressToTalkEnded()
@@ -333,9 +353,7 @@ final class AppModel {
     /// the channel to the Mac open, so the request can be sent. Released in
     /// the foreground and when the ring goes away.
     private func syncRingHold() {
-        // A launch iOS made in the background for the ring has no scene phase change.
-        let away = !isForeground || UIApplication.shared.applicationState == .background
-        let wanted = away && ring.isConnected && isSessionUsable
+        let wanted = isAway && ring.isConnected && isSessionUsable
         guard wanted != ringHeld else { return }
         if wanted {
             ringHeld = voice?.setKeepAlive(true, for: .relayRing) ?? false
@@ -348,6 +366,38 @@ final class AppModel {
             voice?.setKeepAlive(false, for: .relayRing)
             LifecycleLog.note("ring hold released")
         }
+    }
+
+    /// Away from the app. A launch iOS made in the background for the ring
+    /// has no scene phase change.
+    private var isAway: Bool {
+        !isForeground || UIApplication.shared.applicationState == .background
+    }
+
+    /// Joins the Push to Talk channel with a ring paired. Joining is allowed
+    /// only in the foreground, so it is tried there; the system keeps the
+    /// channel afterwards. A user who left it from the system's interface is
+    /// joined again the next time the app opens.
+    private func joinRingChannel() {
+        guard ring.isPaired, !isAway else { return }
+        ringChannel.join()
+    }
+
+    /// A transmission drives the voice layer as the ring's own presses do:
+    /// its audio opens the utterance, and its end sends it.
+    private func wireRingChannel() {
+        ringChannel.onBegan = { [weak self] in
+            // From the system's own Talk button; the ring's press already began.
+            guard let self, let voice, !voice.isListening, remoteMode else { return }
+            voice.beginSystemTalk(agent: agents.selected)
+        }
+        ringChannel.onActivated = { [weak self] in self?.voice?.systemAudioActivated() }
+        ringChannel.onEnded = { [weak self] in
+            guard let voice = self?.voice, voice.isListening else { return }
+            voice.pressToTalkEnded()
+        }
+        ringChannel.onDeactivated = { [weak self] in self?.voice?.systemAudioDeactivated() }
+        ringChannel.onRefused = { [weak self] in self?.voice?.systemTalkRefused() }
     }
 
     /// Keeps the agents' state current whichever tab is on screen, so a
@@ -416,6 +466,7 @@ final class AppModel {
             if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
             syncRingHold()
+            joinRingChannel()
             LifecycleLog.note("foreground: ring \(ring.phase) audio \(voice?.audioState ?? "none")")
             voice?.appBecameActive()
             Task { await notifier.refreshAuthorization() }
@@ -506,7 +557,12 @@ final class AppModel {
             guard let self else { return }
             agents.sendSpoken(text, to: agent ?? agents.selected)
         }
-        voice.onListeningChange = { TalkControlState.setTalking($0) }
+        voice.onListeningChange = { [weak self] talking in
+            TalkControlState.setTalking(talking)
+            // RR-616: however talking ends (the ring, the screen, a lost
+            // route), a Push to Talk transmission ends with it.
+            if !talking { self?.ringChannel.stopTransmitting() }
+        }
         // RR-603: the Workspace loads with the connection, so the tab opens on
         // its list instead of waiting for a request it sends itself.
         session.requestWorkspace()

@@ -62,6 +62,8 @@ final class RingController: NSObject {
     @ObservationIgnored var onAction: ((RingAction) -> Void)?
     /// Fires when `isConnected` changes.
     @ObservationIgnored var onConnectionChange: ((Bool) -> Void)?
+    /// Fires when the user forgets the ring.
+    @ObservationIgnored var onForget: (() -> Void)?
 
     var isConnected: Bool { phase == .connected }
     /// A ring is saved, so the app reconnects to it.
@@ -117,6 +119,7 @@ final class RingController: NSObject {
         batteryPercent = nil
         status = nil
         setPhase(.unpaired)
+        onForget?()
     }
 
     // MARK: - Internals
