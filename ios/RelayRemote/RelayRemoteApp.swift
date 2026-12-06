@@ -43,6 +43,7 @@ final class RelayRemoteAppDelegate: NSObject, UIApplicationDelegate {
         // (state restoration). No scene comes up, so start the Mac session here
         // for the ring's presses to reach it.
         if launchOptions?[.bluetoothCentrals] != nil { model.launchedForRing() }
+        model.setUpRingChannel()
         return true
     }
 }

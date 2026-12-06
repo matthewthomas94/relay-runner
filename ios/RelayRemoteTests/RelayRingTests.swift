@@ -154,4 +154,60 @@ final class RelayRingTests: XCTestCase {
                        "560557684 '!int'")
         XCTAssertEqual(AudioSessionController.describe(NSError(domain: NSOSStatusErrorDomain, code: -50)), "-50")
     }
+
+    // MARK: - Recording away from the app
+
+    /// iOS starts the microphone in the background only for a Push to Talk
+    /// transmission, so a Record press away from the app goes through the
+    /// joined channel; in the app it records as the Talk control does.
+    func testRecordAwayFromTheAppGoesThroughPushToTalk() {
+        XCTAssertEqual(RingCommand.talkRoute(away: true, channelJoined: true), .pushToTalk)
+        XCTAssertEqual(RingCommand.talkRoute(away: false, channelJoined: true), .direct)
+        XCTAssertEqual(RingCommand.talkRoute(away: false, channelJoined: false), .direct)
+        // No channel (Push to Talk unavailable, or not joined yet): the app's own recording.
+        XCTAssertEqual(RingCommand.talkRoute(away: true, channelJoined: false), .direct)
+    }
+
+    /// The device crash: a start iOS refused left the input tap on, and the
+    /// next press's `installTap` raised an exception. A failed start takes
+    /// the tap off, so the next press installs it again.
+    func testAFailedMicrophoneStartTakesTheTapOffForTheNextPress() async throws {
+        let input = FakeInput()
+        struct Refused: Error {}
+        do {
+            try await SpeechRecognizer.startCapture(installTap: input.install,
+                                                    start: { throw Refused() },
+                                                    undo: input.undo)
+            XCTFail("the refused start is reported")
+        } catch is Refused {
+        }
+        XCTAssertFalse(input.tapped)
+        XCTAssertEqual(input.undone, 1)
+
+        try await SpeechRecognizer.startCapture(installTap: input.install, start: {}, undo: input.undo)
+        XCTAssertTrue(input.tapped)
+        XCTAssertEqual(input.installs, 2)
+        XCTAssertFalse(input.installedTwice, "a second tap on the same bus is what AVAudioEngine refuses")
+        XCTAssertEqual(input.undone, 1, "a start that works keeps its tap")
+    }
+
+    /// Stands in for the engine's input node: a tap on a bus that already
+    /// has one is the condition `AVAudioEngine` raises an exception for.
+    private final class FakeInput {
+        var tapped = false
+        var installs = 0
+        var installedTwice = false
+        var undone = 0
+
+        func install() {
+            if tapped { installedTwice = true }
+            tapped = true
+            installs += 1
+        }
+
+        func undo() {
+            tapped = false
+            undone += 1
+        }
+    }
 }

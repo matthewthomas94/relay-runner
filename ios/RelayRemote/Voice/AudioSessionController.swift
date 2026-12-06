@@ -57,6 +57,18 @@ final class AudioSessionController {
     private let silence = AVAudioEngine()
     private var silenceSource: AVAudioSourceNode?
     private var release: Release?
+    /// RR-616: PushToTalk owns the session for a ring press away from the
+    /// app. iOS starts the microphone in the background only for a Push to
+    /// Talk transmission, and then the system activates and deactivates the
+    /// session: the app must do neither, so switches wait until it ends.
+    private(set) var systemVoice: SystemVoice?
+
+    enum SystemVoice: Equatable {
+        /// Transmission asked for; the system has not activated the session yet.
+        case awaiting
+        /// The system activated the session for recording.
+        case active
+    }
 
     enum Hold {
         /// Recording, or a reply that started while recording:
@@ -148,6 +160,8 @@ final class AudioSessionController {
     func startRecording() async throws {
         recording = true
         settle()
+        // RR-616: the system activated the session for Push to Talk.
+        if systemVoice != nil { return }
         let held = hold
         guard held != .voice else { return }
         stopSilence()
@@ -188,7 +202,8 @@ final class AudioSessionController {
     var stateDescription: String {
         let session = AVAudioSession.sharedInstance()
         let reasons = keepAliveReasons.map { "\($0)" }.sorted().joined(separator: ",")
-        return "hold \(Self.name(hold)) reasons [\(reasons)] silence \(silence.isRunning) "
+        let system = systemVoice.map { " push to talk \($0)" } ?? ""
+        return "hold \(Self.name(hold))\(system) reasons [\(reasons)] silence \(silence.isRunning) "
             + "category \(session.category.rawValue) other audio \(session.isOtherAudioPlaying)"
     }
 
@@ -210,6 +225,9 @@ final class AudioSessionController {
     func stopRecording() async {
         recording = false
         settle()
+        // RR-616: the session goes back to the hold once the system
+        // deactivates it (`endSystemVoice`).
+        if systemVoice != nil { return }
         let wanted = wanted
         let held = hold
         guard wanted != held else { return }
@@ -229,6 +247,61 @@ final class AudioSessionController {
         try update()
     }
 
+    // MARK: - Push to Talk (RR-616)
+
+    /// Before asking Push to Talk to transmit: the hold lets the session go
+    /// and it is set to record, inactive, for the system to activate. Apple's
+    /// rule is that the app configures the category and the system activates.
+    func prepareForSystemVoice() {
+        settle()
+        let held = hold
+        systemVoice = .awaiting
+        stopSilence()
+        let session = AVAudioSession.sharedInstance()
+        if held != nil {
+            try? session.setActive(false, options: held == .silent ? [] : .notifyOthersOnDeactivation)
+        }
+        hold = nil
+        isActive = false
+        Self.setVoiceCategory(session)
+        LifecycleLog.note("audio session \(Self.name(held)) to push to talk app \(LifecycleLog.appState)")
+    }
+
+    /// The system activated the session for a transmission. One the user
+    /// started from the system's own Talk button had no `prepareForSystemVoice`,
+    /// so the category is set here if it is not already.
+    func systemVoiceActivated() {
+        settle()
+        systemVoice = .active
+        stopSilence()
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord { Self.setVoiceCategory(session) }
+        hold = .voice
+        isActive = true
+        LifecycleLog.note("audio session activated by push to talk: \(stateDescription)")
+    }
+
+    /// The system deactivated the session, or never activated it (the
+    /// transmission was refused): back to the hold, or to nothing.
+    func endSystemVoice() {
+        guard systemVoice != nil else { return }
+        systemVoice = nil
+        recording = false
+        hold = nil
+        isActive = false
+        try? update()
+    }
+
+    nonisolated private static func setVoiceCategory(_ session: AVAudioSession) {
+        let voice = configurations(for: .voice)[0]
+        do {
+            try session.setCategory(voice.category, mode: voice.mode, options: voice.options)
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        } catch {
+            LifecycleLog.note("audio session push to talk category refused: \(describe(error))")
+        }
+    }
+
     /// Holds or releases the session for `reason` with nothing to record or play.
     func setKeepAlive(_ on: Bool, for reason: KeepAliveReason) throws {
         if on { keepAliveReasons.insert(reason) } else { keepAliveReasons.remove(reason) }
@@ -243,7 +316,7 @@ final class AudioSessionController {
     /// After an interruption ends the system expects the app to reactivate.
     func reactivate() {
         settle()
-        guard isActive else { return }
+        guard isActive, systemVoice == nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSilence()
     }
@@ -266,6 +339,7 @@ final class AudioSessionController {
 
     private func update() throws {
         settle()
+        if systemVoice != nil { return }
         let wanted = wanted
         guard wanted != hold else { return }
         if wanted != .silent { stopSilence() }
