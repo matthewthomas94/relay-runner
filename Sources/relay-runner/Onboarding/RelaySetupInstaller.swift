@@ -275,8 +275,10 @@ final class RelaySetupInstaller {
 
     /// Begin the bootstrap if it isn't already running. Idempotent —
     /// safe to call from `.onAppear` even if the user navigates back
-    /// and forward across the step.
-    func install(for provider: GeneralConfig.AgentProvider? = nil) {
+    /// and forward across the step. RR-620: `reinstall` runs every step
+    /// even when setup is complete: the voice model downloads again and the
+    /// provider's CLI installs again.
+    func install(for provider: GeneralConfig.AgentProvider? = nil, reinstall: Bool = false) {
         if case .running = status { return }
         let previous = status
         // RR-565: the check runs `launchctl`, a health request and a shell
@@ -284,9 +286,9 @@ final class RelaySetupInstaller {
         status = .running(message: "Checking setup\u{2026}", progress: nil)
         let isReady = isReady
         DispatchQueue.global(qos: .userInitiated).async {
-            let alreadyReady = isReady(provider)
+            let alreadyReady = !reinstall && isReady(provider)
             DispatchQueue.main.async { [weak self] in
-                self?.install(for: provider, alreadyReady: alreadyReady, previous: previous)
+                self?.install(for: provider, alreadyReady: alreadyReady, previous: previous, reinstall: reinstall)
             }
         }
     }
@@ -294,9 +296,10 @@ final class RelaySetupInstaller {
     private func install(
         for provider: GeneralConfig.AgentProvider?,
         alreadyReady: Bool,
-        previous: Status
+        previous: Status,
+        reinstall: Bool
     ) {
-        if case .succeeded = previous, provider == nil || alreadyReady {
+        if !reinstall, case .succeeded = previous, provider == nil || alreadyReady {
             status = .succeeded
             return
         }
@@ -333,9 +336,9 @@ final class RelaySetupInstaller {
             return
         }
         downloadVoiceModel(incidentID: incidentID, retryAttempt: retryAttempt, correlationID: correlationID,
-                           provider: provider) { [weak self] in
-            self?.installProviderCLI(provider, incidentID: incidentID, retryAttempt: retryAttempt,
-                                     correlationID: correlationID) { [weak self] in
+                           provider: provider, redownload: reinstall) { [weak self] in
+            self?.installProviderCLI(provider, reinstall: reinstall, incidentID: incidentID,
+                                     retryAttempt: retryAttempt, correlationID: correlationID) { [weak self] in
                 self?.runInstallScript(for: provider, incidentID: incidentID, retryAttempt: retryAttempt,
                                        correlationID: correlationID)
             }
@@ -347,6 +350,7 @@ final class RelaySetupInstaller {
     /// choice never installs Claude. A failure stops setup with its reason.
     private func installProviderCLI(
         _ provider: GeneralConfig.AgentProvider?,
+        reinstall: Bool,
         incidentID: String,
         retryAttempt: Int,
         correlationID: String,
@@ -358,7 +362,7 @@ final class RelaySetupInstaller {
         }
         let isCLIInstalled = isCLIInstalled
         DispatchQueue.global(qos: .userInitiated).async {
-            let installed = isCLIInstalled(provider)
+            let installed = !reinstall && isCLIInstalled(provider)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard !installed else {
@@ -412,14 +416,15 @@ final class RelaySetupInstaller {
         retryAttempt: Int,
         correlationID: String,
         provider: GeneralConfig.AgentProvider?,
+        redownload: Bool,
         then next: @escaping () -> Void
     ) {
-        guard !voiceModel.isInstalled else {
+        guard redownload || !voiceModel.isInstalled else {
             next()
             return
         }
         status = .running(message: "Downloading the voice model\u{2026}", progress: nil)
-        voiceModel.ensure { [weak self] result in
+        voiceModel.ensure(redownload: redownload) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success:

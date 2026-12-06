@@ -4,8 +4,6 @@ enum OnboardingStepID: String, CaseIterable {
     case welcome
     case agentChoice
     case microphone
-    /// Legacy resume value retained so older installs skip the removed step
-    /// instead of failing to decode their saved onboarding state.
     case inputMonitoring
     case parentAccessibility
     case parentScreenRecording
@@ -28,6 +26,29 @@ enum OnboardingStepID: String, CaseIterable {
     /// Decodes a stored resume value, including the names older releases saved.
     init?(storedValue: String) {
         self.init(rawValue: storedValue == "pythonSetup" ? Self.voiceSetup.rawValue : storedValue)
+    }
+
+    /// RR-620: each permission is its own step, saved so a relaunch (the
+    /// microphone's, or macOS's after Input Monitoring or Screen Recording)
+    /// returns to it.
+    init?(permission: PermissionKind) {
+        switch permission {
+        case .microphone: self = .microphone
+        case .inputMonitoring: self = .inputMonitoring
+        case .accessibility: self = .parentAccessibility
+        case .screenRecording: self = .parentScreenRecording
+        case .camera: return nil
+        }
+    }
+
+    var permission: PermissionKind? {
+        switch self {
+        case .microphone: return .microphone
+        case .inputMonitoring: return .inputMonitoring
+        case .parentAccessibility: return .accessibility
+        case .parentScreenRecording: return .screenRecording
+        default: return nil
+        }
     }
 }
 

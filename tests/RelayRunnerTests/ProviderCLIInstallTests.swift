@@ -320,6 +320,79 @@ final class ProviderCLIInstallTests: XCTestCase {
         )
     }
 
+    // MARK: - RR-620: onboarding installs again
+
+    /// Everything is already in place, yet onboarding's install fetches the
+    /// voice model and Claude Code again and runs the setup script; a plain
+    /// install still finds setup complete and does nothing.
+    func testReinstallRunsEveryStepEvenWhenSetupIsComplete() throws {
+        let voice = RelayDownloadFile(
+            name: "voice.bin",
+            url: server.url(path: "/voice.bin"),
+            destination: home.appendingPathComponent(".local/share/kokoro/voice.bin"),
+            size: Int64(body.count),
+            sha256: sha256
+        )
+        try FileManager.default.createDirectory(
+            at: voice.destination.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try body.write(to: voice.destination)
+        let marker = home.appendingPathComponent("setup-ran")
+        let script = home.appendingPathComponent("relay-orchestrator").path
+        Self.writeExecutable(script, "#!/bin/sh\n/usr/bin/touch '\(marker.path)'\n")
+
+        let calls = Calls()
+        let installed = home.appendingPathComponent(".local/bin/claude").path
+        let downloaded = home.appendingPathComponent(".claude/downloads/claude-\(version)-darwin-arm64")
+        let cli = install(fetch: fetch()) { executable, arguments, _, _, _ in
+            calls.append(executable, arguments)
+            switch (executable, arguments.first) {
+            case ("/usr/bin/codesign", _): return (0, "")
+            case (downloaded.path, "install"):
+                Self.writeExecutable(installed)
+                return (0, "")
+            case (installed, "--version"): return (0, "2.1.400 (Claude Code)")
+            default: return (1, "")
+            }
+        }
+        func setup() -> RelaySetupInstaller {
+            RelaySetupInstaller(
+                incident: SetupIncident(),
+                voiceModel: VoiceModelDownload(files: [voice], downloader: downloader()),
+                providerCLI: cli,
+                isCLIInstalled: { _ in true },
+                isReady: { _ in true },
+                scriptPath: { script },
+                scriptEnvironment: ["PATH": "/usr/bin:/bin"]
+            )
+        }
+        func run(_ installer: RelaySetupInstaller, reinstall: Bool) -> RelaySetupInstaller.Status {
+            installer.install(for: .claude, reinstall: reinstall)
+            let deadline = Date().addingTimeInterval(20)
+            while Date() < deadline {
+                if case .running = installer.status {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                    continue
+                }
+                return installer.status
+            }
+            return installer.status
+        }
+
+        XCTAssertEqual(run(setup(), reinstall: false), .succeeded)
+        XCTAssertTrue(server.requests.isEmpty, "setup in place is left alone")
+        XCTAssertTrue(calls.executables.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+
+        XCTAssertEqual(run(setup(), reinstall: true), .succeeded)
+        XCTAssertEqual(server.requests.map(\.target).first, "/voice.bin", "the voice model downloads again")
+        XCTAssertTrue(server.requests.contains { $0.target == "/claude-code-releases/\(version)/darwin-arm64/claude" },
+                      "Claude Code downloads again: \(server.requests.map(\.target))")
+        XCTAssertTrue(calls.executables.contains(downloaded.path), "Claude Code installs again")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "the setup script runs again")
+        XCTAssertEqual(try Data(contentsOf: voice.destination), body)
+    }
+
     func testAClaudeInstallNeverShowsOnACodexUsersItem() {
         let missing = SetupItemState.missing("Codex isn't installed yet.")
         XCTAssertEqual(
@@ -355,6 +428,23 @@ final class ProviderCLIInstallTests: XCTestCase {
             SetupReadinessItems.providerCLIState(probed: .ready, provider: .codex, install: .failed(.codex, "x")),
             .ready,
             "an installed CLI stays ready"
+        )
+        // RR-620: onboarding installs an installed CLI again, and that shows.
+        XCTAssertEqual(
+            SetupReadinessItems.providerCLIState(
+                probed: .ready, provider: .codex, install: .working(.codex, "Installing the Codex CLI\u{2026}")
+            ),
+            .installing("Installing the Codex CLI\u{2026}")
+        )
+        guard case .installing = SetupReadinessItems.providerCLIState(
+            probed: .ready, provider: .claude, install: .downloading(received: 1, total: 2)
+        ) else {
+            return XCTFail("a Claude reinstall shows its download")
+        }
+        XCTAssertEqual(
+            SetupReadinessItems.providerCLIState(probed: .ready, provider: .codex, install: .working(.claude, "x")),
+            .ready,
+            "another provider's install never shows"
         )
     }
 }

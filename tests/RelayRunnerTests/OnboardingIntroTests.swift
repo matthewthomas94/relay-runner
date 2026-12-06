@@ -6,6 +6,9 @@ import XCTest
 final class OnboardingIntroTests: XCTestCase {
     override func setUp() {
         super.setUp()
+        // The sign-in step activates the app, which needs NSApp even when
+        // this suite runs on its own.
+        _ = NSApplication.shared
         OnboardingResumeState.clear()
     }
 
@@ -252,6 +255,8 @@ final class OnboardingIntroTests: XCTestCase {
 
         controller.showIfNeeded()
 
+        intro.continueThroughPermissions()
+
         XCTAssertEqual(intro.presentCallCount, 0)
         XCTAssertEqual(intro.agentChoiceSelectedProviders, [.codex])
         XCTAssertTrue(workingDirectoryWrites.isEmpty)
@@ -280,11 +285,12 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in false },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
 
         XCTAssertEqual(providerWrites, [.claude])
@@ -315,11 +321,12 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in false },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         intro.performRuntimeRetry()
 
@@ -354,11 +361,12 @@ final class OnboardingIntroTests: XCTestCase {
                 },
                 runtimePollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
 
@@ -428,11 +436,12 @@ final class OnboardingIntroTests: XCTestCase {
             runtimePollInterval: 0.01,
             authPollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
         XCTAssertEqual(intro.loginPrompts.last?.signedIn, false)
@@ -462,7 +471,9 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.agentChoice.path))
     }
 
-    func testAlreadyAuthenticatedProviderSkipsExternalLoginAndShowsWorkspaceLast() throws {
+    /// RR-620: signed in already, the sign-in step still shows and waits
+    /// for Continue; the workspace comes last.
+    func testSignedInProviderWaitsForContinueThenShowsWorkspaceLast() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -487,30 +498,37 @@ final class OnboardingIntroTests: XCTestCase {
             },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         intro.performCodexAction()
-        waitForMainQueue(after: 0.05)
+        waitForMainQueue(after: 0.1)
 
         XCTAssertEqual(terminalLaunches, [])
         XCTAssertEqual(intro.loginPrompts.last?.signedIn, true)
+        XCTAssertTrue(intro.workspacePromptPaths.isEmpty, "the signed-in step waits for Continue")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.agentChoice.path))
+
+        intro.performLoginContinue()
+
         XCTAssertEqual(intro.workspacePromptPaths, ["/Users/example/current"])
         XCTAssertEqual(intro.events.filter { $0.hasPrefix("workspace") }.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.agentChoice.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.onboarded.path))
     }
 
-    func testAuthenticatedLoginDwellStartsAfterPromptIsFullyRendered() throws {
+    /// RR-620: the signed-in step offers to sign in again. Readiness already
+    /// passes, so only the login itself moves the step on.
+    func testSignedInStepSignsInAgainUntilTheLoginEnds() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let intro = CapturingIntroPresenter()
-        intro.automaticallyCompletesLoginPresentation = false
+        var logins: [FakeProviderLogin] = []
         let controller = OnboardingController(
             permissions: PermissionsManager(),
             flagURLs: OnboardingFlagURLs.testURLs(in: directory),
@@ -520,24 +538,33 @@ final class OnboardingIntroTests: XCTestCase {
             makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
             runtimeAlreadyInstalled: { _ in false },
             isAgentAuthenticated: { _ in true },
+            makeProviderLogin: { provider in
+                let login = FakeProviderLogin(provider: provider)
+                logins.append(login)
+                return login
+            },
+            activateApp: {},
             runtimePollInterval: 0.01,
+            authPollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0.5,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
-        intro.performCodexAction()
-        waitForMainQueue(after: 0.05)
-
+        intro.continueThroughPermissions()
+        intro.performClaudeAction()
+        waitForMainQueue(after: 0.1)
         XCTAssertEqual(intro.loginPrompts.last?.signedIn, true)
+
+        intro.performLoginAction()
+        waitForMainQueue(after: 0.1)
+        let login = try XCTUnwrap(logins.last)
+        XCTAssertEqual(intro.loginTerminals, [.claude])
+        XCTAssertEqual(login.cancelCount, 0, "the login runs until it ends")
         XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
 
-        intro.completeLoginPresentation()
+        login.finish(.exited(0))
         waitForMainQueue(after: 0.05)
-        XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
-
-        waitForMainQueue(after: 0.5)
         XCTAssertEqual(intro.workspacePromptPaths, ["/Users/example/current"])
     }
 
@@ -562,13 +589,15 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
 
         XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
         XCTAssertTrue(workspaceWrites.isEmpty)
@@ -604,18 +633,22 @@ final class OnboardingIntroTests: XCTestCase {
             runtimeAlreadyInstalled: { _ in true },
             isAgentAuthenticated: { _ in true },
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { false }
         )
 
         controller.showIfNeeded()
 
+        intro.continueThroughPermissions()
+
         XCTAssertEqual(intro.presentCallCount, 1)
         XCTAssertEqual(intro.events, ["cinematic"])
 
         intro.completeCinematic()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
 
         XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
         XCTAssertEqual(intro.tutorialPresentations.first?.screen, .intro)
@@ -674,11 +707,12 @@ final class OnboardingIntroTests: XCTestCase {
             runtimePollInterval: 0.01,
             authPollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
         events.removeAll()
@@ -727,12 +761,12 @@ final class OnboardingIntroTests: XCTestCase {
                 runtimePollInterval: 0.01,
                 authPollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             XCTAssertFalse(controller.resumeAgentLoginIfWaiting())
             controller.showIfNeeded()
+            intro.continueThroughPermissions()
             if provider == .claude { intro.performClaudeAction() } else { intro.performCodexAction() }
             waitForMainQueue(after: 0.05)
             let promptsBeforeSignIn = intro.loginPrompts.count
@@ -790,7 +824,6 @@ final class OnboardingIntroTests: XCTestCase {
             runtimePollInterval: 0.01,
             authPollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare {
                     events.append("picker")
@@ -806,6 +839,8 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
         intro.performLoginAction()
@@ -1199,7 +1234,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -1210,8 +1244,11 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         intro.performWorkspaceAction()
 
         XCTAssertEqual(intro.tutorialPresentations.map(\.screen), [.sessionRetry])
@@ -1254,7 +1291,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare {
                     events.append("picker")
@@ -1267,8 +1303,11 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         events.removeAll()
 
         intro.performWorkspaceAction()
@@ -1324,7 +1363,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -1334,9 +1372,13 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.completeCinematic()
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         events.removeAll()
 
         intro.performWorkspaceAction()
@@ -1387,7 +1429,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -1397,9 +1438,13 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.completeCinematic()
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         events.removeAll()
 
         intro.performWorkspaceAction()
@@ -1447,7 +1492,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -1457,6 +1501,8 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+        presenterFactory.presenter?.continueThroughPermissions()
+
         XCTAssertNotNil(presenterFactory.presenter)
 
         presenterFactory.presenter?.performCodexAction()
@@ -1545,7 +1591,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare {
                     completion(nil)
@@ -1555,8 +1600,11 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         intro.performWorkspaceAction()
 
         XCTAssertEqual(intro.workspacePromptPaths, [NSHomeDirectory(), NSHomeDirectory()])
@@ -1587,14 +1635,16 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { _, _ in pickerCalls += 1 },
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
 
         intro.performWorkspaceContinueAction()
 
@@ -1627,14 +1677,16 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { _, _ in pickerCalls += 1 },
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
 
         intro.performWorkspaceContinueAction()
 
@@ -1695,13 +1747,15 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
 
         XCTAssertEqual(providerWrites, [.claude])
         XCTAssertEqual(intro.agentChoiceSelectedProviders, [.codex])
@@ -1759,6 +1813,8 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
+        // RR-620: the granted steps before it show too, each with Continue.
+        intro.continueThroughPermissions()
         intro.performPermissionAction()
         NotificationCenter.default.post(
             name: .relayPermissionSetupEndedWithoutGrant,
@@ -1766,7 +1822,10 @@ final class OnboardingIntroTests: XCTestCase {
         )
         drainMainQueue()
 
-        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.accessibility, .accessibility])
+        XCTAssertEqual(
+            intro.permissionPrompts.map(\.permission),
+            [.microphone, .inputMonitoring, .accessibility, .accessibility]
+        )
     }
 
     func testPostOnboardingPermissionLossDoesNotOpenOnboarding() throws {
@@ -1827,7 +1886,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/new-workspace") }
             },
@@ -1835,6 +1893,8 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showManualRedo()
+
+        intro.continueThroughPermissions()
 
         XCTAssertEqual(intro.presentCallCount, 1)
         XCTAssertEqual(intro.events, ["cinematic"])
@@ -1847,10 +1907,14 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.manualRedo.path))
 
         intro.completeCinematic()
+
+        intro.continueThroughPermissions()
         XCTAssertEqual(intro.agentChoiceSelectedProviders, [.claude])
 
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
+
+        intro.performLoginContinue()
 
         XCTAssertEqual(providerWrites, [.claude])
         XCTAssertEqual(intro.runtimePrompts.last?.provider, .claude)
@@ -1892,7 +1956,8 @@ final class OnboardingIntroTests: XCTestCase {
 
         firstController.showManualRedo()
         firstIntro.completeCinematic()
-        XCTAssertEqual(firstIntro.permissionPrompts.map(\.permission), [.screenRecording])
+        firstIntro.continueThroughPermissions()
+        XCTAssertEqual(firstIntro.permissionPrompts.map(\.permission), PermissionKind.guidedSetupOrder)
         firstIntro.performPermissionAction()
         XCTAssertEqual(permissionRequests, [.screenRecording])
         XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.manualRedo.path))
@@ -1917,7 +1982,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/recovered-workspace") }
             },
@@ -1926,11 +1990,16 @@ final class OnboardingIntroTests: XCTestCase {
 
         resumedController.showIfNeeded()
 
+        // RR-620: the relaunch returns to the Screen Recording step, now
+        // granted, and goes no further back.
         XCTAssertEqual(firstRunExperienceStates, [true])
-        XCTAssertTrue(resumedIntro.permissionPrompts.isEmpty)
+        XCTAssertEqual(resumedIntro.permissionPrompts.map(\.permission), [.screenRecording])
+        XCTAssertEqual(resumedIntro.permissionPrompts.last?.buttonTitle, "Continue")
+        resumedIntro.continueThroughPermissions()
         XCTAssertEqual(resumedIntro.agentChoiceSelectedProviders, [.claude])
         resumedIntro.performClaudeAction()
         waitForMainQueue(after: 0.05)
+        resumedIntro.performLoginContinue()
 
         XCTAssertEqual(providerWrites, [.claude])
         XCTAssertEqual(resumedIntro.loginPrompts.last?.provider, .claude)
@@ -2010,8 +2079,11 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showManualRedo()
+
+        intro.continueThroughPermissions()
         let firstSerial = presentation.presentationSerial
         controller.showManualRedo()
+        intro.continueThroughPermissions()
 
         XCTAssertEqual(firstSerial, 0)
         XCTAssertEqual(presentation.presentationSerial, firstSerial)
@@ -2021,6 +2093,8 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertTrue(intro.agentChoiceSelectedProviders.isEmpty)
 
         intro.completeCinematic()
+
+        intro.continueThroughPermissions()
         XCTAssertEqual(intro.agentChoiceSelectedProviders, [.codex])
     }
 
@@ -2054,7 +2128,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/workspace") }
             },
@@ -2063,10 +2136,13 @@ final class OnboardingIntroTests: XCTestCase {
 
         for (index, intro) in intros.enumerated() {
             controller.showManualRedo()
+            intro.continueThroughPermissions()
             XCTAssertEqual(cancellationSources.last!, .onboarding)
             XCTAssertEqual(intro.presentCallCount, 1)
 
             intro.completeCinematic()
+
+            intro.continueThroughPermissions()
             XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
             intro.performPermissionAction()
             XCTAssertEqual(requests.map(\.0), Array(repeating: .microphone, count: index + 1))
@@ -2075,8 +2151,11 @@ final class OnboardingIntroTests: XCTestCase {
             statuses[.microphone] = .granted
             postGrant(.microphone)
             drainMainQueue()
+            intro.continueThroughPermissions()
+            XCTAssertEqual(intro.permissionPrompts.map(\.permission), PermissionKind.guidedSetupOrder)
             intro.performCodexAction()
             waitForMainQueue(after: 0.05)
+            intro.performLoginContinue()
             XCTAssertEqual(intro.workspacePromptPaths, [NSHomeDirectory()])
 
             intro.performWorkspaceAction()
@@ -2281,11 +2360,12 @@ final class OnboardingIntroTests: XCTestCase {
                 isAgentAuthenticated: { _ in false },
                 runtimePollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
             XCTAssertEqual(intro.loginPrompts.last?.signedIn, false, provider.rawValue)
@@ -2775,7 +2855,6 @@ final class OnboardingIntroTests: XCTestCase {
             OnboardingFlowMotion.completedStepHold,
             OnboardingFlowMotion.surfaceTransitionDuration
         )
-        XCTAssertEqual(OnboardingPromptTiming.agentLoginDwell, 1.25)
         XCTAssertEqual(OnboardingPostTitleTransition.blurRadius, 6)
         let contentStyle = OnboardingPostTitleTransition.contentStyle
         XCTAssertEqual(contentStyle.blurRadius, OnboardingPostTitleTransition.blurRadius)
@@ -3028,7 +3107,6 @@ final class OnboardingIntroTests: XCTestCase {
             runtimePollInterval: 0.01,
             runtimeItemRecheckInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -3047,6 +3125,7 @@ final class OnboardingIntroTests: XCTestCase {
         provider: GeneralConfig.AgentProvider
     ) {
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         switch provider {
         case .codex:
             intro.performCodexAction()
@@ -3054,6 +3133,7 @@ final class OnboardingIntroTests: XCTestCase {
             intro.performClaudeAction()
         }
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         intro.performWorkspaceAction()
         drainMainQueue()
     }
@@ -3118,11 +3198,12 @@ final class OnboardingIntroTests: XCTestCase {
                 runtimePollInterval: 0.01,
                 authPollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
             XCTAssertEqual(intro.loginPrompts.last?.retry, false, provider.rawValue)
@@ -3186,11 +3267,12 @@ final class OnboardingIntroTests: XCTestCase {
                 },
                 runtimePollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
 
@@ -3242,11 +3324,12 @@ final class OnboardingIntroTests: XCTestCase {
                 },
                 runtimePollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
             intro.performLoginAction()
@@ -3314,11 +3397,12 @@ final class OnboardingIntroTests: XCTestCase {
             },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
         intro.performLoginAction()
@@ -3452,15 +3536,21 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertTrue(runMainLoop(until: { !stub.loginIsRunning }), "the lingering login is stopped")
     }
 
-    func testStubClaudeAlreadySignedInSkipsTheSignInStep() throws {
+    /// RR-620: signed in already, the step still shows, and runs no login
+    /// until the person asks to sign in again.
+    func testStubClaudeAlreadySignedInShowsTheSignedInStepUntilContinue() throws {
         let stub = try StubClaudeSignIn(mode: .exits, signedIn: true)
         defer { stub.tearDown() }
         let intro = CapturingIntroPresenter()
         let controller = makeStubSignInController(stub, intro: intro) {}
 
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
-        XCTAssertTrue(runMainLoop(until: { !intro.workspacePromptPaths.isEmpty }), "signed-in start stalled")
+        XCTAssertTrue(runMainLoop(until: { !intro.loginPrompts.isEmpty }), "signed-in start stalled")
+        XCTAssertTrue(intro.workspacePromptPaths.isEmpty, "the signed-in step waits for Continue")
+        intro.performLoginContinue()
+        XCTAssertTrue(runMainLoop(until: { !intro.workspacePromptPaths.isEmpty }), "Continue moves on")
         XCTAssertEqual(intro.loginPrompts.map(\.signedIn), [true])
         XCTAssertEqual(intro.loginTerminals, [])
         XCTAssertTrue(stub.logins.isEmpty)
@@ -3500,11 +3590,12 @@ final class OnboardingIntroTests: XCTestCase {
                 runtimePollInterval: 0.01,
                 lingeringLoginGrace: 0,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
             intro.performLoginAction()
@@ -3550,7 +3641,6 @@ final class OnboardingIntroTests: XCTestCase {
             runtimePollInterval: 0.01,
             lingeringLoginGrace: 0.3,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
     }
@@ -3558,6 +3648,7 @@ final class OnboardingIntroTests: XCTestCase {
     /// Chooses Claude, waits for the sign-in prompt and starts sign-in.
     private func startStubSignIn(_ controller: OnboardingController, intro: CapturingIntroPresenter) throws {
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         XCTAssertTrue(runMainLoop(until: { intro.loginPrompts.count == 1 }), "no sign-in prompt")
         XCTAssertEqual(intro.loginPrompts.first?.signedIn, false)
@@ -3600,11 +3691,12 @@ final class OnboardingIntroTests: XCTestCase {
                 runtimePollInterval: 0.01,
                 authPollInterval: 0.01,
                 introAdvanceDelay: 0,
-                loginPromptDwell: 0,
                 reduceMotion: { true }
             )
 
             controller.showIfNeeded()
+
+            intro.continueThroughPermissions()
             provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
             waitForMainQueue(after: 0.05)
             intro.performLoginAction()
@@ -3677,11 +3769,12 @@ final class OnboardingIntroTests: XCTestCase {
             },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
         controller.showIfNeeded()
+
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
         intro.performLoginAction()
@@ -3715,7 +3808,11 @@ final class OnboardingIntroTests: XCTestCase {
         )
 
         controller.showIfNeeded()
-        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.accessibility])
+        // RR-620: the granted steps before it show too, each with Continue.
+        intro.continueThroughPermissions()
+        let granted: [PermissionKind] = [.microphone, .inputMonitoring]
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), granted + [.accessibility])
+        XCTAssertEqual(intro.permissionPrompts.prefix(2).map(\.buttonTitle), ["Continue", "Continue"])
 
         intro.performPermissionAction()
         XCTAssertEqual(events, ["dismiss", "external", "request:accessibility"])
@@ -3725,12 +3822,12 @@ final class OnboardingIntroTests: XCTestCase {
         postAppDeactivated()
         postAppActivated()
         drainMainQueue()
-        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.accessibility])
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), granted + [.accessibility])
 
         // Setup ends without a grant: the same step comes back.
         postEndedWithoutGrant(.accessibility)
         drainMainQueue()
-        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.accessibility, .accessibility])
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), granted + [.accessibility, .accessibility])
 
         // A grant moves on to the next permission.
         intro.performPermissionAction()
@@ -3739,7 +3836,7 @@ final class OnboardingIntroTests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(
             intro.permissionPrompts.map(\.permission),
-            [.accessibility, .accessibility, .screenRecording]
+            granted + [.accessibility, .accessibility, .screenRecording]
         )
         XCTAssertEqual(events.filter { $0 == "external" }.count, 2)
     }
@@ -3764,7 +3861,6 @@ final class OnboardingIntroTests: XCTestCase {
             isAgentAuthenticated: { _ in true },
             runtimePollInterval: 0.01,
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             pickWorkspaceDirectory: { prepare, completion in
                 prepare { completion("/Users/example/dev") }
             },
@@ -3781,6 +3877,7 @@ final class OnboardingIntroTests: XCTestCase {
         }
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
+        intro.performLoginContinue()
         intro.performWorkspaceAction()
         drainMainQueue()
         completeSessionControlsTutorial(controller)
@@ -3825,7 +3922,7 @@ final class OnboardingIntroTests: XCTestCase {
         root.showAgentLoginPrompt(
             OnboardingAgentLoginPromptPresentation(provider: .codex, signedIn: false, message: nil),
             transitionFrom: "",
-            fullyRendered: {},
+            continueAction: nil,
             signInAction: {}
         )
         XCTAssertFalse(root.showsSkipButton)
@@ -3997,6 +4094,10 @@ final class OnboardingIntroTests: XCTestCase {
             intro.performRuntimeRetry()
             waitForMainQueue(after: 0.1)
             XCTAssertEqual(speechRetries, 1, provider.rawValue)
+            // RR-620: the signed-in step shows again and waits for Continue.
+            XCTAssertEqual(intro.loginPrompts.last?.signedIn, true, provider.rawValue)
+            intro.performLoginContinue()
+            drainMainQueue()
             XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), provider.rawValue)
             XCTAssertEqual(workspaceOpens, 0, "setup finished from its runtime step, not the tutorial")
         }
@@ -4023,6 +4124,7 @@ final class OnboardingIntroTests: XCTestCase {
             }
         )
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         intro.performClaudeAction()
         waitForMainQueue(after: 0.05)
 
@@ -4060,6 +4162,7 @@ final class OnboardingIntroTests: XCTestCase {
             }
         )
         controller.showIfNeeded()
+        intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.05)
 
@@ -4120,7 +4223,6 @@ final class OnboardingIntroTests: XCTestCase {
             },
             isAgentAuthenticated: { _ in signedIn },
             introAdvanceDelay: 0,
-            loginPromptDwell: 0,
             reduceMotion: { true }
         )
 
@@ -4150,16 +4252,19 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertEqual(OnboardingFinishLaterButton.title, "Finish later")
 
         // Besides the title, the step's only copy is that one line (or
-        // "Signed in."), the sign-in button and Finish later.
+        // "Signed in."), the sign-in button and Finish later. RR-620: signed
+        // in, it shows Continue and Sign in again.
         let source = try onboardingIntroSource()
         let start = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginPromptView: View"))
         let end = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginTerminalView", range: start.upperBound..<source.endIndex))
         let view = String(source[start.upperBound..<end.lowerBound])
         XCTAssertEqual(view.components(separatedBy: "Text(").count - 1, 2)
-        XCTAssertEqual(view.components(separatedBy: "OnboardingIntroWhiteActionButton(").count - 1, 1)
+        XCTAssertEqual(view.components(separatedBy: "OnboardingIntroWhiteActionButton(").count - 1, 2)
         XCTAssertEqual(view.components(separatedBy: "OnboardingFinishLaterButton(").count - 1, 1)
-        // Those two are the only buttons.
-        XCTAssertEqual(view.components(separatedBy: "Button(").count - 1, 2)
+        XCTAssertEqual(view.components(separatedBy: "Button(Self.signInAgainTitle").count - 1, 1)
+        // Those four are the only buttons.
+        XCTAssertEqual(view.components(separatedBy: "Button(").count - 1, 4)
+        XCTAssertEqual(OnboardingIntroAgentLoginPromptView.signInAgainTitle, "Sign in again")
     }
 
     private func onboardingIntroSource() throws -> String {
@@ -4267,6 +4372,225 @@ extension OnboardingIntroTests {
         XCTAssertEqual(intro.presentCallCount, 0)
         XCTAssertTrue(intro.permissionPrompts.isEmpty)
     }
+
+    // MARK: - RR-620: every step, every run
+
+    /// A run's steps in order. `ready`, the workspace folder, is only in the
+    /// flow from before the project registry.
+    private func everyStep(registryV2: Bool) -> [OnboardingStepID] {
+        [.welcome, .microphone, .inputMonitoring, .parentAccessibility, .parentScreenRecording,
+         .agentChoice, .voiceSetup, .agentLogin]
+            + (registryV2 ? [] : [.ready])
+            + [.tutorialIntro, .tutorialRecording, .tutorialRecordingActive, .tutorialPlayback,
+               .tutorialCancellation, .tutorialWorkspace]
+    }
+
+    /// The steps the presenter showed, in order, a step shown again in a row once.
+    private func shownSteps(_ intro: CapturingIntroPresenter) -> [OnboardingStepID] {
+        var steps: [OnboardingStepID] = []
+        for event in intro.events {
+            let parts = event.split(separator: ":").map(String.init)
+            let step: OnboardingStepID?
+            switch parts[0] {
+            case "cinematic": step = .welcome
+            case "permission": step = PermissionKind(rawValue: parts[1]).flatMap(OnboardingStepID.init(permission:))
+            case "agentChoice": step = .agentChoice
+            case "runtime": step = .voiceSetup
+            case "login", "loginTerminal": step = .agentLogin
+            case "workspace": step = .ready
+            case "tutorial":
+                step = OnboardingTutorialScreen(rawValue: parts[1]).map(OnboardingSessionControlsTutorial.resumeID(for:))
+            default: step = nil
+            }
+            if let step, steps.last != step { steps.append(step) }
+        }
+        return steps
+    }
+
+    /// Everything is in place already: every permission granted, every setup
+    /// item ready, the runtime installed and the provider signed in.
+    private func makeAlreadySetUpController(
+        flagURLs: OnboardingFlagURLs,
+        intro: CapturingIntroPresenter,
+        installer: FakeRuntimeInstaller,
+        registryV2: Bool = true,
+        openWorkspace: @escaping () -> Void = {}
+    ) -> OnboardingController {
+        OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: flagURLs,
+            getWorkingDirectory: { "/Users/example/current" },
+            setWorkingDirectory: { _ in },
+            usesProjectRegistryV2: registryV2,
+            permissionStatus: { _ in .granted },
+            makeIntroController: { intro },
+            makeSetupInstaller: { installer },
+            runtimeAlreadyInstalled: { _ in true },
+            isAgentAuthenticated: { _ in true },
+            activateApp: {},
+            runtimePollInterval: 0.01,
+            introAdvanceDelay: 0,
+            pickWorkspaceDirectory: { prepare, completion in
+                prepare { completion("/Users/example/dev") }
+            },
+            reduceMotion: { false },
+            scheduleWorkspaceOpenAfterTutorialDismissal: { $0() },
+            openWorkspaceAfterCompletion: openWorkspace
+        )
+    }
+
+    /// Presses through the rest of the run the way a person would: Continue
+    /// on each permission, an agent, Continue on sign-in, the folder (before
+    /// the registry only) and the tutorial.
+    private func walkRemainingSteps(_ controller: OnboardingController, intro: CapturingIntroPresenter) {
+        intro.continueThroughPermissions()
+        intro.performCodexAction()
+        waitForMainQueue(after: 0.1)
+        intro.performLoginContinue()
+        intro.performWorkspaceAction()
+        completeSessionControlsTutorial(controller)
+    }
+
+    func testFirstLaunchWithEverythingAlreadyDoneShowsEveryStepAndInstallsAgain() throws {
+        for registryV2 in [true, false] {
+            OnboardingResumeState.clear()
+            let directory = try makeFlagDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+            // An agent was chosen and a session run by an earlier install.
+            try Data().write(to: flagURLs.agentChoice)
+            try Data().write(to: flagURLs.sessionRun)
+            let intro = CapturingIntroPresenter()
+            let installer = FakeRuntimeInstaller(installStatus: .succeeded)
+            let controller = makeAlreadySetUpController(
+                flagURLs: flagURLs, intro: intro, installer: installer, registryV2: registryV2
+            )
+
+            controller.showIfNeeded()
+            intro.completeCinematic()
+            walkRemainingSteps(controller, intro: intro)
+
+            XCTAssertEqual(shownSteps(intro), everyStep(registryV2: registryV2), "registryV2=\(registryV2)")
+            XCTAssertTrue(intro.permissionPrompts.allSatisfy { $0.buttonTitle == "Continue" },
+                          "a granted permission shows its granted state")
+            XCTAssertEqual(intro.loginPrompts.map(\.signedIn), [true])
+            XCTAssertEqual(installer.reinstalls, [true], "the install runs again")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path))
+        }
+    }
+
+    func testManualRedoWithEverythingAlreadyDoneShowsEveryStepEachTime() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.onboarded)
+        try Data(OnboardingController.currentArchitectureVersion.utf8).write(to: flagURLs.architectureVersion)
+        try Data().write(to: flagURLs.agentChoice)
+        try Data().write(to: flagURLs.sessionRun)
+
+        for redo in 1...2 {
+            let intro = CapturingIntroPresenter()
+            let installer = FakeRuntimeInstaller(installStatus: .succeeded)
+            let controller = makeAlreadySetUpController(flagURLs: flagURLs, intro: intro, installer: installer)
+
+            controller.showManualRedo()
+            intro.completeCinematic()
+            walkRemainingSteps(controller, intro: intro)
+
+            XCTAssertEqual(shownSteps(intro), everyStep(registryV2: true), "redo \(redo)")
+            XCTAssertEqual(installer.reinstalls, [true], "redo \(redo) installs again")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: flagURLs.manualRedo.path))
+        }
+    }
+
+    func testResumedRunReturnsToItsStepAndShowsEveryStepAfterIt() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.agentChoice)
+        let firstIntro = CapturingIntroPresenter()
+        let first = makeAlreadySetUpController(
+            flagURLs: flagURLs, intro: firstIntro, installer: FakeRuntimeInstaller(installStatus: .succeeded)
+        )
+
+        first.showIfNeeded()
+        firstIntro.completeCinematic()
+        firstIntro.performPermissionAction()
+        // Relay Runner relaunches on the Input Monitoring step, as macOS asks.
+        XCTAssertEqual(OnboardingResumeState.load()?.step, .inputMonitoring)
+
+        let resumedIntro = CapturingIntroPresenter()
+        let installer = FakeRuntimeInstaller(installStatus: .succeeded)
+        let resumed = makeAlreadySetUpController(flagURLs: flagURLs, intro: resumedIntro, installer: installer)
+        resumed.showIfNeeded()
+        XCTAssertEqual(resumedIntro.presentCallCount, 0, "the welcome was shown before the relaunch")
+        walkRemainingSteps(resumed, intro: resumedIntro)
+
+        XCTAssertEqual(shownSteps(firstIntro), [.welcome, .microphone, .inputMonitoring])
+        XCTAssertEqual(shownSteps(resumedIntro), Array(everyStep(registryV2: true).dropFirst(2)),
+                       "the resumed run returns to its step and skips nothing after it")
+        XCTAssertEqual(installer.reinstalls, [true])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path))
+        withExtendedLifetime(first) {}
+    }
+
+    func testRunResumedAtSignInShowsTheSignedInStepUntilContinue() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.started)
+        OnboardingResumeState.save(step: .agentLogin, provider: .claude, parentPermissionsReviewed: true)
+        let intro = CapturingIntroPresenter()
+        let controller = makeAlreadySetUpController(
+            flagURLs: flagURLs, intro: intro, installer: FakeRuntimeInstaller(installStatus: .succeeded)
+        )
+
+        controller.showIfNeeded()
+        waitForMainQueue(after: 0.1)
+        XCTAssertEqual(shownSteps(intro), [.agentLogin])
+        XCTAssertEqual(intro.loginPrompts.last?.signedIn, true)
+
+        intro.performLoginContinue()
+        completeSessionControlsTutorial(controller)
+        XCTAssertEqual(shownSteps(intro), [.agentLogin] + Array(everyStep(registryV2: true).suffix(6)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path))
+    }
+
+    func testSkipStillWorksWhenEverythingIsAlreadyDone() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.onboarded)
+        try Data(OnboardingController.currentArchitectureVersion.utf8).write(to: flagURLs.architectureVersion)
+        try Data().write(to: flagURLs.agentChoice)
+        let intro = CapturingIntroPresenter()
+        var workspaceOpens = 0
+        let controller = makeAlreadySetUpController(
+            flagURLs: flagURLs,
+            intro: intro,
+            installer: FakeRuntimeInstaller(installStatus: .succeeded),
+            openWorkspace: { workspaceOpens += 1 }
+        )
+
+        controller.showManualRedo()
+        intro.completeCinematic()
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
+        XCTAssertEqual(intro.skipOfferedEvents.last, "permission:microphone")
+        intro.performSkip()
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone], "Skip passes every permission")
+        XCTAssertEqual(intro.agentChoiceSelectedProviders, [.codex])
+
+        intro.performCodexAction()
+        waitForMainQueue(after: 0.1)
+        intro.performLoginContinue()
+        drainMainQueue()
+        XCTAssertEqual(intro.tutorialPresentations.first?.screen, .intro)
+        intro.performSkip()
+        drainMainQueue()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flagURLs.onboarded.path), "Skip ends the tutorial")
+        XCTAssertEqual(workspaceOpens, 1)
+    }
 }
 
 private final class CapturingIntroPresenter: OnboardingIntroPresenting {
@@ -4288,11 +4612,10 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
     private var claudeAction: (() -> Void)?
     private var runtimeRetryAction: (() -> Void)?
     private var loginAction: (() -> Void)?
-    private var loginRenderedCompletion: (() -> Void)?
+    private var loginContinueAction: (() -> Void)?
     private var workspaceContinueAction: (() -> Void)?
     private var workspaceAction: (() -> Void)?
     var onDismiss: (() -> Void)?
-    var automaticallyCompletesLoginPresentation = true
     /// Events whose step offered the corner Skip button (RR-514).
     private(set) var skipOfferedEvents: [String] = []
     private var skipAction: (() -> Void)?
@@ -4370,25 +4693,21 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void) {
         events.append("login:\(presentation.provider.rawValue):\(presentation.signedIn)")
         loginPrompts.append(presentation)
         loginAction = signInAction
-        if automaticallyCompletesLoginPresentation {
-            fullyRendered()
-        } else {
-            loginRenderedCompletion = fullyRendered
-        }
+        loginContinueAction = continueAction
     }
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void,
                                  continueWithoutSignInAction: (() -> Void)?) {
         continueWithoutSignInOffered.append(continueWithoutSignInAction != nil)
         self.continueWithoutSignInAction = continueWithoutSignInAction
-        presentAgentLoginPrompt(presentation, fullyRendered: fullyRendered, signInAction: signInAction)
+        presentAgentLoginPrompt(presentation, continueAction: continueAction, signInAction: signInAction)
     }
 
     func performContinueWithoutSignIn() {
@@ -4448,6 +4767,17 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
         permissionAction?()
     }
 
+    /// RR-620: granted permission steps still show; this presses Continue on
+    /// each one until a step that isn't a granted permission shows.
+    func continueThroughPermissions() {
+        var presses = 0
+        while let last = events.last, last.hasPrefix("permission:"),
+              permissionPrompts.last?.buttonTitle == "Continue", presses < 8 {
+            performPermissionAction()
+            presses += 1
+        }
+    }
+
     func performCodexAction() {
         codexAction?()
     }
@@ -4464,9 +4794,9 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
         loginAction?()
     }
 
-    func completeLoginPresentation() {
-        loginRenderedCompletion?()
-        loginRenderedCompletion = nil
+    /// RR-620: Continue on the signed-in step.
+    func performLoginContinue() {
+        loginContinueAction?()
     }
 
     func performWorkspaceContinueAction() {
@@ -4515,8 +4845,24 @@ private final class DeferredDismissIntroPresenter: OnboardingIntroPresenting {
         completion()
     }
 
+    private var permissionAction: (() -> Void)?
+    private var permissionContinues = false
+
     func presentPermissionPrompt(_ presentation: OnboardingPermissionPromptPresentation,
-                                 action: @escaping () -> Void) {}
+                                 action: @escaping () -> Void) {
+        permissionAction = action
+        permissionContinues = presentation.buttonTitle == "Continue"
+    }
+
+    /// RR-620: presses Continue on each granted permission step.
+    func continueThroughPermissions() {
+        var presses = 0
+        while permissionContinues, presses < 8 {
+            permissionContinues = false
+            permissionAction?()
+            presses += 1
+        }
+    }
 
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,
                                   codexAction: @escaping () -> Void,
@@ -4528,9 +4874,10 @@ private final class DeferredDismissIntroPresenter: OnboardingIntroPresenting {
                               retryAction: @escaping () -> Void) {}
 
     func presentAgentLoginPrompt(_ presentation: OnboardingAgentLoginPromptPresentation,
-                                 fullyRendered: @escaping () -> Void,
+                                 continueAction: (() -> Void)?,
                                  signInAction: @escaping () -> Void) {
-        fullyRendered()
+        // The person presses Continue on the signed-in step.
+        continueAction?()
     }
 
     func presentAgentLoginTerminal(_ login: any ProviderLoginRunning,
@@ -4647,6 +4994,8 @@ private final class FakeProviderLogin: ProviderLoginRunning {
 
 private final class FakeRuntimeInstaller: OnboardingRuntimeInstalling {
     private(set) var installProviders: [GeneralConfig.AgentProvider?] = []
+    /// RR-620: whether each install was asked to run everything again.
+    private(set) var reinstalls: [Bool] = []
     private let installStatus: RelaySetupInstaller.Status
     var status: RelaySetupInstaller.Status
 
@@ -4656,8 +5005,9 @@ private final class FakeRuntimeInstaller: OnboardingRuntimeInstalling {
         self.installStatus = installStatus
     }
 
-    func install(for provider: GeneralConfig.AgentProvider?) {
+    func install(for provider: GeneralConfig.AgentProvider?, reinstall: Bool) {
         installProviders.append(provider)
+        reinstalls.append(reinstall)
         status = installStatus
     }
 }
