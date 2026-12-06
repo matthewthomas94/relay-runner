@@ -3973,6 +3973,88 @@ private func postEndedWithoutGrant(_ permission: PermissionKind) {
     )
 }
 
+/// RR-618: what onboarding does on the first launch after Reset Relay Runner.
+extension OnboardingIntroTests {
+    private func makeFreshLaunchController(
+        in directory: URL,
+        intro: CapturingIntroPresenter
+    ) -> OnboardingController {
+        OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: OnboardingFlagURLs.testURLs(in: directory),
+            usesProjectRegistryV2: true,
+            permissionStatus: { _ in .denied },
+            makeIntroController: { intro },
+            reduceMotion: { false }
+        )
+    }
+
+    private func makeFlagDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func testFreshLaunchAfterResetStartsAtWelcomeNotFinishSetupOrSignIn() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        let intro = CapturingIntroPresenter()
+        let controller = makeFreshLaunchController(in: directory, intro: intro)
+
+        // Nothing marks setup as left unfinished, so there is no Finish setup.
+        XCTAssertFalse(OnboardingController.sharedOnboardingInProgress(
+            flagURLs: flagURLs,
+            usesProjectRegistryV2: true
+        ))
+        controller.showIfNeeded()
+        XCTAssertEqual(intro.presentCallCount, 1, "the welcome cinematic opens onboarding")
+        intro.completeCinematic()
+
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
+        XCTAssertTrue(intro.runtimePrompts.isEmpty)
+        XCTAssertTrue(intro.loginPrompts.isEmpty)
+    }
+
+    /// The partial uninstall left onboarding progress in defaults: the
+    /// sign-in step, Claude, and skipped permissions. Without the Application
+    /// Support flags it is an earlier install's, so it starts at welcome.
+    func testFreshLaunchIgnoresLeftoverResumeDefaults() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        OnboardingResumeState.save(step: .agentLogin, provider: .claude, parentPermissionsReviewed: true)
+        OnboardingResumeState.markPermissionsSkipped()
+        let intro = CapturingIntroPresenter()
+        let controller = makeFreshLaunchController(in: directory, intro: intro)
+
+        controller.showIfNeeded()
+        XCTAssertEqual(intro.presentCallCount, 1)
+        intro.completeCinematic()
+
+        XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
+        XCTAssertTrue(intro.loginPrompts.isEmpty)
+        XCTAssertFalse(OnboardingResumeState.permissionsSkipped)
+    }
+
+    /// What the reset must remove: an onboarded flag that survives makes the
+    /// launch skip welcome, leaving only Finish setup at the first unfinished item.
+    func testSurvivingOnboardedFlagSkipsWelcome() throws {
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.onboarded)
+        try Data(OnboardingController.currentArchitectureVersion.utf8).write(to: flagURLs.architectureVersion)
+        try Data().write(to: flagURLs.agentChoice)
+        let intro = CapturingIntroPresenter()
+        let controller = makeFreshLaunchController(in: directory, intro: intro)
+
+        controller.showIfNeeded()
+        XCTAssertEqual(intro.presentCallCount, 0)
+        XCTAssertTrue(intro.permissionPrompts.isEmpty)
+    }
+}
+
 private final class CapturingIntroPresenter: OnboardingIntroPresenting {
     private(set) var presentCallCount = 0
     private(set) var events: [String] = []

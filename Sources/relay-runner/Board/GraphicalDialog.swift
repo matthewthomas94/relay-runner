@@ -35,6 +35,8 @@ struct GraphicalDialogView: View {
 
     let title: String
     let message: String?
+    /// Extra content between the message and the buttons (RR-618).
+    var accessory: AnyView?
     let actions: [GraphicalDialogAction]
     var inWorkspace = false
     let dismiss: () -> Void
@@ -71,6 +73,9 @@ struct GraphicalDialogView: View {
                     .font(AppTypography.font(.body))
                     .foregroundStyle(GraphicalTheme.neutral7)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let accessory {
+                accessory
             }
             HStack(spacing: GraphicalTheme.spaceXS) {
                 Spacer(minLength: 0)
@@ -111,6 +116,7 @@ private struct GraphicalDialogPresenter: NSViewRepresentable {
     @Binding var isPresented: Bool
     let title: String
     let message: String?
+    let accessory: AnyView?
     let actions: [GraphicalDialogAction]
 
     func makeNSView(context: Context) -> GraphicalDialogAnchorView { GraphicalDialogAnchorView() }
@@ -118,10 +124,10 @@ private struct GraphicalDialogPresenter: NSViewRepresentable {
     func updateNSView(_ view: GraphicalDialogAnchorView, context: Context) {
         if isPresented {
             let binding = $isPresented
-            let (title, message, actions) = (title, message, actions)
+            let (title, message, accessory, actions) = (title, message, accessory, actions)
             view.present { inWorkspace in
                 AnyView(GraphicalDialogView(
-                    title: title, message: message, actions: actions, inWorkspace: inWorkspace,
+                    title: title, message: message, accessory: accessory, actions: actions, inWorkspace: inWorkspace,
                     dismiss: { binding.wrappedValue = false }
                 ))
             }
@@ -216,6 +222,7 @@ extension View {
         _ title: String,
         isPresented: Binding<Bool>,
         message: String? = nil,
+        accessory: AnyView? = nil,
         actions: [GraphicalDialogAction]
     ) -> some View {
         // Mounted only while presented, so the anchor costs nothing at rest.
@@ -225,6 +232,7 @@ extension View {
                     isPresented: isPresented,
                     title: title,
                     message: message,
+                    accessory: accessory,
                     actions: actions.contains { $0.role == .cancel } ? actions
                         : [GraphicalDialogAction("Cancel", role: .cancel)] + actions
                 )

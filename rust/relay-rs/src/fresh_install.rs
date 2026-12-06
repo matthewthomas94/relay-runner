@@ -50,10 +50,14 @@ const RESET_ACTIVE_STATES: [&str; 8] = [
 pub const PROFILE_RELAY_OWNED: &str = "relay-owned";
 pub const PROFILE_VOICE_MODELS: &str = "voice-models";
 pub const PROFILE_PROVIDER_INTEGRATIONS: &str = "provider-integrations";
-pub const RESET_PROFILES: [&str; 3] = [
+/// RR-618: everything Relay Runner writes for this user, so the next launch
+/// is a first install. Keeps the Claude and Codex CLIs and their sign-ins.
+pub const PROFILE_ALL: &str = "all";
+pub const RESET_PROFILES: [&str; 4] = [
     PROFILE_RELAY_OWNED,
     PROFILE_VOICE_MODELS,
     PROFILE_PROVIDER_INTEGRATIONS,
+    PROFILE_ALL,
 ];
 
 const UNRESETTABLE_MACHINE_STATE: [&str; 5] = [
@@ -113,6 +117,35 @@ const RELAY_PER_USER_TEMPORARY_ARTIFACTS: [&str; 10] = [
     "voice_bridge.sock",
     "voice_state.sock",
 ];
+
+/// RR-618: what the `all` profile leaves, and why.
+const ALL_PROFILE_NOT_RESET: [&str; 4] = [
+    "Claude and Codex CLIs and their sign-ins",
+    "Keychain (Relay Runner stores nothing there)",
+    "the Keep Awake power helper registration, which only the app can remove",
+    "registered repositories and their files",
+];
+
+/// RR-618: the MCP servers Relay registers with Claude and Codex.
+const RELAY_MCP_SERVERS: [&str; 5] = [
+    "relay-actions",
+    "relay-vision",
+    "relay-desktop",
+    "relay-app",
+    "relay-orchestrator",
+];
+
+/// RR-618: the name prefixes of Relay's files in the shared temporary
+/// folder, and its per-session spool folder there. Only this account's
+/// entries are removed.
+const RELAY_TEMPORARY_PREFIXES: [&str; 3] = ["relay_", "voice_", "tts_"];
+const RELAY_SESSION_SPOOLS: &str = "relay-sessions";
+
+/// RR-618: the `authorized_keys` comment markers Relay Remote owns.
+const RELAY_REMOTE_KEY_MARKERS: [&str; 2] = ["relay-remote:", "relay-remote-pair:"];
+
+const ORCHESTRATOR_LAUNCHD_LABEL: &str = "com.relay.orchestrator";
+const VOICE_BRIDGE_LAUNCHD_LABEL: &str = "com.relay.voicebridge";
 
 /// Command-line fragments of Relay processes a reset must not run beside:
 /// the app, the Python bridge, daemon and TTS worker, and their Rust
@@ -459,10 +492,247 @@ fn profile_resources(
                 ".claude/commands/relay-workflow.md",
             ),
         ])),
+        // RR-618: the three profiles together. `all_profile_removals` adds
+        // what it deletes rather than moves to Trash.
+        PROFILE_ALL => {
+            let mut resources = Vec::new();
+            for profile in [
+                PROFILE_RELAY_OWNED,
+                PROFILE_VOICE_MODELS,
+                PROFILE_PROVIDER_INTEGRATIONS,
+            ] {
+                resources.extend(profile_resources(
+                    profile,
+                    state_root,
+                    home_root,
+                    temporary_root,
+                )?);
+            }
+            Ok(resources)
+        }
         _ => Err(refuse(
             format!("Unknown reset profile: {profile}"),
-            "Choose relay-owned, voice-models, or provider-integrations.",
+            "Choose relay-owned, voice-models, provider-integrations, or all.",
         )),
+    }
+}
+
+/// RR-618: what the `all` profile deletes beyond the three profiles' Trash
+/// moves: model and web caches, legacy commands, and this account's Relay
+/// files in the temporary folder. `moved` holds the paths already listed.
+fn all_profile_removals(
+    home_root: &str,
+    temporary_root: &str,
+    moved: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut removals: Vec<(String, String)> = [
+        (
+            "fluidaudio-models",
+            "Library/Application Support/FluidAudio",
+        ),
+        (
+            "kokoro-model-download",
+            ".local/share/kokoro/kokoro-v1.0.onnx.download",
+        ),
+        (
+            "kokoro-voices-download",
+            ".local/share/kokoro/voices-v1.0.bin.download",
+        ),
+        ("http-storage", "Library/HTTPStorages/com.relayrunner.app"),
+        (
+            "http-cookies",
+            "Library/HTTPStorages/com.relayrunner.app.binarycookies",
+        ),
+        (
+            "saved-application-state",
+            "Library/Saved Application State/com.relayrunner.app.savedState",
+        ),
+        ("webkit-data", "Library/WebKit/com.relayrunner.app"),
+        (
+            "claude-relay-link-project-command",
+            ".claude/commands/relay-link-project.md",
+        ),
+        (
+            "claude-relay-orchestrate-command",
+            ".claude/commands/relay-orchestrate.md",
+        ),
+    ]
+    .iter()
+    .map(|(name, relative)| (name.to_string(), join(home_root, relative)))
+    .collect();
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let mut temporary: Vec<String> = fs::read_dir(temporary_root)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    (name == RELAY_SESSION_SPOOLS
+                        || RELAY_TEMPORARY_PREFIXES
+                            .iter()
+                            .any(|prefix| name.starts_with(prefix)))
+                        && fs::symlink_metadata(entry.path())
+                            .is_ok_and(|metadata| metadata.uid() == uid)
+                })
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    temporary.sort();
+    for name in temporary {
+        let path = join(temporary_root, &name);
+        if !moved.iter().any(|(_, listed)| *listed == path) {
+            removals.push((format!("temporary-{name}"), path));
+        }
+    }
+    removals
+}
+
+/// RR-618: a shared file the `all` profile edits to remove only Relay's part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SharedFile {
+    ClaudeConfig,
+    CodexConfig,
+    AuthorizedKeys,
+}
+
+impl SharedFile {
+    const ALL: [SharedFile; 3] = [
+        SharedFile::ClaudeConfig,
+        SharedFile::CodexConfig,
+        SharedFile::AuthorizedKeys,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            SharedFile::ClaudeConfig => "claude-relay-mcp-servers",
+            SharedFile::CodexConfig => "codex-relay-mcp-servers",
+            SharedFile::AuthorizedKeys => "relay-remote-authorized-keys",
+        }
+    }
+
+    fn path(self, home_root: &str) -> String {
+        join(
+            home_root,
+            match self {
+                SharedFile::ClaudeConfig => ".claude.json",
+                SharedFile::CodexConfig => ".codex/config.toml",
+                SharedFile::AuthorizedKeys => ".ssh/authorized_keys",
+            },
+        )
+    }
+
+    /// The file without Relay's part, or None when it has none.
+    fn edited(self, text: &str, state_root: &str) -> Option<String> {
+        match self {
+            SharedFile::ClaudeConfig => without_relay_claude_entries(text, state_root),
+            SharedFile::CodexConfig => without_relay_codex_servers(text),
+            SharedFile::AuthorizedKeys => without_relay_remote_keys(text),
+        }
+    }
+}
+
+/// `~/.claude.json` without Relay's user-scope MCP servers and the folder
+/// trust Relay recorded for its own state folder (general-tasks and worker
+/// worktrees). None when there is nothing of Relay's, or it is not JSON.
+fn without_relay_claude_entries(text: &str, state_root: &str) -> Option<String> {
+    let Some(Value::Dict(mut root)) = json::parse(text) else {
+        return None;
+    };
+    let mut changed = false;
+    if let Some(Value::Dict(servers)) = root.get("mcpServers") {
+        let mut servers = servers.clone();
+        for server in RELAY_MCP_SERVERS {
+            changed |= servers.remove(server).is_some();
+        }
+        root.insert("mcpServers", Value::Dict(servers));
+    }
+    if let Some(Value::Dict(projects)) = root.get("projects") {
+        let mut kept = Dict::new();
+        for (directory, entry) in projects.iter() {
+            if directory == state_root || directory.starts_with(&format!("{state_root}/")) {
+                changed = true;
+            } else {
+                kept.insert(directory, entry.clone());
+            }
+        }
+        root.insert("projects", Value::Dict(kept));
+    }
+    changed.then(|| relay_artifacts::history::dumps_indent(&Value::Dict(root)) + "\n")
+}
+
+/// The Relay server a Codex `[mcp_servers.<name>...]` table header names.
+fn codex_relay_server_table(line: &str) -> Option<bool> {
+    let header = line.trim();
+    if !header.starts_with('[') {
+        return None;
+    }
+    let inner = header.trim_start_matches('[');
+    let inner = inner.split(']').next().unwrap_or_default().replace(' ', "");
+    let Some(rest) = inner.strip_prefix("mcp_servers.") else {
+        return Some(false);
+    };
+    let server = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        None => rest.split('.').next().unwrap_or_default(),
+    };
+    Some(RELAY_MCP_SERVERS.contains(&server))
+}
+
+/// `~/.codex/config.toml` without Relay's `[mcp_servers.relay-*]` tables and
+/// their sub-tables; every other line is kept byte for byte.
+fn without_relay_codex_servers(text: &str) -> Option<String> {
+    let mut kept = String::new();
+    let mut skipping = false;
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        if let Some(relay) = codex_relay_server_table(line) {
+            skipping = relay;
+        }
+        if skipping {
+            changed = true;
+        } else {
+            kept.push_str(line);
+        }
+    }
+    changed.then_some(kept)
+}
+
+/// `authorized_keys` without the lines Relay Remote owns: those whose
+/// comment, the last field, carries one of its markers.
+fn without_relay_remote_keys(text: &str) -> Option<String> {
+    let mut kept = String::new();
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let comment = line.split_whitespace().last().unwrap_or_default();
+        if RELAY_REMOTE_KEY_MARKERS
+            .iter()
+            .any(|marker| comment.starts_with(marker))
+        {
+            changed = true;
+        } else {
+            kept.push_str(line);
+        }
+    }
+    changed.then_some(kept)
+}
+
+/// Whether `path` is a socket, FIFO or device, which the Trash cannot hold.
+fn is_special(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        let kind = metadata.file_type();
+        !kind.is_file() && !kind.is_dir() && !kind.is_symlink()
+    })
+}
+
+/// Removes a file, link or folder without following links.
+fn remove_any(path: &str) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -490,6 +760,27 @@ fn write_json_atomic(path: &str, value: &Value) -> io::Result<()> {
 
 /// `_repository_snapshot`: the repository's refs, index, status and
 /// `.orchestrator/` tree, hashed.
+/// RR-618: replaces a shared file's content through a temporary file in its
+/// folder, keeping its permissions.
+fn write_preserving_mode(path: &str, content: &str) -> io::Result<()> {
+    let mode = fs::metadata(path)?.permissions().mode();
+    let temporary = join(
+        &parent(path),
+        &format!(".{}.relay-reset-{}", name(path), random_hex()),
+    );
+    let written = (|| {
+        let mut file = File::create(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+        fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
 fn repository_snapshot(repo: &str, project_id: &Value) -> Outcome<Dict> {
     let git = |arguments: &[&str], allowed: &[i32]| -> Outcome<Vec<u8>> {
         let output = relay_artifacts::git::command()
@@ -908,6 +1199,29 @@ fn active_relay_processes() -> Outcome<Vec<String>> {
 pub type ProcessDetector = Box<dyn Fn() -> Vec<String>>;
 pub type FailureInjector = Box<dyn Fn(&str) -> Result<(), String>>;
 pub type IdentityCheck = Box<dyn Fn(&Path, &Path) -> Outcome<()>>;
+/// RR-618: runs one system command (launchctl, defaults, tccutil) and
+/// returns its standard output, or why it failed.
+pub type CommandRunner = Box<dyn Fn(&[String]) -> Result<String, String>>;
+
+/// The default command runner.
+fn run_command(argv: &[String]) -> Result<String, String> {
+    let output = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| os_error_text(&error, Some(Path::new(&argv[0]))))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        Err(format!(
+            "{} exited {}: {}",
+            argv[0],
+            output.status,
+            detail.trim()
+        ))
+    }
+}
 
 /// Where the coordinator works; every path is expanded and resolved.
 pub struct Roots {
@@ -928,6 +1242,15 @@ pub struct Coordinator {
     /// `verify_update_identity`; tests replace it, since their bundles are
     /// not signed.
     pub identity_check: Option<IdentityCheck>,
+    /// RR-618: the `all` profile's launchctl, defaults and tccutil calls;
+    /// tests replace it so they never touch the real launchd or TCC.
+    pub command_runner: Option<CommandRunner>,
+    /// RR-618: the defaults domain and bundle id the `all` profile resets.
+    pub defaults_domain: String,
+    pub bundle_identifier: String,
+    /// RR-618: how long the `all` profile waits for Relay processes to end
+    /// after stopping its launchd jobs.
+    pub process_wait: std::time::Duration,
 }
 
 /// `restore_profile`/`restore_reset`'s keyword arguments.
@@ -959,6 +1282,10 @@ impl Coordinator {
             active_process_detector: None,
             failure_injector: None,
             identity_check: None,
+            command_runner: None,
+            defaults_domain: APP_IDENTIFIER.to_string(),
+            bundle_identifier: APP_IDENTIFIER.to_string(),
+            process_wait: std::time::Duration::from_secs(10),
         };
         coordinator.validate_owned_state_root()?;
         Ok(coordinator)
@@ -1264,6 +1591,9 @@ impl Coordinator {
     }
 
     pub fn preview_profile(&self, profile: &str) -> Outcome<Preview> {
+        if profile == PROFILE_ALL {
+            return self.preview_all();
+        }
         let resources = self.profile_resources(profile)?;
         let state = self.state_manifest()?;
         let mut reset_resources = Vec::new();
@@ -1304,6 +1634,9 @@ impl Coordinator {
                 ),
                 "Stop Relay writers, review the profile preview, then repeat its exact profile name.",
             ));
+        }
+        if profile == PROFILE_ALL {
+            return self.reset_all();
         }
         let preview = self.preview_profile(profile)?;
         if !preview.active_run_ids.is_empty() {
@@ -1426,6 +1759,322 @@ impl Coordinator {
             recovery_manifest: Some(manifest_path),
             trashed_state: Some(destination),
             profile: Some(profile.to_string()),
+            ..Completed::new("reset_profile")
+        })
+    }
+
+    fn run(&self, argv: &[&str]) -> Result<String, String> {
+        let argv: Vec<String> = argv.iter().map(|part| part.to_string()).collect();
+        match &self.command_runner {
+            Some(runner) => runner(&argv),
+            None => run_command(&argv),
+        }
+    }
+
+    /// RR-618: whether the defaults domain holds any value.
+    fn defaults_present(&self) -> bool {
+        self.run(&["/usr/bin/defaults", "export", &self.defaults_domain, "-"])
+            .is_ok_and(|plist| plist.contains("<key>"))
+    }
+
+    /// RR-618: the launchd jobs `all` stops before it removes anything.
+    fn launchd_jobs(&self) -> [(&'static str, Vec<String>); 2] {
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        [
+            (
+                "launchd-orchestrator",
+                vec![
+                    "/bin/launchctl".to_string(),
+                    "bootout".to_string(),
+                    format!("gui/{uid}/{ORCHESTRATOR_LAUNCHD_LABEL}"),
+                ],
+            ),
+            (
+                "launchd-voice-bridge",
+                vec![
+                    "/bin/launchctl".to_string(),
+                    "remove".to_string(),
+                    VOICE_BRIDGE_LAUNCHD_LABEL.to_string(),
+                ],
+            ),
+        ]
+    }
+
+    /// RR-618: the `all` profile's read-only inventory. Each item names its
+    /// disposition: `trash` (recoverable from reset-recovery.json), `delete`,
+    /// `edit` (only Relay's lines of a shared file), or `command`.
+    pub fn preview_all(&self) -> Outcome<Preview> {
+        let state = self.state_manifest()?;
+        let mut reset_resources = Vec::new();
+        let item = |name: &str, path: &str, disposition: &str, present: Value| {
+            let mut item = Dict::new();
+            item.insert("name", name);
+            item.insert("path", path);
+            item.insert("disposition", disposition);
+            item.insert("present", present);
+            item
+        };
+        for (name, command) in self.launchd_jobs() {
+            reset_resources.push(item(name, &command.join(" "), "command", Value::Null));
+        }
+        reset_resources.push(item(
+            "defaults-domain",
+            &self.defaults_domain,
+            "trash",
+            Value::Bool(self.defaults_present()),
+        ));
+        let moved = self.profile_resources(PROFILE_ALL)?;
+        for (name, path) in &moved {
+            let disposition = if is_special(path) { "delete" } else { "trash" };
+            let mut entry = item(name, path, disposition, Value::Bool(lexists(path)));
+            let digest = if is_special(path) {
+                None
+            } else {
+                resource_digest(path)?
+            };
+            entry.insert("manifest_sha256", digest);
+            reset_resources.push(entry);
+        }
+        for (name, path) in all_profile_removals(&self.home_root, &self.temporary_root, &moved) {
+            reset_resources.push(item(&name, &path, "delete", Value::Bool(lexists(&path))));
+        }
+        for file in SharedFile::ALL {
+            let path = file.path(&self.home_root);
+            let present = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| file.edited(&text, &self.state_root))
+                .is_some();
+            reset_resources.push(item(file.name(), &path, "edit", Value::Bool(present)));
+        }
+        reset_resources.push(item(
+            "tcc-permissions",
+            &self.bundle_identifier,
+            "command",
+            Value::Null,
+        ));
+        Ok(Preview {
+            action: "reset_profile",
+            state_root: self.state_root.clone(),
+            state_manifest_sha256: json_digest(&manifest_value(&state)),
+            state_files: state.len(),
+            registered_repositories: self.registered_repository_snapshots()?,
+            active_run_ids: self.active_run_ids()?,
+            profile: Some(PROFILE_ALL.to_string()),
+            reset_resources,
+            machine_state_not_reset: ALL_PROFILE_NOT_RESET.to_vec(),
+            ..Preview::default()
+        })
+    }
+
+    /// RR-618: stops Relay's launchd jobs, then waits for its processes to end.
+    fn stop_relay_jobs(&self) -> Outcome<()> {
+        for (_, command) in self.launchd_jobs() {
+            let argv: Vec<&str> = command.iter().map(String::as_str).collect();
+            // Not loaded is the usual answer, and fine.
+            let _ = self.run(&argv);
+        }
+        let deadline = std::time::Instant::now() + self.process_wait;
+        loop {
+            let active = self.active_relay_processes()?;
+            if active.is_empty() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(refuse(
+                    format!(
+                        "Reset refused active Relay processes: {}",
+                        active.join(", ")
+                    ),
+                    "Quit Relay Runner and its bridge, daemon, and workers, then retry the reset.",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// RR-618: the full reset. Unlike the narrow profiles it does not wait
+    /// for runs to drain: the run ledger and worker worktrees are part of
+    /// what it removes, and registered repositories are never touched.
+    fn reset_all(&self) -> Outcome<Completed> {
+        self.stop_relay_jobs()?;
+        let repositories_before = self.registered_repository_snapshots()?;
+        fs::create_dir_all(&self.trash_root).map_err(io_at(Path::new(&self.trash_root)))?;
+        let destination = join(
+            &self.trash_root,
+            &format!(
+                "relay-runner-{PROFILE_ALL}-{}-{}",
+                timestamp(),
+                &random_hex()[..8]
+            ),
+        );
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&destination)
+                .map_err(io_at(Path::new(&destination)))?;
+        }
+        let manifest_path = join(&destination, "reset-recovery.json");
+        let mut manifest = Dict::new();
+        manifest.insert("schema_version", 3_i64);
+        manifest.insert("action", "reset_profile");
+        manifest.insert("profile", PROFILE_ALL);
+        manifest.insert("moved_at", timestamp());
+        manifest.insert("resources", Value::List(Vec::new()));
+        manifest.insert(
+            "registered_repositories",
+            Value::List(
+                repositories_before
+                    .iter()
+                    .cloned()
+                    .map(Value::Dict)
+                    .collect(),
+            ),
+        );
+        manifest.insert("restore_requires_daemon_stopped", true);
+        manifest.insert("repositories_must_not_be_mutated", true);
+        manifest.insert(
+            "machine_state_not_reset",
+            Value::List(
+                ALL_PROFILE_NOT_RESET
+                    .iter()
+                    .map(|item| Value::from(*item))
+                    .collect(),
+            ),
+        );
+        let save = |manifest: &Dict| {
+            write_json_atomic(&manifest_path, &Value::Dict(manifest.clone()))
+                .map_err(io_at(Path::new(&manifest_path)))
+        };
+        save(&manifest)?;
+        let mut failures: Vec<String> = Vec::new();
+        let mut deleted: Vec<Value> = Vec::new();
+        let mut edited: Vec<Value> = Vec::new();
+
+        // Through cfprefsd, so a cached copy is not written back later.
+        if self.defaults_present() {
+            let backup = join(&destination, "defaults.plist");
+            let exported = self.run(&[
+                "/usr/bin/defaults",
+                "export",
+                &self.defaults_domain,
+                &backup,
+            ]);
+            match exported
+                .and_then(|_| self.run(&["/usr/bin/defaults", "delete", &self.defaults_domain]))
+            {
+                Ok(_) => manifest.insert("defaults_backup", backup.as_str()),
+                Err(error) => failures.push(format!("defaults {}: {error}", self.defaults_domain)),
+            }
+            save(&manifest)?;
+        }
+
+        let moved_resources = self.profile_resources(PROFILE_ALL)?;
+        let mut resources: Vec<Value> = Vec::new();
+        for (index, (resource, source)) in moved_resources.iter().enumerate() {
+            if !lexists(source) {
+                continue;
+            }
+            if is_special(source) {
+                match remove_any(source) {
+                    Ok(()) => deleted.push(Value::from(source.as_str())),
+                    Err(error) => failures.push(os_error_text(&error, Some(Path::new(source)))),
+                }
+                continue;
+            }
+            let target = join(&destination, &format!("{index:02}-{resource}"));
+            let mut record = Dict::new();
+            record.insert("name", resource.as_str());
+            record.insert("original_path", source.as_str());
+            record.insert("trashed_path", target.as_str());
+            resources.push(Value::Dict(record));
+            manifest.insert("resources", Value::List(resources.clone()));
+            save(&manifest)?;
+            if let Err(error) = fs::rename(source, &target) {
+                resources.pop();
+                manifest.insert("resources", Value::List(resources.clone()));
+                save(&manifest)?;
+                failures.push(os_error_text(&error, Some(Path::new(source))));
+            }
+        }
+
+        for (_, path) in
+            all_profile_removals(&self.home_root, &self.temporary_root, &moved_resources)
+        {
+            if !lexists(&path) {
+                continue;
+            }
+            match remove_any(&path) {
+                Ok(()) => deleted.push(Value::from(path.as_str())),
+                Err(error) => failures.push(os_error_text(&error, Some(Path::new(&path)))),
+            }
+        }
+        // The download folder Relay created, once nothing else is in it.
+        let kokoro = join(&self.home_root, ".local/share/kokoro");
+        if is_dir(&kokoro) && !is_symlink(&kokoro) && is_empty_dir(&kokoro)? {
+            fs::remove_dir(&kokoro).map_err(io_at(Path::new(&kokoro)))?;
+            deleted.push(Value::from(kokoro.as_str()));
+        }
+        manifest.insert("deleted", Value::List(deleted));
+        save(&manifest)?;
+
+        for file in SharedFile::ALL {
+            let path = file.path(&self.home_root);
+            if is_symlink(&path) {
+                continue;
+            }
+            let Some(text) = fs::read_to_string(&path).ok() else {
+                continue;
+            };
+            let Some(updated) = file.edited(&text, &self.state_root) else {
+                continue;
+            };
+            let original = join(&destination, &format!("{}.original", file.name()));
+            let result =
+                fs::copy(&path, &original).and_then(|_| write_preserving_mode(&path, &updated));
+            match result {
+                Ok(()) => {
+                    let mut record = Dict::new();
+                    record.insert("name", file.name());
+                    record.insert("path", path.as_str());
+                    record.insert("original_copy", original.as_str());
+                    edited.push(Value::Dict(record));
+                }
+                Err(error) => failures.push(os_error_text(&error, Some(Path::new(&path)))),
+            }
+        }
+        manifest.insert("edited", Value::List(edited));
+        save(&manifest)?;
+
+        if let Err(error) = self.run(&["/usr/bin/tccutil", "reset", "All", &self.bundle_identifier])
+        {
+            failures.push(format!(
+                "tccutil reset All {}: {error}",
+                self.bundle_identifier
+            ));
+        }
+        manifest.insert(
+            "failures",
+            Value::List(
+                failures
+                    .iter()
+                    .map(|failure| Value::from(failure.as_str()))
+                    .collect(),
+            ),
+        );
+        save(&manifest)?;
+        Self::verify_repositories(&repositories_before)?;
+        if !failures.is_empty() {
+            return Err(refuse(
+                format!("Reset left some items in place: {}", failures.join("; ")),
+                "Quit anything still using them, then run the all reset again.",
+            ));
+        }
+        Ok(Completed {
+            recovery_manifest: Some(manifest_path),
+            trashed_state: Some(destination),
+            profile: Some(PROFILE_ALL.to_string()),
             ..Completed::new("reset_profile")
         })
     }
@@ -1854,12 +2503,12 @@ pub fn restore_reset(recovery_manifest: &str, options: &RestoreOptions) -> Outco
 
 const SPEC: Spec = Spec {
     prog: "relay-runner-fresh-install",
-    usage: "relay-runner-fresh-install [-h] [--reset-state | --reset-profile {relay-owned,voice-models,provider-integrations} | --restore-reset RESTORE_RESET | --restore-profile RESTORE_PROFILE | --capture-evidence CAPTURE_EVIDENCE] [--app APP] [--destination DESTINATION] [--state-root STATE_ROOT] [--trash-root TRASH_ROOT] [--home-root HOME_ROOT] [--temporary-root TEMPORARY_ROOT] [--execute] [--confirm-daemon-stopped] [--confirm-profile {relay-owned,voice-models,provider-integrations}] [--installer-context INSTALLER_CONTEXT] [--startup-outcome STARTUP_OUTCOME] [--incident-bundle INCIDENT_BUNDLE]",
+    usage: "relay-runner-fresh-install [-h] [--reset-state | --reset-profile {relay-owned,voice-models,provider-integrations,all} | --restore-reset RESTORE_RESET | --restore-profile RESTORE_PROFILE | --capture-evidence CAPTURE_EVIDENCE] [--app APP] [--destination DESTINATION] [--state-root STATE_ROOT] [--trash-root TRASH_ROOT] [--home-root HOME_ROOT] [--temporary-root TEMPORARY_ROOT] [--execute] [--confirm-daemon-stopped] [--confirm-profile {relay-owned,voice-models,provider-integrations,all}] [--installer-context INSTALLER_CONTEXT] [--startup-outcome STARTUP_OUTCOME] [--incident-bundle INCIDENT_BUNDLE]",
     help: "\nPreserving reinstall and recoverable Relay state reset\n\n\
            options:\n  \
            -h, --help            show this help message and exit\n  \
            --reset-state         Deprecated alias for --reset-profile relay-owned\n  \
-           --reset-profile {relay-owned,voice-models,provider-integrations}\n  \
+           --reset-profile {relay-owned,voice-models,provider-integrations,all}\n  \
            --restore-reset RESTORE_RESET\n  \
            --restore-profile RESTORE_PROFILE\n  \
            --capture-evidence CAPTURE_EVIDENCE\n  \
@@ -1871,7 +2520,7 @@ const SPEC: Spec = Spec {
            --temporary-root TEMPORARY_ROOT\n  \
            --execute\n  \
            --confirm-daemon-stopped\n  \
-           --confirm-profile {relay-owned,voice-models,provider-integrations}\n  \
+           --confirm-profile {relay-owned,voice-models,provider-integrations,all}\n  \
            --installer-context INSTALLER_CONTEXT\n  \
            --startup-outcome STARTUP_OUTCOME\n  \
            --incident-bundle INCIDENT_BUNDLE",
@@ -2461,5 +3110,424 @@ mod tests {
             execute(&parsed),
             Err(Failure::Refused { message, .. }) if message.starts_with("Normal reinstall requires --app")
         ));
+    }
+
+    /// RR-618: a temporary home seeded with every item the `all` profile
+    /// owns, the sign-ins and unrelated files it must keep, and a test
+    /// defaults domain standing in for `com.relayrunner.app`.
+    struct AllFixture {
+        fixture: Fixture,
+        domain: String,
+        commands: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+    }
+
+    const CLAUDE_JSON: &str = r#"{
+  "numStartups": 12,
+  "mcpServers": {
+    "github": {"type": "stdio", "command": "github-mcp"},
+    "relay-app": {"type": "stdio", "command": "/Applications/Relay Runner.app/Contents/MacOS/relay-app-mcp"},
+    "relay-orchestrator": {"type": "stdio", "command": "relay-orchestrator-mcp"}
+  },
+  "projects": {
+    "STATE/general-tasks": {"hasTrustDialogAccepted": true},
+    "/Users/someone/dev/app": {"hasTrustDialogAccepted": true, "allowedTools": []}
+  },
+  "oauthAccount": {"emailAddress": "person@example.invalid"}
+}
+"#;
+
+    const CODEX_TOML: &str = "model = \"gpt-5\"\n\n\
+        [mcp_servers.github]\ncommand = \"github-mcp\"\n\n\
+        [mcp_servers.relay-actions]\ncommand = \"relay-actions-mcp\"\n\n\
+        [mcp_servers.relay-actions.env]\nA = \"1\"\n\n\
+        [mcp_servers.\"relay-vision\"]\ncommand = \"relay-vision-mcp\"\n\n\
+        [projects.\"/Users/someone/dev/app\"]\ntrust_level = \"trusted\"\n";
+
+    const AUTHORIZED_KEYS: &str = "ssh-ed25519 AAAAC3NzaUser person@laptop\n\
+        command=\"'/x/relay-remote-shell' --device d1\",restrict ssh-ed25519 AAAAdevice relay-remote:d1\n\
+        command=\"'/x/relay-remote-shell' --pair p1\",restrict ssh-ed25519 AAAApair relay-remote-pair:p1\n";
+
+    impl AllFixture {
+        fn new() -> Self {
+            let fixture = Fixture::new();
+            let home = fixture.home.clone();
+            let write = |relative: &str, content: &str| {
+                let path = join(&home, relative);
+                fs::create_dir_all(parent(&path)).unwrap();
+                fs::write(path, content).unwrap();
+            };
+            // What made the reinstall resume at Finish setup: onboarding flags.
+            for flag in [".onboarded", ".onboarding-started", ".agent-choice-v1"] {
+                fs::write(join(&fixture.state, flag), "").unwrap();
+            }
+            for relative in [
+                "Library/Preferences/com.relayrunner.app.plist",
+                "Library/Caches/com.relayrunner.app/Cache.db",
+                "Library/LaunchAgents/com.relay.orchestrator.plist",
+                ".local/share/kokoro/kokoro-v1.0.onnx",
+                ".local/share/kokoro/voices-v1.0.bin",
+                ".local/share/kokoro/kokoro-v1.0.onnx.download",
+                ".local/share/kokoro/voices-v1.0.bin.download",
+                "Library/Application Support/FluidAudio/Models/parakeet/model.bin",
+                "Library/HTTPStorages/com.relayrunner.app/httpstorages.sqlite",
+                "Library/HTTPStorages/com.relayrunner.app.binarycookies",
+                "Library/Saved Application State/com.relayrunner.app.savedState/data.data",
+                "Library/WebKit/com.relayrunner.app/WebsiteData/x",
+                ".claude/commands/relay-bridge.md",
+                ".claude/commands/relay-stop.md",
+                ".claude/commands/relay-dispatch.md",
+                ".claude/commands/relay-workflow.md",
+                ".claude/commands/relay-link-project.md",
+                ".claude/commands/relay-orchestrate.md",
+            ] {
+                write(relative, "relay");
+            }
+            for provider in [".claude", ".codex"] {
+                for skill in [
+                    "relay-bridge",
+                    "relay-stop",
+                    "relay-dispatch",
+                    "relay-workflow",
+                ] {
+                    write(
+                        &format!("{provider}/skills/{skill}/SKILL.md"),
+                        "relay skill",
+                    );
+                }
+            }
+            write(
+                ".claude.json",
+                &CLAUDE_JSON.replace("STATE", &fixture.state),
+            );
+            write(".codex/config.toml", CODEX_TOML);
+            write(".ssh/authorized_keys", AUTHORIZED_KEYS);
+            // Sign-ins and unrelated files the reset keeps.
+            for relative in [
+                ".codex/auth.json",
+                ".claude/.credentials.json",
+                ".claude/settings.json",
+                ".claude/skills/my-skill/SKILL.md",
+                ".claude/commands/my-command.md",
+                ".local/bin/claude",
+                "Library/Application Support/OtherApp/data",
+                "Library/Preferences/com.example.other.plist",
+            ] {
+                write(relative, "keep");
+            }
+            // Relay's temporary files, a FIFO among them, and other people's.
+            fs::create_dir_all(&fixture.tmp).unwrap();
+            for name in [
+                "voice_bridge.spool",
+                "voice_cmd_claimed.json",
+                "tts_debug.log",
+                &paths::per_user_name("relay_orchestrator.port"),
+                "relay_board_now.txt",
+            ] {
+                fs::write(join(&fixture.tmp, name), "relay").unwrap();
+            }
+            fs::create_dir_all(join(&fixture.tmp, "relay-sessions/abc")).unwrap();
+            fs::write(join(&fixture.tmp, "relay-sessions/abc/spool"), "relay").unwrap();
+            let fifo = std::ffi::CString::new(join(&fixture.tmp, "voice_in.fifo")).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            fs::write(join(&fixture.tmp, "relayed-notes.txt"), "keep").unwrap();
+            fs::write(join(&fixture.tmp, "other.txt"), "keep").unwrap();
+
+            let domain = format!("com.relayrunner.reset-test.{}", random_hex());
+            let status = Command::new("/usr/bin/defaults")
+                .args([
+                    "write",
+                    &domain,
+                    "com.relayrunner.onboarding.resume.step",
+                    "agentLogin",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Self {
+                fixture,
+                domain,
+                commands: Default::default(),
+            }
+        }
+
+        /// The coordinator, with launchctl and tccutil recorded instead of
+        /// run, and defaults run only against the test domain.
+        fn coordinator(&self) -> Coordinator {
+            let mut coordinator = self.fixture.coordinator();
+            coordinator.defaults_domain = self.domain.clone();
+            coordinator.bundle_identifier = "com.relayrunner.reset-test".to_string();
+            let commands = self.commands.clone();
+            let domain = self.domain.clone();
+            coordinator.command_runner = Some(Box::new(move |argv: &[String]| {
+                commands.borrow_mut().push(argv.to_vec());
+                if argv[0] == "/usr/bin/defaults" {
+                    assert_eq!(argv[2], domain, "defaults must only touch the test domain");
+                    return run_command(argv);
+                }
+                Ok(String::new())
+            }));
+            coordinator
+        }
+
+        fn defaults_present(&self) -> bool {
+            Command::new("/usr/bin/defaults")
+                .args(["export", &self.domain, "-"])
+                .output()
+                .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("<key>"))
+        }
+    }
+
+    impl Drop for AllFixture {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/defaults")
+                .args(["delete", &self.domain])
+                .output();
+        }
+    }
+
+    #[test]
+    fn all_profile_preview_lists_everything_and_execute_removes_it_but_keeps_sign_ins() {
+        let all = AllFixture::new();
+        let home = all.fixture.home.clone();
+        let tmp = all.fixture.tmp.clone();
+        let repo_before = all.fixture.repo_snapshot();
+        assert!(all.defaults_present());
+
+        let preview = all.coordinator().preview_profile(PROFILE_ALL).unwrap();
+        let listed: HashMap<String, (String, String, bool)> = preview
+            .reset_resources
+            .iter()
+            .map(|item| {
+                (
+                    item.string("name"),
+                    (
+                        item.string("path"),
+                        item.string("disposition"),
+                        matches!(item.get("present"), Some(Value::Bool(true))),
+                    ),
+                )
+            })
+            .collect();
+        let present = |name: &str| {
+            let (_, _, present) = listed
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} not listed"));
+            assert!(present, "{name} not present in the preview");
+        };
+        for name in [
+            "application-support",
+            "preferences",
+            "cache",
+            "orchestrator-launch-agent",
+            "kokoro-model",
+            "kokoro-voices",
+            "kokoro-model-download",
+            "kokoro-voices-download",
+            "fluidaudio-models",
+            "http-storage",
+            "http-cookies",
+            "saved-application-state",
+            "webkit-data",
+            "codex-relay-bridge-skill",
+            "codex-relay-workflow-skill",
+            "claude-relay-dispatch-skill",
+            "claude-relay-stop-command",
+            "claude-relay-link-project-command",
+            "claude-relay-orchestrate-command",
+            "claude-relay-mcp-servers",
+            "codex-relay-mcp-servers",
+            "relay-remote-authorized-keys",
+            "defaults-domain",
+            "temporary-voice_bridge.spool",
+            "temporary-tts_debug.log",
+            "temporary-relay-sessions",
+            "temporary-voice_cmd_claimed.json",
+            "temporary-relay_board_now.txt",
+            "temporary-voice_in.fifo",
+        ] {
+            present(name);
+        }
+        present(&format!(
+            "temporary-{}",
+            paths::per_user_name("relay_orchestrator.port")
+        ));
+        for name in [
+            "launchd-orchestrator",
+            "launchd-voice-bridge",
+            "tcc-permissions",
+        ] {
+            assert_eq!(listed[name].1, "command");
+        }
+        assert_eq!(listed["temporary-voice_in.fifo"].1, "delete");
+        assert_eq!(listed["application-support"].1, "trash");
+        assert!(!listed.contains_key("temporary-other.txt"));
+        assert!(!listed.contains_key("temporary-relayed-notes.txt"));
+        // The preview is read-only.
+        assert!(exists(&join(&all.fixture.state, ".onboarded")));
+        assert!(all.defaults_present());
+        assert!(all.commands.borrow().iter().all(|argv| argv[1] == "export"));
+
+        let coordinator = all.coordinator();
+        assert!(is_refused(&coordinator.reset_profile(
+            PROFILE_ALL,
+            true,
+            true,
+            None
+        )));
+        let completed = coordinator
+            .reset_profile(PROFILE_ALL, true, true, Some(PROFILE_ALL))
+            .unwrap();
+
+        for (name, (path, disposition, _)) in &listed {
+            if disposition != "command" && disposition != "edit" && name != "defaults-domain" {
+                assert!(!lexists(path), "{name} survived the reset at {path}");
+            }
+        }
+        assert!(!exists(&join(&home, ".local/share/kokoro")));
+        assert!(!all.defaults_present());
+        let commands = all.commands.borrow();
+        assert!(commands.iter().any(|argv| argv[0] == "/bin/launchctl"
+            && argv[1] == "bootout"
+            && argv[2].ends_with("/com.relay.orchestrator")));
+        assert!(
+            commands
+                .iter()
+                .any(|argv| argv[..] == ["/bin/launchctl", "remove", "com.relay.voicebridge"])
+        );
+        assert!(commands.iter().any(|argv| argv[..]
+            == [
+                "/usr/bin/tccutil",
+                "reset",
+                "All",
+                "com.relayrunner.reset-test"
+            ]));
+        drop(commands);
+
+        let claude = fs::read_to_string(join(&home, ".claude.json")).unwrap();
+        let Some(Value::Dict(claude)) = json::parse(&claude) else {
+            panic!("claude.json is not JSON")
+        };
+        let servers = claude.get("mcpServers").and_then(Value::as_dict).unwrap();
+        assert_eq!(
+            servers.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            ["github"]
+        );
+        let projects = claude.get("projects").and_then(Value::as_dict).unwrap();
+        assert_eq!(
+            projects.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            ["/Users/someone/dev/app"]
+        );
+        assert!(claude.get("oauthAccount").is_some());
+        assert!(matches!(claude.get("numStartups"), Some(Value::Int(12))));
+        assert_eq!(
+            fs::read_to_string(join(&home, ".codex/config.toml")).unwrap(),
+            "model = \"gpt-5\"\n\n[mcp_servers.github]\ncommand = \"github-mcp\"\n\n\
+             [projects.\"/Users/someone/dev/app\"]\ntrust_level = \"trusted\"\n"
+        );
+        assert_eq!(
+            fs::read_to_string(join(&home, ".ssh/authorized_keys")).unwrap(),
+            "ssh-ed25519 AAAAC3NzaUser person@laptop\n"
+        );
+        for relative in [
+            ".codex/auth.json",
+            ".claude/.credentials.json",
+            ".claude/settings.json",
+            ".claude/skills/my-skill/SKILL.md",
+            ".claude/commands/my-command.md",
+            ".local/bin/claude",
+            "Library/Application Support/OtherApp/data",
+            "Library/Preferences/com.example.other.plist",
+        ] {
+            assert_eq!(
+                fs::read_to_string(join(&home, relative)).unwrap(),
+                "keep",
+                "{relative}"
+            );
+        }
+        for name in ["other.txt", "relayed-notes.txt"] {
+            assert_eq!(fs::read_to_string(join(&tmp, name)).unwrap(), "keep");
+        }
+        assert_eq!(all.fixture.repo_snapshot(), repo_before);
+
+        // What it moved to Trash comes back with the recorded restore, and
+        // the edited files' originals and the defaults are kept beside it.
+        let trashed = completed.trashed_state.unwrap();
+        assert!(is_file(&join(
+            &trashed,
+            "claude-relay-mcp-servers.original"
+        )));
+        assert!(is_file(&join(&trashed, "defaults.plist")));
+        let options = RestoreOptions {
+            confirm_profile: Some(PROFILE_ALL.to_string()),
+            ..all.fixture.restore_options()
+        };
+        restore_profile(&completed.recovery_manifest.unwrap(), &options).unwrap();
+        assert!(exists(&join(&all.fixture.state, ".onboarded")));
+        assert!(exists(&join(&home, ".codex/skills/relay-bridge/SKILL.md")));
+    }
+
+    #[test]
+    fn all_profile_refuses_while_relay_processes_keep_running() {
+        let all = AllFixture::new();
+        let mut coordinator = all.coordinator();
+        coordinator.active_process_detector = Some(Box::new(|| {
+            vec!["42 1 /Applications/Relay Runner.app/Contents/MacOS/relay-runner".to_string()]
+        }));
+        coordinator.process_wait = std::time::Duration::ZERO;
+        assert!(is_refused(&coordinator.reset_profile(
+            PROFILE_ALL,
+            true,
+            true,
+            Some(PROFILE_ALL)
+        )));
+        assert!(exists(&join(&all.fixture.state, ".onboarded")));
+        assert!(all.defaults_present());
+        assert!(
+            fs::read_dir(&all.fixture.trash).map_or(true, |mut entries| entries.next().is_none())
+        );
+    }
+
+    #[test]
+    fn shared_file_edits_remove_only_relay_lines() {
+        assert_eq!(without_relay_codex_servers("model = \"x\"\n"), None);
+        assert_eq!(
+            without_relay_codex_servers(
+                "[mcp_servers.relay-app]\ncommand = \"a\"\n[mcp_servers . relay-app . env]\nB = 1\n[tui]\nx = 1\n"
+            )
+            .as_deref(),
+            Some("[tui]\nx = 1\n")
+        );
+        assert_eq!(
+            without_relay_codex_servers("[mcp_servers.relay-apps]\ncommand = \"a\"\n"),
+            None
+        );
+        assert_eq!(
+            without_relay_remote_keys("ssh-ed25519 AAAA me@host\n"),
+            None
+        );
+        assert_eq!(
+            without_relay_remote_keys(
+                "a relay-remote:x\nb relay-remote-pair:y\nc mine relay-remote\n"
+            )
+            .as_deref(),
+            Some("c mine relay-remote\n")
+        );
+        assert_eq!(
+            without_relay_claude_entries("not json", "/s/relay-runner"),
+            None
+        );
+        assert_eq!(
+            without_relay_claude_entries(r#"{"mcpServers": {"github": {}}}"#, "/s/relay-runner"),
+            None
+        );
+        assert_eq!(
+            without_relay_claude_entries(
+                r#"{"projects": {"/s/relay-runner-other": {}, "/s/relay-runner/w": {}}}"#,
+                "/s/relay-runner"
+            )
+            .as_deref(),
+            Some("{\n  \"projects\": {\n    \"/s/relay-runner-other\": {}\n  }\n}\n")
+        );
     }
 }
