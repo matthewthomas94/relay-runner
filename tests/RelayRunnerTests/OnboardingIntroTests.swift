@@ -3350,6 +3350,220 @@ final class OnboardingIntroTests: XCTestCase {
         )
     }
 
+    // MARK: - RR-619 sign-in completion against a stub claude
+
+    // Every test here runs the embedded terminal and the real subscription
+    // gate against StubClaudeSignIn; the user's own Claude is never used.
+
+    func testStubClaudeSignInThatExitsBringsRelayRunnerBackAndMovesOn() throws {
+        let stub = try StubClaudeSignIn(mode: .exits)
+        defer { stub.tearDown() }
+        let intro = CapturingIntroPresenter()
+        var activations = 0
+        let controller = makeStubSignInController(stub, intro: intro) { activations += 1 }
+
+        try startStubSignIn(controller, intro: intro)
+        XCTAssertEqual(intro.loginTerminals, [.claude])
+        XCTAssertTrue(runMainLoop(until: { !intro.workspacePromptPaths.isEmpty }), "sign-in stalled")
+
+        let saved = try XCTUnwrap(stub.credentialsSavedAt)
+        XCTAssertLessThan(Date().timeIntervalSince(saved), 2.5, "the step moves on about 2 s after sign-in")
+        XCTAssertEqual(activations, 1, "Relay Runner comes back from the browser")
+        XCTAssertEqual(intro.workspacePromptPaths, ["/Users/example/current"])
+        XCTAssertFalse(intro.loginPrompts.contains(where: \.retry))
+        XCTAssertTrue(runMainLoop(until: { !stub.loginIsRunning }))
+    }
+
+    func testStubClaudeSignInThatKeepsRunningMovesOnAndStopsTheLogin() throws {
+        // With its success line, and quietly: readiness is polled either way.
+        for mode in [StubClaudeSignIn.Mode.lingers, .lingersQuietly] {
+            OnboardingResumeState.clear()
+            let stub = try StubClaudeSignIn(mode: mode)
+            defer { stub.tearDown() }
+            let intro = CapturingIntroPresenter()
+            var activations = 0
+            let controller = makeStubSignInController(stub, intro: intro) { activations += 1 }
+
+            try startStubSignIn(controller, intro: intro)
+            XCTAssertTrue(runMainLoop(until: { !intro.workspacePromptPaths.isEmpty }), "\(mode) stalled")
+
+            let saved = try XCTUnwrap(stub.credentialsSavedAt)
+            XCTAssertLessThan(Date().timeIntervalSince(saved), 2.5, mode.rawValue)
+            XCTAssertTrue(stub.loginIsRunning, "the step moved on before the login exited")
+            XCTAssertEqual(activations, 1, mode.rawValue)
+            XCTAssertFalse(intro.loginPrompts.contains(where: \.retry), mode.rawValue)
+            // After its grace period the lingering login is stopped.
+            XCTAssertTrue(runMainLoop(until: { !stub.loginIsRunning }), mode.rawValue)
+            XCTAssertEqual(intro.workspacePromptPaths.count, 1, mode.rawValue)
+        }
+    }
+
+    func testStubClaudeSignInFailureOrCancelReturnsToThePromptWithTheReason() throws {
+        let failing = try StubClaudeSignIn(mode: .fails)
+        defer { failing.tearDown() }
+        var intro = CapturingIntroPresenter()
+        var activations = 0
+        var controller = makeStubSignInController(failing, intro: intro) { activations += 1 }
+
+        try startStubSignIn(controller, intro: intro)
+        XCTAssertTrue(runMainLoop(until: { intro.loginPrompts.count == 2 }), "no result after the login failed")
+        let notSignedIn = try XCTUnwrap(failing.lastGateMessage)
+        XCTAssertEqual(intro.loginPrompts.last?.retry, true)
+        XCTAssertEqual(intro.loginPrompts.last?.message, "Claude sign-in exited with code 1. \(notSignedIn)")
+        XCTAssertEqual(activations, 1)
+        XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
+
+        OnboardingResumeState.clear()
+        let waiting = try StubClaudeSignIn(mode: .waits)
+        defer { waiting.tearDown() }
+        intro = CapturingIntroPresenter()
+        activations = 0
+        controller = makeStubSignInController(waiting, intro: intro) { activations += 1 }
+
+        try startStubSignIn(controller, intro: intro)
+        XCTAssertTrue(runMainLoop(until: { waiting.loginIsRunning }))
+        intro.performLoginTerminalCancel()
+        XCTAssertTrue(runMainLoop(until: { intro.loginPrompts.count == 2 }), "no result after cancelling")
+        XCTAssertEqual(intro.loginPrompts.last?.retry, true)
+        let cancelled = try XCTUnwrap(intro.loginPrompts.last?.message)
+        XCTAssertTrue(
+            cancelled.hasPrefix("Claude sign-in stopped: it was cancelled. Try again opens sign-in when you're ready."),
+            cancelled
+        )
+        XCTAssertFalse(waiting.loginIsRunning)
+        XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
+    }
+
+    func testStubClaudeSuccessThatCannotBeConfirmedShowsTryAgain() throws {
+        // The login says it worked, but the gate finds no subscription
+        // sign-in, and the command keeps running.
+        let stub = try StubClaudeSignIn(mode: .lingersUnconfirmed)
+        defer { stub.tearDown() }
+        let intro = CapturingIntroPresenter()
+        var activations = 0
+        let controller = makeStubSignInController(stub, intro: intro) { activations += 1 }
+
+        try startStubSignIn(controller, intro: intro)
+        XCTAssertTrue(runMainLoop(until: { intro.loginPrompts.count == 2 }), "the step sat idle")
+        XCTAssertEqual(intro.loginPrompts.last?.retry, true)
+        XCTAssertEqual(intro.loginPrompts.last?.message, try XCTUnwrap(stub.lastGateMessage))
+        XCTAssertEqual(activations, 1)
+        XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
+        XCTAssertTrue(runMainLoop(until: { !stub.loginIsRunning }), "the lingering login is stopped")
+    }
+
+    func testStubClaudeAlreadySignedInSkipsTheSignInStep() throws {
+        let stub = try StubClaudeSignIn(mode: .exits, signedIn: true)
+        defer { stub.tearDown() }
+        let intro = CapturingIntroPresenter()
+        let controller = makeStubSignInController(stub, intro: intro) {}
+
+        controller.showIfNeeded()
+        intro.performClaudeAction()
+        XCTAssertTrue(runMainLoop(until: { !intro.workspacePromptPaths.isEmpty }), "signed-in start stalled")
+        XCTAssertEqual(intro.loginPrompts.map(\.signedIn), [true])
+        XCTAssertEqual(intro.loginTerminals, [])
+        XCTAssertTrue(stub.logins.isEmpty)
+        XCTAssertNil(stub.loginPID, "no login command ran")
+    }
+
+    func testInAppLoginSuccessLineFinishesTheStepWhileTheLoginRuns() throws {
+        for provider in [GeneralConfig.AgentProvider.claude, .codex] {
+            OnboardingResumeState.clear()
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            let intro = CapturingIntroPresenter()
+            var authenticated = false
+            var activations = 0
+            var logins: [FakeProviderLogin] = []
+            let controller = OnboardingController(
+                permissions: PermissionsManager(),
+                flagURLs: OnboardingFlagURLs.testURLs(in: directory),
+                getWorkingDirectory: { "/Users/example/current" },
+                permissionStatus: { _ in .granted },
+                makeIntroController: { intro },
+                makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
+                runtimeAlreadyInstalled: { _ in false },
+                isAgentAuthenticated: { _ in authenticated },
+                refreshAgentReadiness: { _, completion in
+                    DispatchQueue.main.async { completion(authenticated ? nil : "Not signed in.") }
+                },
+                makeProviderLogin: { provider in
+                    let login = FakeProviderLogin(provider: provider)
+                    logins.append(login)
+                    return login
+                },
+                activateApp: { activations += 1 },
+                runtimePollInterval: 0.01,
+                lingeringLoginGrace: 0,
+                introAdvanceDelay: 0,
+                loginPromptDwell: 0,
+                reduceMotion: { true }
+            )
+
+            controller.showIfNeeded()
+            provider == .codex ? intro.performCodexAction() : intro.performClaudeAction()
+            waitForMainQueue(after: 0.05)
+            intro.performLoginAction()
+            let login = try XCTUnwrap(logins.last)
+            login.reportSignInPage()
+
+            authenticated = true
+            login.reportSignedIn()
+            waitForMainQueue(after: 0.05)
+            XCTAssertEqual(intro.workspacePromptPaths, ["/Users/example/current"], provider.rawValue)
+            XCTAssertEqual(activations, 1, provider.rawValue)
+            XCTAssertEqual(login.cancelCount, 1, "the still-running login is stopped")
+
+            // Its later exit changes nothing.
+            login.finish(.cancelled)
+            waitForMainQueue(after: 0.05)
+            XCTAssertEqual(intro.workspacePromptPaths.count, 1, provider.rawValue)
+            XCTAssertFalse(intro.loginPrompts.contains(where: \.retry), provider.rawValue)
+        }
+    }
+
+    private func makeStubSignInController(
+        _ stub: StubClaudeSignIn,
+        intro: CapturingIntroPresenter,
+        activate: @escaping () -> Void
+    ) -> OnboardingController {
+        OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: OnboardingFlagURLs.testURLs(in: stub.home),
+            getWorkingDirectory: { "/Users/example/current" },
+            permissionStatus: { _ in .granted },
+            makeIntroController: { intro },
+            makeSetupInstaller: { FakeRuntimeInstaller(installStatus: .succeeded) },
+            runtimeAlreadyInstalled: { _ in false },
+            isAgentAuthenticated: { _ in stub.isAuthenticated },
+            refreshAgentReadiness: stub.refreshReadiness,
+            makeProviderLogin: stub.makeLogin,
+            openAgentLoginInTerminal: { _ in
+                XCTFail("Terminal.app must not open")
+                return false
+            },
+            activateApp: activate,
+            runtimePollInterval: 0.01,
+            lingeringLoginGrace: 0.3,
+            introAdvanceDelay: 0,
+            loginPromptDwell: 0,
+            reduceMotion: { true }
+        )
+    }
+
+    /// Chooses Claude, waits for the sign-in prompt and starts sign-in.
+    private func startStubSignIn(_ controller: OnboardingController, intro: CapturingIntroPresenter) throws {
+        controller.showIfNeeded()
+        intro.performClaudeAction()
+        XCTAssertTrue(runMainLoop(until: { intro.loginPrompts.count == 1 }), "no sign-in prompt")
+        XCTAssertEqual(intro.loginPrompts.first?.signedIn, false)
+        intro.performLoginAction()
+    }
+
     // MARK: - RR-514 hand-offs, Skip and the trimmed sign-in step
 
     func testSignInBrowserHandoffStepsAsideAndReturnsToTheSameStepForBothProviders() throws {
@@ -4377,6 +4591,7 @@ private final class FakeProviderLogin: ProviderLoginRunning {
     private var onExit: ((ProviderLoginOutcome) -> Void)?
     var onStart: (() -> Void)?
     var onBrowserHandoff: ((_ open: (() -> Void)?) -> Void)?
+    var onSignInReported: (() -> Void)?
     private(set) var openedSignInPages = 0
 
     init(provider: GeneralConfig.AgentProvider, startError: Error? = nil) {
@@ -4402,6 +4617,13 @@ private final class FakeProviderLogin: ProviderLoginRunning {
         let exit = onExit
         onExit = nil
         exit?(outcome)
+    }
+
+    /// The login command printed its success line and is still running.
+    func reportSignedIn() {
+        let report = onSignInReported
+        onSignInReported = nil
+        report?()
     }
 
     /// The login command printed its page and opened the browser itself.
@@ -4445,6 +4667,147 @@ private func postGrant(_ permission: PermissionKind) {
         name: .relayPermissionSetupGrantReady,
         object: permission.rawValue
     )
+}
+
+/// Runs the main run loop until `condition` holds; false on timeout.
+private func runMainLoop(timeout: TimeInterval = 5, until condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+        guard Date() < deadline else { return false }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    return true
+}
+
+/// RR-619: a stub `claude` in a throwaway HOME, so no real account takes
+/// part. `auth login --claudeai` prints its sign-in page and the paste
+/// prompt like the real command, waits as a browser sign-in would, then
+/// behaves as `mode` says. `auth status --json` reports whether it saved
+/// credentials, and the real `relay-rs claude-subscription` gate reads it.
+private final class StubClaudeSignIn {
+    enum Mode: String {
+        /// Saves credentials, prints its success line and exits 0.
+        case exits
+        /// Saves credentials and prints its success line, then keeps running.
+        case lingers
+        /// Saves credentials and keeps running without printing anything.
+        case lingersQuietly = "lingers-quietly"
+        /// Prints its success line but saves nothing, then keeps running.
+        case lingersUnconfirmed = "lingers-unconfirmed"
+        /// Fails the way a refused or abandoned sign-in does: exit 1.
+        case fails
+        /// Waits for the browser until it is stopped.
+        case waits
+    }
+
+    let home: URL
+    let claude: URL
+    private let state: URL
+    private let monitor: ClaudeSubscriptionMonitor
+    private(set) var logins: [ProviderLoginTerminal] = []
+
+    init(mode: Mode, signedIn: Bool = false) throws {
+        guard let relayRS = BuiltRelayRS.path else { throw XCTSkip(BuiltRelayRS.notBuilt) }
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rr619-\(UUID().uuidString)", isDirectory: true)
+        state = home.appendingPathComponent(".stub-claude", isDirectory: true)
+        claude = home.appendingPathComponent("claude")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        try mode.rawValue.write(to: state.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+        if signedIn {
+            FileManager.default.createFile(atPath: state.appendingPathComponent("credentials").path, contents: nil)
+        }
+        try """
+        #!/bin/bash
+        state="$HOME/.stub-claude"
+        if [ "$1 $2" = "auth status" ]; then
+          if [ -f "$state/credentials" ]; then
+            echo '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "Max"}'
+          else
+            echo '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}'
+          fi
+          exit 0
+        fi
+        [ "$1 $2 $3" = "auth login --claudeai" ] || exit 64
+        echo $$ > "$state/login.pid"
+        echo 'Opening browser to sign in...'
+        echo "If the browser didn't open, visit:"
+        echo 'https://claude.ai/oauth/authorize?code=true&state=stub'
+        printf 'Paste code here if prompted > '
+        sleep 0.3
+        case "$(cat "$state/mode")" in
+          exits) touch "$state/credentials"; echo 'Login successful.'; exit 0 ;;
+          lingers) touch "$state/credentials"; echo 'Login successful.'; exec sleep 600 ;;
+          lingers-quietly) touch "$state/credentials"; exec sleep 600 ;;
+          lingers-unconfirmed) echo 'Login successful.'; exec sleep 600 ;;
+          fails) echo "Couldn't log in: Request failed with status code 400" >&2; exit 1 ;;
+          waits) exec sleep 600 ;;
+        esac
+        """.write(to: claude, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        let claudePath = claude.path
+        let homePath = home.path
+        monitor = ClaudeSubscriptionMonitor(check: { _ in
+            ProcessManager.checkClaudeSubscription(
+                agentBinary: claudePath,
+                workingDirectory: homePath,
+                shellPrelude: "",
+                relayRS: relayRS,
+                environment: ["HOME": homePath, "PATH": "/usr/bin:/bin"]
+            )
+        })
+    }
+
+    var hasCredentials: Bool {
+        FileManager.default.fileExists(atPath: state.appendingPathComponent("credentials").path)
+    }
+
+    var credentialsSavedAt: Date? {
+        try? FileManager.default.attributesOfItem(
+            atPath: state.appendingPathComponent("credentials").path
+        )[.modificationDate] as? Date
+    }
+
+    /// The `auth login` process, once it has started.
+    var loginPID: pid_t? {
+        (try? String(contentsOf: state.appendingPathComponent("login.pid"), encoding: .utf8))
+            .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    var loginIsRunning: Bool {
+        guard let pid = loginPID else { return false }
+        return Darwin.kill(pid, 0) == 0
+    }
+
+    var isAuthenticated: Bool { monitor.latest?.isVerified == true }
+
+    /// Why the gate last found Claude not ready.
+    var lastGateMessage: String? { monitor.latest?.message }
+
+    func refreshReadiness(_ provider: GeneralConfig.AgentProvider, completion: @escaping (String?) -> Void) {
+        monitor.refresh(workingDirectory: home.path) { completion($0.message) }
+    }
+
+    func makeLogin(_ provider: GeneralConfig.AgentProvider) -> any ProviderLoginRunning {
+        let login = ProviderLoginTerminal(
+            provider: provider,
+            command: ProviderLoginCommand(
+                executable: "/usr/bin/env",
+                arguments: ["HOME=\(home.path)", claude.path, "auth", "login", "--claudeai"],
+                banner: "stub",
+                successLine: ProviderLoginCommand.claude(binary: claude.path).successLine
+            ),
+            killGracePeriod: 0.5,
+            openURL: { _ in }
+        )
+        logins.append(login)
+        return login
+    }
+
+    func tearDown() {
+        if let pid = loginPID { Darwin.kill(pid, SIGKILL) }
+        try? FileManager.default.removeItem(at: home)
+    }
 }
 
 private func drainMainQueue(file: StaticString = #filePath, line: UInt = #line) {
