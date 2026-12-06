@@ -139,6 +139,7 @@ final class RingController: NSObject {
 
     private func setPhase(_ next: Phase) {
         let was = isConnected
+        if next != phase { LifecycleLog.note("ring phase \(next) app \(LifecycleLog.appState)") }
         phase = next
         if isConnected != was { onConnectionChange?(isConnected) }
     }
@@ -295,6 +296,7 @@ final class RingController: NSObject {
             if !isPaired { self.peripheral = nil }
             return
         }
+        LifecycleLog.note("ring action notifying \(characteristic.isNotifying)")
         guard characteristic.isNotifying else { return }
         // Bonded and listening: this is the ring from now on.
         if !isPaired {
@@ -308,7 +310,12 @@ final class RingController: NSObject {
         guard let value = characteristic.value else { return }
         switch characteristic.uuid {
         case RelayRing.action:
-            guard let action = RingAction(value: value) else { return }
+            guard let action = RingAction(value: value) else {
+                LifecycleLog.note("ring action unknown: \(value.count) bytes")
+                return
+            }
+            // RR-616: proves the press reached the app, whatever handles it next.
+            LifecycleLog.note("ring action \(action) received app \(LifecycleLog.appState)")
             onAction?(action)
         case RelayRing.status:
             if let status = RingStatus(value: value) { self.status = status }
@@ -389,8 +396,13 @@ extension RingController: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
-        guard error == nil else { return }
-        MainActor.assumeIsolated { received(characteristic) }
+        MainActor.assumeIsolated {
+            if let error {
+                LifecycleLog.note("ring value failed: \((error as NSError).domain) \((error as NSError).code)")
+                return
+            }
+            received(characteristic)
+        }
     }
 }
 

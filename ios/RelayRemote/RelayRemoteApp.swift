@@ -39,6 +39,10 @@ final class RelayRemoteAppDelegate: NSObject, UIApplicationDelegate {
         // Dragging still scrolls and cancels the press (user, 2026-11-27).
         UIScrollView.appearance().delaysContentTouches = false
         notifications.openAgent = { [weak model] slug in model?.openAgentChat(slug) }
+        // RR-616: iOS relaunched the app in the background for the Relay Ring
+        // (state restoration). No scene comes up, so start the Mac session here
+        // for the ring's presses to reach it.
+        if launchOptions?[.bluetoothCentrals] != nil { model.launchedForRing() }
         return true
     }
 }

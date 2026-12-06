@@ -197,6 +197,16 @@ final class AppModel {
         }
     }
 
+    /// RR-616: a launch iOS made in the background to hand back the ring's
+    /// connection. The app is away until a scene becomes active, and Phonon
+    /// stays out of memory as it does in the background.
+    func launchedForRing() {
+        LifecycleLog.note("launch: ring restoration app \(LifecycleLog.appState)")
+        if UIApplication.shared.applicationState == .background { isForeground = false }
+        bootstrap()
+        if !isForeground { phonon.setBackground(true) }
+    }
+
     /// RR-558: Settings › Voice › Speech Recognition.
     func setSpeechEngine(_ engine: SpeechEngine) {
         SpeechEnginePreference().engine = engine
@@ -271,6 +281,7 @@ final class AppModel {
     /// does for those controls.
     func ringPressed(_ action: RingAction) {
         guard let voice else {
+            LifecycleLog.note("ring \(action) ignored: no Mac paired app \(LifecycleLog.appState)")
             RelayHaptics.failure()
             return
         }
@@ -278,7 +289,10 @@ final class AppModel {
                                           isPlaying: voice.isSpeaking || voice.isPreparing,
                                           hasWaiting: !voice.waitingSeqs.isEmpty)
         let command = RingCommand.decide(action, context)
-        LifecycleLog.note("ring \(action) \(command) foreground \(isForeground)")
+        // RR-616: everything a press depends on, so a device check can be read from Console.
+        LifecycleLog.note("ring \(action) \(command) foreground \(isForeground) app \(LifecycleLog.appState) "
+                          + "remote \(remoteMode) ring hold \(ringHeld) session \(session.map { "\($0.state)" } ?? "none") "
+                          + "audio \(voice.audioState)")
         switch command {
         case .startTalking:
             guard remoteMode else {
@@ -325,13 +339,14 @@ final class AppModel {
         guard wanted != ringHeld else { return }
         if wanted {
             ringHeld = voice?.setKeepAlive(true, for: .relayRing) ?? false
-            LifecycleLog.note("background: ring hold \(ringHeld)")
+            LifecycleLog.note("background: ring hold \(ringHeld) app \(LifecycleLog.appState)")
             if ringHeld { session?.start() }
         } else {
             // Cleared first, so the release that makes the audio idle closes
             // the channel unless something else keeps it.
             ringHeld = false
             voice?.setKeepAlive(false, for: .relayRing)
+            LifecycleLog.note("ring hold released")
         }
     }
 
@@ -401,6 +416,7 @@ final class AppModel {
             if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
             syncRingHold()
+            LifecycleLog.note("foreground: ring \(ring.phase) audio \(voice?.audioState ?? "none")")
             voice?.appBecameActive()
             Task { await notifier.refreshAuthorization() }
             // A refused host key or device key waits for "Try again".
@@ -425,6 +441,7 @@ final class AppModel {
             let keptAlive = notifying || ringHeld
             LifecycleLog.note("background: playback \(speaks) speaking \(notifier.isSpeakingReplies) "
                               + "notifying \(notifier.isNotifying) ring \(ringHeld) audio \(voice?.isAudioActive == true)")
+            LifecycleLog.note("background: ring \(ring.phase) audio \(voice?.audioState ?? "none")")
             // Auto-play waits away from the app, unless replies are spoken there.
             if !notifier.isSpeakingReplies { voice?.pauseAutoPlay() }
             if !keptAlive, voice?.isAudioActive != true {
