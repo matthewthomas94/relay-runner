@@ -105,9 +105,15 @@ final class OnboardingController {
     private let makeProviderLogin: (GeneralConfig.AgentProvider) -> any ProviderLoginRunning
     private let openAgentLoginInTerminal: (GeneralConfig.AgentProvider) -> Bool
     private let onOpenExternalWindow: () -> Void
+    /// RR-619: brings Relay Runner forward when an in-app sign-in ends, so
+    /// its result is never left behind the browser.
+    private let activateApp: () -> Void
     private let runtimePollInterval: TimeInterval
     private let runtimeItemRecheckInterval: TimeInterval
     private let authPollInterval: TimeInterval
+    /// RR-619: how long a login that kept running after sign-in worked may
+    /// finish on its own before Relay Runner stops it.
+    private let lingeringLoginGrace: TimeInterval
     private let introAdvanceDelay: TimeInterval
     private let loginPromptDwell: TimeInterval
     private let pickWorkspaceDirectory: (
@@ -235,9 +241,11 @@ final class OnboardingController {
          makeProviderLogin: @escaping (GeneralConfig.AgentProvider) -> any ProviderLoginRunning = { ProviderLoginTerminal(provider: $0) },
          openAgentLoginInTerminal: @escaping (GeneralConfig.AgentProvider) -> Bool = { AgentAuth.openLoginInTerminal(for: $0) },
          onOpenExternalWindow: @escaping () -> Void = {},
+         activateApp: @escaping () -> Void = { NSApp.activate(ignoringOtherApps: true) },
          runtimePollInterval: TimeInterval = 0.5,
          runtimeItemRecheckInterval: TimeInterval = 2,
          authPollInterval: TimeInterval = 1.0,
+         lingeringLoginGrace: TimeInterval = 5,
          introAdvanceDelay: TimeInterval = OnboardingFlowMotion.completedStepHold,
          loginPromptDwell: TimeInterval = OnboardingPromptTiming.agentLoginDwell,
          pickWorkspaceDirectory: @escaping (
@@ -302,9 +310,11 @@ final class OnboardingController {
         self.makeProviderLogin = makeProviderLogin
         self.openAgentLoginInTerminal = openAgentLoginInTerminal
         self.onOpenExternalWindow = onOpenExternalWindow
+        self.activateApp = activateApp
         self.runtimePollInterval = runtimePollInterval
         self.runtimeItemRecheckInterval = runtimeItemRecheckInterval
         self.authPollInterval = authPollInterval
+        self.lingeringLoginGrace = lingeringLoginGrace
         self.introAdvanceDelay = introAdvanceDelay
         self.loginPromptDwell = loginPromptDwell
         self.pickWorkspaceDirectory = pickWorkspaceDirectory
@@ -1163,6 +1173,11 @@ final class OnboardingController {
                 open: open ?? {}
             )
         }
+        login.onSignInReported = { [weak self, weak login] in
+            guard let self, let login, self.providerLogin === login else { return }
+            self.retireRunningLogin(login)
+            self.finishInAppLogin(provider: state.provider, outcome: .signedIn)
+        }
         do {
             try login.start { [weak self, weak login] outcome in
                 guard let self, let login, self.providerLogin === login else { return }
@@ -1177,6 +1192,35 @@ final class OnboardingController {
         // A login that already ended has shown its own result.
         guard providerLogin === login else { return }
         presentLoginTerminal(login)
+        pollInAppLogin(login, provider: state.provider)
+    }
+
+    /// RR-619: the login's exit is not the only sign that sign-in worked; a
+    /// login command can keep running after it saved the credentials. While
+    /// it runs, readiness is rechecked after each answer, and the step moves
+    /// on as soon as it passes.
+    private func pollInAppLogin(_ login: any ProviderLoginRunning, provider: GeneralConfig.AgentProvider) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + authPollInterval) { [weak self, weak login] in
+            guard let self, let login, self.providerLogin === login else { return }
+            self.refreshAgentReadiness(provider) { [weak self, weak login] _ in
+                guard let self, let login, self.providerLogin === login else { return }
+                guard self.isAgentAuthenticated(provider) else {
+                    self.pollInAppLogin(login, provider: provider)
+                    return
+                }
+                self.retireRunningLogin(login)
+                self.showInAppLoginOutcome(provider: provider, outcome: .signedIn, detail: nil)
+            }
+        }
+    }
+
+    /// The step moves on while the login command still runs. It gets a moment
+    /// to finish on its own (it may still be saving settings), then stops.
+    private func retireRunningLogin(_ login: any ProviderLoginRunning) {
+        providerLogin = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + lingeringLoginGrace) {
+            login.cancel()
+        }
     }
 
     private func presentLoginTerminal(_ login: any ProviderLoginRunning) {
@@ -1186,18 +1230,30 @@ final class OnboardingController {
         }
     }
 
-    /// The login process has exited: recheck readiness at once and continue,
-    /// or say why not and offer Try again.
+    /// The login process has exited, or printed its success line: recheck
+    /// readiness at once and continue, or say why not and offer Try again.
     private func finishInAppLogin(provider: GeneralConfig.AgentProvider, outcome: ProviderLoginOutcome) {
         guard agentSetupState?.provider == provider else { return }
         refreshAgentReadiness(provider) { [weak self] detail in
             guard let self,
                   self.providerLogin == nil,
                   self.agentSetupState?.provider == provider else { return }
-            // The login has ended, so the step comes back with its result.
-            self.endExternalHandoff { [weak self] in
-                self?.showInAppLoginResult(provider: provider, outcome: outcome, detail: detail)
-            }
+            self.showInAppLoginOutcome(provider: provider, outcome: outcome, detail: detail)
+        }
+    }
+
+    /// The login has ended, so the step comes back with its result, and
+    /// Relay Runner comes forward to show it (RR-619): the person is usually
+    /// still in the browser where they signed in.
+    private func showInAppLoginOutcome(
+        provider: GeneralConfig.AgentProvider,
+        outcome: ProviderLoginOutcome,
+        detail: String?
+    ) {
+        endExternalHandoff { [weak self] in
+            guard let self else { return }
+            self.activateApp()
+            self.showInAppLoginResult(provider: provider, outcome: outcome, detail: detail)
         }
     }
 
@@ -1246,7 +1302,7 @@ final class OnboardingController {
         switch outcome {
         case .cancelled:
             reason = inAppLoginFailure(outcome: outcome).message(providerName: name)
-        case .exited(0):
+        case .exited(0), .signedIn:
             reason = nil
         case .exited(let status?):
             reason = "\(name) sign-in exited with code \(status)."
