@@ -482,6 +482,7 @@ struct WorkspaceMenuBarUpdateButton: View {
                     icon: .arrowDownToLine,
                     accessibilityLabel: "Update available, version \(version)",
                     help: "Download update",
+                    usesDotHover: true,
                     action: { updater.checkForUpdates() }
                 )
                 .transition(.relayElement)
@@ -558,11 +559,11 @@ struct WorkspaceNavigationButton: View {
             .frame(height: WorkspaceNavigationStyle.controlHeight - 2 * WorkspaceNavigationStyle.verticalPadding)
             .padding(.horizontal, WorkspaceNavigationStyle.horizontalPadding)
             .padding(.vertical, WorkspaceNavigationStyle.verticalPadding)
-            // Hover lifts the item to the active action fill (top tabs: dots). The selected
+            // Hover lifts the item to the active action fill (top tabs and update: dots). The selected
             // fill is drawn by the strip so it can glide between tabs.
             .background {
                 if usesDotHover {
-                    // The top tabs alone keep the shimmering dots.
+                    // The top tabs and "Update available" use the shimmering dots.
                     FluxDotsBackground(
                         cornerRadius: WorkspaceNavigationStyle.cornerRadius,
                         style: .standard,
