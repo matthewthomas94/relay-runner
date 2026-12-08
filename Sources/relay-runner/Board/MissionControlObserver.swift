@@ -15,6 +15,10 @@ final class MissionControlObserver {
     private let windowList: WindowListProvider
     private let screenSizes: () -> [CGSize]
     private var timer: Timer?
+    /// A matching Dock window was already up when watching started. Some Macs
+    /// keep one up all the time, so only a fresh one counts as Mission Control
+    /// opening; otherwise the Workspace would close as soon as it opened.
+    private var showingAtStart = false
 
     init(
         windowList: @escaping WindowListProvider = {
@@ -33,6 +37,7 @@ final class MissionControlObserver {
 
     func start() {
         guard timer == nil else { return }
+        showingAtStart = Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes())
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             self?.check()
         }
@@ -46,7 +51,12 @@ final class MissionControlObserver {
     }
 
     func check() {
-        guard Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes()) else { return }
+        let showing = Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes())
+        if showingAtStart {
+            if !showing { showingAtStart = false }
+            return
+        }
+        guard showing else { return }
         stop()
         onShow()
     }

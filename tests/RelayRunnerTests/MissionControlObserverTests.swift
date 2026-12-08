@@ -43,4 +43,24 @@ final class MissionControlObserverTests: XCTestCase {
         observer.check()
         XCTAssertEqual(shown, 1)
     }
+
+    func testAWindowAlreadyUpAtStartIsNotMissionControlOpening() {
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        var windows = [window(owner: "Dock", layer: dockLevel, size: screen)]
+        var shown = 0
+        let observer = MissionControlObserver(
+            windowList: { windows },
+            screenSizes: { [self] in [screen] },
+            onShow: { shown += 1 }
+        )
+        observer.start()
+        defer { observer.stop() }
+        observer.check()
+        XCTAssertEqual(shown, 0, "a Dock window that was up before watching started never closes the Workspace")
+        windows = []
+        observer.check()
+        windows = [window(owner: "Dock", layer: dockLevel, size: screen)]
+        observer.check()
+        XCTAssertEqual(shown, 1, "once it has gone, a new one is Mission Control opening")
+    }
 }
