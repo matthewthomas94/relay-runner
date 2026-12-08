@@ -1990,11 +1990,13 @@ final class OnboardingIntroTests: XCTestCase {
 
         resumedController.showIfNeeded()
 
-        // RR-620: the relaunch returns to the Screen Recording step, now
-        // granted, and goes no further back.
+        // The relaunch comes back after Screen Recording: the person asked
+        // for it and it is now granted, so its step moves on without
+        // Continue, and nothing earlier shows again.
         XCTAssertEqual(firstRunExperienceStates, [true])
-        XCTAssertEqual(resumedIntro.permissionPrompts.map(\.permission), [.screenRecording])
-        XCTAssertEqual(resumedIntro.permissionPrompts.last?.buttonTitle, "Continue")
+        XCTAssertFalse(resumedIntro.permissionPrompts.contains { $0.permission == .screenRecording })
+        XCTAssertEqual(resumedIntro.permissionPrompts.map(\.permission),
+                       Array(PermissionKind.guidedSetupOrder.drop { $0 != .screenRecording }.dropFirst()))
         resumedIntro.continueThroughPermissions()
         XCTAssertEqual(resumedIntro.agentChoiceSelectedProviders, [.claude])
         resumedIntro.performClaudeAction()
