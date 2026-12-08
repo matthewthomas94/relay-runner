@@ -197,6 +197,9 @@ final class OnboardingController {
         /// same permission explains a managed Mac and offers to continue.
         var endedWithoutGrant: Set<PermissionKind> = []
         var itRequestCopied = false
+        /// Permissions the person asked for in this run. Once one is granted,
+        /// its step moves on by itself instead of waiting for Continue.
+        var requested: Set<PermissionKind> = []
     }
 
     private struct AgentSetupState {
@@ -564,6 +567,15 @@ final class OnboardingController {
             return
         }
         installFreshPermissionObservers()
+        // A permission the person asked for before a relaunch (macOS
+        // relaunches Relay Runner for some) and now granted moves on rather
+        // than asking for Continue.
+        let requestedBeforeRelaunch = OnboardingResumeState.consumeRequestedPermission()
+        if let resumed = saved?.permission, requestedBeforeRelaunch == resumed.rawValue,
+           permissionStatus(resumed) == .granted {
+            advanceFreshPermission(from: resumed)
+            return
+        }
         showFreshPermission(saved?.permission ?? PermissionKind.guidedSetupOrder.first)
     }
 
@@ -606,6 +618,11 @@ final class OnboardingController {
         guard let intro = introController,
               let permission = freshPermissionState?.activePermission,
               let state = freshPermissionState else { return }
+        // Granted after the person asked for it: move on, no Continue.
+        if state.requested.contains(permission), permissionStatus(permission) == .granted {
+            advanceFreshPermission(from: permission)
+            return
+        }
         // Showing a permission step means any earlier hand-off is over.
         cancelExternalHandoff()
         var prompt = OnboardingPermissionTreatment.presentation(
@@ -680,6 +697,8 @@ final class OnboardingController {
         guard freshPermissionState?.activePermission == permission,
               freshPermissionState?.requestInFlight != true else { return }
         freshPermissionState?.requestInFlight = true
+        freshPermissionState?.requested.insert(permission)
+        OnboardingResumeState.markPermissionRequested(permission.rawValue)
         let purpose = OnboardingPermissionTreatment.explanation(for: permission)
         let request: () -> Void = { [weak self] in
             self?.requestPermissionSetup(permission, .onboarding, purpose)

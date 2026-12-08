@@ -90,6 +90,21 @@ enum OnboardingResumeState {
         return true
     }
 
+    private static let requestedPermissionKey = "com.relayrunner.onboarding.resume.requestedPermission"
+
+    /// The permission the person asked for on its step. macOS relaunches
+    /// Relay Runner for some; a resumed run that finds it granted moves on.
+    static func markPermissionRequested(_ permission: String) {
+        UserDefaults.standard.set(permission, forKey: requestedPermissionKey)
+    }
+
+    static func consumeRequestedPermission() -> String? {
+        let defaults = UserDefaults.standard
+        let permission = defaults.string(forKey: requestedPermissionKey)
+        defaults.removeObject(forKey: requestedPermissionKey)
+        return permission
+    }
+
     static func save(step: OnboardingStepID,
                      provider: GeneralConfig.AgentProvider,
                      parentPermissionsReviewed: Bool) {
@@ -123,5 +138,6 @@ enum OnboardingResumeState {
         defaults.removeObject(forKey: parentReviewedKey)
         defaults.removeObject(forKey: permissionsSkippedKey)
         defaults.removeObject(forKey: microphonePromptAfterRelaunchKey)
+        defaults.removeObject(forKey: requestedPermissionKey)
     }
 }
