@@ -2160,6 +2160,8 @@ private struct DraggableProgramWorkCard: View {
     /// RR-622: the released card travels to its place in `lane`, or with no
     /// lane back to where the drag began, instead of blinking there.
     private func releaseDrag(into lane: ProgramBoardLane?) {
+        let itemID = item.id
+        let model = model
         var transaction = Transaction()
         transaction.disablesAnimations = true
         guard !reduceMotion else {
@@ -2171,8 +2173,6 @@ private struct DraggableProgramWorkCard: View {
         withTransaction(transaction) {
             model.releaseDrag()
         }
-        let itemID = item.id
-        let model = model
         // The lane lays the dropped card out over the next frames; its place
         // is only known then. A card that never mounts, in a lane scrolled
         // away from it, goes from where it was released.
