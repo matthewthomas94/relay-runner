@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""Generate the Lucide icon data drawn by LucideImage.
+"""Generate the icon data drawn by LucideImage, from Rune Icons.
 
-Downloads icons/<name>.svg for every name in ICONS from the official Lucide
-repository at LUCIDE_TAG, parses each file's child elements and writes
+Downloads public/normal/<category>/<name>.svg for every entry in ICONS from the
+Rune Icons repository at RUNE_COMMIT, parses each file's elements and writes
 Sources/relay-runner/Board/LucideIcons.generated.swift. The renderer that turns
 that data into SwiftUI images is Sources/relay-runner/Board/LucideIcon.swift.
+The Swift types keep their Lucide names from when the app drew Lucide icons.
 
 Usage:
     /opt/homebrew/bin/python3 -I scripts/generate-lucide-icons.py [--cache DIR]
 
-With --cache, each SVG is read from DIR/<tag>/<name>.svg when that file exists
-and is saved there after a download, so a re-run needs no network. Without it,
-every SVG is downloaded. An unknown element or attribute, a missing icon, or a
-root <svg> that differs from Lucide's standard header stops the script before
-anything is written.
+With --cache, each SVG is read from DIR/<commit>/<category>/<name>.svg when
+that file exists and is saved there after a download, so a re-run needs no
+network. Without it, every SVG is downloaded. An unknown element or attribute,
+a missing icon, or a root <svg> that differs from Rune's standard header stops
+the script before anything is written.
 
-To move to a newer Lucide release, change LUCIDE_TAG and LUCIDE_COMMIT, re-run,
-and review the diff of the generated file. Lucide is ISC licensed; see
+To move to a newer Rune Icons commit, change RUNE_COMMIT, re-run, and review
+the diff of the generated file. Rune's icons are Apache 2.0 licensed; see
 THIRD_PARTY_NOTICES.md.
 """
 
@@ -30,130 +31,115 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-LUCIDE_TAG = "1.70.0"
-# The commit LUCIDE_TAG pointed at when it was pinned, recorded for audit.
-LUCIDE_COMMIT = "b826f0c527e1498f5e46f41ca0277ccab144bf31"
-RAW_URL = "https://raw.githubusercontent.com/lucide-icons/lucide/{tag}/icons/{name}.svg"
+# The Rune Icons commit every SVG is read from, recorded for audit. Rune
+# publishes no release tags, so the commit is the pin.
+RUNE_COMMIT = "0da26cdcd73929f4d0749050d38f11f6b8c682ca"
+RAW_URL = "https://raw.githubusercontent.com/Runeicons/runeicons/{commit}/public/normal/{path}.svg"
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "Sources/relay-runner/Board/LucideIcons.generated.swift"
 
-# Lucide icon names at LUCIDE_TAG, alphabetical. Each becomes a camelCase
-# LucideIcon case. Lucide 1.x dropped these older names; their replacements come
-# from the replacement icon's own metadata aliases (icons/<name>.json):
-#   circle-alert -> circle-exclamation-point, circle-help -> circle-question-mark,
-#   history -> rotate-ccw-clock, trash-2 -> trash,
-#   triangle-alert -> triangle-exclamation-point.
-ICONS = [
-    "app-window",
-    "arrow-down",
-    "arrow-down-to-line",
-    "arrow-right",
-    "arrow-up-right",
-    "audio-waveform",
-    "badge-check",
-    "bell",
-    "check",
-    "chevron-down",
-    "chevron-right",
-    "circle",
-    "circle-check",
-    "circle-exclamation-point",
-    "circle-minus",
-    "circle-question-mark",
-    "circle-user",
-    "circle-x",
-    "clock",
-    "columns-3",
-    "copy",
-    "download",
-    "ellipsis",
-    "external-link",
-    "fast-forward",
-    "file-text",
-    "folder",
-    "folder-open",
-    "folder-plus",
-    "forward",
-    "git-branch",
-    "grip-vertical",
-    "hand",
-    "hourglass",
-    "house",
-    "image",
-    "image-plus",
-    "info",
-    "kanban",
-    "key-round",
-    "keyboard",
-    "laptop",
-    "laptop-minimal",
-    "layers",
-    "link",
-    "list",
-    "locate",
-    "lock",
-    "lock-open",
-    "log-out",
-    "map-pin",
-    "maximize-2",
-    "mic",
-    "mic-off",
-    "minus",
-    "monitor",
-    "moon",
-    "notebook-text",
-    "octagon-x",
-    "panel-top",
-    "paperclip",
-    "pause",
-    "pencil",
-    "play",
-    "plus",
-    "pointer",
-    "power",
-    "qr-code",
-    "refresh-cw",
-    "rotate-ccw",
-    "rotate-ccw-clock",
-    "rotate-cw",
-    "save",
-    "search",
-    "settings",
-    "shield",
-    "shield-check",
-    "smartphone",
-    "sparkles",
-    "square",
-    "square-arrow-out-up-right",
-    "square-dashed",
-    "square-pen",
-    "square-terminal",
-    "sticky-note",
-    "terminal",
-    "trash",
-    "triangle-exclamation-point",
-    "undo-2",
-    "video",
-    "volume-2",
-    "wifi",
-    "x",
-    "zap",
-]
+# The app's icon names, alphabetical, each with the Rune outline icon it draws
+# as <category>/<name> under public/normal. A name becomes a camelCase
+# LucideIcon case and its raw value, which the app stores for a project's icon,
+# so the names stay as they were when the app drew Lucide icons. Where Rune has
+# no icon of that name, the entry names the closest Rune icon instead.
+ICONS = {
+    "arrow-down": "arrows/arrow-down",
+    "arrow-down-to-line": "arrows/arrow-down-to-line",
+    "arrow-right": "arrows/arrow-right",
+    "arrow-up-right": "arrows/arrow-up-right",
+    "badge-check": "indicators/circle-check",
+    "check": "indicators/check",
+    "chevron-down": "arrows/chevron-down",
+    "chevron-right": "arrows/chevron-right",
+    "circle": "indicators/circle-dot",
+    "circle-check": "indicators/circle-check",
+    "circle-exclamation-point": "indicators/circle-alert",
+    "circle-minus": "indicators/circle-x",
+    "circle-question-mark": "indicators/circle-question-mark",
+    "circle-user": "indicators/circle-user",
+    "circle-x": "indicators/circle-x",
+    "clock": "schedule/clock",
+    "columns-3": "layouts/columns-3",
+    "copy": "code/copy",
+    "download": "arrows/arrow-down-to-line",
+    "ellipsis": "layouts/grip-horizontal",
+    "external-link": "indicators/square-arrow-out-up-right",
+    "fast-forward": "arrows/skip-forward",
+    "file-text": "documents/file-text",
+    "folder": "documents/folder",
+    "folder-open": "documents/folder-open",
+    "folder-plus": "documents/folder-plus",
+    "forward": "arrows/arrow-right",
+    "git-branch": "code/git-branch",
+    "grip-vertical": "layouts/grip-vertical",
+    "hand": "senses/hand",
+    "hourglass": "schedule/clock",
+    "house": "tools/house",
+    "image": "playback/image",
+    "image-plus": "playback/image-plus",
+    "info": "indicators/info",
+    "kanban": "layouts/kanban",
+    "laptop": "gadgets/laptop",
+    "laptop-minimal": "gadgets/laptop",
+    "layers": "layouts/layers-2",
+    "link": "code/link",
+    "locate": "tools/map-pin",
+    "lock": "identity/lock",
+    "lock-open": "identity/lock-open",
+    "log-out": "identity/log-out",
+    "map-pin": "tools/map-pin",
+    "maximize-2": "arrows/move",
+    "mic": "playback/mic",
+    "mic-off": "playback/mic-off",
+    "minus": "indicators/minus",
+    "moon": "nature/moon",
+    "notebook-text": "documents/file-text",
+    "octagon-x": "indicators/circle-x",
+    "panel-top": "layouts/panel-top",
+    "paperclip": "documents/paperclip",
+    "pause": "playback/pause",
+    "pencil": "tools/pencil",
+    "play": "playback/play",
+    "plus": "indicators/plus",
+    "pointer": "senses/pointer",
+    "power": "other/zap",
+    "qr-code": "layouts/grid-2x2",
+    "refresh-cw": "schedule/refresh-cw",
+    "rotate-ccw": "arrows/rotate-ccw",
+    "rotate-cw": "arrows/rotate-cw",
+    "save": "documents/save",
+    "search": "tools/search",
+    "settings": "tools/settings",
+    "shield": "identity/shield",
+    "shield-check": "identity/shield-check",
+    "smartphone": "gadgets/tablet",
+    "sparkles": "tools/sparkles",
+    "square": "indicators/square-stop",
+    "square-arrow-out-up-right": "indicators/square-arrow-out-up-right",
+    "square-dashed": "playback/image",
+    "square-pen": "tools/pencil",
+    "square-terminal": "code/terminal",
+    "terminal": "code/terminal",
+    "trash": "tools/trash",
+    "triangle-exclamation-point": "indicators/triangle-alert",
+    "video": "playback/video",
+    "volume-2": "playback/volume-2",
+    "wifi": "other/wifi",
+    "x": "indicators/x",
+    "zap": "other/zap",
+}
 
 SVG_NS = "{http://www.w3.org/2000/svg}"
 
-# Lucide's standard root header. Any other root attribute, or a different
+# Rune's standard root header. Any other root attribute, or a different
 # value, means the source format changed and the renderer needs a look.
 ROOT_ATTRIBUTES = {
     "width": "24",
     "height": "24",
     "viewBox": "0 0 24 24",
     "fill": "none",
-    "stroke": "currentColor",
-    "stroke-width": "2",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
 }
 
 # Supported child elements: required attributes, then optional attributes with
@@ -168,11 +154,24 @@ ELEMENTS: dict[str, tuple[list[str], dict[str, str | None]]] = {
     "polygon": (["points"], {}),
 }
 
-# Per-element fill. Lucide fills a few small dots with currentColor; they are
-# still stroked, because stroke is inherited from the root.
-FILL_VALUES = {"none", "currentColor"}
+# Rune paints each element itself, in black standing for the current colour. An
+# element is either stroked the standard way or, for a few small dots, filled
+# and not stroked. The renderer strokes round at the app's own width.
+PAINT_ATTRIBUTES = ("fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin")
+STROKED = {"stroke": "black", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round"}
+FILLED = {"fill": "black"}
+
+# The only group accepted: one clipped to the whole viewBox, which design tools
+# add on export as
+#   <g clip-path="url(#id)">…</g>
+#   <defs><clipPath id="id"><rect width="24" height="24" fill="white"/></clipPath></defs>
+# The renderer draws every icon unclipped in that box, so the group's children
+# are emitted as they are.
+CLIP_REFERENCE = re.compile(r"url\(#([A-Za-z0-9_-]+)\)")
+VIEWBOX_CLIP_RECT = {"width": "24", "height": "24", "fill": "white"}
 
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+RUNE_PATH = re.compile(rf"{NAME.pattern}/{NAME.pattern}")
 NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 SEPARATORS = re.compile(r"[\s,]*")
 PATH_DATA = re.compile(r"\s*[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*")
@@ -221,11 +220,11 @@ def number_list(text: str, where: str) -> list[str]:
 
 
 def load_svg(name: str, cache: Path | None) -> str | None:
-    """Returns the SVG source, or None when the icon does not exist at the tag."""
-    cached = cache / LUCIDE_TAG / f"{name}.svg" if cache else None
+    """Returns the SVG source, or None when the icon does not exist at the commit."""
+    cached = cache / RUNE_COMMIT / f"{ICONS[name]}.svg" if cache else None
     if cached and cached.is_file():
         return cached.read_text(encoding="utf-8")
-    url = RAW_URL.format(tag=LUCIDE_TAG, name=name)
+    url = RAW_URL.format(commit=RUNE_COMMIT, path=ICONS[name])
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
             source = response.read().decode("utf-8")
@@ -241,21 +240,42 @@ def load_svg(name: str, cache: Path | None) -> str | None:
     return source
 
 
-def element_literal(element: ET.Element, where: str) -> str:
+def local_tag(element: ET.Element, where: str) -> str:
     if not element.tag.startswith(SVG_NS):
         raise GenerationError(f"{where}: element outside the SVG namespace: {element.tag}")
-    tag = element.tag[len(SVG_NS):]
+    return element.tag[len(SVG_NS):]
+
+
+def element_literal(element: ET.Element, where: str) -> str:
+    tag = local_tag(element, where)
     if tag not in ELEMENTS:
         raise GenerationError(f"{where}: unsupported element <{tag}>")
     if len(element) or (element.text or "").strip():
         raise GenerationError(f"{where}: <{tag}> has unexpected content")
     where = f"{where} <{tag}>"
     attributes = dict(element.attrib)
-    fill = attributes.pop("fill", "none")
-    if fill not in FILL_VALUES:
-        raise GenerationError(f"{where}: unsupported fill {fill!r}")
+    paint = {key: attributes.pop(key) for key in PAINT_ATTRIBUTES if key in attributes}
     literal = shape_literal(tag, attributes, where)
-    return f".filled({literal})" if fill == "currentColor" else literal
+    if paint == STROKED:
+        return literal
+    if paint == FILLED:
+        return f".filled({literal})"
+    raise GenerationError(f"{where}: unsupported paint {paint}")
+
+
+def viewbox_clip_ids(defs: ET.Element, where: str) -> set[str]:
+    """The ids of a <defs>'s clip paths, each of which must be the whole viewBox."""
+    ids: set[str] = set()
+    for clip in defs:
+        rects = list(clip)
+        if (local_tag(clip, where) != "clipPath" or set(clip.attrib) != {"id"} or len(rects) != 1
+                or local_tag(rects[0], where) != "rect" or rects[0].attrib != VIEWBOX_CLIP_RECT
+                or len(rects[0])):
+            raise GenerationError(f"{where}: <defs> holds something other than a whole-viewBox clip path")
+        ids.add(clip.attrib["id"])
+    if defs.attrib or not ids:
+        raise GenerationError(f"{where}: unsupported <defs>")
+    return ids
 
 
 def shape_literal(tag: str, attributes: dict[str, str], where: str) -> str:
@@ -305,7 +325,23 @@ def icon_elements(name: str, source: str) -> list[str]:
         raise GenerationError(f"{name}: root element is {root.tag}, not <svg>")
     if root.attrib != ROOT_ATTRIBUTES:
         raise GenerationError(f"{name}: root attributes {root.attrib} differ from {ROOT_ATTRIBUTES}")
-    literals = [element_literal(child, name) for child in root]
+    literals: list[str] = []
+    clips: set[str] = set()
+    referenced: set[str] = set()
+    for child in root:
+        tag = local_tag(child, name)
+        if tag == "defs":
+            clips |= viewbox_clip_ids(child, name)
+        elif tag == "g":
+            reference = CLIP_REFERENCE.fullmatch(child.attrib.get("clip-path", ""))
+            if set(child.attrib) != {"clip-path"} or not reference:
+                raise GenerationError(f"{name}: unsupported <g> attributes {child.attrib}")
+            referenced.add(reference.group(1))
+            literals += [element_literal(grandchild, name) for grandchild in child]
+        else:
+            literals.append(element_literal(child, name))
+    if clips != referenced:
+        raise GenerationError(f"{name}: clip paths {sorted(clips)} do not match those used {sorted(referenced)}")
     if not literals:
         raise GenerationError(f"{name}: no drawable elements")
     return literals
@@ -314,25 +350,27 @@ def icon_elements(name: str, source: str) -> list[str]:
 def render(icons: dict[str, list[str]]) -> str:
     lines = [
         "// Generated by scripts/generate-lucide-icons.py. Do not edit by hand; re-run the script.",
-        f"// Source: Lucide {LUCIDE_TAG} (commit {LUCIDE_COMMIT}),",
-        "// https://github.com/lucide-icons/lucide, icons/<name>.svg. ISC License; see THIRD_PARTY_NOTICES.md.",
+        f"// Source: Rune Icons (commit {RUNE_COMMIT}),",
+        "// https://github.com/Runeicons/runeicons, public/normal/<category>/<name>.svg.",
+        "// Apache License 2.0; see THIRD_PARTY_NOTICES.md.",
         "",
         "import CoreGraphics",
         "",
-        "/// Lucide icons bundled with the app; the raw value is the Lucide icon name.",
-        "/// Draw one with `LucideImage`.",
+        "/// Icons bundled with the app, drawn from Rune Icons. The raw value is the",
+        "/// name the app knows the icon by; `elements` names the Rune icon each case",
+        "/// draws. Draw one with `LucideImage`.",
         "enum LucideIcon: String, CaseIterable {",
     ]
     for name in icons:
         lines.append(f'    case {case_name(name)} = "{name}"')
     lines += [
         "",
-        "    /// The icon's SVG child elements, in Lucide's 24×24 viewBox.",
+        "    /// The icon's SVG elements, in Rune's 24×24 viewBox.",
         "    var elements: [LucideElement] {",
         "        switch self {",
     ]
     for name, literals in icons.items():
-        lines.append(f"        case .{case_name(name)}:")
+        lines.append(f"        case .{case_name(name)}: // {ICONS[name]}")
         lines.append("            return [")
         lines += [f"                {literal}," for literal in literals]
         lines.append("            ]")
@@ -342,15 +380,16 @@ def render(icons: dict[str, list[str]]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cache", type=Path, help="read and save SVGs under DIR/<tag>/")
+    parser.add_argument("--cache", type=Path, help="read and save SVGs under DIR/<commit>/")
     args = parser.parse_args()
 
     try:
-        if len(set(ICONS)) != len(ICONS):
-            raise GenerationError("ICONS has duplicate names")
         bad = [name for name in ICONS if not NAME.fullmatch(name)]
         if bad:
-            raise GenerationError(f"not Lucide icon names: {bad}")
+            raise GenerationError(f"not icon names: {bad}")
+        bad = [path for path in ICONS.values() if not RUNE_PATH.fullmatch(path)]
+        if bad:
+            raise GenerationError(f"not Rune <category>/<name> paths: {bad}")
         cases = [case_name(name) for name in ICONS]
         if len(set(cases)) != len(cases):
             raise GenerationError("two icon names map to the same Swift case")
@@ -364,13 +403,13 @@ def main() -> int:
             else:
                 icons[name] = icon_elements(name, source)
         if missing:
-            raise GenerationError(f"not found at Lucide {LUCIDE_TAG}: {', '.join(missing)}")
+            raise GenerationError(f"not found at Rune Icons {RUNE_COMMIT}: {', '.join(missing)}")
     except GenerationError as error:
         print(f"generate-lucide-icons: {error}", file=sys.stderr)
         return 1
 
     OUTPUT.write_text(render(icons), encoding="utf-8")
-    print(f"Wrote {len(icons)} icons from Lucide {LUCIDE_TAG} to {OUTPUT.relative_to(ROOT)}")
+    print(f"Wrote {len(icons)} icons from Rune Icons {RUNE_COMMIT} to {OUTPUT.relative_to(ROOT)}")
     return 0
 
 

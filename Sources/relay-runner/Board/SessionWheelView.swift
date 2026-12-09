@@ -23,7 +23,7 @@ struct SessionWheelView: View {
 
     private let geometry = SessionWheelGeometry.self
     static let coordinateSpace = "session-wheel"
-    /// The submenu arc's Lucide icons, sized to read inside its narrow sectors.
+    /// The submenu arc's icons, sized to read inside its narrow sectors.
     static let submenuIconSize: CGFloat = 12
     private var submenuSlot: Int? { model.submenuSlot }
 
