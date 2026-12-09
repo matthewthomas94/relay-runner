@@ -5,9 +5,12 @@ import SwiftUI
 struct OnboardingPermissionPromptPresentation: Equatable {
     let permission: PermissionKind
     let prompt: String
-    let supportingCopy: String?
+    var supportingCopy: String?
     let buttonTitle: String
     let isButtonEnabled: Bool
+    /// Already granted: the subtitle says so, there's no button, and the step
+    /// moves on by itself.
+    var autoAdvances: Bool = false
     /// Shown after an attempt came back without a grant: the Mac may manage
     /// this permission, so the step offers an IT request and a way on.
     var managedNotice: String? = nil
@@ -85,6 +88,17 @@ enum OnboardingPermissionTreatment {
     /// On a standard account, System Settings asks for an administrator before
     /// it turns on Accessibility or Input Monitoring.
     static let administratorPasswordNote = "On a standard account, macOS may ask for an administrator's name and password."
+
+    /// The subtitle on a permission step that's already granted.
+    static func grantedSubtitle(for kind: PermissionKind) -> String {
+        switch kind {
+        case .microphone: return "Your mic is already on."
+        case .accessibility: return "Accessibility is already on."
+        case .inputMonitoring: return "Input monitoring is already on."
+        case .screenRecording: return "Screen recording is already on."
+        case .camera: return "The camera is already on."
+        }
+    }
 
     static func explanation(for kind: PermissionKind) -> String {
         switch kind {

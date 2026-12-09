@@ -111,6 +111,8 @@ final class OnboardingController {
     private let runtimePollInterval: TimeInterval
     private let runtimeItemRecheckInterval: TimeInterval
     private let authPollInterval: TimeInterval
+    /// How long an already-granted permission step shows before moving on.
+    private let grantedPermissionAdvanceDelay: TimeInterval
     /// RR-619: how long a login that kept running after sign-in worked may
     /// finish on its own before Relay Runner stops it.
     private let lingeringLoginGrace: TimeInterval
@@ -245,6 +247,7 @@ final class OnboardingController {
          runtimePollInterval: TimeInterval = 0.5,
          runtimeItemRecheckInterval: TimeInterval = 2,
          authPollInterval: TimeInterval = 1.0,
+         grantedPermissionAdvanceDelay: TimeInterval = 1.5,
          lingeringLoginGrace: TimeInterval = 5,
          introAdvanceDelay: TimeInterval = OnboardingFlowMotion.completedStepHold,
          pickWorkspaceDirectory: @escaping (
@@ -313,6 +316,7 @@ final class OnboardingController {
         self.runtimePollInterval = runtimePollInterval
         self.runtimeItemRecheckInterval = runtimeItemRecheckInterval
         self.authPollInterval = authPollInterval
+        self.grantedPermissionAdvanceDelay = grantedPermissionAdvanceDelay
         self.lingeringLoginGrace = lingeringLoginGrace
         self.introAdvanceDelay = introAdvanceDelay
         self.pickWorkspaceDirectory = pickWorkspaceDirectory
@@ -620,8 +624,8 @@ final class OnboardingController {
         showCurrentFreshPermission()
     }
 
-    /// Shows the current permission step: its granted state with Continue,
-    /// or the button that asks for it.
+    /// Shows the current permission step: already granted, a subtitle saying
+    /// so before it moves on by itself; otherwise the button that asks for it.
     private func showCurrentFreshPermission() {
         guard let intro = introController,
               let permission = freshPermissionState?.activePermission,
@@ -639,8 +643,13 @@ final class OnboardingController {
             explanation: OnboardingPermissionTreatment.explanation(for: permission),
             likelyRestricted: permissionLikelyRestricted(permission)
         )
+        let alreadyGranted = permissionStatus(permission) == .granted
+        if alreadyGranted {
+            prompt.supportingCopy = OnboardingPermissionTreatment.grantedSubtitle(for: permission)
+            prompt.autoAdvances = true
+        }
         var managedActions: OnboardingPermissionManagedActions?
-        if OnboardingPermissionTreatment.canContinueWithout(permission),
+        if !alreadyGranted, OnboardingPermissionTreatment.canContinueWithout(permission),
            state.endedWithoutGrant.contains(permission) {
             prompt.managedNotice = OnboardingPermissionTreatment.managedNotice(
                 for: permission,
@@ -658,6 +667,15 @@ final class OnboardingController {
             skipAction: { [weak self] in self?.skipFreshPermissions() },
             managedActions: managedActions
         )
+        if alreadyGranted {
+            DispatchQueue.main.asyncAfter(deadline: .now() + grantedPermissionAdvanceDelay) { [weak self] in
+                guard let self, self.freshPermissionState?.activePermission == permission,
+                      self.freshPermissionState?.requestInFlight != true,
+                      self.permissionStatus(permission) == .granted else { return }
+                self.advanceFreshPermission(from: permission)
+            }
+            return
+        }
         if permission == .microphone, OnboardingResumeState.consumeMicrophonePromptAfterRelaunch() {
             startFreshPermissionSetup(permission)
         }
