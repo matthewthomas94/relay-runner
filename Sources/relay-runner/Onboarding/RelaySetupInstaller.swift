@@ -228,13 +228,31 @@ final class RelaySetupInstaller {
     /// RR-572: a standalone Codex CLI counts, not only the desktop apps'.
     static var codexCLIPaths: [String] { CodexCLI.candidatePaths() }
 
+    private static var orchestratorPlistPath: String {
+        (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/LaunchAgents/com.relay.orchestrator.plist")
+    }
+
+    /// An installed service gets this long to answer before setup counts it
+    /// as missing: after an update it is restarting, not gone.
+    static let orchestratorRestartGrace: TimeInterval = 10
+
+    /// Blocking, up to `grace`: an installed service that doesn't answer yet
+    /// is asked again until it does or the time is up. Call off the main thread.
+    static func orchestratorReady(grace: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(grace)
+        while true {
+            if orchestratorReady { return true }
+            guard FileManager.default.fileExists(atPath: orchestratorPlistPath),
+                  Date() < deadline else { return false }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
     /// Blocking: runs `launchctl print` and a health request. Call off the
     /// main thread.
     static var orchestratorReady: Bool {
-        let fm = FileManager.default
-        let plist = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/LaunchAgents/com.relay.orchestrator.plist")
-        guard fm.fileExists(atPath: plist), launchdJobLoaded else { return false }
+        guard FileManager.default.fileExists(atPath: orchestratorPlistPath), launchdJobLoaded else { return false }
 
         let portFile = RelayRuntimePath.orchestratorPortFile
         guard let rawPort = try? String(contentsOfFile: portFile, encoding: .utf8),

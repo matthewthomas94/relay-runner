@@ -412,6 +412,14 @@ final class OnboardingController {
         FileManager.default.fileExists(atPath: flagURLs.manualRedo.path)
     }
 
+    /// First-run setup and Redo onboarding show every step and install
+    /// everything again (RR-620). Finish setup on a Mac that finished
+    /// onboarding fixes only what is unfinished.
+    private var isFullOnboardingRun: Bool {
+        manualRedoInProgress || !hasOnboarded
+            || (usesProjectRegistryV2 && !hasCompletedCurrentArchitectureOnboarding)
+    }
+
     /// Show onboarding if it's needed — first launch, kill-mid-flow recovery,
     /// or a previously-onboarded upgrade without the versioned agent flag.
     func showIfNeeded() {
@@ -1034,7 +1042,8 @@ final class OnboardingController {
         runtimeStepToken = UUID()
         shownDownloadIDs = []
         // RR-620: onboarding installs everything again, even what is in place.
-        setupInstaller.install(for: state.provider, reinstall: true)
+        // Finish setup installs only what is missing.
+        setupInstaller.install(for: state.provider, reinstall: isFullOnboardingRun)
         presentRuntimeStatus(provider: state.provider, status: setupInstaller.status)
         startRuntimePolling(provider: state.provider)
     }
@@ -1179,6 +1188,12 @@ final class OnboardingController {
               providerLogin == nil,
               let intro = introController else { return }
         let signedIn = isAgentAuthenticated(state.provider)
+        // Finish setup moves past sign-in when the person is signed in; only
+        // first-run setup and Redo onboarding show the signed-in step.
+        if signedIn, !isFullOnboardingRun {
+            completeAuthenticatedProvider(state.provider, introDismissed: false)
+            return
+        }
         // RR-514: a reason shows only after an attempt fails; the first
         // view of the step is just its title, subtitle and actions.
         // RR-620: signed in already, the step waits for Continue and offers
