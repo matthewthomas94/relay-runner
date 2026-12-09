@@ -53,6 +53,27 @@ final class PerimeterParticleField {
     private var active = false
     private var pulsing = false
 
+    /// RR-622: how the glow moves. With Reduce Motion it is one still frame
+    /// at a steady opacity: no drifting dots and no pulse.
+    struct Motion: Equatable {
+        let animatesDots: Bool
+        let pulses: Bool
+        /// The opacity the glow rests at while shown.
+        let opacity: Float
+    }
+
+    static func motion(pulsing: Bool, reduceMotion: Bool) -> Motion {
+        if reduceMotion {
+            // A pending confirmation is still brighter, without oscillating.
+            return Motion(animatesDots: false, pulses: false, opacity: pulsing ? 1.0 : 0.75)
+        }
+        return Motion(animatesDots: true, pulses: pulsing, opacity: pulsing ? 0.78 : 0.75)
+    }
+
+    /// Read at each show, so the setting takes effect the next time the glow appears.
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var motion = Motion(animatesDots: true, pulses: false, opacity: 0.75)
+
     // Same dot model as ParticleFieldRenderer — kept private so this file
     // stays self-contained. Adds precomputed radial distances from two
     // "wave centers" so the vertex shader doesn't repeat sqrt per dot per
@@ -146,6 +167,7 @@ final class PerimeterParticleField {
         guard didChange else { return }
 
         if active {
+            motion = Self.motion(pulsing: pulsing, reduceMotion: reduceMotion())
             startAnimationIfNeeded()
         }
 
@@ -180,7 +202,7 @@ final class PerimeterParticleField {
 
         particleLayer.removeAnimation(forKey: "fadeOut")
 
-        if pulsing {
+        if motion.pulses {
             // Pull eyes — oscillate between an attention-getting bright opacity
             // and a calmer level. ~0.7s per half-cycle reads as "I want a
             // response" without being annoying.
@@ -200,12 +222,12 @@ final class PerimeterParticleField {
             let fromOpacity = particleLayer.presentation()?.opacity ?? particleLayer.opacity
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = fromOpacity
-            fade.toValue = 0.75
+            fade.toValue = motion.opacity
             fade.duration = RelayMotion.enterDuration
             fade.timingFunction = RelayMotion.enterCurve.mediaTimingFunction
             fade.fillMode = .forwards
             fade.isRemovedOnCompletion = false
-            particleLayer.opacity = 0.75
+            particleLayer.opacity = motion.opacity
             particleLayer.add(fade, forKey: "fadeIn")
         }
     }
@@ -213,6 +235,12 @@ final class PerimeterParticleField {
     // MARK: - Animation loop
 
     private func startAnimationIfNeeded() {
+        guard motion.animatesDots else {
+            // RR-622: Reduce Motion. One still frame, and no display link.
+            stopAnimation()
+            renderFrame()
+            return
+        }
         guard displayLink == nil else { return }
         startTime = CACurrentMediaTime()
         renderFrame()
@@ -239,7 +267,8 @@ final class PerimeterParticleField {
               let drawable = particleLayer.nextDrawable() else { return }
         var uniforms = PerimeterDotUniforms(
             viewWidth: Float(screenSize.width), viewHeight: Float(screenSize.height),
-            scale: Float(screenScale), time: Float(CACurrentMediaTime() - startTime))
+            scale: Float(screenScale),
+            time: motion.animatesDots ? Float(CACurrentMediaTime() - startTime) : 0)
         renderer.draw(dots: dotBuffer, count: dotCount, uniforms: &uniforms, into: drawable)
     }
 

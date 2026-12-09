@@ -554,7 +554,7 @@ struct SettingsActionButton: View {
             label: {
             HStack(spacing: icon == nil || prominence == .icon ? 0 : SharedActionButtonMetrics.iconSpacing) {
                 if let icon {
-                    // Lucide icons sit at 1em of the label.
+                    // Icons sit at 1em of the label.
                     RelaySwap(icon) { icon in
                         LucideImage(icon, size: GraphicalTheme.textS)
                     }

@@ -12,7 +12,7 @@ Relay Remote connects to the SSH server that ships with macOS.
 2. Turn on Remote Login. Allow only your own user if the list offers a choice.
 3. Leave "Allow full disk access for remote users" off. Relay Remote does not need it.
 
-Relay Runner shows the state under Settings, Remote, Remote Login. If it says Remote Login is off, use Open Sharing Settings, then Check Again.
+Relay Runner shows the state under Settings, Remote, Remote Login. If it says Remote Login is off, use Open Sharing Settings, then Check again.
 
 ## 2. Turn off password sign-in
 

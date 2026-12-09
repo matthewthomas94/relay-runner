@@ -34,7 +34,7 @@ struct AwarenessSettingsTab: View {
             SettingsSection("Playback") {
                 SettingsControlRow("Playback Mode") {
                     SettingsSegmentedPicker("Playback Mode", selection: $tts.auto_play, options: [
-                        (label: "Auto-play", value: true),
+                        (label: "Autoplay", value: true),
                         (label: "Queue", value: false),
                     ])
                 }

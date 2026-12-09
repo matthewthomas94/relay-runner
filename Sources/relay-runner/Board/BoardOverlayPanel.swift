@@ -113,6 +113,31 @@ final class BoardOverlayPanel: NSWindow {
         applyDockedChrome()
     }
 
+    /// RR-622: a reopen while a detached window is closing. A flight back to
+    /// the notch turns round and returns to the frame it left; a close that
+    /// has not flown yet is simply called off. `completion` runs once the
+    /// window is back in place.
+    func cancelDocking(completion: @escaping () -> Void = {}) {
+        guard presentation == .detached else {
+            completion()
+            return
+        }
+        let origin = frameAnimation?.start
+        cancelTransition()
+        alphaValue = 1
+        guard let origin else {
+            completion()
+            return
+        }
+        applyDetachedChrome()
+        animateFrame(
+            to: origin,
+            duration: WorkspaceMotion.openFlight.duration,
+            progress: WorkspaceMotion.openFlight.progress,
+            completion: completion
+        )
+    }
+
     /// Detaches from the notch into a standard window and travels to `target`.
     /// Under Reduce Motion it fades across instead of travelling.
     func detach(

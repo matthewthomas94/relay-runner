@@ -2486,13 +2486,15 @@ private struct OnboardingIntroPermissionControlsView: View {
                     .transition(.relayText)
                 }
 
-                OnboardingIntroWhiteActionButton(
-                    title: presentation.buttonTitle,
-                    accessibilityLabel: presentation.buttonTitle,
-                    action: action
-                )
-                .keyboardShortcut(.defaultAction)
-                .disabled(!presentation.isButtonEnabled)
+                if !presentation.autoAdvances {
+                    OnboardingIntroWhiteActionButton(
+                        title: presentation.buttonTitle,
+                        accessibilityLabel: presentation.buttonTitle,
+                        action: action
+                    )
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!presentation.isButtonEnabled)
+                }
 
                 if let managedNotice = presentation.managedNotice, let managedActions {
                     VStack(spacing: 18) {

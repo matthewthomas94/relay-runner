@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import QuartzCore
 
 enum RelayVisionOverlayWindowPolicy {
@@ -40,20 +41,21 @@ enum RelayVisionOverlayWindowPolicy {
 // - Rebuilds on NSApplication.didChangeScreenParametersNotification so screen
 //   add/remove takes effect immediately.
 //
-// Threading: NSPanel manipulation must happen on the main thread. The timer-
-// based state observation (mirroring OverlayController's pattern) runs on the
-// main run loop, so all panel operations naturally land on main.
+// Threading: NSPanel manipulation must happen on the main thread. The state
+// machine changes on the main thread and each change is applied on the next
+// main-queue turn, so all panel operations land on main.
 
 final class PerimeterOverlayManager {
 
     private var panels: [PerimeterPanel] = []
-    private var stateTimer: Timer?
+    /// Bumped by start and stop, so a stopped manager applies nothing.
+    private var observationGeneration = 0
     private var screenObserver: NSObjectProtocol?
 
     private weak var stateMachine: StateMachine?
 
-    /// Last applied (visible, pulsing) tuple. Used to skip redundant updates
-    /// in the 30Hz timer — most ticks are no-ops.
+    /// Last applied (visible, pulsing) tuple. Used to skip redundant updates:
+    /// most state changes do not concern the glow.
     private var lastVisible = false
     private var lastPulsing = false
 
@@ -70,18 +72,28 @@ final class PerimeterOverlayManager {
             self?.rebuildPanels()
         }
 
-        // 30Hz observation matches OverlayController's cadence — fast enough
-        // for the pulse animation, cheap enough to leave on always.
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            self?.applyState()
+        observationGeneration += 1
+        observeState(generation: observationGeneration)
+    }
+
+    /// RR-622: the glow follows the state machine through Observation. A
+    /// 30 Hz timer used to poll it for as long as the app ran, session or not.
+    private func observeState(generation: Int) {
+        guard let stateMachine else { return }
+        withObservationTracking {
+            _ = stateMachine.state
+        } onChange: { [weak self] in
+            // Runs before the change lands, so read the state a turn later.
+            DispatchQueue.main.async {
+                guard let self, self.observationGeneration == generation else { return }
+                self.applyState()
+                self.observeState(generation: generation)
+            }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        stateTimer = timer
     }
 
     func stop() {
-        stateTimer?.invalidate()
-        stateTimer = nil
+        observationGeneration += 1
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil

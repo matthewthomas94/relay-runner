@@ -244,7 +244,7 @@ final class AssistantContextLifecycleTests: XCTestCase {
         // RR-445: activate_project browses the board; it never starts, focuses
         // or forwards into a per-project session.
         let activate = try body("    func activateProject(pathOrAlias: String,")
-        XCTAssertTrue(activate.contains("guard selectProjectContext(repositoryPath: repoPath, startsSession: false) else {"))
+        XCTAssertTrue(activate.contains("guard await selectProjectContext(repositoryPath: repoPath, startsSession: false) else {"))
         XCTAssertFalse(activate.contains("requestContextSelection("))
         XCTAssertFalse(activate.contains("reserveContextContinuation("))
         XCTAssertTrue(activate.contains("Nothing was forwarded"))

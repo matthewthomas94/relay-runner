@@ -44,7 +44,7 @@ The decision is recorded in `[stt] phonon_migration` (`completed`, `rolled_back`
 ## Speech (`[tts]`)
 
 - **Voice** — installed Kokoro English voice.
-- **Auto-play** — speak completed responses immediately or retain them for replay.
+- **Autoplay** — speak completed responses immediately or retain them for replay.
 - **Rate** — playback speed.
 - **Chime** — optional system sound before speech.
 - **Notification** — optional macOS notification.

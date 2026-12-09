@@ -317,6 +317,16 @@ final class BoardRevealContainerView: NSView {
         setLoading(startsLoading)
     }
 
+    /// RR-622: reopened while its close animation is running. The surface
+    /// keeps the frame it has reached, and `animateReveal` opens it again
+    /// from there instead of from the notch.
+    func prepareForReopening(startsLoading: Bool) {
+        revealGeneration += 1
+        revealView.cancelAnimation()
+        revealExpanded = false
+        setLoading(startsLoading)
+    }
+
     func setUpdateCheckActive(_ active: Bool) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
@@ -359,9 +369,17 @@ final class BoardRevealContainerView: NSView {
             return
         }
 
-        revealView.animateToFullWidth(stage: WorkspaceMotion.openWiden, firstMotion: firstMotion) { [weak self] in
-            guard let self else { return }
-            self.revealView.animateToExpanded(stage: WorkspaceMotion.openDrop) { finish(false) }
+        if revealView.isTallerThanNotchStrip {
+            // RR-622: caught mid-close while it was still lifting. It is
+            // already full width, so it only drops again from where it is.
+            revealView.animateToExpanded(stage: WorkspaceMotion.openDrop, firstMotion: firstMotion) {
+                finish(false)
+            }
+        } else {
+            revealView.animateToFullWidth(stage: WorkspaceMotion.openWiden, firstMotion: firstMotion) { [weak self] in
+                guard let self else { return }
+                self.revealView.animateToExpanded(stage: WorkspaceMotion.openDrop) { finish(false) }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
             finish(true)
@@ -489,7 +507,10 @@ final class BoardRevealContainerView: NSView {
             context.timingFunction = Self.hideTiming
             contentContainerView.animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            self?.contentContainerView.isHidden = true
+            // RR-622: a reopen during the close may have shown it again.
+            if self?.contentVisible == false {
+                self?.contentContainerView.isHidden = true
+            }
             self?.removeContentBlur(ifCurrent: blurGeneration)
             completion()
         }
@@ -682,6 +703,12 @@ private final class BoardRevealSurfaceView: NSView {
 
     required init?(coder: NSCoder) {
         nil
+    }
+
+    /// Whether the surface hangs below the notch strip: opening, open, or
+    /// lifting on its way closed.
+    var isTallerThanNotchStrip: Bool {
+        surfaceFrame.height > plan.fullWidthFrame.height + 0.5
     }
 
     var isCompact: Bool {

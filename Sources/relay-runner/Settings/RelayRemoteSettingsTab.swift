@@ -165,7 +165,7 @@ struct RelayRemoteSettingsTab: View {
                 NSWorkspace.shared.open(TailscaleSetup.loginItemsSettingsURL)
             }
         case .checkAgain:
-            SettingsActionButton(title: "Check Again", icon: .refreshCw) {
+            SettingsActionButton(title: "Check again", icon: .refreshCw) {
                 Task { await setup.refresh() }
             }
         }
@@ -204,7 +204,7 @@ struct RelayRemoteSettingsTab: View {
                     SettingsActionButton(title: "Open Sharing Settings", icon: .squareArrowOutUpRight) {
                         NSWorkspace.shared.open(RemoteLoginProbe.systemSettingsURL)
                     }
-                    SettingsActionButton(title: "Check Again", icon: .refreshCw) {
+                    SettingsActionButton(title: "Check again", icon: .refreshCw) {
                         Task { await controller.refresh() }
                     }
                 }

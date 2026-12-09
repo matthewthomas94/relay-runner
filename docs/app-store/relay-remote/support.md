@@ -43,7 +43,7 @@ Relay Remote signs in with a key, never a password. For extra safety, turn off p
 | **"George isn’t running"** (or another agent) | Tap Start, or send it a message, which starts it. |
 | **"The Mac no longer accepts this iPhone's key"** | The iPhone was unpaired on the Mac, or its key was removed there. Forget this Mac in Settings and pair again. |
 | **"The Mac's SSH host key does not match"** | The Mac's identity no longer matches the one from pairing, and the app refused to connect. If you reinstalled or restored macOS, unpair the phone on the Mac, Forget this Mac on the phone, and pair again. If nothing changed on the Mac, don't continue: try again from your home network. |
-| **Pair a Device is greyed out on the Mac** | Remote Login is off. Turn it on, then choose Check Again. |
+| **Pair a Device is greyed out on the Mac** | Remote Login is off. Turn it on, then choose Check again. |
 | **No reply notifications** | They need Settings › Voice › Reply notifications on, notifications allowed in iOS Settings, and the app still running in the background. Nothing arrives after the app is closed from the app switcher or the phone restarts. |
 | **Phonon 2 failed to download** | Check you are online, not in Low Data Mode and have about 400 MB free, then tap Retry. Talking still works with Apple's recognizer meanwhile. |
 

@@ -46,9 +46,17 @@ final class DesignSystemTests: XCTestCase {
     }
 
     func testEveryLucideIconParses() {
+        let viewBox = CGRect(x: 0, y: 0, width: 24, height: 24)
         for icon in LucideIcon.allCases {
-            XCTAssertFalse(icon.geometry.stroke.isEmpty, icon.rawValue)
+            let stroke = icon.geometry.stroke
+            XCTAssertFalse(stroke.isEmpty, icon.rawValue)
+            XCTAssertTrue(viewBox.contains(stroke.boundingRect), "\(icon.rawValue) leaves the 24-unit box")
         }
+    }
+
+    /// Rune's tag, drawn for `ticket`, fills its dot beside a stroked copy.
+    func testTheTicketIconFillsItsDot() {
+        XCTAssertEqual(LucideIcon.ticket.geometry.fill.boundingRect, CGRect(x: 7, y: 7, width: 1, height: 1))
     }
 
     func testStatusGlyphRestingStates() {

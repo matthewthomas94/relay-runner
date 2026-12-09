@@ -55,25 +55,200 @@ final class STTEngine: @unchecked Sendable {
 
     // MARK: - Published state for UI/overlay
 
-    var isRecording = false
-    var wasCancelled = false
-    var playRequested = false
-    var playRequestedAt: CFTimeInterval?
-    var playDetectedAt: Date?
-    var boardToggleRequested = false
-    var boardToggleRequestedAt: CFTimeInterval?
+    /// RR-622: the processing task writes this state and the app's 20 Hz poll
+    /// reads and clears it on the main thread. One lock guards all of it, so
+    /// a read is never torn and a gesture that lands between the poll's read
+    /// and its reset is never lost.
+    private struct PublishedState {
+        var isRecording: Bool = false
+        var wasCancelled: Bool = false
+        var playRequested: Bool = false
+        var playRequestedAt: CFTimeInterval? = nil
+        var playDetectedAt: Date? = nil
+        var boardToggleRequested: Bool = false
+        var boardToggleRequestedAt: CFTimeInterval? = nil
+        var agentCycleRequested: AgentCycleGesture.Direction? = nil
+        var partialTranscription: String = ""
+        var statusMessage: String = ""
+        var recordingStartedSerial: Int = 0
+        var speechDetectedSerial: Int = 0
+        var deliveredTranscriptSerial: Int = 0
+        var tutorialTranscriptSerial: Int = 0
+        var captureOwnerRequestedSerial: Int = 0
+        var tutorialActive: Bool = false
+    }
+
+    @ObservationIgnored private let publishedLock = NSLock()
+    @ObservationIgnored private var published = PublishedState()
+    /// RR-622: called on the writing thread when a published value changes,
+    /// so the app need not poll for it while no session is running. Set
+    /// before `start()`.
+    @ObservationIgnored var onPublishedChange: (() -> Void)?
+
+    private func readPublished<Value>(
+        _ keyPath: KeyPath<STTEngine, Value>,
+        _ field: KeyPath<PublishedState, Value>
+    ) -> Value {
+        access(keyPath: keyPath)
+        publishedLock.lock()
+        defer { publishedLock.unlock() }
+        return published[keyPath: field]
+    }
+
+    private func writePublished<Value: Equatable>(
+        _ keyPath: KeyPath<STTEngine, Value>,
+        _ field: WritableKeyPath<PublishedState, Value>,
+        _ value: Value
+    ) {
+        var changed = false
+        withMutation(keyPath: keyPath) {
+            publishedLock.lock()
+            changed = published[keyPath: field] != value
+            published[keyPath: field] = value
+            publishedLock.unlock()
+        }
+        if changed { onPublishedChange?() }
+    }
+
+    var isRecording: Bool {
+        get { readPublished(\.isRecording, \.isRecording) }
+        set { writePublished(\.isRecording, \.isRecording, newValue) }
+    }
+    var wasCancelled: Bool {
+        get { readPublished(\.wasCancelled, \.wasCancelled) }
+        set { writePublished(\.wasCancelled, \.wasCancelled, newValue) }
+    }
+    var playRequested: Bool {
+        get { readPublished(\.playRequested, \.playRequested) }
+        set { writePublished(\.playRequested, \.playRequested, newValue) }
+    }
+    var playRequestedAt: CFTimeInterval? {
+        get { readPublished(\.playRequestedAt, \.playRequestedAt) }
+        set { writePublished(\.playRequestedAt, \.playRequestedAt, newValue) }
+    }
+    var playDetectedAt: Date? {
+        get { readPublished(\.playDetectedAt, \.playDetectedAt) }
+        set { writePublished(\.playDetectedAt, \.playDetectedAt, newValue) }
+    }
+    var boardToggleRequested: Bool {
+        get { readPublished(\.boardToggleRequested, \.boardToggleRequested) }
+        set { writePublished(\.boardToggleRequested, \.boardToggleRequested, newValue) }
+    }
+    var boardToggleRequestedAt: CFTimeInterval? {
+        get { readPublished(\.boardToggleRequestedAt, \.boardToggleRequestedAt) }
+        set { writePublished(\.boardToggleRequestedAt, \.boardToggleRequestedAt, newValue) }
+    }
     /// Shift-Option or Shift-Control was pressed on its own: switch agents.
-    var agentCycleRequested: AgentCycleGesture.Direction?
-    var partialTranscription = ""
-    var statusMessage = ""
-    var recordingStartedSerial = 0
-    var speechDetectedSerial = 0
-    var deliveredTranscriptSerial = 0
-    var tutorialTranscriptSerial = 0
+    var agentCycleRequested: AgentCycleGesture.Direction? {
+        get { readPublished(\.agentCycleRequested, \.agentCycleRequested) }
+        set { writePublished(\.agentCycleRequested, \.agentCycleRequested, newValue) }
+    }
+    var partialTranscription: String {
+        get { readPublished(\.partialTranscription, \.partialTranscription) }
+        set { writePublished(\.partialTranscription, \.partialTranscription, newValue) }
+    }
+    var statusMessage: String {
+        get { readPublished(\.statusMessage, \.statusMessage) }
+        set { writePublished(\.statusMessage, \.statusMessage, newValue) }
+    }
+    var recordingStartedSerial: Int {
+        get { readPublished(\.recordingStartedSerial, \.recordingStartedSerial) }
+        set { writePublished(\.recordingStartedSerial, \.recordingStartedSerial, newValue) }
+    }
+    var speechDetectedSerial: Int {
+        get { readPublished(\.speechDetectedSerial, \.speechDetectedSerial) }
+        set { writePublished(\.speechDetectedSerial, \.speechDetectedSerial, newValue) }
+    }
+    var deliveredTranscriptSerial: Int {
+        get { readPublished(\.deliveredTranscriptSerial, \.deliveredTranscriptSerial) }
+        set { writePublished(\.deliveredTranscriptSerial, \.deliveredTranscriptSerial, newValue) }
+    }
+    var tutorialTranscriptSerial: Int {
+        get { readPublished(\.tutorialTranscriptSerial, \.tutorialTranscriptSerial) }
+        set { writePublished(\.tutorialTranscriptSerial, \.tutorialTranscriptSerial, newValue) }
+    }
     /// Bumped when the activation gesture fires while no session owns capture.
     /// The microphone stays closed; AppState shows the session affordance.
-    var captureOwnerRequestedSerial = 0
-    var tutorialActive = false
+    var captureOwnerRequestedSerial: Int {
+        get { readPublished(\.captureOwnerRequestedSerial, \.captureOwnerRequestedSerial) }
+        set { writePublished(\.captureOwnerRequestedSerial, \.captureOwnerRequestedSerial, newValue) }
+    }
+    var tutorialActive: Bool {
+        get { readPublished(\.tutorialActive, \.tutorialActive) }
+        set { writePublished(\.tutorialActive, \.tutorialActive, newValue) }
+    }
+
+    /// RR-622: a gesture's flag and its timestamps change together, so the
+    /// poll never pairs one request with another request's time.
+    private func requestPlay(detectedAt: Date) {
+        withMutation(keyPath: \.playRequested) {
+            publishedLock.lock()
+            published.playRequested = true
+            published.playRequestedAt = CACurrentMediaTime()
+            published.playDetectedAt = detectedAt
+            publishedLock.unlock()
+        }
+        onPublishedChange?()
+    }
+
+    private func requestBoardToggle() {
+        withMutation(keyPath: \.boardToggleRequested) {
+            publishedLock.lock()
+            published.boardToggleRequested = true
+            published.boardToggleRequestedAt = CACurrentMediaTime()
+            publishedLock.unlock()
+        }
+        onPublishedChange?()
+    }
+
+    /// The pending play request, cleared in the same step that reads it.
+    func takePlayRequest() -> (recognizedAt: CFTimeInterval?, detectedAt: Date?)? {
+        withMutation(keyPath: \.playRequested) {
+            publishedLock.lock()
+            defer { publishedLock.unlock() }
+            guard published.playRequested else { return nil }
+            let request = (published.playRequestedAt, published.playDetectedAt)
+            published.playRequested = false
+            published.playRequestedAt = nil
+            published.playDetectedAt = nil
+            return request
+        }
+    }
+
+    /// When the pending Workspace toggle was recognised, cleared as it is read.
+    func takeBoardToggleRequest() -> CFTimeInterval? {
+        withMutation(keyPath: \.boardToggleRequested) {
+            publishedLock.lock()
+            defer { publishedLock.unlock() }
+            guard published.boardToggleRequested else { return nil }
+            let recognizedAt = published.boardToggleRequestedAt ?? CACurrentMediaTime()
+            published.boardToggleRequested = false
+            published.boardToggleRequestedAt = nil
+            return recognizedAt
+        }
+    }
+
+    /// The pending agent switch, cleared as it is read.
+    func takeAgentCycleRequest() -> AgentCycleGesture.Direction? {
+        withMutation(keyPath: \.agentCycleRequested) {
+            publishedLock.lock()
+            defer { publishedLock.unlock() }
+            let direction = published.agentCycleRequested
+            published.agentCycleRequested = nil
+            return direction
+        }
+    }
+
+    /// Whether a recording was cancelled since the last call.
+    func takeCancellation() -> Bool {
+        withMutation(keyPath: \.wasCancelled) {
+            publishedLock.lock()
+            defer { publishedLock.unlock() }
+            let cancelled = published.wasCancelled
+            published.wasCancelled = false
+            return cancelled
+        }
+    }
 
     // MARK: - Configuration
 
@@ -728,8 +903,7 @@ final class STTEngine: @unchecked Sendable {
                 // Double-Shift still opens the Workspace while the phone holds
                 // the microphone; only the recording gestures are suspended.
                 if gesture.takeBoardToggle() {
-                    boardToggleRequested = true
-                    boardToggleRequestedAt = CACurrentMediaTime()
+                    requestBoardToggle()
                     NSLog("[STTEngine] Workspace toggle requested (double-tap Shift) while suspended")
                 }
                 if let direction = gesture.takeAgentCycle() {
@@ -901,16 +1075,13 @@ final class STTEngine: @unchecked Sendable {
 
                 case .play:
                     let detectedAt = Date()
-                    playRequested = true
-                    playRequestedAt = CACurrentMediaTime()
-                    playDetectedAt = detectedAt
+                    requestPlay(detectedAt: detectedAt)
                     writeVoiceOutput(Self.playControl(detectedAt: detectedAt))
                     NSLog("[STTEngine] >> __PLAY__ (double-tap)")
                     continue
 
                 case .boardToggle:
-                    boardToggleRequested = true
-                    boardToggleRequestedAt = CACurrentMediaTime()
+                    requestBoardToggle()
                     NSLog("[STTEngine] Workspace toggle requested (double-tap Shift)")
                     continue
 

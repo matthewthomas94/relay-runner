@@ -1791,6 +1791,44 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertTrue(intro.workspacePromptPaths.isEmpty)
     }
 
+    /// An already-granted permission step says so in its subtitle, has no
+    /// button, and moves on by itself to the next step.
+    func testGrantedPermissionStepsSayGrantedAndMoveOnByThemselves() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        let intro = CapturingIntroPresenter()
+        var statuses = Dictionary(
+            uniqueKeysWithValues: PermissionKind.guidedSetupOrder.map { ($0, PermissionStatus.granted) }
+        )
+        statuses[.accessibility] = .denied
+        let controller = OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: flagURLs,
+            requestPermissionSetup: { _, _, _ in },
+            permissionStatus: { statuses[$0] ?? .granted },
+            makeIntroController: { intro },
+            grantedPermissionAdvanceDelay: 0,
+            reduceMotion: { true }
+        )
+
+        controller.showIfNeeded()
+        for _ in 0..<6 { drainMainQueue() }
+
+        let prompts = intro.permissionPrompts
+        XCTAssertEqual(prompts.map(\.permission), [.microphone, .inputMonitoring, .accessibility])
+        XCTAssertEqual(prompts[0].supportingCopy, "Your mic is already on.")
+        XCTAssertEqual(prompts[1].supportingCopy, "Input monitoring is already on.")
+        XCTAssertTrue(prompts[0].autoAdvances)
+        XCTAssertTrue(prompts[1].autoAdvances)
+        XCTAssertFalse(prompts[2].autoAdvances)
+        XCTAssertEqual(prompts[2].buttonTitle, OnboardingPermissionTreatment.buttonTitle)
+        withExtendedLifetime(controller) {}
+    }
+
     func testFreshPermissionDenialReturnsToSameIntroPrompt() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

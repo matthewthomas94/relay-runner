@@ -172,7 +172,7 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// Settings' outer arc: two thirds intensity, then Keep Awake and voice auto-play.
+/// Settings' outer arc: two thirds intensity, then Keep Awake and voice autoplay.
 enum SessionWheelSettingsControl: Int, CaseIterable {
     case intensity = 0, keepAwake = 4, autoPlay = 5
 
@@ -470,7 +470,7 @@ final class SessionWheelModel {
     var canCreateTicket = true
     var keepAwake: KeepAwakeState = .off
     var autoPlay = false
-    var autoPlayActionTitle: String { autoPlay ? "Turn off voice auto-play" : "Turn on voice auto-play" }
+    var autoPlayActionTitle: String { autoPlay ? "Turn off voice autoplay" : "Turn on voice autoplay" }
     /// A slider drag pins hover so the submenu stays open wherever the pointer travels.
     private(set) var isAdjustingIntensity = false
     private var intensityDragAngle: (raw: CGFloat, unwrapped: CGFloat) = (0, 0)
@@ -485,6 +485,8 @@ final class SessionWheelModel {
     var notice: String?
     private(set) var hoveredSlot: Int?
     private var hoveredControl: Int?
+    /// RR-622: the pointer has left the disc for the ring the submenus open onto.
+    private(set) var isPointerOnSubmenuRing = false
 
     /// The session submenu's segments: all four agents in table order,
     /// whether or not any session runs.
@@ -604,6 +606,7 @@ final class SessionWheelModel {
     func clearHover() {
         hoveredSlot = nil
         hoveredControl = nil
+        isPointerOnSubmenuRing = false
     }
 
     func hover(at pointer: CGPoint) {
@@ -615,6 +618,8 @@ final class SessionWheelModel {
         let geometry = SessionWheelGeometry.self
         let distance = hypot(pointer.x - geometry.center.x, pointer.y - geometry.center.y)
         hoveredControl = nil
+        let onRing = distance > geometry.wheelRadius && distance <= geometry.actionOuterRadius + 8
+        if onRing != isPointerOnSubmenuRing { isPointerOnSubmenuRing = onRing }
         if distance <= geometry.hubRadius || distance > geometry.actionOuterRadius + 8 {
             hoveredSlot = nil
         } else if distance <= geometry.wheelRadius {

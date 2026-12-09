@@ -25,10 +25,15 @@ struct PermissionsSettingsTab: View {
     @State private var servicesPresent: Bool = false
     @State private var bridgeAlive: Bool = false
     /// Nudged every 1s so we re-read state that isn't observable on its own
-    /// (setup files on disk, bridge process). Cheap — both checks are one
-    /// stat + one pgrep. Faster cadence keeps the tab feeling live when
-    /// the user is actively flipping toggles in System Settings.
+    /// (the permission grants). Faster cadence keeps the tab feeling live
+    /// when the user is actively flipping toggles in System Settings.
     @State private var refreshTrigger = UUID()
+    /// RR-622: the Runtime checks start processes (`launchctl`, and `pgrep`
+    /// whenever no bridge is running), so they run off the main thread, one
+    /// at a time, and no more often than `runtimeCheckInterval`.
+    @State private var runtimeCheckInFlight = false
+    @State private var lastRuntimeCheck = Date.distantPast
+    static let runtimeCheckInterval: TimeInterval = 3
 
     private let refreshTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
@@ -323,13 +328,30 @@ struct PermissionsSettingsTab: View {
 
     private func refresh() {
         refreshTrigger = UUID()
+        let now = Date()
+        guard Self.runtimeCheckIsDue(
+            inFlight: runtimeCheckInFlight,
+            lastCheck: lastRuntimeCheck,
+            now: now
+        ) else { return }
+        runtimeCheckInFlight = true
+        lastRuntimeCheck = now
         // RR-565: the install check runs `launchctl` and a health request, so
-        // it stays off the main thread.
+        // it stays off the main thread. RR-622: so does the bridge check.
+        let processManager = appState.processManager
         DispatchQueue.global(qos: .userInitiated).async {
             let installed = Self.servicesInstalled()
-            DispatchQueue.main.async { servicesPresent = installed }
+            let alive = processManager.bridgeAlive()
+            DispatchQueue.main.async {
+                servicesPresent = installed
+                bridgeAlive = alive
+                runtimeCheckInFlight = false
+            }
         }
-        bridgeAlive = appState.processManager.bridgeAlive()
+    }
+
+    static func runtimeCheckIsDue(inFlight: Bool, lastCheck: Date, now: Date) -> Bool {
+        !inFlight && now.timeIntervalSince(lastCheck) >= runtimeCheckInterval
     }
 
     private static func servicesInstalled() -> Bool {

@@ -201,6 +201,30 @@ struct ProgramDashboardSnapshot: Equatable {
         )
     }
 
+    /// RR-622: the card as it stands, shown in `lane` while its write is pending.
+    func placingTicketItem(
+        _ item: ProgramStatusItem,
+        ticketID: String,
+        projectPath: String,
+        in lane: ProgramBoardLane
+    ) -> ProgramDashboardSnapshot {
+        replacingTicketItem(
+            ticketID: ticketID,
+            projectPath: projectPath,
+            replacement: item,
+            targetLane: lane
+        )
+    }
+
+    func lane(ofTicketID ticketID: String, projectPath: String) -> ProgramBoardLane? {
+        ProgramBoardLane.allCases.first { lane in
+            ticketItems(in: lane, selectedProjectPaths: []).contains {
+                $0.ticketID == ticketID
+                    && ProgramBoardProjectPath.matches($0.project?.path, projectPath)
+            }
+        }
+    }
+
     private func replacingTicketItem(
         ticketID: String,
         projectPath: String,
@@ -315,11 +339,39 @@ struct ProgramBoardDropTarget: Equatable {
     let isValid: Bool
 }
 
+/// RR-622: one optimistic ticket change the daemon has not confirmed yet.
+struct ProgramBoardPendingTicketChange {
+    let id: Int
+    let ticketID: String
+    let projectPath: String
+    let item: ProgramStatusItem
+    let originalLane: ProgramBoardLane
+    /// The lane the card shows in meanwhile; nil while it is being deleted.
+    let lane: ProgramBoardLane?
+
+    func applied(to snapshot: ProgramDashboardSnapshot) -> ProgramDashboardSnapshot {
+        guard let lane else {
+            return snapshot.removingTicket(ticketID: ticketID, projectPath: projectPath)
+        }
+        // A reload that no longer has the ticket wins: it is gone.
+        guard snapshot.ticketItem(ticketID: ticketID, projectPath: projectPath) != nil else {
+            return snapshot
+        }
+        return snapshot.placingTicketItem(item, ticketID: ticketID, projectPath: projectPath, in: lane)
+    }
+}
+
 struct ProgramBoardDragState: Equatable {
     let item: ProgramStatusItem
     let sourceLane: ProgramBoardLane
     var location: CGPoint
     var cardCenterOffset: CGSize
+    /// RR-622: where the card's centre was when the drag began; a cancelled
+    /// drag returns there.
+    var originCenter: CGPoint? = nil
+    /// RR-622: the card is travelling to its lane, or back to where it came
+    /// from, after the pointer let go.
+    var isSettling = false
 
     static func cardCenterOffset(cardFrame: CGRect?, startLocation: CGPoint) -> CGSize {
         guard let cardFrame,
@@ -1630,7 +1682,8 @@ final class ProgramBoardViewModel {
     /// RR-569: false until a usable Git exists; the board then says it is
     /// still setting up and asks the daemon for nothing.
     private(set) var gitReady = true
-    @ObservationIgnored var gitAvailability: () -> Bool = { RelayGit.current() != nil }
+    /// RR-622: every reload asks on the main thread, so this never probes.
+    @ObservationIgnored var gitAvailability: () -> Bool = { RelayGit.isAvailableWithoutBlocking() }
     /// RR-566: what keeps the board from starting, read when a load fails
     /// before the board has ever loaded.
     @ObservationIgnored var setupBlocker: () -> WorkspaceSetupBlocker? = { nil }
@@ -1684,11 +1737,26 @@ final class ProgramBoardViewModel {
     var viewedNoteID: String?
     var spikeFollowupBatch: SpikeFollowupBatch?
     var creating: ProgramBoardCreateDraft?
+    /// RR-622: why the last save of the open new-ticket draft failed.
+    var creatingErrorMessage: String?
     var editing: ProgramBoardEditDraft?
     var editingErrorMessage: String?
+    /// RR-622: the open draft's save that is waiting on the daemon. Closing
+    /// or replacing the draft clears it, so a late answer lands on nothing.
+    private(set) var ticketSaveToken: Int?
+    var ticketSaveInFlight: Bool { ticketSaveToken != nil }
+    @ObservationIgnored private var lastTicketSaveToken = 0
+    /// RR-622: ticket changes shown before the daemon confirms them. A reload
+    /// that lands meanwhile reapplies them, so a pending card never jumps back.
+    @ObservationIgnored private var pendingTicketChanges: [ProgramBoardPendingTicketChange] = []
+    @ObservationIgnored private var nextPendingTicketChangeID = 0
     var dragItemID: String?
     var dragTarget: ProgramBoardDropTarget?
     var dragPreview: ProgramBoardDragState?
+    @ObservationIgnored private var dragSettleGeneration = 0
+    /// RR-622: the centre of a ticket's mounted card on the board, by item
+    /// id. The Workspace sets it: it owns the window the cards are in.
+    @ObservationIgnored var workCardCenter: (String) -> CGPoint? = { _ in nil }
     var boardFrameInWindow: CGRect?
     var columnFrames: [ProgramBoardLane: CGRect] = [:]
     var isLoading: Bool { reloadState.isLoading }
@@ -1748,8 +1816,10 @@ final class ProgramBoardViewModel {
         noteRecoveryErrorMessage = nil
         spikeFollowupBatch = nil
         creating = nil
+        creatingErrorMessage = nil
         editing = nil
         editingErrorMessage = nil
+        ticketSaveToken = nil
         endDrag()
     }
 
@@ -2179,12 +2249,33 @@ final class ProgramBoardViewModel {
             lane: lane,
             selectedProjectPath: selectedProjectPath
         )
+        creatingErrorMessage = nil
+        ticketSaveToken = nil
         selectedTicketDetail = nil
         editing = nil
     }
 
     func cancelCreate() {
         creating = nil
+        creatingErrorMessage = nil
+        ticketSaveToken = nil
+    }
+
+    /// RR-622: the open draft's save started. Nil while one is already
+    /// waiting, so a second press of Save writes nothing twice.
+    func beginTicketSave() -> Int? {
+        guard ticketSaveToken == nil, creating != nil || editing != nil else { return nil }
+        lastTicketSaveToken += 1
+        ticketSaveToken = lastTicketSaveToken
+        creatingErrorMessage = nil
+        editingErrorMessage = nil
+        return lastTicketSaveToken
+    }
+
+    /// RR-622: the draft stays open with its text, and says why it was not saved.
+    func reportCreateFailure(_ message: String) {
+        ticketSaveToken = nil
+        creatingErrorMessage = message
     }
 
     func beginEdit(item: ProgramStatusItem) {
@@ -2195,6 +2286,7 @@ final class ProgramBoardViewModel {
         selectedTicketDetail = detail
         creating = nil
         editingErrorMessage = nil
+        ticketSaveToken = nil
         guard detail.item.isProgramBoardEditable else {
             editing = nil
             return
@@ -2205,9 +2297,11 @@ final class ProgramBoardViewModel {
     func cancelEdit() {
         editing = nil
         editingErrorMessage = nil
+        ticketSaveToken = nil
     }
 
     func reportEditFailure(_ message: String) {
+        ticketSaveToken = nil
         editingErrorMessage = message
     }
 
@@ -2295,20 +2389,27 @@ final class ProgramBoardViewModel {
         item: ProgramStatusItem,
         sourceLane: ProgramBoardLane,
         location: CGPoint,
+        startLocation: CGPoint? = nil,
         cardCenterOffset: CGSize,
         target: ProgramBoardDropTarget?
     ) {
+        dragSettleGeneration += 1
         dragItemID = item.id
         dragTarget = target
         dragPreview = ProgramBoardDragState(
             item: item,
             sourceLane: sourceLane,
             location: location,
-            cardCenterOffset: cardCenterOffset
+            cardCenterOffset: cardCenterOffset,
+            originCenter: startLocation.map {
+                CGPoint(x: $0.x + cardCenterOffset.width, y: $0.y + cardCenterOffset.height)
+            }
         )
     }
 
     func updateDrag(location: CGPoint, target: ProgramBoardDropTarget?) {
+        // A card the pointer has let go of no longer follows it.
+        guard dragItemID != nil else { return }
         dragPreview?.location = location
         if dragTarget != target {
             dragTarget = target
@@ -2316,13 +2417,110 @@ final class ProgramBoardViewModel {
     }
 
     func endDrag() {
+        dragSettleGeneration += 1
         dragItemID = nil
         dragTarget = nil
         dragPreview = nil
     }
 
+    /// RR-622: how long a released card takes to reach its place.
+    static let dragSettleDuration: TimeInterval = RelayMotion.changeDuration
+
+    /// RR-622: the pointer let go. The drag is over, and its card stays up
+    /// where it was released until `settleDrag` takes it to its place.
+    func releaseDrag() {
+        dragItemID = nil
+        dragTarget = nil
+    }
+
+    /// RR-622: a released card travels to `center`, where it now sits in the
+    /// lane it was dropped on, or with no `center` back to where the drag
+    /// began, and goes once it has arrived. Call it inside the animation the
+    /// card should travel with.
+    func settleDrag(to center: CGPoint?) {
+        guard dragItemID == nil, var drag = dragPreview, !drag.isSettling,
+              let destination = center ?? drag.originCenter else {
+            endDrag()
+            return
+        }
+        drag.isSettling = true
+        drag.location = CGPoint(
+            x: destination.x - drag.cardCenterOffset.width,
+            y: destination.y - drag.cardCenterOffset.height
+        )
+        dragPreview = drag
+        dragSettleGeneration += 1
+        let generation = dragSettleGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dragSettleDuration) { [weak self] in
+            // A drag that began meanwhile is not this one's to end.
+            guard let self, self.dragSettleGeneration == generation else { return }
+            self.endDrag()
+        }
+    }
+
+    /// RR-622: the centre of a ticket's card once it is laid out in `lane`,
+    /// on the board; nil while the card is still mounted in the lane it
+    /// left. The lane may have scrolled the card out of sight, so the answer
+    /// stays inside that lane's column.
+    func settledCardCenter(itemID: String, lane: ProgramBoardLane) -> CGPoint? {
+        guard let center = workCardCenter(itemID),
+              let column = columnFrames[lane], column.height > 0,
+              (column.minX...column.maxX).contains(center.x) else {
+            return nil
+        }
+        return CGPoint(x: center.x, y: min(max(center.y, column.minY), column.maxY))
+    }
+
     func reportDropFailure(_ message: String) {
         errorMessage = message
+    }
+
+    /// RR-622: a ticket write failed after its view had closed or moved on.
+    func reportTicketFailure(_ message: String) {
+        errorMessage = message
+    }
+
+    /// RR-622: shows the card in `lane` (nil removes it) before the daemon
+    /// confirms the write. Returns the token that settles or reverts it.
+    func beginPendingTicketChange(
+        ticketID: String,
+        projectPath: String,
+        lane: ProgramBoardLane?
+    ) -> Int? {
+        guard let snapshot,
+              let item = snapshot.ticketItem(ticketID: ticketID, projectPath: projectPath),
+              let originalLane = snapshot.lane(ofTicketID: ticketID, projectPath: projectPath) else {
+            return nil
+        }
+        nextPendingTicketChangeID += 1
+        let change = ProgramBoardPendingTicketChange(
+            id: nextPendingTicketChangeID,
+            ticketID: ticketID,
+            projectPath: projectPath,
+            item: item,
+            originalLane: originalLane,
+            lane: lane
+        )
+        pendingTicketChanges.append(change)
+        self.snapshot = change.applied(to: snapshot)
+        return change.id
+    }
+
+    /// The daemon answered; the caller applies the saved ticket itself.
+    func settlePendingTicketChange(_ id: Int?) {
+        pendingTicketChanges.removeAll { $0.id == id }
+    }
+
+    /// The write failed: the card goes back to the lane it came from.
+    func revertPendingTicketChange(_ id: Int?) {
+        guard let index = pendingTicketChanges.firstIndex(where: { $0.id == id }) else { return }
+        let change = pendingTicketChanges.remove(at: index)
+        snapshot = snapshot?.placingTicketItem(
+            change.item,
+            ticketID: change.ticketID,
+            projectPath: change.projectPath,
+            in: change.originalLane
+        )
     }
 
     func applyTicket(_ ticket: Ticket, projectPath: String) {
@@ -2358,6 +2556,7 @@ final class ProgramBoardViewModel {
         snapshot: ProgramDashboardSnapshot,
         attempt: (incidentID: String, attempt: Int, correlationID: String)?
     ) {
+        let snapshot = pendingTicketChanges.reduce(snapshot) { $1.applied(to: $0) }
         // Observation notifies on every assignment, so an unchanged poll
         // result must not re-render the board (RR-440).
         if self.snapshot != snapshot {
@@ -2538,6 +2737,20 @@ extension ProgramStatusItem {
             cleanedProgramValue(ticketID) ?? "No ticket",
             ticketCreatedAt.map(ProgramBoardDate.label),
         ].compactMap { $0 }
+    }
+
+    /// RR-622: what VoiceOver reads for a ticket card: its id and date, its
+    /// title, then anything wrong with it and what its agent is doing.
+    var programCardAccessibilityLabel: String {
+        var parts = programCardMetadataParts
+        parts.append(cleanedProgramValue(title) ?? "Untitled work")
+        if let issue = programCardIssue {
+            parts.append("\(issue.title): \(issue.detail)")
+        }
+        if let activity = programAgentActivityLine {
+            parts.append("Agent activity: \(activity)")
+        }
+        return parts.joined(separator: ", ")
     }
 
     /// What a ticket card's danger pill names, or nil when nothing is wrong.

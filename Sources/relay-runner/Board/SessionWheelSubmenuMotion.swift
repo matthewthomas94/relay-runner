@@ -48,6 +48,17 @@ struct SessionWheelSubmenuPresentation {
         return reveal * reveal * (3 - 2 * reveal)
     }
 
+    /// RR-622: whether the submenu's controls take clicks. Once the pointer
+    /// is on the submenu's ring they do from the moment they show; the spring
+    /// spends about 0.2 s on its last few per cent, and clicks used to be
+    /// dropped until it had finished. Over the disc they still wait, so a
+    /// control sliding out from behind the wheel never takes a click meant
+    /// for the tile above it.
+    func controlsTakeClicks(pointerOnRing: Bool) -> Bool {
+        if reduceMotion || progress >= 0.95 { return true }
+        return pointerOnRing && controlsOpacity > 0
+    }
+
     static func animation(reduceMotion: Bool) -> Animation {
         reduceMotion ? .easeInOut(duration: SessionWheelPresentation.reducedDuration)
             : .spring(response: RelayMotion.enterDuration + RelayMotion.replacementGap, dampingFraction: 0.9)
