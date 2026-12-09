@@ -15,8 +15,30 @@ final class AgentCycleGestureTests: XCTestCase {
         var gesture = AgentCycleGesture()
         XCTAssertNil(gesture.handleFlagsChanged([.control]))
         XCTAssertNil(gesture.handleFlagsChanged([.control, .shift]))
-        XCTAssertNil(gesture.handleFlagsChanged([.shift]))
+        XCTAssertNil(gesture.handleFlagsChanged([.control]))
         XCTAssertEqual(gesture.handleFlagsChanged([]), .backward)
+    }
+
+    func testReleasingOptionOrControlWithShiftHeldSwitchesEachTime() {
+        var gesture = AgentCycleGesture()
+        XCTAssertNil(gesture.handleFlagsChanged([.shift]))
+        XCTAssertNil(gesture.handleFlagsChanged([.shift, .option]))
+        XCTAssertEqual(gesture.handleFlagsChanged([.shift]), .forward)
+        XCTAssertNil(gesture.handleFlagsChanged([.shift, .option]))
+        XCTAssertEqual(gesture.handleFlagsChanged([.shift]), .forward)
+        XCTAssertNil(gesture.handleFlagsChanged([.shift, .control]))
+        XCTAssertEqual(gesture.handleFlagsChanged([.shift]), .backward)
+        // Letting go of Shift afterwards does not switch again.
+        XCTAssertNil(gesture.handleFlagsChanged([]))
+    }
+
+    func testAShortcutWithShiftHeldDoesNotSwitchButTheNextTapDoes() {
+        var gesture = AgentCycleGesture()
+        _ = gesture.handleFlagsChanged([.shift, .option])
+        gesture.handleKeyDown()
+        XCTAssertNil(gesture.handleFlagsChanged([.shift]))
+        _ = gesture.handleFlagsChanged([.shift, .option])
+        XCTAssertEqual(gesture.handleFlagsChanged([.shift]), .forward)
     }
 
     func testCapsLockDoesNotChangeTheChord() {
