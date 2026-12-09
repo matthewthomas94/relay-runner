@@ -252,6 +252,17 @@ pub struct IntentInbox {
     projection_path: Option<String>,
 }
 
+/// One step in an intent's delivery, from `IntentInbox::outcomes_since`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntentOutcome {
+    pub command_seq: i64,
+    pub intent_id: String,
+    pub session_key: String,
+    /// `delivered`, `claimed`, `answered`, `cancelled` or `held for review`.
+    pub outcome: &'static str,
+    pub at: f64,
+}
+
 impl IntentInbox {
     /// `IntentInbox(path, ...)`: creates or migrates the schema, then moves
     /// the leases a previous bridge left. A delivered intent goes back to
@@ -720,6 +731,42 @@ impl IntentInbox {
         Ok(rows)
     }
 
+    /// What happened to intents at or after `since`, oldest first.
+    pub fn outcomes_since(&self, since: f64) -> Result<Vec<IntentOutcome>> {
+        const OUTCOMES: [(&str, &str); 5] = [
+            ("delivered_at", "delivered"),
+            ("claimed_at", "claimed"),
+            ("acked_at", "answered"),
+            ("cancelled_at", "cancelled"),
+            ("recovered_at", "held for review"),
+        ];
+        let mut outcomes = Vec::new();
+        for (column, outcome) in OUTCOMES {
+            let rows: Vec<(i64, String, String, f64)> = self
+                .connection
+                .prepare(&format!(
+                    "SELECT command_seq, intent_id, session_key, {column} FROM intents \
+                     WHERE {column} >= ?"
+                ))?
+                .query_map([since], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            outcomes.extend(
+                rows.into_iter()
+                    .map(|(command_seq, intent_id, session_key, at)| IntentOutcome {
+                        command_seq,
+                        intent_id,
+                        session_key,
+                        outcome,
+                        at,
+                    }),
+            );
+        }
+        outcomes.sort_by(|a, b| a.at.total_cmp(&b.at));
+        Ok(outcomes)
+    }
+
     /// Releases only an exact unclaimed intent, once, for its original
     /// generation.
     pub fn resume_after_recovery(
@@ -904,11 +951,17 @@ impl IntentInbox {
         if !self.events_enabled() {
             return Ok(false);
         }
+        let reply_deadline = database::now() - UNRECORDED_REPLY_GRACE_SECONDS;
         Ok(self
             .connection
             .query_row(
                 AWAITS_SOURCE_PREDECESSOR,
-                params![row.command_seq, row.command_id, AUTHORITATIVE_REPLY],
+                params![
+                    row.command_seq,
+                    row.command_id,
+                    reply_deadline,
+                    AUTHORITATIVE_REPLY
+                ],
                 |_| Ok(()),
             )
             .optional()?
@@ -1476,6 +1529,12 @@ const RECOVER_LEASES: &str = "
 
 /// An acknowledged sibling of the same source turn whose turn is still
 /// running, or finished without its authoritative reply.
+/// How long a later item of a voice command waits for an earlier item's
+/// finished turn to record its reply. Some finished turns never record one
+/// (the reply was empty, dropped or already spoken), and the wait must not
+/// hold the session's queue for good.
+const UNRECORDED_REPLY_GRACE_SECONDS: f64 = 30.0;
+
 const AWAITS_SOURCE_PREDECESSOR: &str = "
             SELECT intents.ordinal
              FROM intents
@@ -1499,6 +1558,7 @@ const AWAITS_SOURCE_PREDECESSOR: &str = "
                               AND provider_turns.command_seq=intents.command_seq
                               AND provider_turns.command_id=intents.command_id
                               AND provider_turns.state='completed_final'
+                              AND provider_turns.updated_at > ?
                        )
                        AND NOT EXISTS (
                            SELECT 1
@@ -1695,6 +1755,126 @@ mod tests {
             .unwrap();
         assert_eq!(next.unwrap().string("intent_id"), "cmd-376:item:1");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outcomes_since_lists_each_step_in_order() {
+        let dir = std::env::temp_dir().join(format!("outcomes-inbox-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (command_path, meta_path) = (path("voice_cmd_ready"), path("voice_cmd_ready.meta"));
+        let inbox = IntentInbox::open(&path("inbox.sqlite3"), InboxOptions::default()).unwrap();
+        let start = database::now();
+        inbox
+            .enqueue("first", &command(500), "continue_current")
+            .unwrap();
+        assert!(
+            inbox.outcomes_since(start).unwrap().is_empty(),
+            "queued is not an outcome"
+        );
+
+        inbox
+            .materialize_next(&command_path, &meta_path, "test", None)
+            .unwrap();
+        inbox.observe_claim(&command(500), false, None).unwrap();
+        inbox.observe_claim(&command(500), true, None).unwrap();
+        let outcomes: Vec<&str> = inbox
+            .outcomes_since(start)
+            .unwrap()
+            .into_iter()
+            .map(|step| {
+                assert_eq!(
+                    (step.command_seq, step.intent_id.as_str()),
+                    (500, "cmd-500:item:1")
+                );
+                step.outcome
+            })
+            .collect();
+        assert_eq!(outcomes, ["delivered", "claimed", "answered"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // A later item waits for the reply to an earlier item's finished turn,
+    // but not for good when that turn never records one.
+    #[test]
+    fn a_finished_turn_without_a_recorded_reply_stops_holding_the_next_item() {
+        fn next_after_finished_turn(name: &str, finished_ago: f64) -> Option<Dict> {
+            let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+            let (command_path, meta_path) = (path("voice_cmd_ready"), path("voice_cmd_ready.meta"));
+            let options = InboxOptions {
+                provider_turn_projection_path: Some(path("provider_turns.json")),
+                ..InboxOptions::default()
+            };
+            let inbox = IntentInbox::open(&path("inbox.sqlite3"), options).unwrap();
+            let first = command(700);
+            let mut second = command(700);
+            second.insert("intent_id", "cmd-700:item:2");
+            second.insert("within_turn_order", 2);
+            inbox.enqueue("first", &first, "continue_current").unwrap();
+            inbox
+                .enqueue("second", &second, "continue_current")
+                .unwrap();
+            inbox
+                .materialize_next(&command_path, &meta_path, "test", None)
+                .unwrap()
+                .unwrap();
+            fs::remove_file(&command_path).unwrap();
+            fs::remove_file(&meta_path).unwrap();
+            assert!(inbox.observe_claim(&first, true, None).unwrap());
+
+            // The first item's turn finishes without recording its reply.
+            let broker = broker::ProviderTurnBroker::open(
+                &path("inbox.sqlite3"),
+                Some(&path("provider_turns.json")),
+            )
+            .unwrap();
+            let mut turn = Dict::new();
+            for (field, value) in [
+                ("app_session_id", "app"),
+                ("recovery_generation", "generation"),
+                ("actor_role", "foreground_pm"),
+                ("foreground_gate_handle", "gate"),
+                ("session_id", "native"),
+                ("turn_id", "turn-700"),
+                ("intent_id", "cmd-700:item:1"),
+                ("relay_command_id", "cmd-700"),
+            ] {
+                turn.insert(field, value);
+            }
+            turn.insert("relay_command_seq", 700);
+            let finished = database::now() - finished_ago;
+            broker
+                .activate(&turn, Some(finished - 1.0), "test")
+                .unwrap();
+            assert!(
+                broker
+                    .transition(
+                        &turn,
+                        TurnState::CompletedFinal,
+                        "provider_stop",
+                        "provider_stop",
+                        Some(finished),
+                        None
+                    )
+                    .unwrap()
+            );
+            let next = inbox
+                .materialize_next(&command_path, &meta_path, "test", None)
+                .unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            next
+        }
+
+        assert!(
+            next_after_finished_turn("reply-pending", 1.0).is_none(),
+            "a just-finished turn's reply may still be on its way"
+        );
+        let released = next_after_finished_turn("reply-never-recorded", 60.0);
+        assert_eq!(released.unwrap().string("intent_id"), "cmd-700:item:2");
     }
 
     // A session that ended holding a claimed command no longer holds the

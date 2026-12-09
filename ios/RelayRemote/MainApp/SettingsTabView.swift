@@ -147,12 +147,14 @@ private struct SettingsContent: View {
                              selection: $triggerAgent)
             }
             SettingsRow {
-                SegmentedRow(title: "Replies", subtitle: "Auto-play speaks replies as they arrive.",
-                             options: [("Auto-play", PlaybackMode.autoPlay), ("Queue", PlaybackMode.onDemand)],
-                             selection: Bindable(model).playbackMode)
+                // Off queues replies until you press Play.
+                ToggleRow(title: "Auto-play replies",
+                          subtitle: "Speaks replies as they arrive. Off, they wait for Play.",
+                          isOn: Binding(get: { model.playbackMode == .autoPlay },
+                                        set: { model.playbackMode = $0 ? .autoPlay : .onDemand }))
             }
             SettingsRow {
-                // RR-568: on sets Replies to Auto-play; Queue turns it off.
+                // RR-568: on turns Auto-play on; turning Auto-play off turns it off.
                 ToggleRow(title: "Background playback",
                           subtitle: "Speaks replies when you're in another app or the phone is locked.",
                           isOn: Bindable(model).backgroundPlayback)

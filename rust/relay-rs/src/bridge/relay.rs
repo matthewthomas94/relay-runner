@@ -3,7 +3,7 @@
 //! `ensure_fifo`, `open_fifo`, `_start_intent_inbox_pump`, `_tts_fifo_reader`
 //! and `_run_relay`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -254,6 +254,7 @@ fn pump_once(bridge: &Bridge) {
         "shared-ready-file",
     );
     log_held_commands(&inbox);
+    log_delivery_outcomes(&inbox);
     let _guard = store::voice_state_lock();
     if let Err(error) = store::sync_deliverable_state(&settings.command_state_file, &inbox) {
         eprintln!("[voice_bridge] Could not sync intent inbox state: {error}");
@@ -349,6 +350,51 @@ fn log_held_commands(inbox: &IntentInbox) {
                 "[voice_bridge] Command seq={seq} for session={session_key} has waited {age:.0}s \
                  to be delivered; focused={}",
                 targets::focused_key().unwrap_or_default()
+            );
+        }
+    }
+}
+
+/// Logs what happens to each voice command as it happens: delivered to a
+/// session, claimed, answered, cancelled or held for review. Checks once a
+/// second and logs each step once.
+fn log_delivery_outcomes(inbox: &IntentInbox) {
+    static LAST_CHECK: LazyLock<Mutex<Option<f64>>> = LazyLock::new(Mutex::default);
+    static LOGGED: LazyLock<Mutex<BTreeMap<(String, &'static str), f64>>> =
+        LazyLock::new(Mutex::default);
+    let now = crate::support::now();
+    let since = {
+        let mut last = LAST_CHECK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(checked) = *last else {
+            // Starts from now, not from the inbox's history.
+            *last = Some(now);
+            return;
+        };
+        if now - checked < 1.0 {
+            return;
+        }
+        *last = Some(now);
+        // Overlap the last check so a step written just before it isn't missed.
+        checked - 5.0
+    };
+    let Ok(outcomes) = inbox.outcomes_since(since) else {
+        return;
+    };
+    let mut logged = LOGGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Only steps inside the look-back can come up again.
+    logged.retain(|_, at| *at >= since);
+    for step in outcomes {
+        if logged
+            .insert((step.intent_id.clone(), step.outcome), step.at)
+            .is_none()
+        {
+            eprintln!(
+                "[voice_bridge] Command seq={} intent={} {}; session={}",
+                step.command_seq, step.intent_id, step.outcome, step.session_key
             );
         }
     }
