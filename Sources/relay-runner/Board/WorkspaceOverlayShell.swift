@@ -136,7 +136,7 @@ enum WorkspaceNavigationStyle {
     static let verticalPadding: CGFloat = 4
     static let cornerRadius: CGFloat = GraphicalTheme.radiusS
     static let iconTextSpacing: CGFloat = 6
-    /// Lucide icons sit at 1em of the tab label.
+    /// Icons sit at 1em of the tab label.
     static let iconSize: CGFloat = AppTypography.definition(for: .menuTab).size
     static let systemFocusEffectDisabled = true
     static let activeTextOpacity: Double = 0.98
@@ -353,7 +353,7 @@ private struct WorkspaceWindowLight: View {
 
     var body: some View {
         Button(action: action) {
-            // Lucide draws inside a padded 24-unit box, so the glyphs match
+            // Rune draws inside a padded 24-unit box, so the glyphs match
             // the system's at these sizes.
             LucideImage(kind.icon, size: size.width * (kind == .fullScreen ? 0.55 : 0.8))
                 .foregroundStyle(Color.black.opacity(0.55))

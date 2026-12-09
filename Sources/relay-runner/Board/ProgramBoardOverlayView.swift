@@ -1726,7 +1726,7 @@ private struct ProgramProjectCard: View {
     }
 }
 
-/// A grid of every bundled Lucide icon, for choosing a project's icon.
+/// A grid of every bundled icon, for choosing a project's icon.
 private struct ProgramProjectIconPicker: View {
     let selection: LucideIcon
     let onSelect: (LucideIcon) -> Void
@@ -4894,7 +4894,7 @@ struct ProgramWorkspaceActionButton: View {
             action: action,
             label: {
             HStack(alignment: .center, spacing: 6) {
-                // Lucide icons sit at 1em of the label.
+                // Icons sit at 1em of the label.
                 if let icon {
                     LucideImage(icon, size: AppTypography.definition(for: labelRole).size)
                 }

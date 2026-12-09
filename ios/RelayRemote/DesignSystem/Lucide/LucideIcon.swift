@@ -1,11 +1,11 @@
 import SwiftUI
 
 // A copy of the desktop renderer, Sources/relay-runner/Board/LucideIcon.swift.
-// Renders the Lucide icons in LucideIcons.generated.swift (made by
+// Renders the Rune icons in LucideIcons.generated.swift (made by
 // ios/scripts/generate-lucide-icons.py) in the Graphical kit's outlined style:
 // a 1.5-point stroke at every icon size, round caps and joins, no fill.
 
-/// One SVG child element of a Lucide icon, in the 24×24 viewBox.
+/// One SVG element of a Rune icon, in the 24×24 viewBox.
 enum LucideElement {
     case path(String)
     case circle(cx: CGFloat, cy: CGFloat, r: CGFloat)
@@ -16,13 +16,12 @@ enum LucideElement {
     /// Flat x, y pairs.
     case polyline([CGFloat])
     case polygon([CGFloat])
-    /// An element Lucide fills with `currentColor` as well as stroking, such as
-    /// the dot in key-round.
+    /// An element Rune fills instead of stroking, such as the dot in tag.
     indirect case filled(LucideElement)
 }
 
-/// An icon's outline in viewBox units: every element is stroked, and the
-/// `filled` ones are also filled.
+/// An icon's outline in viewBox units: the `filled` elements are filled and
+/// every other element is stroked.
 struct LucideGeometry {
     var stroke = Path()
     var fill = Path()
@@ -69,8 +68,7 @@ extension LucideGeometry {
             try add(inner, filled: true)
             return
         }
-        stroke.addPath(shape)
-        if filled { fill.addPath(shape) }
+        if filled { fill.addPath(shape) } else { stroke.addPath(shape) }
     }
 }
 
@@ -83,19 +81,19 @@ extension LucideIcon {
             do {
                 return (icon, try LucideGeometry(elements: icon.elements))
             } catch {
-                assertionFailure("Lucide icon \(icon.rawValue): \(error)")
+                assertionFailure("Icon \(icon.rawValue): \(error)")
                 return (icon, LucideGeometry())
             }
         }
     )
 }
 
-/// A Lucide icon's outline, aspect-fitted from the 24×24 viewBox into the
-/// shape's rect. `LucideImage` strokes it with Lucide's styling.
+/// An icon's outline, aspect-fitted from the 24×24 viewBox into the shape's
+/// rect. `LucideImage` strokes it round, as Rune does.
 struct LucideShape: Shape {
     let icon: LucideIcon
-    /// `true` gives only the elements Lucide also fills, such as the dot in
-    /// key-round; `false` gives every element, for stroking.
+    /// `true` gives only the elements Rune fills, such as the dot in tag;
+    /// `false` gives the others, for stroking.
     var filledElementsOnly = false
 
     func path(in rect: CGRect) -> Path {
@@ -112,7 +110,7 @@ struct LucideShape: Shape {
     }
 }
 
-/// A Lucide icon in a fixed `size`×`size` frame, coloured by the inherited
+/// A bundled icon in a fixed `size`×`size` frame, coloured by the inherited
 /// `foregroundStyle`. For an inline control icon pass the label's font size.
 /// It is hidden from accessibility: label the control that contains it.
 struct LucideImage: View {

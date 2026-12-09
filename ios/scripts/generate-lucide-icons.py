@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the Lucide icon data for the Relay Remote iPhone app.
+"""Generate the icon data for the Relay Remote iPhone app, from Rune Icons.
 
 Reuses the desktop generator, scripts/generate-lucide-icons.py: the same
-pinned Lucide release, the same SVG validation and the same Swift output, with
-the iPhone's own icon list. Writes
+pinned Rune Icons commit, the same SVG validation and the same Swift output,
+with the iPhone's own icon list. Writes
 ios/RelayRemote/DesignSystem/Lucide/LucideIcons.generated.swift; the renderer is
 LucideIcon.swift beside it, a copy of the desktop's.
 
@@ -21,43 +21,42 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 DESKTOP = ROOT / "scripts/generate-lucide-icons.py"
 OUTPUT = ROOT / "ios/RelayRemote/DesignSystem/Lucide/LucideIcons.generated.swift"
 
-# Every icon the iPhone designs use (docs/design/relay-remote-ios), alphabetical.
-ICONS = [
-    "arrow-right",
-    "arrow-up",
-    "audio-lines",
-    "bell",
-    "camera",
-    "check",
-    "chevron-down",
-    "chevron-right",
-    "clipboard-paste",
-    "copy",
-    "download",
-    "external-link",
-    "file",
-    "key-round",
-    "laptop",
-    "link",
-    "paperclip",
-    "mic",
-    "play",
-    "power",
-    "qr-code",
-    "refresh-cw",
-    "rotate-ccw",
-    "settings",
-    "share",
-    "speech",
-    "square",
-    "square-kanban",
-    "ticket",
-    "triangle-exclamation-point",
-    "users",
-    "wifi",
-    "wifi-off",
-    "x",
-]
+# Every icon the iPhone designs use (docs/design/relay-remote-ios), alphabetical,
+# each with the Rune outline icon it draws, as in the desktop generator.
+ICONS = {
+    "arrow-right": "arrows/arrow-right",
+    "arrow-up": "arrows/arrow-up",
+    "audio-lines": "metrics/activity",
+    "camera": "playback/camera",
+    "check": "indicators/check",
+    "chevron-down": "arrows/chevron-down",
+    "chevron-right": "arrows/chevron-right",
+    "clipboard-paste": "documents/clipboard",
+    "copy": "code/copy",
+    "download": "arrows/arrow-down-to-line",
+    "external-link": "indicators/square-arrow-out-up-right",
+    "file": "documents/file",
+    "key-round": "identity/lock",
+    "laptop": "gadgets/laptop",
+    "link": "code/link",
+    "mic": "playback/mic",
+    "paperclip": "documents/paperclip",
+    "play": "playback/play",
+    "power": "other/zap",
+    "qr-code": "layouts/grid-2x2",
+    "refresh-cw": "schedule/refresh-cw",
+    "rotate-ccw": "arrows/rotate-ccw",
+    "settings": "tools/settings",
+    "share": "tools/share-2",
+    "square": "indicators/square-stop",
+    "square-kanban": "layouts/kanban",
+    "ticket": "money/tag",
+    "triangle-exclamation-point": "indicators/triangle-alert",
+    "users": "identity/users",
+    "wifi": "other/wifi",
+    "wifi-off": "other/wifi-low",
+    "x": "indicators/x",
+}
 
 
 def main() -> int:

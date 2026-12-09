@@ -9,7 +9,7 @@ final class ProjectIconStore {
     static let defaultIcon: LucideIcon = .layers
 
     @ObservationIgnored private let fileURL: URL
-    /// Lucide icon names by normalized project path.
+    /// Icon names (`LucideIcon` raw values) by normalized project path.
     private var iconNames: [String: String]
 
     init(fileURL: URL = ProjectIconStore.defaultFileURL) {
