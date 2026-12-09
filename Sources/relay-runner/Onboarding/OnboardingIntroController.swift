@@ -217,7 +217,17 @@ enum OnboardingIntroPromptCopy {
     }
 
     static func agentLogin(_ presentation: OnboardingAgentLoginPromptPresentation) -> String {
-        "\(signInTitle(presentation.provider)) /"
+        presentation.signedIn
+            ? "\(signedInTitle(presentation.provider)) /"
+            : "\(signInTitle(presentation.provider)) /"
+    }
+
+    /// Signed in already, the title says so; the subtitle offers the choice.
+    static func signedInTitle(_ provider: GeneralConfig.AgentProvider) -> String {
+        switch provider {
+        case .claude: return "Signed in to Claude"
+        case .codex: return "Signed in with ChatGPT"
+        }
     }
 
     /// RR-572: Codex signs in with a ChatGPT account, so it says so.
@@ -2209,10 +2219,12 @@ struct OnboardingIntroAgentLoginPromptView: View {
 
     static let signInAgainTitle = "Sign in again"
 
+    static let signedInSubtitle = "Continue with this account, or sign in again to use another."
+
     /// RR-514: the step's one line under the title. A failed attempt puts its
     /// reason here in place of the subtitle; nothing else is shown.
     static func subtitle(for presentation: OnboardingAgentLoginPromptPresentation) -> String? {
-        guard !presentation.signedIn else { return nil }
+        if presentation.signedIn { return signedInSubtitle }
         if presentation.retry, let message = presentation.message {
             return message
         }
@@ -2241,9 +2253,6 @@ struct OnboardingIntroAgentLoginPromptView: View {
                 ZStack {
                     if presentation.signedIn {
                         VStack(spacing: 24) {
-                            Text("Signed in.")
-                                .font(AppTypography.font(.body))
-                                .foregroundStyle(.white.opacity(0.72))
                             if let continueAction {
                                 OnboardingIntroWhiteActionButton(title: "Continue", action: continueAction)
                             }

@@ -4234,6 +4234,26 @@ final class OnboardingIntroTests: XCTestCase {
         XCTAssertEqual(intro.continueWithoutSignInOffered.last, true, "Finish later, never Sign in later")
     }
 
+    func testFinishSetupOnAnOnboardedMacSkipsSignInAndInstallsOnlyWhatIsMissing() throws {
+        OnboardingResumeState.clear()
+        let directory = try makeFlagDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flagURLs = OnboardingFlagURLs.testURLs(in: directory)
+        try Data().write(to: flagURLs.onboarded)
+        try Data().write(to: flagURLs.agentChoice)
+        let intro = CapturingIntroPresenter()
+        let installer = FakeRuntimeInstaller(installStatus: .succeeded)
+        let controller = makeAlreadySetUpController(
+            flagURLs: flagURLs, intro: intro, installer: installer, registryV2: false
+        )
+
+        controller.resumeSetup(at: .voiceSetup)
+        waitForMainQueue(after: 0.1)
+
+        XCTAssertEqual(installer.reinstalls, [false], "Finish setup installs only what is missing")
+        XCTAssertTrue(intro.loginPrompts.isEmpty, "signed in already, Finish setup moves past sign-in")
+    }
+
     func testSignInStepShowsOnlyItsSubtitleUntilAnAttemptFails() throws {
         for (provider, subtitle) in [
             (GeneralConfig.AgentProvider.claude, "Your browser opens; pick the account with your Pro or Max plan."),
@@ -4248,19 +4268,25 @@ final class OnboardingIntroTests: XCTestCase {
                 retry: true
             )
             XCTAssertEqual(OnboardingIntroAgentLoginPromptView.subtitle(for: failed), "Gate detail.")
+            // Signed in: title, subtitle, actions, like every other step.
             let signedIn = OnboardingAgentLoginPromptPresentation(provider: provider, signedIn: true, message: nil)
-            XCTAssertNil(OnboardingIntroAgentLoginPromptView.subtitle(for: signedIn))
+            XCTAssertEqual(OnboardingIntroAgentLoginPromptView.subtitle(for: signedIn),
+                           OnboardingIntroAgentLoginPromptView.signedInSubtitle)
+            XCTAssertFalse(OnboardingIntroPromptCopy.agentLogin(signedIn).hasPrefix("Sign in"))
         }
+        XCTAssertEqual(OnboardingIntroPromptCopy.agentLogin(
+            OnboardingAgentLoginPromptPresentation(provider: .claude, signedIn: true, message: nil)
+        ), "Signed in to Claude /")
         XCTAssertEqual(OnboardingFinishLaterButton.title, "Finish later")
 
-        // Besides the title, the step's only copy is that one line (or
-        // "Signed in."), the sign-in button and Finish later. RR-620: signed
-        // in, it shows Continue and Sign in again.
+        // Besides the title, the step's only copy is its subtitle, the
+        // sign-in button and Finish later. RR-620: signed in, it shows
+        // Continue and Sign in again.
         let source = try onboardingIntroSource()
         let start = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginPromptView: View"))
         let end = try XCTUnwrap(source.range(of: "struct OnboardingIntroAgentLoginTerminalView", range: start.upperBound..<source.endIndex))
         let view = String(source[start.upperBound..<end.lowerBound])
-        XCTAssertEqual(view.components(separatedBy: "Text(").count - 1, 2)
+        XCTAssertEqual(view.components(separatedBy: "Text(").count - 1, 1)
         XCTAssertEqual(view.components(separatedBy: "OnboardingIntroWhiteActionButton(").count - 1, 2)
         XCTAssertEqual(view.components(separatedBy: "OnboardingFinishLaterButton(").count - 1, 1)
         XCTAssertEqual(view.components(separatedBy: "Button(Self.signInAgainTitle").count - 1, 1)

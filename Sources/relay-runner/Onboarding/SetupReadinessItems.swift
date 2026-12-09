@@ -206,7 +206,10 @@ enum SetupReadinessItems {
     static func orchestrator() -> SetupItem {
         SetupItem(id: .orchestrator, title: "Relay background service", order: 60, resumeStep: .voiceSetup,
                   makeProbe: {
-            { RelaySetupInstaller.orchestratorReady ? .ready : .missing(nil) }
+            {
+                RelaySetupInstaller.orchestratorReady(grace: RelaySetupInstaller.orchestratorRestartGrace)
+                    ? .ready : .missing(nil)
+            }
         })
     }
 
