@@ -84,7 +84,7 @@ Every user-facing control, and its headless route. "Orchestrator" means `mcp__re
 | Settings | Every setting value, agent work styles | `get_settings`, `set_settings` |
 | Settings | Relay Remote Pair, Allow, Deny, Unpair | `relay_remote_*` |
 | Settings | Relay Remote Tailscale, Login Items and Sharing buttons | UI-only: they open other apps or System Settings for the user. |
-| Settings | Voice preview, Clear All Takes | UI-only: an audible preview is for the user's ears; Clear All Takes has no tool yet. |
+| Settings | Voice preview, Clear all takes | UI-only: an audible preview is for the user's ears; Clear all takes has no tool yet. |
 | Settings | Personal file storage (GitHub sign-in, connect, approve and sync, disconnect) | UI-only: GitHub sign-in is the user's own browser authorization, and uploads need the user's approval. |
 | Settings | Remove project | No tool yet; a follow-up. |
 

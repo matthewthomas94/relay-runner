@@ -685,6 +685,8 @@ struct ProgramBoardOverlayView: View {
                         },
                         onCommit: onCreateCommit,
                         onCancel: onCreateCancel,
+                        errorMessage: model.creatingErrorMessage,
+                        isSaving: model.ticketSaveInFlight,
                         chooseImages: onChooseTicketImages
                     )
                 }
@@ -711,6 +713,7 @@ struct ProgramBoardOverlayView: View {
                         onCancel: onEditCancel,
                         onDelete: onDelete,
                         errorMessage: model.editingErrorMessage,
+                        isSaving: model.ticketSaveInFlight,
                         chooseImages: onChooseTicketImages
                     )
                 }
@@ -990,14 +993,20 @@ private struct ProgramDragPreviewLayer: View {
                 isHovered: false,
                 onSelect: {}
             )
+            .accessibilityHidden(true)
             .frame(width: 246)
             .opacity(0.95)
-            .scaleEffect(1.03)
-            .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 14)
+            // RR-622: a released card lands at rest size as it reaches its place.
+            .scaleEffect(drag.isSettling ? 1 : 1.03)
+            .shadow(color: Color.black.opacity(drag.isSettling ? 0 : 0.55), radius: 22, x: 0, y: 14)
             .position(drag.cardCenter)
             .allowsHitTesting(false)
             .transaction { transaction in
-                transaction.animation = nil
+                // The card follows the pointer exactly; only its flight
+                // home after the release is animated.
+                if !drag.isSettling {
+                    transaction.animation = nil
+                }
             }
         }
     }
@@ -1264,7 +1273,7 @@ private struct ProgramBoardContent: View {
                     theme: model.theme,
                     onRefresh: nil,
                     onDismiss: onDismiss,
-                    primaryActionTitle: "Add Existing Project",
+                    primaryActionTitle: "Add existing project",
                     primaryAction: onAddExistingProject,
                     secondaryActionTitle: "Create Project",
                     secondaryAction: onCreateProject
@@ -1538,6 +1547,10 @@ private struct ProgramAddProjectMenu: View {
         .buttonStyle(.graphicalPress)
         .fixedSize()
         .focusEffectDisabled(SettingsLayout.systemFocusEffectDisabled)
+        .keyboardFocusRing(
+            RoundedRectangle(cornerRadius: SharedActionButtonMetrics.cornerRadius, style: .continuous),
+            isInset: false
+        )
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: presentation.animationDuration), value: presentation)
         .programButtonCursor(enabled: true)
@@ -1594,7 +1607,7 @@ private struct ProgramProjectCard: View {
             selected: isSelected,
             isHovered: isHovered,
             // A clicked row never keeps a focus ring: deselecting returns it
-            // to no background.
+            // to no background. The keyboard's ring is drawn over the row.
             isFocused: false,
             reduceMotion: reduceMotion
         )
@@ -1648,6 +1661,7 @@ private struct ProgramProjectCard: View {
         .animation(presentation.animationDuration > 0 ? RelayMotion.hover : nil, value: presentation)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isSelected)
         .focusEffectDisabled(true)
+        .keyboardFocusRing(shape)
         .onHover { isHovered = isEnabled && $0 }
         .programButtonCursor(enabled: isEnabled)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -2026,9 +2040,11 @@ private struct DraggableProgramWorkCard: View {
     let onSelect: () -> Void
     let onDrop: (_ item: ProgramStatusItem, _ sourceLane: ProgramBoardLane, _ targetLane: ProgramBoardLane) -> Void
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Held by the pointer, or let go and still travelling to its place.
     private var isBeingDragged: Bool {
-        model.dragItemID == item.id
+        model.dragItemID == item.id || model.dragPreview?.item.id == item.id
     }
 
     private var canDrag: Bool {
@@ -2068,6 +2084,19 @@ private struct DraggableProgramWorkCard: View {
                     onCancelled: cancelDrag
                 )
             )
+            // RR-622: the pointer layer above takes every click, so the card
+            // is a button to the keyboard and to VoiceOver in its own right.
+            .focusable(interactions: .activate)
+            .focusEffectDisabled(true)
+            .keyboardFocusRing(
+                RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.columnCornerRadius)
+            )
+            .onKeyPress(.return) { onSelect(); return .handled }
+            .onKeyPress(.space) { onSelect(); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.programCardAccessibilityLabel)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, onSelect)
             .notchHint("Open ticket details")
     }
 
@@ -2097,11 +2126,13 @@ private struct DraggableProgramWorkCard: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
+            // A card still settling from the last drag gives way to this one.
             if model.dragItemID == nil {
                 model.beginDrag(
                     item: item,
                     sourceLane: lane,
                     location: location,
+                    startLocation: startLocation,
                     cardCenterOffset: cardCenterOffset,
                     target: target
                 )
@@ -2115,21 +2146,60 @@ private struct DraggableProgramWorkCard: View {
         guard model.dragItemID == item.id else { return }
         if canDrag, let target = model.dragTarget, target.isValid {
             onDrop(item, lane, target.lane)
-        }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            model.endDrag()
+            releaseDrag(into: target.lane)
+        } else {
+            releaseDrag(into: nil)
         }
     }
 
     private func cancelDrag() {
         guard model.dragItemID == item.id else { return }
+        releaseDrag(into: nil)
+    }
+
+    /// RR-622: the released card travels to its place in `lane`, or with no
+    /// lane back to where the drag began, instead of blinking there.
+    private func releaseDrag(into lane: ProgramBoardLane?) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            model.endDrag()
+        guard !reduceMotion else {
+            withTransaction(transaction) {
+                model.endDrag()
+            }
+            return
         }
+        withTransaction(transaction) {
+            model.releaseDrag()
+        }
+        let itemID = item.id
+        let model = model
+        // The lane lays the dropped card out over the next frames; its place
+        // is only known then. A card that never mounts, in a lane scrolled
+        // away from it, goes from where it was released.
+        func settle(attemptsLeft: Int) {
+            // A drag begun meanwhile has taken the preview over.
+            guard model.dragItemID == nil,
+                  let released = model.dragPreview,
+                  released.item.id == itemID, !released.isSettling else { return }
+            var destination: CGPoint?
+            if let lane {
+                destination = model.settledCardCenter(itemID: itemID, lane: lane)
+                guard destination != nil else {
+                    if attemptsLeft > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) {
+                            settle(attemptsLeft: attemptsLeft - 1)
+                        }
+                    } else {
+                        model.endDrag()
+                    }
+                    return
+                }
+            }
+            withAnimation(RelayMotion.changeCurve.animation(duration: ProgramBoardViewModel.dragSettleDuration)) {
+                model.settleDrag(to: destination)
+            }
+        }
+        DispatchQueue.main.async { settle(attemptsLeft: 4) }
     }
 
 }
@@ -2721,7 +2791,7 @@ private struct ProgramNoteDetailPanel: View {
                 ProgramDetailActionButton(
                     icon: .notebookText, title: "View note",
                     disabled: !detail.canViewNote,
-                    help: detail.canViewNote ? "View full note" : "No note text yet"
+                    help: detail.canViewNote ? "View full note" : "No text yet"
                 ) {
                     onViewNote()
                 }
@@ -2730,14 +2800,14 @@ private struct ProgramNoteDetailPanel: View {
                     help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
                     action: onDelete
                 )
-                ProgramDetailActionButton(
+                ProgramCopyActionButton(
                     icon: .copy, title: "Copy note",
                     disabled: !detail.canCopyNote,
                     help: "Copy Markdown"
                 ) {
                     detail.copyNote()
                 }
-                ProgramDetailActionButton(
+                ProgramCopyActionButton(
                     icon: .fileText, title: "Copy transcript",
                     disabled: !detail.canCopyTranscript,
                     help: detail.canCopyTranscript ? "Copy transcript text" : "No transcript yet"
@@ -3812,6 +3882,69 @@ struct ProgramDetailActionButton: View {
     }
 }
 
+/// RR-622: a Copy button that says "Copied" for a moment once the text is on
+/// the clipboard, as the notch's snippet card does. Both labels reserve the
+/// width, so the buttons beside it never shift.
+struct ProgramCopyActionButton: View {
+    static let copiedTitle = "Copied"
+    static let copiedDuration: TimeInterval = 1.6
+
+    let icon: LucideIcon
+    let title: String
+    let disabled: Bool
+    let help: String
+    /// Whether the text reached the clipboard.
+    let copy: () -> Bool
+
+    @State private var copied = false
+    @State private var copiedReset: DispatchWorkItem?
+
+    static func label(title: String, copied: Bool) -> String {
+        copied ? copiedTitle : title
+    }
+
+    var body: some View {
+        SharedActionButtonChrome(
+            prominence: .secondary,
+            isEnabled: !disabled,
+            accessibilityLabel: Self.label(title: title, copied: copied),
+            helpText: help,
+            palette: .settingsSecondary,
+            action: press,
+            label: {
+                HStack(alignment: .center, spacing: 6) {
+                    RelaySwap(copied) { copied in
+                        LucideImage(copied ? .check : icon, size: AppTypography.definition(for: .action).size)
+                    }
+                    ZStack(alignment: .leading) {
+                        Text(title).hidden()
+                        Text(Self.copiedTitle).hidden()
+                        RelaySwap(Self.label(title: title, copied: copied), style: .text, alignment: .leading) { label in
+                            Text(label)
+                        }
+                    }
+                    .font(AppTypography.font(.action))
+                    .lineLimit(1)
+                }
+            }
+        )
+        .programButtonCursor(enabled: !disabled)
+        .onDisappear {
+            copiedReset?.cancel()
+            copiedReset = nil
+        }
+    }
+
+    private func press() {
+        guard copy() else { return }
+        copied = true
+        copiedReset?.cancel()
+        let reset = DispatchWorkItem { copied = false }
+        copiedReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedDuration, execute: reset)
+    }
+}
+
 private struct ProgramTicketEditModal: View {
     let draft: ProgramBoardEditDraft
     let makeRequest: (
@@ -3827,6 +3960,8 @@ private struct ProgramTicketEditModal: View {
     let onCancel: () -> Void
     let onDelete: (ProgramBoardDeleteRequest) -> Void
     let errorMessage: String?
+    /// RR-622: the save is waiting on the daemon.
+    let isSaving: Bool
     let chooseImages: (@escaping ([URL]) -> Void) -> Void
 
     @State private var title: String
@@ -3852,6 +3987,7 @@ private struct ProgramTicketEditModal: View {
         onCancel: @escaping () -> Void,
         onDelete: @escaping (ProgramBoardDeleteRequest) -> Void,
         errorMessage: String?,
+        isSaving: Bool,
         chooseImages: @escaping (@escaping ([URL]) -> Void) -> Void
     ) {
         self.draft = draft
@@ -3860,6 +3996,7 @@ private struct ProgramTicketEditModal: View {
         self.onCancel = onCancel
         self.onDelete = onDelete
         self.errorMessage = errorMessage
+        self.isSaving = isSaving
         self.chooseImages = chooseImages
         self._title = State(initialValue: draft.title)
         self._status = State(initialValue: draft.status)
@@ -3963,11 +4100,13 @@ private struct ProgramTicketEditModal: View {
                 )
                 .keyboardShortcut(.cancelAction)
                 ProgramWorkspaceActionButton(
-                    title: "Save",
+                    title: isSaving ? "Saving…" : "Save",
                     icon: .check,
-                    isEnabled: currentRequest != nil,
+                    isEnabled: currentRequest != nil && !isSaving,
                     accessibilityLabel: "Save ticket changes",
-                    help: currentRequest == nil ? "Complete required fields" : "Save ticket changes",
+                    help: isSaving
+                        ? "Saving ticket changes"
+                        : currentRequest == nil ? "Complete required fields" : "Save ticket changes",
                     action: {
                         if let request = currentRequest {
                             onCommit(request)
@@ -4095,7 +4234,12 @@ private struct ProgramTicketCreateModal: View {
     ) -> ProgramBoardCreateRequest?
     let onCommit: (ProgramBoardCreateRequest) -> Void
     let onCancel: () -> Void
+    /// RR-622: why the last save failed; the draft keeps its text.
+    let errorMessage: String?
+    /// RR-622: the save is waiting on the daemon.
+    let isSaving: Bool
     let chooseImages: (@escaping ([URL]) -> Void) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selectedProjectPath: String?
     @State private var title: String
@@ -4115,6 +4259,8 @@ private struct ProgramTicketCreateModal: View {
         ) -> ProgramBoardCreateRequest?,
         onCommit: @escaping (ProgramBoardCreateRequest) -> Void,
         onCancel: @escaping () -> Void,
+        errorMessage: String?,
+        isSaving: Bool,
         chooseImages: @escaping (@escaping ([URL]) -> Void) -> Void
     ) {
         self.draft = draft
@@ -4122,6 +4268,8 @@ private struct ProgramTicketCreateModal: View {
         self.makeRequest = makeRequest
         self.onCommit = onCommit
         self.onCancel = onCancel
+        self.errorMessage = errorMessage
+        self.isSaving = isSaving
         self.chooseImages = chooseImages
         self._selectedProjectPath = State(initialValue: draft.selectedProjectPath)
         self._title = State(initialValue: "")
@@ -4180,6 +4328,12 @@ private struct ProgramTicketCreateModal: View {
                 }
             }
 
+            if let errorMessage {
+                ProgramErrorStrip(message: errorMessage)
+                    .accessibilityLabel("Ticket save failed. \(errorMessage)")
+                    .transition(.relayElement)
+            }
+
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 ProgramWorkspaceActionButton(
@@ -4192,11 +4346,13 @@ private struct ProgramTicketCreateModal: View {
                 )
                 .keyboardShortcut(.cancelAction)
                 ProgramWorkspaceActionButton(
-                    title: "Save",
+                    title: isSaving ? "Saving…" : "Save",
                     icon: .check,
-                    isEnabled: canSave,
+                    isEnabled: canSave && !isSaving,
                     accessibilityLabel: "Save new ticket",
-                    help: canSave ? "Save new ticket" : "Complete required fields",
+                    help: isSaving
+                        ? "Saving new ticket"
+                        : canSave ? "Save new ticket" : "Complete required fields",
                     action: {
                         if let request = makeRequest(selectedProjectPath, title, description, executionMode, imageURLs) {
                             onCommit(request)
@@ -4207,6 +4363,7 @@ private struct ProgramTicketCreateModal: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: errorMessage)
         .programTicketPanelChrome()
     }
 
@@ -4364,7 +4521,7 @@ private struct ProgramStatePanel: View {
     var primaryActionTitle: String? = nil
     var primaryAction: (() -> Void)? = nil
     var primaryActionIcon: LucideIcon = .folderPlus
-    var primaryActionHelp = "Add existing repository"
+    var primaryActionHelp = "Add existing project"
     var secondaryActionTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var diagnosticsPreview: RelaySupportBundlePreview? = nil
@@ -4681,6 +4838,8 @@ struct ProgramSessionPrimaryButton: View {
         .foregroundStyle(GraphicalTheme.onPrimaryAction)
         .background(shape.fill(BoardDarkSurfaceStyle.primaryActionFill))
         .clipShape(shape)
+        // RR-622: across the white button's edge, where the dark bar shows it.
+        .keyboardFocusRing(shape, isInset: false)
         .fixedSize()
         .animation(reduceMotion ? nil : RelayMotion.hover, value: isHovered)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isEnabled)

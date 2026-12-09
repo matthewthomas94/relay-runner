@@ -305,7 +305,7 @@ final class SettingsInputControlsTests: XCTestCase {
             SettingsSection("Playback") {
                 SettingsControlRow("Playback Mode") {
                     SettingsSegmentedPicker("Playback Mode", selection: .constant(false), options: [
-                        (label: "Auto-play", value: true),
+                        (label: "Autoplay", value: true),
                         (label: "Queue", value: false),
                     ])
                 }

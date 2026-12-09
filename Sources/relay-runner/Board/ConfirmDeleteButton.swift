@@ -55,7 +55,7 @@ struct ConfirmDeleteButton: View {
             prominence: .danger,
             isEnabled: !disabled,
             accessibilityLabel: confirmation.isArmed ? "Confirm delete" : Self.title,
-            helpText: confirmation.isArmed ? "Press again to delete" : help,
+            helpText: confirmation.isArmed ? "Press again" : help,
             palette: .settingsDanger,
             action: press,
             onFocusChange: { focused in

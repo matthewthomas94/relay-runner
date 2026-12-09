@@ -446,6 +446,8 @@ final class AppState {
     /// RR-534: the agent started for a phone message and the context focused before it.
     @ObservationIgnored private var remoteStartFocusRestore: (agent: SessionAgent, contextID: String)?
     private var sttPollTimer: Timer?
+    /// RR-622: one pass of the STT poll; nil while the overlay is stopped.
+    @ObservationIgnored private var sttPollPass: (() -> Void)?
     private var notchActivityPollingActive = false
     private var notchActivityRunStates: [RunState] = []
     private var notchActivityTickets: [Ticket] = []
@@ -464,6 +466,7 @@ final class AppState {
         didSet {
             syncNotchStatusSurface()
             syncCommandCaptureOwnership()
+            updateSTTPollTimer()
         }
     }
     @ObservationIgnored private var activeSessionLaunchConfig: AppConfig?
@@ -483,6 +486,7 @@ final class AppState {
             if bridgeAliveCache { syncVoiceFocus() } else { sentVoiceFocus = [] }
             syncNotchStatusSurface()
             syncCommandCaptureOwnership()
+            updateSTTPollTimer()
         }
     }
     private var bridgeManagedProviderState: (process: AssistantManagedProviderProcess, state: AssistantManagedProviderProcess.State)? {
@@ -491,6 +495,7 @@ final class AppState {
                     || oldValue?.state != bridgeManagedProviderState?.state else { return }
             syncNotchStatusSurface()
             syncCommandCaptureOwnership()
+            updateSTTPollTimer()
         }
     }
     private var wasRecording = false
@@ -644,6 +649,7 @@ final class AppState {
         guard onboardingNotchOverrideActive != active else { return }
         onboardingNotchOverrideActive = active
         syncNotchStatusSurface()
+        updateSTTPollTimer()
         // Setup closing, finished or not: Finish setup follows a fresh probe.
         if !active { refreshSetupReadiness() }
     }
@@ -651,6 +657,7 @@ final class AppState {
     private func setFirstRunExperienceActive(_ active: Bool) {
         guard isFirstRunExperienceActive != active else { return }
         isFirstRunExperienceActive = active
+        updateSTTPollTimer()
         if active {
             programBoardOverlay.hide()
         }
@@ -1449,6 +1456,11 @@ final class AppState {
         guard !meetingNoteSnapshot.phase.ownsForeground else { return }
         let engine = STTEngine(config: config.stt)
         engine.tutorialActive = onboardingTutorialSpeechActive
+        // RR-622: with no session the 20 Hz poll is paused, so the engine
+        // asks for a pass when a gesture or a recording changes its state.
+        engine.onPublishedChange = { [weak self] in
+            DispatchQueue.main.async { self?.wakeSTTPoll() }
+        }
         sttEngine = engine
         engine.onRemoteTakeover = { [weak self] in
             Task { @MainActor in self?.remoteDeviceSession.userTookOver() }
@@ -2851,13 +2863,17 @@ final class AppState {
         return hasExplicitWorkspace && oldGeneral.provider != newGeneral.provider
     }
 
+    /// RR-622: preparing general-tasks runs Git, so it runs off the main thread.
+    @MainActor
     @discardableResult
-    func selectGeneralContext(startsSession: Bool = true, showsTerminal: Bool = true) -> Bool {
+    func selectGeneralContext(startsSession: Bool = true, showsTerminal: Bool = true) async -> Bool {
         do {
             guard let registry = projectRegistryV2 else { return false }
-            let project = try registry.ensureGeneralTasksProject()
-            return selectProjectContext(repositoryPath: project.lastResolvedPath, startsSession: startsSession,
-                                        showsTerminal: showsTerminal)
+            let project = try await Self.performProjectRegistrationWork {
+                try registry.ensureGeneralTasksProject()
+            }.get()
+            return await selectProjectContext(repositoryPath: project.lastResolvedPath, startsSession: startsSession,
+                                              showsTerminal: showsTerminal)
         } catch {
             contextSwitchMessage = "general could not be opened: \(error.localizedDescription)"
             return false
@@ -2866,15 +2882,20 @@ final class AppState {
 
     /// `startsSession: false` only browses: the board shows that context and
     /// the session, voice and terminal stay where they are (RR-445).
+    /// RR-622: issuing the scope token runs Git, so it runs off the main thread.
+    @MainActor
     @discardableResult
-    func selectProjectContext(repositoryPath: String, startsSession: Bool = true, showsTerminal: Bool = true) -> Bool {
+    func selectProjectContext(repositoryPath: String, startsSession: Bool = true, showsTerminal: Bool = true) async -> Bool {
         do {
             let context: AssistantSessionContext
             if let registry = projectRegistryV2 {
-                let token = try registry.scopeToken(matching: repositoryPath)
-                guard registry.validateScopeToken(token).isValid else {
-                    throw ProjectRegistryV2Service.ServiceError.staleScope(token.projectID)
-                }
+                let token = try await Self.performProjectRegistrationWork { () -> ConfirmedProjectScopeToken in
+                    let token = try registry.scopeToken(matching: repositoryPath)
+                    guard registry.validateScopeToken(token).isValid else {
+                        throw ProjectRegistryV2Service.ServiceError.staleScope(token.projectID)
+                    }
+                    return token
+                }.get()
                 context = .project(token)
             } else {
                 let path = WorkspaceFolder.url(from: repositoryPath).resolvingSymlinksInPath().path
@@ -3591,6 +3612,7 @@ final class AppState {
             return false
         }
         onboardingTutorialSpeechActive = true
+        updateSTTPollTimer()
         // The tutorial waits for speech readiness, so make sure loading began.
         switch Self.tutorialSpeechStart(
             engineExists: sttEngine != nil,
@@ -3947,14 +3969,18 @@ final class AppState {
         (try? projectRegistryV2?.projects()) ?? []
     }
 
-    func refreshRegisteredProject(_ projectID: String) throws -> RegisteredProjectV2 {
-        guard let projectRegistryV2 else {
-            throw ProjectRegistryV2Service.ServiceError.projectNotFound(projectID)
+    /// RR-622: each availability check runs Git, so the checks run off the
+    /// main thread and the board is told once, when they are all done.
+    @MainActor
+    func refreshRegisteredProjects(_ projectIDs: [String]) async {
+        guard let projectRegistryV2, !projectIDs.isEmpty else { return }
+        _ = await Self.performProjectRegistrationWork {
+            for projectID in projectIDs {
+                _ = try? projectRegistryV2.refreshAvailability(projectID: projectID)
+            }
         }
-        let project = try projectRegistryV2.refreshAvailability(projectID: projectID)
         invalidateConfirmedProjectScopeIfNeeded()
         refreshWorkspaceActivity(invalidateRoute: true)
-        return project
     }
 
     func removeRegisteredProject(_ projectID: String) throws {
@@ -4298,7 +4324,7 @@ final class AppState {
             // RR-445: navigation and filtering only. No per-project session is
             // started or focused, and a continuation is not forwarded: the one
             // session already reaches every registered project.
-            guard selectProjectContext(repositoryPath: repoPath, startsSession: false) else {
+            guard await selectProjectContext(repositoryPath: repoPath, startsSession: false) else {
                 return .failed(message: contextSwitchMessage ?? "Project context could not be selected.")
             }
             refreshWorkspaceActivity(invalidateRoute: true)
@@ -4318,20 +4344,25 @@ final class AppState {
     }
 
     @MainActor
-    func activateGeneral(continuation: [String: String]? = nil) -> GeneralActivationReply {
+    func activateGeneral(continuation: [String: String]? = nil) async -> GeneralActivationReply {
         let selected: Bool
         do {
             guard let registry = projectRegistryV2 else { throw CocoaError(.fileNoSuchFile) }
-            let project = try registry.ensureGeneralTasksProject()
-            let token = try registry.scopeToken(matching: project.lastResolvedPath)
-            guard registry.validateScopeToken(token).isValid else {
-                throw ProjectRegistryV2Service.ServiceError.staleScope(token.projectID)
-            }
+            // RR-622: preparing general-tasks and issuing its token run Git,
+            // so both run off the main thread.
+            let token = try await Self.performProjectRegistrationWork { () -> ConfirmedProjectScopeToken in
+                let project = try registry.ensureGeneralTasksProject()
+                let token = try registry.scopeToken(matching: project.lastResolvedPath)
+                guard registry.validateScopeToken(token).isValid else {
+                    throw ProjectRegistryV2Service.ServiceError.staleScope(token.projectID)
+                }
+                return token
+            }.get()
             if let continuation {
                 let destination = AssistantSessionContext.project(token)
                 let id = try reserveContextContinuation(continuation, destination: destination)
                 selected = requestContextSelection(destination, continuationID: id)
-            } else { selected = selectGeneralContext(startsSession: false) }
+            } else { selected = await selectGeneralContext(startsSession: false) }
         } catch { return .failed(message: error.localizedDescription) }
         guard selected else {
             return .failed(message: contextSwitchMessage ?? "general could not be selected.")
@@ -4359,6 +4390,7 @@ final class AppState {
     }
 
     private func refreshBridgeWatchdog() {
+        wakeSTTPoll()
         guard isRunning, bridgeWatchdogTask == nil else { return }
         let processManager = processManager
         let fallbackConfig = bridgeRecoveryFallbackConfig
@@ -4995,6 +5027,7 @@ final class AppState {
         }
         sessionPromptCapsState = activationKeyIsOn()
         stateMachine.showSessionPrompt()
+        updateSTTPollTimer()
     }
 
     private func stopBridgeWatchdog() {
@@ -5109,7 +5142,7 @@ final class AppState {
             },
             onActivateGeneral: { [weak self] continuation in
                 guard let self else { return .failed(message: "Relay Runner app state is unavailable.") }
-                return self.activateGeneral(continuation: continuation)
+                return await self.activateGeneral(continuation: continuation)
             },
             onProjectScopeToken: { [weak self] project, contextID in
                 guard let self else { return .failed(message: "Relay Runner app state is unavailable.") }
@@ -5217,7 +5250,7 @@ final class AppState {
         syncNotchStatusSurface()
 
         // Poll STT engine state → state machine (STT is in-process, no socket needed)
-        sttPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+        sttPollPass = { [weak self] in
             guard let self, let engine = self.sttEngine else { return }
             // Re-assert live ownership, never infer it from a retained tutorial screen.
             self.syncCommandCaptureOwnership()
@@ -5229,10 +5262,9 @@ final class AppState {
             self.observedCaptureOwnerRequestedSerial = engine.captureOwnerRequestedSerial
             self.publishOnboardingTutorialSTTEvents(from: engine, includeRecordingStart: false)
 
-            if engine.boardToggleRequested {
-                let recognizedAt = engine.boardToggleRequestedAt ?? CACurrentMediaTime()
-                engine.boardToggleRequested = false
-                engine.boardToggleRequestedAt = nil
+            // RR-622: each gesture is read and cleared in one step, so one that
+            // lands during this tick is kept for the next.
+            if let recognizedAt = engine.takeBoardToggleRequest() {
                 Self.routeWorkspaceToggleRequest(
                     consumeForTutorial: self.onboarding.shouldConsumeWorkspaceToggleRequest,
                     toggleWorkspace: {
@@ -5244,8 +5276,7 @@ final class AppState {
                 )
             }
 
-            if let direction = engine.agentCycleRequested {
-                engine.agentCycleRequested = nil
+            if let direction = engine.takeAgentCycleRequest() {
                 self.cycleAgent(direction)
             }
 
@@ -5257,12 +5288,9 @@ final class AppState {
             // Session prompt: handle responses
             if case .sessionPrompt = self.stateMachine.state,
                !self.onboarding.isSessionControlsTutorialActive {
-                if engine.playRequested {
+                if engine.takePlayRequest() != nil {
                     // Double-tap Alt → start new session. RR-523: a gesture
                     // cannot show a menu, so it starts the most recently active agent.
-                    engine.playRequested = false
-                    engine.playRequestedAt = nil
-                    engine.playDetectedAt = nil
                     self.onboarding.noteTutorialPlaybackRequested()
                     self.stateMachine.dismissSessionPrompt()
                     self.newSession(workingDirectory: self.activeContext.workingDirectory,
@@ -5377,12 +5405,7 @@ final class AppState {
             }
 
             // Clear stale play requests
-            if engine.playRequested {
-                engine.playRequested = false
-                let recognizedAt = engine.playRequestedAt
-                let detectedAt = engine.playDetectedAt
-                engine.playRequestedAt = nil
-                engine.playDetectedAt = nil
+            if let (recognizedAt, detectedAt) = engine.takePlayRequest() {
                 self.stateMachine.setPlaybackRequested()
                 if let detectedAt {
                     engine.recordPlaybackAcknowledgement(
@@ -5413,8 +5436,7 @@ final class AppState {
                 }
             }
 
-            if engine.wasCancelled {
-                engine.wasCancelled = false
+            if engine.takeCancellation() {
                 self.stateMachine.setCancelled()
                 self.onboarding.noteTutorialCancelRequested()
             } else {
@@ -5423,6 +5445,55 @@ final class AppState {
             self.wasRecording = nowRecording
             self.syncNotchActivitySurface()
         }
+        updateSTTPollTimer()
+    }
+
+    /// RR-622: the STT poll runs 20 times a second only while something can
+    /// change that fast: a session, a recording, the session prompt or
+    /// onboarding. Otherwise its timer is paused.
+    static func sttPollRunsContinuously(
+        hasActiveSession: Bool,
+        isRecording: Bool,
+        sessionPromptShown: Bool,
+        onboardingActive: Bool
+    ) -> Bool {
+        hasActiveSession || isRecording || sessionPromptShown || onboardingActive
+    }
+
+    /// Starts or pauses the 20 Hz timer to match what is running now.
+    private func updateSTTPollTimer() {
+        guard sttPollPass != nil else { return }
+        let sessionPromptShown: Bool
+        if case .sessionPrompt = stateMachine.state { sessionPromptShown = true } else { sessionPromptShown = false }
+        let runs = Self.sttPollRunsContinuously(
+            hasActiveSession: hasActiveSession,
+            isRecording: wasRecording || sttEngine?.isRecording == true,
+            sessionPromptShown: sessionPromptShown,
+            onboardingActive: onboardingTutorialSpeechActive || onboardingNotchOverrideActive
+                || isFirstRunExperienceActive || onboarding.isSessionControlsTutorialActive
+        )
+        if runs, sttPollTimer == nil {
+            sttPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+                self?.runSTTPollPass()
+            }
+        } else if !runs, let timer = sttPollTimer {
+            timer.invalidate()
+            sttPollTimer = nil
+        }
+    }
+
+    private func runSTTPollPass() {
+        sttPollPass?()
+        updateSTTPollTimer()
+    }
+
+    /// One pass while the timer is paused: the engine asks for it when its
+    /// state changes (a gesture, a recording start), and the bridge watchdog
+    /// every 3 s so the resting notch and a session started elsewhere are
+    /// still noticed.
+    private func wakeSTTPoll() {
+        guard sttPollTimer == nil else { return }
+        runSTTPollPass()
     }
 
     static func continuityRecoveryDecision(
@@ -6129,6 +6200,7 @@ final class AppState {
 
         sttPollTimer?.invalidate()
         sttPollTimer = nil
+        sttPollPass = nil
         stopNotchActivityPolling()
 
         overlayController?.stop()

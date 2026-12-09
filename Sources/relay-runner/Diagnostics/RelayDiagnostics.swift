@@ -234,8 +234,16 @@ final class RelayDiagnostics: @unchecked Sendable {
 
         logger.notice("phase=\(phase, privacy: .public) outcome=\(outcome, privacy: .public) correlation=\(event.correlationID, privacy: .public)")
         os_signpost(.event, log: signpostLog, name: "RelayDiagnosticEvent", "%{public}s", phase)
-        queue.sync { append(event) }
+        // RR-622: the journal write can wait up to `lockWaitSeconds` on the
+        // cross-process lock, so it never runs on the caller's thread. Events
+        // still land in the order they were recorded.
+        queue.async { [self] in append(event) }
         return event
+    }
+
+    /// Waits until every recorded event has been written to the journal.
+    func flush() {
+        queue.sync {}
     }
 
     func preview() -> RelaySupportBundlePreview {

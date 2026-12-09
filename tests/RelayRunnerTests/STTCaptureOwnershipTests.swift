@@ -187,6 +187,68 @@ final class STTCaptureOwnershipTests: XCTestCase {
         XCTFail("Condition not reached", file: file, line: line)
     }
 
+    // MARK: - RR-622: state shared between the processing task and the main poll
+
+    func testPublishedStateIsSafeUnderConcurrentWritersAndReaders() {
+        let engine = makeEngine()
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            for step in 0..<400 {
+                if worker.isMultiple(of: 2) {
+                    engine.partialTranscription = "worker \(worker) step \(step)"
+                    engine.isRecording = step.isMultiple(of: 2)
+                    engine.speechDetectedSerial += 1
+                } else {
+                    _ = engine.partialTranscription
+                    _ = engine.isRecording
+                    _ = engine.takeAgentCycleRequest()
+                }
+            }
+        }
+        engine.partialTranscription = "settled"
+        XCTAssertEqual(engine.partialTranscription, "settled")
+    }
+
+    func testAPendingRequestIsTakenExactlyOnce() {
+        let engine = makeEngine()
+        XCTAssertFalse(engine.takeCancellation())
+        XCTAssertNil(engine.takeAgentCycleRequest())
+        XCTAssertNil(engine.takePlayRequest())
+        XCTAssertNil(engine.takeBoardToggleRequest())
+
+        engine.wasCancelled = true
+        engine.agentCycleRequested = .forward
+        let lock = NSLock()
+        var cancellations = 0
+        var cycles = 0
+        // The poll's read and reset are one step, so no two takers share one.
+        DispatchQueue.concurrentPerform(iterations: 16) { _ in
+            let cancelled = engine.takeCancellation()
+            let cycle = engine.takeAgentCycleRequest()
+            lock.lock()
+            if cancelled { cancellations += 1 }
+            if cycle != nil { cycles += 1 }
+            lock.unlock()
+        }
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertEqual(cycles, 1)
+        XCTAssertFalse(engine.wasCancelled)
+        XCTAssertNil(engine.agentCycleRequested)
+    }
+
+    func testPublishedStateNotifiesOnlyWhenAValueChanges() {
+        let engine = makeEngine()
+        var notifications = 0
+        engine.onPublishedChange = { notifications += 1 }
+
+        engine.statusMessage = "Listening"
+        engine.statusMessage = "Listening"
+        XCTAssertEqual(notifications, 1, "An unchanged value wakes nothing")
+        engine.isRecording = true
+        XCTAssertEqual(notifications, 2)
+        engine.isRecording = true
+        XCTAssertEqual(notifications, 2)
+    }
+
     // MARK: - Engine lifecycle
 
     func testModelReadyWithoutOwnerKeepsMicrophoneClosed() async throws {

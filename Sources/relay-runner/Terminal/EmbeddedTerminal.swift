@@ -1539,6 +1539,15 @@ final class RelayVoiceCommandDelivery {
         }
     }
 
+    /// RR-622: terminal output arrives on the main thread, once per chunk.
+    /// It must not wait for the delivery queue, so the evidence is recorded
+    /// there afterwards, in arrival order.
+    func noteProviderOutput() {
+        queue.async { [weak self] in
+            self?.recordProviderOutputProgress()
+        }
+    }
+
     @discardableResult
     func recordProviderOutputProgress() -> Bool {
         var published = false
@@ -3955,7 +3964,7 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
 
     func dataReceived(slice: ArraySlice<UInt8>) {
         if !slice.isEmpty {
-            voiceDelivery?.recordProviderOutputProgress()
+            voiceDelivery?.noteProviderOutput()
         }
         terminalView.feed(byteArray: slice)
         terminalView.providerOutputDidArrive()

@@ -499,7 +499,7 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertTrue(state.contains("title: \"No registered projects\""))
         XCTAssertTrue(state.contains("detail: nil"))
         XCTAssertTrue(state.contains("onRefresh: nil"))
-        XCTAssertTrue(state.contains("primaryActionTitle: \"Add Existing Project\""))
+        XCTAssertTrue(state.contains("primaryActionTitle: \"Add existing project\""))
         XCTAssertTrue(state.contains("secondaryActionTitle: \"Create Project\""))
     }
 
@@ -3429,6 +3429,222 @@ final class ProgramBoardStatusTests: XCTestCase {
             items: [],
             counts: ProgramStatusCounts(projects: projects, items: 0)
         )
+    }
+
+    // MARK: - RR-622: ticket writes off the main thread
+
+    func testAFailedCreateKeepsTheDraftOpenAndSaysWhy() throws {
+        let clientPath = "/repo/client-dashboard"
+        let toolsPath = "/repo/tools"
+        let model = ProgramBoardViewModel(fetchDashboard: { _ in .empty() })
+        model.snapshot = try programBoardSnapshot(clientPath: clientPath, toolsPath: toolsPath)
+        let controller = ProgramBoardOverlayController(
+            boardRouteResolver: { ProjectResolver.BoardRoute.project(.init(repoPath: URL(fileURLWithPath: clientPath))) },
+            model: model
+        )
+        let release = DispatchSemaphore(value: 0)
+        var wroteOnMainThread: Bool?
+        controller.ticketWrites.create = { _, _, _ in
+            wroteOnMainThread = Thread.isMainThread
+            release.wait()
+            throw ProgramBoardTestError(message: "The daemon is not running.")
+        }
+
+        model.beginCreate(in: .backlog)
+        let request = try XCTUnwrap(model.createRequest(
+            selectedProjectPath: toolsPath,
+            title: "Kept",
+            description: "Kept text"
+        ))
+        controller.commitCreate(request)
+
+        // The call came back while the daemon has still to answer.
+        XCTAssertTrue(model.ticketSaveInFlight)
+        XCTAssertNotNil(model.creating)
+        XCTAssertNil(model.beginTicketSave(), "A second Save does nothing while one is in flight")
+
+        release.signal()
+        spinMainRunLoop { !model.ticketSaveInFlight }
+
+        XCTAssertEqual(wroteOnMainThread, false)
+        XCTAssertNotNil(model.creating, "The draft stays open, so its text is kept")
+        XCTAssertEqual(model.creatingErrorMessage, "The ticket was not saved. The daemon is not running.")
+        XCTAssertEqual(model.ticketItems(in: .backlog).count, 2)
+        XCTAssertNotNil(model.beginTicketSave(), "Save works again after the failure")
+    }
+
+    func testACreateThatFailsAfterItsDraftClosedIsReportedOnTheBoard() throws {
+        let toolsPath = "/repo/tools"
+        let model = ProgramBoardViewModel(fetchDashboard: { _ in .empty() })
+        model.snapshot = try programBoardSnapshot(clientPath: "/repo/client-dashboard", toolsPath: toolsPath)
+        let controller = ProgramBoardOverlayController(
+            boardRouteResolver: { ProjectResolver.BoardRoute.project(.init(repoPath: URL(fileURLWithPath: toolsPath))) },
+            model: model
+        )
+        let release = DispatchSemaphore(value: 0)
+        controller.ticketWrites.create = { _, _, _ in
+            release.wait()
+            throw ProgramBoardTestError(message: "The daemon is not running.")
+        }
+
+        model.beginCreate(in: .backlog)
+        let request = try XCTUnwrap(model.createRequest(
+            selectedProjectPath: toolsPath,
+            title: "Closed",
+            description: "Closed before the answer"
+        ))
+        controller.commitCreate(request)
+        model.cancelCreate()
+        XCTAssertFalse(model.ticketSaveInFlight)
+
+        release.signal()
+        spinMainRunLoop { model.errorMessage != nil }
+
+        XCTAssertNil(model.creating)
+        XCTAssertEqual(model.errorMessage, "The new ticket was not saved. The daemon is not running.")
+    }
+
+    func testADeletedCardLeavesAtOnceAndReturnsWhenTheDeleteFails() async throws {
+        let clientPath = "/repo/client-dashboard"
+        let snapshot = try programBoardSnapshot(clientPath: clientPath, toolsPath: "/repo/tools")
+        let spy = ProgramDashboardFetchSpy(results: [.success(snapshot)])
+        let model = ProgramBoardViewModel(fetchDashboard: spy.fetch)
+        await model.reload().value
+
+        let pending = model.beginPendingTicketChange(ticketID: "CD-1", projectPath: clientPath, lane: nil)
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(model.ticketItems(in: .backlog).map(\.ticketID), ["TL-1"])
+
+        // A poll that lands before the daemon answers does not bring it back.
+        await model.reload().value
+        XCTAssertEqual(model.ticketItems(in: .backlog).map(\.ticketID), ["TL-1"])
+
+        model.revertPendingTicketChange(pending)
+        XCTAssertEqual(Set(model.ticketItems(in: .backlog).map(\.ticketID)), ["TL-1", "CD-1"])
+    }
+
+    func testADroppedCardSitsInItsNewLaneAndGoesBackWhenTheMoveFails() async throws {
+        let clientPath = "/repo/client-dashboard"
+        let snapshot = try programBoardSnapshot(clientPath: clientPath, toolsPath: "/repo/tools")
+        let spy = ProgramDashboardFetchSpy(results: [.success(snapshot)])
+        let model = ProgramBoardViewModel(fetchDashboard: spy.fetch)
+        await model.reload().value
+
+        let pending = model.beginPendingTicketChange(ticketID: "CD-1", projectPath: clientPath, lane: .ready)
+        XCTAssertEqual(model.ticketItems(in: .ready).map(\.ticketID), ["CD-1"])
+        XCTAssertEqual(model.ticketItems(in: .backlog).map(\.ticketID), ["TL-1"])
+
+        // The daemon has not saved the move yet, so its board still has the
+        // card in Backlog; the card stays where it was dropped.
+        await model.reload().value
+        XCTAssertEqual(model.ticketItems(in: .ready).map(\.ticketID), ["CD-1"])
+
+        model.revertPendingTicketChange(pending)
+        XCTAssertEqual(model.ticketItems(in: .ready).map(\.ticketID), [])
+        XCTAssertEqual(Set(model.ticketItems(in: .backlog).map(\.ticketID)), ["TL-1", "CD-1"])
+
+        // A settled change no longer overrides what the daemon reports.
+        let settled = model.beginPendingTicketChange(ticketID: "CD-1", projectPath: clientPath, lane: .ready)
+        model.settlePendingTicketChange(settled)
+        await model.reload().value
+        XCTAssertEqual(model.ticketItems(in: .ready).map(\.ticketID), [])
+    }
+
+    // MARK: - RR-622: a released card travels to its place
+
+    func testACancelledDragReturnsTheCardToWhereItBegan() throws {
+        let item = try ticketItem(
+            projectName: "Tools", path: "/repo/tools", ticketID: "TL-1", title: "Tools backlog", status: "backlog"
+        )
+        let model = ProgramBoardViewModel()
+        model.beginDrag(
+            item: item,
+            sourceLane: .backlog,
+            location: CGPoint(x: 300, y: 200),
+            startLocation: CGPoint(x: 100, y: 100),
+            cardCenterOffset: CGSize(width: 10, height: 20),
+            target: nil
+        )
+        XCTAssertEqual(model.dragPreview?.cardCenter, CGPoint(x: 310, y: 220))
+
+        // Letting go ends the drag at once; its card stays up where it was.
+        model.releaseDrag()
+        XCTAssertNil(model.dragItemID)
+        XCTAssertEqual(model.dragPreview?.cardCenter, CGPoint(x: 310, y: 220))
+        XCTAssertEqual(model.dragPreview?.isSettling, false)
+        model.updateDrag(location: CGPoint(x: 900, y: 900), target: nil)
+        XCTAssertEqual(model.dragPreview?.cardCenter, CGPoint(x: 310, y: 220), "A released card no longer follows the pointer")
+
+        model.settleDrag(to: nil)
+        XCTAssertEqual(model.dragPreview?.isSettling, true)
+        XCTAssertEqual(model.dragPreview?.cardCenter, CGPoint(x: 110, y: 120))
+
+        spinMainRunLoop { model.dragPreview == nil }
+        XCTAssertNil(model.dragPreview)
+        XCTAssertNil(model.dragItemID)
+    }
+
+    func testADroppedCardTravelsToItsCardInTheNewLane() throws {
+        let item = try ticketItem(
+            projectName: "Tools", path: "/repo/tools", ticketID: "TL-1", title: "Tools backlog", status: "backlog"
+        )
+        let model = ProgramBoardViewModel()
+        model.columnFrames = [.ready: CGRect(x: 400, y: 0, width: 260, height: 600)]
+
+        // The card is still mounted in the lane it left: no destination yet.
+        model.workCardCenter = { _ in CGPoint(x: 130, y: 80) }
+        XCTAssertNil(model.settledCardCenter(itemID: item.id, lane: .ready))
+        // Laid out in Ready, but scrolled below the lane: stay inside it.
+        model.workCardCenter = { _ in CGPoint(x: 530, y: 900) }
+        XCTAssertEqual(model.settledCardCenter(itemID: item.id, lane: .ready), CGPoint(x: 530, y: 600))
+
+        func drag() {
+            model.beginDrag(
+                item: item,
+                sourceLane: .backlog,
+                location: CGPoint(x: 500, y: 300),
+                startLocation: CGPoint(x: 100, y: 100),
+                cardCenterOffset: .zero,
+                target: nil
+            )
+        }
+        drag()
+        model.releaseDrag()
+        model.settleDrag(to: CGPoint(x: 530, y: 80))
+        XCTAssertEqual(model.dragPreview?.cardCenter, CGPoint(x: 530, y: 80))
+
+        // A drag begun while the last card settles is not ended by it.
+        drag()
+        XCTAssertEqual(model.dragPreview?.isSettling, false)
+        spinMainRunLoop(for: ProgramBoardViewModel.dragSettleDuration + 0.15) { false }
+        XCTAssertNotNil(model.dragPreview)
+        model.endDrag()
+    }
+
+    func testTicketCardAccessibilityLabelNamesTheTicketAndItsTrouble() throws {
+        let plain = try ticketItem(
+            projectName: "Tools", path: "/repo/tools", ticketID: "TL-1", title: "Tools backlog", status: "backlog"
+        )
+        XCTAssertEqual(
+            plain.programCardAccessibilityLabel,
+            (plain.programCardMetadataParts + ["Tools backlog"]).joined(separator: ", ")
+        )
+        XCTAssertTrue(plain.programCardAccessibilityLabel.hasPrefix("TL-1"))
+
+        let blocked = try ticketItem(
+            projectName: "Tools", path: "/repo/tools", ticketID: "TL-2", title: "Blocked work", status: "backlog",
+            blockedBy: ["TL-1"]
+        )
+        let issue = try XCTUnwrap(blocked.programCardIssue)
+        XCTAssertTrue(blocked.programCardAccessibilityLabel.contains("Blocked work"))
+        XCTAssertTrue(blocked.programCardAccessibilityLabel.hasSuffix("\(issue.title): \(issue.detail)"))
+    }
+
+    private func spinMainRunLoop(for timeout: TimeInterval = 5, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
 
     private func programBoardSnapshot(clientPath: String, toolsPath: String) throws -> ProgramDashboardSnapshot {

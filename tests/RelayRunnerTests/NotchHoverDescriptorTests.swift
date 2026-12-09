@@ -105,7 +105,12 @@ final class NotchHoverDescriptorTests: XCTestCase {
         var presented: [String?] = []
         let previous = NotchHoverDescriptor.presenter
         NotchHoverDescriptor.presenter = { presented.append($0) }
-        defer { NotchHoverDescriptor.presenter = previous }
+        let grace = NotchHoverDescriptor.handoffGrace
+        NotchHoverDescriptor.handoffGrace = 0
+        defer {
+            NotchHoverDescriptor.presenter = previous
+            NotchHoverDescriptor.handoffGrace = grace
+        }
         let row = UUID(), button = UUID()
 
         NotchHoverDescriptor.show("Show tickets", owner: row)
@@ -116,6 +121,35 @@ final class NotchHoverDescriptorTests: XCTestCase {
         NotchHoverDescriptor.hide(owner: row)
 
         XCTAssertEqual(presented, ["Show tickets", "Open in Finder", "Open in Finder", "Stop filtering", nil])
+    }
+
+    /// RR-622: moving from one button to the one next to it changes the hint's
+    /// text in place; the hint only goes once the pointer has left them both.
+    @MainActor func testMovingToANeighbouringControlKeepsTheHintUp() {
+        var presented: [String?] = []
+        let previous = NotchHoverDescriptor.presenter
+        let grace = NotchHoverDescriptor.handoffGrace
+        NotchHoverDescriptor.presenter = { presented.append($0) }
+        NotchHoverDescriptor.handoffGrace = 0.05
+        defer {
+            NotchHoverDescriptor.presenter = previous
+            NotchHoverDescriptor.handoffGrace = grace
+        }
+        let first = UUID(), second = UUID()
+
+        NotchHoverDescriptor.show("Copy note", owner: first)
+        NotchHoverDescriptor.hide(owner: first)
+        XCTAssertEqual(presented, ["Copy note"], "Leaving a control does not collapse the hint at once")
+        XCTAssertTrue(NotchHoverDescriptor.isPresenting)
+        NotchHoverDescriptor.show("Copy transcript", owner: second)
+        XCTAssertEqual(presented, ["Copy note", "Copy transcript"])
+
+        NotchHoverDescriptor.hide(owner: second)
+        let collapsed = expectation(description: "the hint goes after the grace")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { collapsed.fulfill() }
+        wait(for: [collapsed], timeout: 2)
+        XCTAssertEqual(presented, ["Copy note", "Copy transcript", nil])
+        XCTAssertFalse(NotchHoverDescriptor.isPresenting)
     }
 
     /// Hovering a control whose title is already on screen shows nothing: the

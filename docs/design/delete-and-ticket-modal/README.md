@@ -11,7 +11,7 @@ Every Delete for tickets and notes is one shared control, `ConfirmDeleteButton` 
 
 No new tokens or components beyond the control itself.
 
-The other destructive buttons (Remove project, Unpair, Clear All Takes, Forget this Mac on the phone) aren't Delete buttons and keep their existing confirmations. Relay Remote has no Delete.
+The other destructive buttons (Remove project, Unpair, Clear all takes, Forget this Mac on the phone) aren't Delete buttons and keep their existing confirmations. Relay Remote has no Delete.
 
 ## Leaner ticket modal
 

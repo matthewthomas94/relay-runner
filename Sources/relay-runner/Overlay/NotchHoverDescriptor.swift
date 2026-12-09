@@ -11,6 +11,13 @@ enum NotchHoverDescriptor {
     @MainActor static var presenter: ((String?) -> Void)?
     /// Hovered controls, outermost first: a row, then a button inside it.
     @MainActor private static var shown: [(owner: UUID, label: String)] = []
+    /// RR-622: how long the hint stays up after the pointer leaves the last
+    /// hovered control. Reaching a neighbouring control inside that time
+    /// changes the text in place; the hint used to shrink away and grow again.
+    @MainActor static var handoffGrace: TimeInterval = 0.2
+    @MainActor private static var pendingCollapse: DispatchWorkItem?
+    /// A hint is on screen, the grace after the pointer left included.
+    @MainActor static var isPresenting: Bool { !shown.isEmpty || pendingCollapse != nil }
 
     /// Collapses whitespace. Returns nil for empty copy or more than three words.
     static func normalized(_ text: String) -> String? {
@@ -34,6 +41,8 @@ enum NotchHoverDescriptor {
         } else {
             shown.append((owner, label))
         }
+        pendingCollapse?.cancel()
+        pendingCollapse = nil
         presenter?(shown.last?.label)
     }
 
@@ -42,7 +51,19 @@ enum NotchHoverDescriptor {
     @MainActor static func hide(owner: UUID) {
         guard let index = shown.firstIndex(where: { $0.owner == owner }) else { return }
         shown.remove(at: index)
-        presenter?(shown.last?.label)
+        guard shown.isEmpty, handoffGrace > 0 else {
+            presenter?(shown.last?.label)
+            return
+        }
+        // Nothing is hovered now: keep the hint for a moment in case the
+        // pointer is on its way to the control next door.
+        pendingCollapse?.cancel()
+        let collapse = DispatchWorkItem {
+            pendingCollapse = nil
+            if shown.isEmpty { presenter?(nil) }
+        }
+        pendingCollapse = collapse
+        DispatchQueue.main.asyncAfter(deadline: .now() + handoffGrace, execute: collapse)
     }
 }
 
@@ -64,6 +85,12 @@ private struct NotchHintModifier: ViewModifier {
                 let show = DispatchWorkItem {
                     isShowing = true
                     NotchHoverDescriptor.show(text, owner: owner)
+                }
+                // RR-622: with a hint already up, the next control's copy
+                // takes its place at once instead of after the hover delay.
+                guard !NotchHoverDescriptor.isPresenting else {
+                    show.perform()
+                    return
                 }
                 pending = show
                 DispatchQueue.main.asyncAfter(deadline: .now() + NotchHoverDescriptor.delay, execute: show)
