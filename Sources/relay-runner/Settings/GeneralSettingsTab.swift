@@ -471,9 +471,10 @@ private struct RegisteredProjectsSettingsView: View {
         // per-row Refresh button.
         .task {
             await Task.yield()
-            for project in projects {
-                _ = try? appState.refreshRegisteredProject(project.projectID)
-            }
+            // RR-622: the checks run Git, off the main thread; a section that
+            // has gone meanwhile is left alone.
+            await appState.refreshRegisteredProjects(projects.map(\.projectID))
+            guard !Task.isCancelled else { return }
             animated { reload() }
         }
         .graphicalAlert(

@@ -2036,10 +2036,14 @@ final class ProcessManager {
         return updated
     }
 
-    private static func runShell(
+    /// RR-622: `drainTimeout` bounds the wait for the pipes to close after the
+    /// shell has exited. A process the script left running keeps them open,
+    /// and waiting for it held session start for ever.
+    static func runShell(
         _ script: String,
         environment: [String: String]? = nil,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        drainTimeout: TimeInterval = 5
     ) -> (status: Int32, stdout: String, stderr: String)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -2058,25 +2062,52 @@ final class ProcessManager {
             return nil
         }
         // Drain both pipes while waiting so a chatty profile can't fill one.
-        var stdoutData = Data()
-        var stderrData = Data()
+        let stdoutData = ShellPipeOutput()
+        let stderrData = ShellPipeOutput()
         let drained = DispatchGroup()
         DispatchQueue.global().async(group: drained) {
-            stdoutData = output.fileHandleForReading.readDataToEndOfFile()
+            stdoutData.readToEnd(of: output.fileHandleForReading)
         }
         DispatchQueue.global().async(group: drained) {
-            stderrData = error.fileHandleForReading.readDataToEndOfFile()
+            stderrData.readToEnd(of: error.fileHandleForReading)
         }
         guard exited.wait(timeout: .now() + timeout) == .success else {
             process.terminate()
             return nil
         }
-        drained.wait()
+        if drained.wait(timeout: .now() + drainTimeout) == .timedOut {
+            // The shell has exited, so everything it wrote itself is already
+            // read; only a process it left behind still holds a pipe open.
+            NSLog("[relay-runner] shell output pipes still open \(drainTimeout)s after exit; continuing with the output read so far")
+        }
         return (
             process.terminationStatus,
-            String(data: stdoutData, encoding: .utf8) ?? "",
-            String(data: stderrData, encoding: .utf8) ?? ""
+            String(data: stdoutData.data, encoding: .utf8) ?? "",
+            String(data: stderrData.data, encoding: .utf8) ?? ""
         )
+    }
+
+    /// RR-622: a pipe's output as it arrives, readable while its reader is
+    /// still blocked on a pipe that never closes.
+    private final class ShellPipeOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private var collected = Data()
+
+        var data: Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return collected
+        }
+
+        func readToEnd(of handle: FileHandle) {
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { return }
+                lock.lock()
+                collected.append(chunk)
+                lock.unlock()
+            }
+        }
     }
 
     /// Render the `--model <name>` flag for the launcher script, or empty

@@ -237,7 +237,7 @@ struct TrueWhisperSettingsSection: View {
             SettingsRow {
                 Spacer(minLength: 0)
                 SettingsActionButton(
-                    title: "Clear All Takes", icon: .trash,
+                    title: "Clear all takes", icon: .trash,
                     isEnabled: !enrollment.isRecording && !enrollment.counts.isEmpty
                 ) {
                     confirmClear = true

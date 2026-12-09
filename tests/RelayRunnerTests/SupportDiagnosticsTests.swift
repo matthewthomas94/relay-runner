@@ -68,6 +68,7 @@ final class SupportDiagnosticsTests: XCTestCase {
         XCTAssertEqual(first.correlationID, "redacted-id")
         XCTAssertGreaterThanOrEqual(first.redactionCount, 3)
         XCTAssertGreaterThanOrEqual(second.redactionCount, 3)
+        diagnostics.flush()
         let journal = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "jsonl" }
             .map { try String(contentsOf: $0, encoding: .utf8) }
@@ -130,6 +131,7 @@ final class SupportDiagnosticsTests: XCTestCase {
 
         let canceledAttempt = try diagnostics.beginSupportBundleExport()
         diagnostics.cancelSupportBundleExport(canceledAttempt)
+        diagnostics.flush()
         let lifecycle = try journalEvents(in: journal)
             .filter { $0["phase"] as? String == "diagnostics_export" }
         XCTAssertEqual(
@@ -383,6 +385,7 @@ final class SupportDiagnosticsTests: XCTestCase {
             )
         }
         processes.forEach { $0.waitUntilExit() }
+        diagnostics.flush()
 
         XCTAssertTrue(processes.allSatisfy { $0.terminationStatus == 0 })
         XCTAssertEqual(try journalEvents(in: root).count, 40)
@@ -411,6 +414,7 @@ final class SupportDiagnosticsTests: XCTestCase {
         XCTAssertEqual(model.workspaceIncidentID, incidentID)
         XCTAssertEqual(model.workspaceRetryAttempt, 2)
 
+        diagnostics.flush()
         let events = try journalEvents(in: root)
         let failures = events.filter { $0["outcome"] as? String == "failed" }
         XCTAssertEqual(failures.compactMap { $0["retry_attempt"] as? Int }, [1, 2])

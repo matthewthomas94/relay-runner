@@ -194,6 +194,53 @@ struct RelayGit: Equatable, Sendable {
         return cached
     }
 
+    /// RR-622: whether a Git is available, remembered for the main thread.
+    /// `current()` can spend 10 s on each probe of a Mac without Git, and
+    /// holds its lock while it does, so the main thread reads the last answer
+    /// here and the next check runs in the background.
+    final class AvailabilityCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var known: Bool?
+        private var checking = false
+
+        func record(_ available: Bool) {
+            lock.lock()
+            known = available
+            lock.unlock()
+        }
+
+        /// The last answer, and a fresh check started unless one is running.
+        /// Before any check has finished the answer is yes: the caller's own
+        /// Git call then fails cleanly when there is none.
+        func value(
+            check: @escaping () -> Bool,
+            queue: DispatchQueue = .global(qos: .utility)
+        ) -> Bool {
+            lock.lock()
+            let answer = known ?? true
+            let starts = !checking
+            checking = true
+            lock.unlock()
+            if starts {
+                queue.async {
+                    let available = check()
+                    self.lock.lock()
+                    self.known = available
+                    self.checking = false
+                    self.lock.unlock()
+                }
+            }
+            return answer
+        }
+    }
+
+    static let availability = AvailabilityCache()
+
+    /// RR-622: for the main thread. Never probes and never waits on a probe.
+    static func isAvailableWithoutBlocking() -> Bool {
+        availability.value(check: { current() != nil })
+    }
+
     /// The Git to start, or `Failure.unavailable` with nothing started.
     static func executableURL() throws -> URL {
         guard let git = current() else { throw Failure.unavailable }
@@ -205,7 +252,9 @@ struct RelayGit: Equatable, Sendable {
     /// `RELAY_GIT`, and PATH with Relay's Git first when that is the one, so
     /// a `git` by name never reaches Apple's launcher.
     static func prepareProcessEnvironment() {
-        guard let git = current() else {
+        let resolved = current()
+        availability.record(resolved != nil)
+        guard let git = resolved else {
             unsetenv("RELAY_GIT")
             return
         }

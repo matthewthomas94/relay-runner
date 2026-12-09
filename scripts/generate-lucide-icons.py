@@ -96,6 +96,7 @@ ICONS = [
     "lock-open",
     "log-out",
     "map-pin",
+    "maximize-2",
     "mic",
     "mic-off",
     "minus",

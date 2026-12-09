@@ -1376,7 +1376,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertTrue(controller.model.autoPlay)
         controller.autoPlayAction = { false }
         controller.performAutoPlay()
-        XCTAssertEqual(controller.model.notice, "Voice auto-play unavailable")
+        XCTAssertEqual(controller.model.notice, "Voice autoplay unavailable")
         XCTAssertEqual(pulses.count, 2, "Rejected actions do not confirm with a haptic")
     }
 

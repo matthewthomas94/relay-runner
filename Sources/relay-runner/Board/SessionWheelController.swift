@@ -302,7 +302,7 @@ final class SessionWheelController {
     func performAutoPlay() {
         guard isVisible else { return }
         guard autoPlayAction?() == true else {
-            model.notice = "Voice auto-play unavailable"
+            model.notice = "Voice autoplay unavailable"
             return
         }
         model.notice = nil

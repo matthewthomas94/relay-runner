@@ -44,6 +44,18 @@ final class WorkspaceViewModel {
     /// before the window moves into the notch.
     var isClosing = false
 
+    /// RR-622: the Workspace polls its context ten times a second, and
+    /// Observation notifies on every assignment, so an unchanged context
+    /// must not redraw the Workspace.
+    func setContext(isGeneral: Bool, path: String?) {
+        if isGeneralContext != isGeneral {
+            isGeneralContext = isGeneral
+        }
+        if contextPath != path {
+            contextPath = path
+        }
+    }
+
     var availableTabs: [WorkspaceTab] {
         WorkspaceViewModel.availableTabs(
             showsWorkTab: showsWorkTab,
@@ -317,11 +329,11 @@ private struct WorkspaceWindowLight: View {
             }
         }
 
-        var symbol: String {
+        var icon: LucideIcon {
             switch self {
-            case .close: "xmark"
-            case .minimize: "minus"
-            case .fullScreen: "arrow.up.left.and.arrow.down.right"
+            case .close: .x
+            case .minimize: .minus
+            case .fullScreen: .maximize2
             }
         }
 
@@ -341,8 +353,9 @@ private struct WorkspaceWindowLight: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: kind.symbol)
-                .font(.system(size: size.width * (kind == .fullScreen ? 0.42 : 0.55), weight: .bold))
+            // Lucide draws inside a padded 24-unit box, so the glyphs match
+            // the system's at these sizes.
+            LucideImage(kind.icon, size: size.width * (kind == .fullScreen ? 0.55 : 0.8))
                 .foregroundStyle(Color.black.opacity(0.55))
                 .opacity(showsGlyph ? 1 : 0)
                 .frame(width: size.width, height: size.height)
@@ -518,7 +531,6 @@ struct WorkspaceNavigationButton: View {
     let usesDotHover: Bool
     let action: () -> Void
     @State private var isHovered = false
-    @FocusState private var isFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -579,13 +591,14 @@ struct WorkspaceNavigationButton: View {
                 RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
             )
             .animation(reduceMotion ? nil : RelayMotion.hover, value: isHovered)
-            .animation(RelayMotion.hover, value: isFocused)
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: selected)
         }
         .buttonStyle(.graphicalPress)
         .focusable()
         .focusEffectDisabled(WorkspaceNavigationStyle.systemFocusEffectDisabled)
-        .focused($isFocused)
+        .keyboardFocusRing(
+            RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
+        )
         .onHover { isHovered = $0 }
         .accessibilityLabel(accessibilityLabel)
         .notchHint(help)

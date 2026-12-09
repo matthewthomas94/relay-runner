@@ -24,6 +24,9 @@ final class RelayRunnerAppDelegate: NSObject, NSApplicationDelegate {
             phase: "app_launch",
             outcome: "stopped"
         )
+        // RR-622: events are written in the background; the last ones must
+        // reach the journal before the process goes.
+        RelayDiagnostics.shared.flush()
         // An open pairing code must not outlive the app; expiry-time is the backstop.
         try? RelayRemoteEnvironment.live.authorizedKeys.removeAllPairingLines()
         RelayMetricKitSubscriber.shared.stop()

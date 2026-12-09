@@ -58,6 +58,7 @@ enum LucideIcon: String, CaseIterable {
     case lockOpen = "lock-open"
     case logOut = "log-out"
     case mapPin = "map-pin"
+    case maximize2 = "maximize-2"
     case mic = "mic"
     case micOff = "mic-off"
     case minus = "minus"
@@ -397,6 +398,13 @@ enum LucideIcon: String, CaseIterable {
             return [
                 .path("M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"),
                 .circle(cx: 12, cy: 10, r: 3),
+            ]
+        case .maximize2:
+            return [
+                .path("M15 3h6v6"),
+                .path("m21 3-7 7"),
+                .path("m3 21 7-7"),
+                .path("M9 21H3v-6"),
             ]
         case .mic:
             return [

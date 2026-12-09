@@ -877,7 +877,7 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
         )
         let end = try XCTUnwrap(
             controllerSource.range(
-                of: "private func commitCreate(",
+                of: "    func commitCreate(",
                 range: start.upperBound..<controllerSource.endIndex
             )
         )
@@ -901,9 +901,9 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
             ),
             encoding: .utf8
         )
-        let start = try XCTUnwrap(contents.range(of: "private func commitEdit("))
+        let start = try XCTUnwrap(contents.range(of: "    func commitEdit("))
         let end = try XCTUnwrap(
-            contents.range(of: "private func handleDelete(", range: start.upperBound..<contents.endIndex)
+            contents.range(of: "    func handleDelete(", range: start.upperBound..<contents.endIndex)
         )
         let body = String(contents[start.lowerBound..<end.lowerBound])
 

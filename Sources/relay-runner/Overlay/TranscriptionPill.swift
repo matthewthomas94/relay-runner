@@ -83,6 +83,9 @@ final class TranscriptionPill: NSView {
 
     private var isCompact = true
     private var isTransitioning = false
+    /// RR-622: the running transition has passed its swap at peak blur and
+    /// is resizing to its target.
+    private var transitionLayoutApplied = false
     private var currentTheme: Theme?
 
     /// Latest pill size requested via `transitionContent`. The deferred
@@ -437,6 +440,7 @@ final class TranscriptionPill: NSView {
     private func cancelContentTransition() {
         contentTransitionGeneration &+= 1
         isTransitioning = false
+        transitionLayoutApplied = false
         pendingTransitionWidth = nil
         pendingTransitionHeight = nil
     }
@@ -454,11 +458,18 @@ final class TranscriptionPill: NSView {
         pendingTransitionHeight = height
 
         guard !isTransitioning else {
-            // If already transitioning, just update layout immediately
-            applyLayout(width: width, height: height, animated: false)
+            // RR-622: a second state change mid-transition (a short utterance
+            // does this) used to set the new size at once. Before the swap at
+            // peak blur the recorded target is enough, since the swap resizes
+            // to it; after the swap the pill is already resizing, so it
+            // carries on to the new size from the one it has reached.
+            if transitionLayoutApplied {
+                applyLayout(width: width, height: height, animated: true, duration: transitionUnblurDuration)
+            }
             return
         }
         isTransitioning = true
+        transitionLayoutApplied = false
         let generation = contentTransitionGeneration
 
         // Phase 1: Blur out (quick)
@@ -472,6 +483,7 @@ final class TranscriptionPill: NSView {
             // Read the latest target rather than the captured args.
             let targetWidth = self.pendingTransitionWidth ?? width
             let targetHeight = self.pendingTransitionHeight ?? height
+            self.transitionLayoutApplied = true
             self.applyLayout(width: targetWidth, height: targetHeight, animated: true, duration: self.transitionUnblurDuration)
 
             // Show body if full mode

@@ -183,6 +183,10 @@ private struct SettingsContent: View {
 
     @State private var autoSave: SettingsAutoSave
     @State private var selectedCategory: SettingsCategory = .initial
+    /// RR-622: the page's identity. A click or a request to show a category
+    /// bumps it, so the page leaves and the next one arrives; the arrow keys
+    /// leave it alone, so the page changes in place, at once.
+    @State private var pageTransitionID = 0
     @State private var scrollTarget: SettingsCategory = .initial
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -265,7 +269,7 @@ private struct SettingsContent: View {
     private func selectRequestedCategory() {
         guard let requested = appState.requestedSettingsCategory else { return }
         appState.requestedSettingsCategory = nil
-        selectedCategory = requested
+        selectCategoryAnimated(requested)
     }
 
     private var settingsPane: some View {
@@ -283,7 +287,13 @@ private struct SettingsContent: View {
     }
 
     private var settingsSidebar: some View {
-        SettingsCategorySidebar(selection: $selectedCategory)
+        SettingsCategorySidebar(selection: $selectedCategory, onClick: selectCategoryAnimated)
+    }
+
+    private func selectCategoryAnimated(_ category: SettingsCategory) {
+        guard category != selectedCategory else { return }
+        pageTransitionID += 1
+        selectedCategory = category
     }
 
     private var settingsDetail: some View {
@@ -304,12 +314,12 @@ private struct SettingsContent: View {
                                 .padding(.bottom, 4)
                         }
                     }
-                    .id(selectedCategory)
+                    .id(pageTransitionID)
                     .transition(.relayReplacing(.surface))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: selectedCategory)
+                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: pageTransitionID)
                 .onChange(of: scrollTarget) { _, target in
                     proxy.scrollTo(target, anchor: .top)
                 }
@@ -431,6 +441,8 @@ struct SettingsFooterPresentation: Hashable {
 
 private struct SettingsCategorySidebar: View {
     @Binding var selection: SettingsCategory
+    /// A click animates the page; the arrow keys set `selection` directly.
+    let onClick: (SettingsCategory) -> Void
     @Namespace private var selectionHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -450,7 +462,7 @@ private struct SettingsCategorySidebar: View {
                     SettingsCategoryButton(
                         category: category,
                         selected: selection == category,
-                        action: { selection = category }
+                        action: { onClick(category) }
                     )
                     .background {
                         if selection == category {

@@ -39,7 +39,7 @@ Enable **Relay Runner** in Screen Recording and relaunch the app if requested. V
 
 ## No audio reply plays
 
-- Check **Settings → TTS → Auto-play**. With auto-play off, use the replay control.
+- Check **Settings → TTS → Autoplay**. With autoplay off, use the replay control.
 - Confirm macOS output volume and device selection.
 - Preview a voice in TTS Settings to separate local synthesis from provider delivery.
 - A queued or accepted reply is not playback evidence; inspect status until the item reaches its played state.

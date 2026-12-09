@@ -89,7 +89,8 @@ struct SessionWheelView: View {
                         .compositingGroup()
                         .scaleEffect(frame.scale)
                         .opacity(frame.controlsOpacity)
-                        .allowsHitTesting(model.isHoveringNoteTaker && (reduceMotion || frame.progress >= 0.95))
+                        .allowsHitTesting(model.isHoveringNoteTaker
+                            && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
                         .accessibilityHidden(!model.isHoveringNoteTaker)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
@@ -103,7 +104,8 @@ struct SessionWheelView: View {
                         .compositingGroup()
                         .scaleEffect(frame.scale)
                         .opacity(frame.controlsOpacity)
-                        .allowsHitTesting(model.isHoveringWorkspace && (reduceMotion || frame.progress >= 0.95))
+                        .allowsHitTesting(model.isHoveringWorkspace
+                            && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
                         .accessibilityHidden(!model.isHoveringWorkspace)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
@@ -117,7 +119,8 @@ struct SessionWheelView: View {
                         .compositingGroup()
                         .scaleEffect(frame.scale)
                         .opacity(frame.controlsOpacity)
-                        .allowsHitTesting(model.isHoveringSettings && (reduceMotion || frame.progress >= 0.95))
+                        .allowsHitTesting(model.isHoveringSettings
+                            && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
                         .accessibilityHidden(!model.isHoveringSettings)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
@@ -131,7 +134,8 @@ struct SessionWheelView: View {
                         .compositingGroup()
                         .scaleEffect(frame.scale)
                         .opacity(frame.controlsOpacity)
-                        .allowsHitTesting(model.isHoveringSession && (reduceMotion || frame.progress >= 0.95))
+                        .allowsHitTesting(model.isHoveringSession
+                            && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
                         .accessibilityHidden(!model.isHoveringSession)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
@@ -225,7 +229,7 @@ struct SessionWheelView: View {
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
             : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
-            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice auto-play."
+            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice autoplay."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
             selectSlot(index, false)

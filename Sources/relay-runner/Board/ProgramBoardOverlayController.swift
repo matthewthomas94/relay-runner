@@ -58,6 +58,28 @@ final class BoardOverlayHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+/// RR-622: the blocking ticket writes the Workspace runs off the main thread.
+struct ProgramBoardTicketWrites {
+    var create: (
+        ProgramBoardCreateRequest, TicketWriter.WorkerSizingDefaults?, String?
+    ) throws -> ProgramBoardCreateResult = {
+        try ProgramBoardTicketCreator.create($0, workerSizingDefaults: $1, projectScopeToken: $2)
+    }
+    var edit: (
+        ProgramBoardEditRequest, TicketWriter.WorkerSizingDefaults?, String?
+    ) throws -> ProgramBoardEditResult = {
+        try ProgramBoardTicketEditor.save($0, workerSizingDefaults: $1, projectScopeToken: $2)
+    }
+    var delete: (ProgramBoardDeleteRequest, String?) throws -> ProgramBoardDeleteResult = {
+        try ProgramBoardTicketDeleter.delete($0, projectScopeToken: $1)
+    }
+    var move: (
+        ProgramBoardDropRequest, TicketWriter.WorkerSizingDefaults?, String?
+    ) throws -> ProgramBoardDropResult = {
+        try ProgramBoardTicketMover.move($0, workerSizingDefaults: $1, projectScopeToken: $2)
+    }
+}
+
 /// Unified Workspace overlay for single-repo and multi-repo work surfaces.
 /// Ticket mutations resolve through the repo advertised by Program Manager
 /// status, while project scope decides whether the Work tab shows one repo or
@@ -139,6 +161,12 @@ final class ProgramBoardOverlayController {
         ProjectRegistryV2Rollout.isEnabled()
     }
     private var projectScopeTokenProvider: (String) -> String? = { _ in nil }
+    /// RR-622: the daemon-backed ticket writes; tests replace them.
+    var ticketWrites = ProgramBoardTicketWrites()
+    private let ticketWriteQueue = DispatchQueue(
+        label: "relay-runner.board.ticket-writes",
+        qos: .userInitiated
+    )
     private var workerSizingDefaultsProvider: () -> TicketWriter.WorkerSizingDefaults? = { nil }
     private var settingsContentProvider: (() -> AnyView?)?
     private var terminalContentProvider: ((String?) -> AnyView?)?
@@ -180,6 +208,26 @@ final class ProgramBoardOverlayController {
         ) { [weak self] _ in
             self?.hideIfDocked()
         }
+        self.model.workCardCenter = { [weak self] itemID in
+            self?.mountedWorkCardCenter(itemID: itemID)
+        }
+    }
+
+    /// RR-622: where a ticket's card sits on the board now, so a released
+    /// card can travel to it.
+    private func mountedWorkCardCenter(itemID: String) -> CGPoint? {
+        func card(in view: NSView) -> ProgramWorkCardDragEventView? {
+            if let card = view as? ProgramWorkCardDragEventView {
+                return card.workItemID == itemID && !card.isLeaving ? card : nil
+            }
+            for subview in view.subviews {
+                if let found = card(in: subview) { return found }
+            }
+            return nil
+        }
+        guard let content = panel?.contentView, let card = card(in: content) else { return nil }
+        let center = card.convert(CGPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
+        return model.boardLocation(fromWindowLocation: center)
     }
 
     func setThemeResolver(_ resolver: @escaping () -> ParticleFieldRenderer.Theme?) {
@@ -879,12 +927,18 @@ final class ProgramBoardOverlayController {
         lastSelectedTab = workspace.selectedTab
 
         let p = panel ?? makePanel()
-        // A reopen during the flight back to the notch takes the window as
-        // it is, docked again.
-        p.returnToDocked()
+        // RR-622: a reopen while a detached window is still closing (its
+        // tabs leaving, or the window flying back to the notch) keeps the
+        // window and returns it to the frame it left.
+        let returningContainer: BoardRevealContainerView? = dismissInFlight && p.presentation == .detached
+            ? (p.contentView as? BoardRevealContainerView).flatMap { $0 === revealContainer ? $0 : nil }
+            : nil
         let screen = currentMouseScreen()
-        if let screen {
-            p.reframeDocked(to: Self.dockedFrame(on: screen))
+        if returningContainer == nil {
+            p.returnToDocked()
+            if let screen {
+                p.reframeDocked(to: Self.dockedFrame(on: screen))
+            }
         }
         // The content first shows as the window detaches, so it is laid out
         // as a window from the start.
@@ -916,10 +970,17 @@ final class ProgramBoardOverlayController {
         let displayGeometry = screen.map(NotchStatusDisplayGeometry.init(screen:))
             ?? NotchStatusDisplayGeometry(screenFrame: p.frame)
         let container: BoardRevealContainerView
-        if !dismissInFlight,
-           let cachedContainer = p.contentView as? BoardRevealContainerView,
-           cachedContainer.canReuse(displayGeometry: displayGeometry) {
-            cachedContainer.prepareForOpening(startsLoading: opening.startsLoading)
+        if let returningContainer {
+            container = returningContainer
+        } else if let cachedContainer = p.contentView as? BoardRevealContainerView,
+                  cachedContainer.canReuse(displayGeometry: displayGeometry) {
+            if dismissInFlight {
+                // RR-622: caught closing under the notch, the surface opens
+                // again from the frame it has reached.
+                cachedContainer.prepareForReopening(startsLoading: opening.startsLoading)
+            } else {
+                cachedContainer.prepareForOpening(startsLoading: opening.startsLoading)
+            }
             container = cachedContainer
         } else {
             let hosting = BoardOverlayHostingView(rootView: ProgramBoardOverlayView(
@@ -989,10 +1050,18 @@ final class ProgramBoardOverlayController {
             container.autoresizingMask = [.width, .height]
             p.contentView = container
         }
-        container.setDetached(false, animated: false)
-        // Laid out once, now, at the size it detaches to, so the drop that
-        // follows the reveal never stops for a layout.
-        container.holdContentSize(detachTarget(for: p).size)
+        if returningContainer == nil {
+            container.setDetached(false, animated: false)
+            // Laid out once, now, at the size it detaches to, so the drop that
+            // follows the reveal never stops for a layout.
+            container.holdContentSize(detachTarget(for: p).size)
+        } else {
+            // Called off before this turn ends, so the flight's own finish
+            // can no longer dock the window and start the dismiss.
+            p.cancelDocking { [weak container] in
+                container?.releaseContentSize()
+            }
+        }
         p.orderFrontRegardless()
         probe.log("command_to_first_visible_shell")
         probe.logDuration(
@@ -1008,10 +1077,11 @@ final class ProgramBoardOverlayController {
         let generation = revealGeneration
         missionControlObserver.start()
         updatePanelKeyEligibility()
+        let reveals = returningContainer == nil
         DispatchQueue.main.async { [weak self, weak container] in
             // RR-566: a close before this turn already started the dismiss;
             // a late reveal would cancel it and leave the surface open.
-            guard let current = self?.revealGeneration, generation == current else { return }
+            guard reveals, let current = self?.revealGeneration, generation == current else { return }
             container?.animateReveal(
                 firstMotion: {
                     probe.log("command_to_first_motion")
@@ -1572,8 +1642,7 @@ final class ProgramBoardOverlayController {
     }
 
     private func refreshContextPresentation() {
-        workspace.isGeneralContext = generalContextProvider()
-        workspace.contextPath = contextPathProvider()
+        workspace.setContext(isGeneral: generalContextProvider(), path: contextPathProvider())
     }
 
     /// RR-445: the Workspace's one Start/End control, for the general session.
@@ -1748,27 +1817,59 @@ final class ProgramBoardOverlayController {
         }
     }
 
-    private func commitCreate(_ request: ProgramBoardCreateRequest) {
-        do {
-            let result = try ProgramBoardTicketCreator.create(
-                request,
-                workerSizingDefaults: workerSizingDefaultsProvider(),
-                projectScopeToken: projectScopeTokenProvider(request.repoPath)
-            )
-            model.applyTicket(result.ticket, projectPath: request.repoPath)
-            if result.shouldDispatch {
-                OrchestratorClient.sweepReadyTickets(
-                    repoPath: request.repoPath,
-                    trigger: "program-board-save",
-                    projectScopeToken: projectScopeTokenProvider(request.repoPath)
-                )
-            }
-        } catch {
-            NSLog("[relay-runner] failed to create program ticket in \(request.repoPath): \(error)")
+    /// RR-622: ticket writes wait on the daemon for up to 15 s a call, so
+    /// they run here, one at a time, and answer on the main thread.
+    private func runTicketWrite<Value>(
+        _ work: @escaping () throws -> Value,
+        completion: @escaping (Result<Value, Error>) -> Void
+    ) {
+        ticketWriteQueue.async {
+            let result = Result { try work() }
+            DispatchQueue.main.async { completion(result) }
         }
-        model.cancelCreate()
-        updatePanelKeyEligibility()
-        checkForUpdates(inBackground: true)
+    }
+
+    private static func ticketFailureMessage(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    func commitCreate(_ request: ProgramBoardCreateRequest) {
+        guard let token = model.beginTicketSave() else { return }
+        let create = ticketWrites.create
+        let workerSizingDefaults = workerSizingDefaultsProvider()
+        let projectScopeToken = projectScopeTokenProvider(request.repoPath)
+        runTicketWrite({
+            try create(request, workerSizingDefaults, projectScopeToken)
+        }) { [weak self] outcome in
+            guard let self else { return }
+            // The draft this save belongs to may have been closed meanwhile.
+            let draftIsOpen = self.model.ticketSaveToken == token
+            switch outcome {
+            case .success(let result):
+                self.model.applyTicket(result.ticket, projectPath: request.repoPath)
+                if result.shouldDispatch {
+                    OrchestratorClient.sweepReadyTickets(
+                        repoPath: request.repoPath,
+                        trigger: "program-board-save",
+                        projectScopeToken: projectScopeToken
+                    )
+                }
+                if draftIsOpen {
+                    self.model.cancelCreate()
+                    self.updatePanelKeyEligibility()
+                }
+                self.checkForUpdates(inBackground: true)
+            case .failure(let error):
+                let message = Self.ticketFailureMessage(error)
+                NSLog("[relay-runner] failed to create program ticket in \(request.repoPath): \(message)")
+                if draftIsOpen {
+                    // RR-622: the draft keeps its text and says what went wrong.
+                    self.model.reportCreateFailure("The ticket was not saved. \(message)")
+                } else {
+                    self.model.reportTicketFailure("The new ticket was not saved. \(message)")
+                }
+            }
+        }
     }
 
     private func beginEdit(detail: ProgramTicketDetail) {
@@ -1822,48 +1923,75 @@ final class ProgramBoardOverlayController {
         updatePanelKeyEligibility()
     }
 
-    private func commitEdit(_ request: ProgramBoardEditRequest) {
-        do {
-            let result = try ProgramBoardTicketEditor.save(
-                request,
-                workerSizingDefaults: workerSizingDefaultsProvider(),
-                projectScopeToken: projectScopeTokenProvider(request.repoPath)
-            )
-            model.applyTicket(result.ticket, projectPath: request.repoPath)
-            if result.shouldDispatch {
-                OrchestratorClient.sweepReadyTickets(
-                    repoPath: request.repoPath,
-                    trigger: "program-board-save",
-                    projectScopeToken: projectScopeTokenProvider(request.repoPath)
-                )
+    func commitEdit(_ request: ProgramBoardEditRequest) {
+        guard let token = model.beginTicketSave() else { return }
+        let save = ticketWrites.edit
+        let workerSizingDefaults = workerSizingDefaultsProvider()
+        let projectScopeToken = projectScopeTokenProvider(request.repoPath)
+        runTicketWrite({
+            try save(request, workerSizingDefaults, projectScopeToken)
+        }) { [weak self] outcome in
+            guard let self else { return }
+            let draftIsOpen = self.model.ticketSaveToken == token
+            switch outcome {
+            case .success(let result):
+                self.model.applyTicket(result.ticket, projectPath: request.repoPath)
+                if result.shouldDispatch {
+                    OrchestratorClient.sweepReadyTickets(
+                        repoPath: request.repoPath,
+                        trigger: "program-board-save",
+                        projectScopeToken: projectScopeToken
+                    )
+                }
+            case .failure(let error):
+                let message = Self.ticketFailureMessage(error)
+                NSLog("[relay-runner] failed to save program ticket \(request.ticketID): \(message)")
+                if draftIsOpen {
+                    self.model.reportEditFailure(message)
+                } else {
+                    self.model.reportTicketFailure("\(request.ticketID) was not saved. \(message)")
+                }
+                return
             }
-        } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            NSLog("[relay-runner] failed to save program ticket \(request.ticketID): \(message)")
-            model.reportEditFailure(message)
-            return
+            guard draftIsOpen else { return }
+            self.model.cancelEdit()
+            self.updatePanelKeyEligibility()
         }
-        model.cancelEdit()
-        updatePanelKeyEligibility()
     }
 
-    private func handleDelete(_ request: ProgramBoardDeleteRequest) {
-        do {
-            _ = try ProgramBoardTicketDeleter.delete(
-                request,
-                projectScopeToken: projectScopeTokenProvider(request.repoPath)
-            )
-            model.removeTicket(ticketID: request.ticketID, projectPath: request.repoPath)
-        } catch {
-            NSLog("[relay-runner] failed to delete program ticket \(request.ticketID) in \(request.repoPath): \(error)")
-        }
+    func handleDelete(_ request: ProgramBoardDeleteRequest) {
+        // RR-622: the card and its panel go at once; a failure puts the card
+        // back and says so.
+        let pending = model.beginPendingTicketChange(
+            ticketID: request.ticketID,
+            projectPath: request.repoPath,
+            lane: nil
+        )
         model.cancelEdit()
         model.clearSelectedTicket()
         updatePanelKeyEligibility()
-        checkForUpdates(inBackground: true)
+        let delete = ticketWrites.delete
+        let projectScopeToken = projectScopeTokenProvider(request.repoPath)
+        runTicketWrite({
+            try delete(request, projectScopeToken)
+        }) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .success:
+                self.model.settlePendingTicketChange(pending)
+                self.model.removeTicket(ticketID: request.ticketID, projectPath: request.repoPath)
+                self.checkForUpdates(inBackground: true)
+            case .failure(let error):
+                let message = Self.ticketFailureMessage(error)
+                NSLog("[relay-runner] failed to delete program ticket \(request.ticketID) in \(request.repoPath): \(message)")
+                self.model.revertPendingTicketChange(pending)
+                self.checkForUpdates(inBackground: false)
+                self.model.reportTicketFailure("\(request.ticketID) was not deleted. \(message)")
+            }
+        }
     }
 
-    private func handleDrop(
+    func handleDrop(
         item: ProgramStatusItem,
         from sourceLane: ProgramBoardLane,
         to targetLane: ProgramBoardLane
@@ -1876,26 +2004,39 @@ final class ProgramBoardOverlayController {
             return
         }
 
-        do {
-            let result = try ProgramBoardTicketMover.move(
-                unresolved,
-                workerSizingDefaults: workerSizingDefaultsProvider(),
-                projectScopeToken: projectScopeTokenProvider(unresolved.repoPath)
-            )
-            model.applyTicket(result.ticket, projectPath: unresolved.repoPath)
-            if let dispatch = result.dispatchRequest {
-                OrchestratorClient.sweepReadyTickets(
-                    repoPath: dispatch.repoPath,
-                    trigger: dispatch.source,
-                    projectScopeToken: projectScopeTokenProvider(dispatch.repoPath)
-                )
+        // RR-622: the card sits in its new lane while the daemon saves the
+        // move, and goes back with an error when the save fails.
+        let pending = model.beginPendingTicketChange(
+            ticketID: unresolved.ticketID,
+            projectPath: unresolved.repoPath,
+            lane: targetLane
+        )
+        let move = ticketWrites.move
+        let workerSizingDefaults = workerSizingDefaultsProvider()
+        let projectScopeToken = projectScopeTokenProvider(unresolved.repoPath)
+        runTicketWrite({
+            try move(unresolved, workerSizingDefaults, projectScopeToken)
+        }) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .success(let result):
+                self.model.settlePendingTicketChange(pending)
+                self.model.applyTicket(result.ticket, projectPath: unresolved.repoPath)
+                if let dispatch = result.dispatchRequest {
+                    OrchestratorClient.sweepReadyTickets(
+                        repoPath: dispatch.repoPath,
+                        trigger: dispatch.source,
+                        projectScopeToken: self.projectScopeTokenProvider(dispatch.repoPath)
+                    )
+                }
+                self.checkForUpdates(inBackground: true)
+            case .failure(let error):
+                let message = Self.ticketFailureMessage(error)
+                NSLog("[relay-runner] failed to move program ticket \(unresolved.ticketID): \(message)")
+                self.model.revertPendingTicketChange(pending)
+                self.checkForUpdates(inBackground: false)
+                self.model.reportDropFailure(message)
             }
-            checkForUpdates(inBackground: true)
-        } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            NSLog("[relay-runner] failed to move program ticket \(unresolved.ticketID): \(message)")
-            checkForUpdates(inBackground: false)
-            model.reportDropFailure(message)
         }
     }
 

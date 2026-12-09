@@ -26,6 +26,51 @@ struct GraphicalInputSurface: View {
     }
 }
 
+/// RR-622: the soft white focus ring for a control the keyboard reached.
+/// Focus that a click or an opening window gave draws nothing, so a pressed
+/// tab or row keeps the look it had.
+struct KeyboardFocusRing<RingShape: InsettableShape>: ViewModifier {
+    let shape: RingShape
+    /// Inside the shape's edge; a control on a light fill draws it across
+    /// the edge instead, where the dark surface behind shows it.
+    var isInset = true
+    @FocusState private var isFocused: Bool
+    @State private var isVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Whether focus that arrived during `event` shows the ring.
+    static func shows(focused: Bool, event: NSEvent.EventType?) -> Bool {
+        focused && event == .keyDown
+    }
+
+    func body(content: Content) -> some View {
+        let color = GraphicalTheme.focusRing.opacity(isVisible ? 1 : 0)
+        content
+            .focused($isFocused)
+            .onChange(of: isFocused) { _, focused in
+                isVisible = Self.shows(focused: focused, event: NSApp.currentEvent?.type)
+            }
+            .overlay {
+                Group {
+                    if isInset {
+                        shape.strokeBorder(color, lineWidth: GraphicalTheme.focusRingWidth)
+                    } else {
+                        shape.stroke(color, lineWidth: GraphicalTheme.focusRingWidth)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .animation(reduceMotion ? nil : RelayMotion.hover, value: isVisible)
+    }
+}
+
+extension View {
+    func keyboardFocusRing<RingShape: InsettableShape>(_ shape: RingShape, isInset: Bool = true) -> some View {
+        modifier(KeyboardFocusRing(shape: shape, isInset: isInset))
+    }
+}
+
 /// Draws a text field as the kit's input: 12 points of side padding, the
 /// 36-point control height, and the input surface, focus ring included.
 private struct GraphicalInputModifier: ViewModifier {
