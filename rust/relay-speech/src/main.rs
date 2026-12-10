@@ -3,11 +3,12 @@
 //! ```text
 //! relay-speech [--socket <path>] [--config <path>]       the speech service
 //! relay-speech tutorial [--config <path>]                 the onboarding voice, lines on stdin
+//! relay-speech render --script <path> --out <dir>         a Digests script as one audio file
 //! ```
 //!
 //! The service speaks docs/specs/speech-service-protocol.md, as
 //! `services/speech_service.py` does. `tutorial` is the standalone mode of
-//! `services/tts_worker.py`.
+//! `services/tts_worker.py`. `render` (RR-624) is described in `render.rs`.
 
 mod agents;
 mod audioqueue;
@@ -17,6 +18,7 @@ mod intent;
 mod kokoro;
 mod player;
 mod remote_audio;
+mod render;
 mod sentences;
 mod service;
 mod sha256;
@@ -30,7 +32,7 @@ mod worker;
 
 use std::io::BufRead;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +98,7 @@ fn usage(error: &str) -> ExitCode {
     eprintln!("relay-speech: {error}");
     eprintln!("usage: relay-speech [--socket PATH] [--config PATH]");
     eprintln!("       relay-speech tutorial [--config PATH]");
+    eprintln!("       relay-speech render --script PATH --out DIR");
     ExitCode::from(2)
 }
 
@@ -268,10 +271,29 @@ fn tutorial(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Record a Digests script; see `render.rs`.
+fn render_digest(args: &[String]) -> ExitCode {
+    let parsed = match options(args, &["script", "out"]) {
+        Ok(parsed) => parsed,
+        Err(error) => return usage(&error),
+    };
+    let (Some(script), Some(out)) = (option(&parsed, "script"), option(&parsed, "out")) else {
+        return usage("render needs --script and --out");
+    };
+    match render::run(Path::new(script), Path::new(out)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("relay-speech render: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("tutorial") => tutorial(&args[1..]),
+        Some("render") => render_digest(&args[1..]),
         _ => serve(&args),
     }
 }

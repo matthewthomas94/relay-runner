@@ -362,7 +362,9 @@ mod tests {
             Some(LeaseError::Cancelled)
         );
         drop(first);
-        assert!(AudioLease::acquire_in(&root, &|| false, Duration::ZERO).is_ok());
+        // A child another test starts (afconvert) shares the descriptor until it
+        // execs, which holds the lock for a moment after the drop.
+        assert!(AudioLease::acquire_in(&root, &|| false, Duration::from_secs(5)).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 }

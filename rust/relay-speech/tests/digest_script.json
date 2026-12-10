@@ -1,0 +1,15 @@
+{
+  "title": "Why sourdough rises",
+  "dialogue": [
+    {"speaker": "isabella", "text": "Today we are looking at why sourdough rises. It starts with a jar of flour and water."},
+    {"speaker": "puck", "text": "Just flour and water? Where does the yeast come from?"},
+    {"speaker": "isabella", "text": "It is already there, on the grain and in the air."},
+    {"speaker": "isabella", "text": "Feed it every day and the wild yeast takes over."},
+    {"speaker": "puck", "text": "So the starter is alive. What does it do to the dough?"},
+    {"speaker": "isabella", "text": "It makes gas, and the gluten holds that gas in. That is the rise."}
+  ],
+  "chapters": [
+    {"title": "The starter", "turnIndex": 0},
+    {"title": "The rise", "turnIndex": 4}
+  ]
+}
