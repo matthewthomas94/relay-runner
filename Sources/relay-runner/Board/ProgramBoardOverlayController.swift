@@ -1249,6 +1249,16 @@ final class ProgramBoardOverlayController {
         }
     }
 
+    /// RR-627: opens the Workspace on the Digests tab.
+    func showDigests(activating: Bool = false) {
+        if isVisible {
+            selectWorkspaceTab(.digests)
+            bringDetachedWindowForward(activating: activating)
+        } else {
+            show(initialTab: .digests)
+        }
+    }
+
     func showSettings(activating: Bool = false) {
         guard settingsContentProvider != nil else { return }
         if isVisible {

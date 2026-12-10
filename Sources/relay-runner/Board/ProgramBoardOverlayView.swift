@@ -574,6 +574,13 @@ struct ProgramBoardOverlayView: View {
                         .padding(.bottom, 20)
                         .frame(height: surfaceHeight)
                         .transition(.workspaceTabPage)
+                } else if workspace.selectedTab == .digests {
+                    DigestsLibraryView(model: model.digests)
+                        .padding(.top, BoardSurfaceLayout.columnTopPadding)
+                        .padding(.horizontal, BoardSurfaceLayout.horizontalPadding)
+                        .padding(.bottom, 20)
+                        .frame(height: surfaceHeight)
+                        .transition(.workspaceTabPage)
                 } else if workspace.showsWorkTab {
                     let contentPresentation = boardContentPresentation
                     VStack(spacing: 0) {
