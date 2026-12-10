@@ -167,11 +167,11 @@ marked **none** have no non-test caller today.
 | POST | `/v1/artifacts/notes/{note_id}/archive` | 200 | none |
 | POST | `/v1/artifacts/notes/{note_id}/delete` | 200 | Board |
 | POST | `/v1/artifacts/notes/{note_id}/cancel` | 200 | Board |
-| GET | `/v1/artifacts/digests` | 200 | none |
-| GET | `/v1/artifacts/digests/{digest_id}` | 200 | none |
-| POST | `/v1/artifacts/digests/create` | 201 | none |
-| POST | `/v1/artifacts/digests/{digest_id}/delete` | 200 | none |
-| POST | `/v1/artifacts/digests/{digest_id}/retry` | 200 | none |
+| GET | `/v1/artifacts/digests` | 200 | Board |
+| GET | `/v1/artifacts/digests/{digest_id}` | 200 | Board |
+| POST | `/v1/artifacts/digests/create` | 201 | Board |
+| POST | `/v1/artifacts/digests/{digest_id}/delete` | 200 | Board |
+| POST | `/v1/artifacts/digests/{digest_id}/retry` | 200 | Board |
 | GET | `/v1/general/tasks` | 200 | none |
 | POST | `/v1/general/tasks` | 201 | none |
 | GET | `/v1/general/tasks/{task_id}` | 200 | none |

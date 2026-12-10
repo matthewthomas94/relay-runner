@@ -5,6 +5,8 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
     case work
     case terminal
     case notes
+    /// RR-627: two-voice audio digests of links, text and documents.
+    case digests
     case systemSettings
 
     var id: String { rawValue }
@@ -13,13 +15,14 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
         switch self {
         case .work: return "Workspace"
         case .notes: return "Notetaker"
+        case .digests: return "Digests"
         case .terminal: return "Terminal"
         case .systemSettings: return "Settings"
         }
     }
 
     var requiresKeyWindow: Bool {
-        self == .notes || self == .terminal || self == .systemSettings
+        self == .notes || self == .digests || self == .terminal || self == .systemSettings
     }
 
     func allowsEscapeDismissal(terminalHasFocus: Bool) -> Bool {
@@ -99,6 +102,7 @@ final class WorkspaceViewModel {
         if showsWorkTab { tabs.append(.work) }
         if showsTerminalTab { tabs.append(.terminal) }
         tabs.append(.notes)
+        tabs.append(.digests)
         if showsSettingsTab { tabs.append(.systemSettings) }
         return tabs
     }

@@ -491,10 +491,10 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
         XCTAssertEqual(opening?.reloadsWork, false)
     }
 
-    func testTabOrderIsWorkspaceTerminalNotetakerSettings() {
-        XCTAssertEqual(WorkspaceTab.allCases, [.work, .terminal, .notes, .systemSettings])
-        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: true, showsTerminalTab: true, showsSettingsTab: true), [.work, .terminal, .notes, .systemSettings])
-        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: false, showsTerminalTab: false, showsSettingsTab: false), [.notes])
+    func testTabOrderIsWorkspaceTerminalNotetakerDigestsSettings() {
+        XCTAssertEqual(WorkspaceTab.allCases, [.work, .terminal, .notes, .digests, .systemSettings])
+        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: true, showsTerminalTab: true, showsSettingsTab: true), [.work, .terminal, .notes, .digests, .systemSettings])
+        XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: false, showsTerminalTab: false, showsSettingsTab: false), [.notes, .digests])
         XCTAssertFalse(WorkspaceTab.work.requiresKeyWindow)
         XCTAssertTrue(WorkspaceTab.notes.requiresKeyWindow)
     }

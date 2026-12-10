@@ -15,7 +15,7 @@ final class WorkspaceTabSwitchTests: XCTestCase {
         let start = try XCTUnwrap(view.range(of: "// Tabs, and the Workspace states within the work tab, swap as pages"))
         let end = try XCTUnwrap(view.range(of: "value: boardContentPresentation)", range: start.upperBound..<view.endIndex))
         let pages = String(view[start.lowerBound..<end.upperBound])
-        XCTAssertEqual(pages.components(separatedBy: ".transition(.workspaceTabPage)").count - 1, 4)
+        XCTAssertEqual(pages.components(separatedBy: ".transition(.workspaceTabPage)").count - 1, 5)
         XCTAssertFalse(pages.contains("replacing: true"), "A tab page never waits for the old page to leave")
         XCTAssertTrue(view.contains("static var workspaceTabPage: AnyTransition {\n        programBoardLeaving(.surface)\n"),
                       "Tab pages blur and shrink with the surface style")
@@ -53,7 +53,7 @@ final class WorkspaceTabSwitchTests: XCTestCase {
         XCTAssertNil(WorkspaceTab(rawValue: "history"))
         XCTAssertFalse(WorkspaceTab.allCases.map(\.title).contains("History"))
         XCTAssertEqual(WorkspaceViewModel.availableTabs(showsWorkTab: true, showsTerminalTab: true, showsSettingsTab: true),
-                       [.work, .terminal, .notes, .systemSettings])
+                       [.work, .terminal, .notes, .digests, .systemSettings])
         let view = try source("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
         XCTAssertFalse(view.contains("historyTab"))
     }
