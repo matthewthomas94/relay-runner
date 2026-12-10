@@ -2,7 +2,8 @@
 //! `<state root>/digests` and its background job
 //! ([`relay_services::digests`]).
 
-use relay_services::digests::NewDigest;
+use relay_services::digests::{NewDigest, chat as digest_chat};
+use relay_services::notes::chat;
 
 use crate::daemon::Daemon;
 use crate::failure::Outcome;
@@ -35,5 +36,21 @@ impl Daemon {
 
     pub fn digest_retry(&self, request: &Request) -> Outcome<Reply> {
         reply(200, self.digests.retry(&request.unquoted(3))?)
+    }
+
+    /// RR-628: one tool-free provider answer about the digest library or one
+    /// digest, as `POST /v1/artifacts/notes/chat` answers about notes.
+    pub fn digest_chat(&self, request: &Request) -> Outcome<Reply> {
+        match digest_chat::answer(
+            self.digests.library(),
+            self.digest_chat.as_ref(),
+            &request.body,
+        ) {
+            Ok(result) => reply(200, result),
+            Err(error) => match chat::provider_failure(&error) {
+                Some((status, body)) => reply(status, body),
+                None => Err(error.into()),
+            },
+        }
     }
 }

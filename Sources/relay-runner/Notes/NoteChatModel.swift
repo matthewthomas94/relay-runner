@@ -7,6 +7,12 @@ enum NoteChatScope: Hashable {
     case note(noteID: String, projectPath: String)
 }
 
+/// RR-628: what a Digests chat asks about — one digest, or the whole library.
+enum DigestChatScope: Hashable {
+    case digestLibrary
+    case digest(id: String)
+}
+
 struct NoteChatMessage: Identifiable, Equatable {
     enum Role: String {
         case user
@@ -52,7 +58,8 @@ enum NoteChatReturnKeyAction: Equatable {
 
 /// RR-549: one in-memory conversation per scope for the life of the app.
 /// Nothing here is written to a note. Conversations change on the main actor.
-/// RR-550's Workspace History chat is the same model over its own scope.
+/// RR-550's Workspace History chat and RR-628's Digests chat are the same
+/// model over their own scopes.
 @Observable
 final class ChatThreadModel<Scope: Hashable> {
     typealias Answer = (Scope, [NoteChatMessage]) async throws -> String
@@ -151,3 +158,4 @@ final class ChatThreadModel<Scope: Hashable> {
 }
 
 typealias NoteChatModel = ChatThreadModel<NoteChatScope>
+typealias DigestChatModel = ChatThreadModel<DigestChatScope>

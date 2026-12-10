@@ -20,6 +20,7 @@
 //! queued again on start. One worker thread runs the jobs in order, so at
 //! most one render runs at a time.
 
+pub mod chat;
 pub mod render;
 pub mod script;
 
@@ -396,6 +397,11 @@ impl DigestLibrary {
     pub fn script(&self, id: &str) -> Option<Script> {
         let text = fs::read_to_string(self.folder(id).join("script.json")).ok()?;
         Script::from_value(&json::parse(&text)?).ok()
+    }
+
+    /// `source.txt`, when it is there.
+    pub fn source(&self, id: &str) -> Option<String> {
+        fs::read_to_string(self.folder(checked_id(id).ok()?).join("source.txt")).ok()
     }
 
     fn timings(&self, id: &str) -> Option<Value> {
