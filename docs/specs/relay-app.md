@@ -13,7 +13,7 @@ The `relay-app-mcp` server exposes these tools (namespace `mcp__relay-app__*`). 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
 | `app_status` | — | Version and build, the session (`none`, `starting`, `ready`, `failed`, with project), the four agents and `focused_agent`, the Notetaker phase (`notetaker`), the Workspace window (`workspace`: `closed`, `docked` or `detached`, and its tab), whether an update is known (`update`), Relay Remote (Remote mode and its label, paired device count, Remote Login, pairing phase), privacy permissions and Keep Awake. |
-| `navigate` | `destination` (`workspace`, `notetaker`, `terminal`, `settings`), `settings_page?` (`general`, `permissions`, `speech_to_text`, `text_to_speech`, `awareness`, `relay_remote`) | Shows the surface the way the session wheel does; a settings page is selected in the Settings view. The values keep their original identifiers: `speech_to_text` opens Transcription, `text_to_speech` opens Speech and `awareness` opens Interface. Without a page, Settings opens on General. |
+| `navigate` | `destination` (`workspace`, `notetaker`, `digests`, `terminal`, `settings`), `settings_page?` (`general`, `permissions`, `speech_to_text`, `text_to_speech`, `awareness`, `relay_remote`) | Shows the surface the way the session wheel does; a settings page is selected in the Settings view. The values keep their original identifiers: `speech_to_text` opens Transcription, `text_to_speech` opens Speech and `awareness` opens Interface. Without a page, Settings opens on General. |
 | `get_settings` | — | The effective `AppConfig` (`stt`, `tts`, `general`, `awareness`) and the keys Relay Runner records itself. |
 | `set_settings` | `settings` (sections mapping setting names to values) | Applies a partial update through `AppState.saveConfig`, the path every Settings control saves through, which writes `config.toml` and hot-reloads running services. |
 | `list_projects` | — | Registered projects (id, name, availability) and the session state. |
@@ -55,7 +55,9 @@ Every user-facing control, and its headless route. "Orchestrator" means `mcp__re
 
 | Surface | Control | Headless route |
 | --- | --- | --- |
-| Session wheel | Workspace, Settings, Notetaker, Terminal slots | `navigate` |
+| Session wheel | Workspace, Settings, Notetaker, Digests, Terminal slots | `navigate` |
+| Session wheel | New digest, Open Digests (RR-629) | `navigate` (`digests`) |
+| Session wheel | Play / Pause digest (RR-629) | No tool yet. |
 | Session wheel | Start, Switch to an agent | `start_session`, `switch_agent` (the wheel no longer stops agents; `stop_agent` does) |
 | Session wheel | Start Notetaker / Save note, Pause / Resume, Cancel | `notetaker` |
 | Session wheel | Particles intensity, Autoplay | `set_settings` (`awareness.glow_intensity`, `tts.auto_play`) |
@@ -65,10 +67,10 @@ Every user-facing control, and its headless route. "Orchestrator" means `mcp__re
 | Menu bar | Show Workspace, Workspace Settings | `navigate`, or `toggle_board` |
 | Menu bar | Check for Updates | `check_for_update`, `install_update` |
 | Menu bar | Show Status | `app_status`; the orchestrator's `program_status` for the board summary |
-| Menu bar | Show Session Wheel | UI-only: the wheel is a pointer surface, and every control on it has a tool. |
+| Menu bar | Show Session Wheel | UI-only: the wheel is a pointer surface, and every control on it but Play / Pause digest has a tool. |
 | Menu bar | Fix permission, Re-run Setup Walkthrough, Finish setup, Retry Setup | UI-only: macOS grants privacy permissions only to the user in System Settings, and setup is the user's own walkthrough. `app_status` reports permissions. Retry Setup has no tool yet. |
 | Menu bar | Quit Relay Runner | UI-only, deliberately: an agent never quits the app it runs inside. |
-| Workspace | Work, Terminal, Notes, Settings tabs | `navigate` |
+| Workspace | Work, Terminal, Notes, Digests, Settings tabs | `navigate` |
 | Workspace | Close, dock | `close_workspace` |
 | Workspace | Start Session (agent menu), End Session | `start_session`, `end_session` |
 | Workspace | Start / Stop Notetaker | `notetaker` |

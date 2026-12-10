@@ -74,6 +74,29 @@ final class SkeletonLoaderTests: XCTestCase {
         XCTAssertEqual(start.rect.maxX, panels[1].maxX - 22, accuracy: 0.001, "Start Notetaker sits at the header's right")
     }
 
+    func testDigestsSkeletonSketchesTheListBesideTheEmptyPanel() throws {
+        // RR-627: the Digests tab lays out as Notes does.
+        let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
+        let panels = SkeletonLoaderView.panels(for: .digests, in: bounds)
+        XCTAssertEqual(panels, SkeletonLoaderView.panels(for: .notes, in: bounds))
+        let bones = SkeletonLoaderView.bones(for: .digests, in: bounds)
+        let listOutlines = bones.filter { $0.style == .outline && panels[0].contains($0.rect) }
+        XCTAssertGreaterThan(listOutlines.count, 4, "A search field, its button and several cards")
+        let search = try XCTUnwrap(listOutlines.min { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) })
+        XCTAssertEqual(search.rect.minY, SkeletonLoaderView.notesHeaderHeight + 18)
+        let newDigest = try XCTUnwrap(bones.first { $0.style == .outline && panels[1].contains($0.rect) })
+        XCTAssertEqual(newDigest.rect.maxX, panels[1].maxX - 22, accuracy: 0.001, "New digest sits at the header's right")
+        XCTAssertLessThanOrEqual(newDigest.rect.maxY, SkeletonLoaderView.notesHeaderHeight)
+        let hint = bones.filter { $0.style == .fill && panels[1].contains($0.rect) }
+        XCTAssertEqual(hint.count, 2, "A centred title over a supporting line")
+        for bone in hint {
+            XCTAssertEqual(bone.rect.midX, panels[1].midX, accuracy: 0.001)
+        }
+        for bone in bones {
+            XCTAssertTrue(panels.contains { $0.contains(bone.rect) }, "\(bone.rect)")
+        }
+    }
+
     /// A title, a search field and its button over cards in the list panel;
     /// a centred hint over a composer and its button in the chat panel.
     private func assertListAndChat(_ bones: [SkeletonBone], panels: [CGRect], headerHeight: CGFloat, bounds: CGRect) throws {
@@ -161,6 +184,7 @@ final class SkeletonLoaderTests: XCTestCase {
             (SkeletonLoaderLayout.board(columnTop: boardTop), CGSize(width: 1_400, height: 760)),
             (.terminal, CGSize(width: 900, height: 420)),
             (.notes, CGSize(width: 1_400, height: 760)),
+            (.digests, CGSize(width: 1_400, height: 760)),
             (.settings, CGSize(width: 1_400, height: 760)),
             (.chat, CGSize(width: 700, height: 420)),
         ] {

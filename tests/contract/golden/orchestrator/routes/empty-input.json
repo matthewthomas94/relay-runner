@@ -11,6 +11,17 @@
     "error": "project is not using the artifact-backed board writer",
     "status": 400
   },
+  "GET /v1/artifacts/digests": {
+    "keys": [
+      "digests",
+      "total_count"
+    ],
+    "status": 200
+  },
+  "GET /v1/artifacts/digests/{digest_id}": {
+    "error": "invalid digest ID: \"999\"",
+    "status": 400
+  },
   "GET /v1/artifacts/history/search": {
     "keys": [
       "history",
@@ -211,12 +222,36 @@
     "error": "project is not using the artifact-backed board writer",
     "status": 400
   },
+  "POST /v1/artifacts/digests/chat": {
+    "error": "chat request_id must be a non-empty string",
+    "status": 400
+  },
+  "POST /v1/artifacts/digests/create": {
+    "error": "source_kind must be url, text or file",
+    "status": 400
+  },
+  "POST /v1/artifacts/digests/{digest_id}/delete": {
+    "error": "invalid digest ID: \"999\"",
+    "status": 400
+  },
+  "POST /v1/artifacts/digests/{digest_id}/retry": {
+    "error": "invalid digest ID: \"999\"",
+    "status": 400
+  },
+  "POST /v1/artifacts/history/chat": {
+    "error": "chat request_id must be a non-empty string",
+    "status": 400
+  },
   "POST /v1/artifacts/history/{artifact_id}/reopen": {
     "error": "history restore/reopen requires a stable request_id",
     "status": 400
   },
   "POST /v1/artifacts/history/{artifact_id}/restore": {
     "error": "history restore/reopen requires a stable request_id",
+    "status": 400
+  },
+  "POST /v1/artifacts/notes/chat": {
+    "error": "chat request_id must be a non-empty string",
     "status": 400
   },
   "POST /v1/artifacts/notes/create": {

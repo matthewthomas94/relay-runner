@@ -12,6 +12,9 @@ enum SkeletonLoaderLayout: Equatable {
     /// The Note taker: the notes in their panel beside the panel that
     /// chats with the library.
     case notes
+    /// RR-627: the Digests tab: the digests in their panel beside the panel
+    /// that shows the open digest.
+    case digests
     /// The Settings tab: the categories, their settings, and the agent cards.
     case settings
     /// The chat that fills an open note's or ticket's pane while the note
@@ -272,7 +275,7 @@ final class SkeletonLoaderView: NSView {
             return boardPanels(columnTop: top, in: bounds)
         case .terminal, .chat:
             return []
-        case .notes:
+        case .notes, .digests:
             return listAndChatPanels(in: bounds)
         case .settings:
             let gridWidth = SettingsAgentCardLayout.width(availableWidth: bounds.width)
@@ -330,6 +333,8 @@ final class SkeletonLoaderView: NSView {
             return terminalBones(in: bounds)
         case .notes:
             return notesBones(panels: panels(for: layout, in: bounds))
+        case .digests:
+            return digestsBones(panels: panels(for: layout, in: bounds))
         case .settings:
             return settingsBones(panels: panels(for: layout, in: bounds))
         case .chat:
@@ -537,6 +542,70 @@ final class SkeletonLoaderView: NSView {
             style: .outline
         ))
         bones.append(contentsOf: chatBones(in: chatArea(of: detailPanel, headerHeight: notesHeaderHeight)))
+        return bones
+    }
+
+    /// RR-627: a digest card: its source, date and length, then a title of
+    /// one or two lines.
+    private static let digestCardHeights: [CGFloat] = [98, 98, 78, 98, 78, 98, 78, 98]
+
+    /// Mirrors the Digests tab: "Digests" over the search and the digests,
+    /// and beside them New digest over the empty panel's centred hint.
+    private static func digestsBones(panels: [CGRect]) -> [SkeletonBone] {
+        guard panels.count == 2 else { return [] }
+        let listPanel = panels[0]
+        let detailPanel = panels[1]
+        guard listPanel.width > 120, detailPanel.width > 160, listPanel.height > notesHeaderHeight + 120 else { return [] }
+        var bones = listBones(
+            in: listPanel,
+            headerHeight: notesHeaderHeight,
+            titleWidth: 56,
+            cardHeights: digestCardHeights
+        ) { card in
+            let inset: CGFloat = 16
+            let available = card.width - inset * 2
+            var lines = [
+                SkeletonBone(rect: CGRect(x: card.minX + inset, y: card.minY + inset + 2, width: min(150, available), height: 8), radius: 4, style: .fill),
+            ]
+            let fractions: [Double] = card.height > 90 ? [0.85, 0.5] : [0.65]
+            for (index, fraction) in fractions.enumerated() {
+                lines.append(SkeletonBone(
+                    rect: CGRect(x: card.minX + inset, y: card.minY + inset + 32 + CGFloat(index) * 20, width: available * fraction, height: 10),
+                    radius: 5,
+                    style: .fill
+                ))
+            }
+            return lines
+        }
+
+        // New digest at the header's right.
+        let buttonWidth: CGFloat = 124
+        bones.append(SkeletonBone(
+            rect: CGRect(
+                x: detailPanel.maxX - 22 - buttonWidth,
+                y: detailPanel.minY + (notesHeaderHeight - SharedActionButtonMetrics.controlHeight) / 2,
+                width: buttonWidth,
+                height: SharedActionButtonMetrics.controlHeight
+            ),
+            radius: SharedActionButtonMetrics.cornerRadius,
+            style: .outline
+        ))
+        // The hint, a title over a supporting line, centred in the panel.
+        let area = chatArea(of: detailPanel, headerHeight: notesHeaderHeight)
+        guard area.width > 120, area.height > 40 else { return bones }
+        let titleWidth = min(240, area.width - 40)
+        let detailWidth = min(320, area.width - 40)
+        let top = area.midY - (12 + 10 + 8) / 2
+        bones.append(SkeletonBone(
+            rect: CGRect(x: area.midX - titleWidth / 2, y: top, width: titleWidth, height: 12),
+            radius: 6,
+            style: .fill
+        ))
+        bones.append(SkeletonBone(
+            rect: CGRect(x: area.midX - detailWidth / 2, y: top + 22, width: detailWidth, height: 8),
+            radius: 4,
+            style: .fill
+        ))
         return bones
     }
 

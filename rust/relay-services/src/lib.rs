@@ -17,6 +17,7 @@ pub mod agent_notices;
 pub mod authorization;
 pub mod command_actions;
 pub mod continuity;
+pub mod digests;
 pub mod general_work;
 pub mod history_chat;
 pub mod notes;

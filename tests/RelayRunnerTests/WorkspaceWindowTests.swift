@@ -251,6 +251,22 @@ final class WorkspaceWindowTests: XCTestCase {
     }
 
     @MainActor
+    func testShowDigestsOpensTheWorkspaceOnTheDigestsTab() throws {
+        // RR-627: the Digests tab opens from showDigests(), and moves there
+        // when the Workspace is already open.
+        _ = NSApplication.shared
+        let controller = ProgramBoardOverlayController(boardRouteResolver: { .unavailable })
+        defer { controller.suspendForExternalWindow() }
+        controller.showDigests()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.relayAppWindow.tab, "digests")
+        controller.showNotes()
+        XCTAssertEqual(controller.relayAppWindow.tab, "notes")
+        controller.showDigests()
+        XCTAssertEqual(controller.relayAppWindow.tab, "digests")
+    }
+
+    @MainActor
     func testWorkspaceDetachesAfterItsRevealAndAlwaysReopensAtTheDefaultFrame() throws {
         _ = NSApplication.shared
         let controller = ProgramBoardOverlayController(boardRouteResolver: { .unavailable })

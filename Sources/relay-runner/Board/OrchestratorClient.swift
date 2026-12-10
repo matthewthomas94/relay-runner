@@ -430,6 +430,96 @@ enum OrchestratorClient {
         return try await response(NoteChatResponse.self, for: request)
     }
 
+    // MARK: Digests (RR-625's routes; the library is personal, so no project scope)
+
+    static func digestListRequest(port: Int) -> URLRequest? {
+        getRequest(path: "/v1/artifacts/digests", query: [], port: port, timeout: artifactReadTimeout)
+    }
+
+    static func digestRequest(_ digestID: String, port: Int) -> URLRequest? {
+        getRequest(
+            path: "/v1/artifacts/digests/\(pathComponent(digestID))",
+            query: [],
+            port: port,
+            timeout: artifactReadTimeout
+        )
+    }
+
+    static func digestCreateRequest(_ create: DigestCreateRequest, port: Int) -> URLRequest? {
+        postRequest(path: "/v1/artifacts/digests/create", payload: create.payload, port: port, timeout: artifactMutationTimeout)
+    }
+
+    /// `action` is `delete` or `retry`.
+    static func digestActionRequest(_ digestID: String, action: String, port: Int) -> URLRequest? {
+        postRequest(
+            path: "/v1/artifacts/digests/\(pathComponent(digestID))/\(action)",
+            payload: [:],
+            port: port,
+            timeout: artifactMutationTimeout
+        )
+    }
+
+    struct DigestChatResponse: Decodable, Equatable {
+        let reply: String
+        let digestIDs: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case reply
+            case digestIDs = "digest_ids"
+        }
+    }
+
+    /// RR-628: the request for one chat question; `digest` nil asks the whole library.
+    static func digestChatRequest(digest: String?, messages: [NoteChatMessage], port: Int) -> URLRequest? {
+        var payload: [String: Any] = [
+            "request_id": UUID().uuidString,
+            "messages": messages.map { ["role": $0.role.rawValue, "text": $0.text] },
+        ]
+        if let digest { payload["digest"] = digest }
+        return postRequest(
+            path: "/v1/artifacts/digests/chat",
+            payload: payload,
+            port: port,
+            timeout: noteChatTimeout
+        )
+    }
+
+    static func chatAboutDigests(digest: String?, messages: [NoteChatMessage]) async throws -> DigestChatResponse {
+        guard let request = digestChatRequest(digest: digest, messages: messages, port: readPort()) else {
+            throw OrchestratorClientError.invalidRequest
+        }
+        return try await response(DigestChatResponse.self, for: request)
+    }
+
+    static func fetchDigests() async throws -> DigestListResponse {
+        guard let request = digestListRequest(port: readPort()) else { throw OrchestratorClientError.invalidRequest }
+        return try await response(DigestListResponse.self, for: request)
+    }
+
+    static func fetchDigest(_ digestID: String) async throws -> DigestCard {
+        guard let request = digestRequest(digestID, port: readPort()) else { throw OrchestratorClientError.invalidRequest }
+        return try await response(DigestResponse.self, for: request).digest
+    }
+
+    static func createDigest(_ create: DigestCreateRequest) async throws -> DigestCard {
+        guard let request = digestCreateRequest(create, port: readPort()) else { throw OrchestratorClientError.invalidRequest }
+        return try await response(DigestResponse.self, for: request).digest
+    }
+
+    static func deleteDigest(_ digestID: String) async throws {
+        guard let request = digestActionRequest(digestID, action: "delete", port: readPort()) else {
+            throw OrchestratorClientError.invalidRequest
+        }
+        _ = try await response(DigestDeleteResponse.self, for: request)
+    }
+
+    static func retryDigest(_ digestID: String) async throws -> DigestCard {
+        guard let request = digestActionRequest(digestID, action: "retry", port: readPort()) else {
+            throw OrchestratorClientError.invalidRequest
+        }
+        return try await response(DigestResponse.self, for: request).digest
+    }
+
     static func artifactRequest(
         path: String,
         repoPath: String,

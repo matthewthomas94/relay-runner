@@ -10,7 +10,7 @@ final class SessionWheelTests: XCTestCase {
     private func session(_ id: String) -> SessionWheelSession { .init(id: id, name: id) }
     private let agents = SessionAgent.allCases
     private var bounds: CGRect { CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter)) }
-    /// RR-614: the Terminal session slot, at the top right since RR-615.
+    /// RR-614: the Terminal session slot, centred at the top since RR-629.
     private var sessionSlot: Int { geometry.sessionSlots[0] }
     private func itemPoint(_ index: Int) -> CGPoint {
         let arc = geometry.sessionItemArc(index)
@@ -40,7 +40,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertNil(model.hoveredSession)
         model.refresh(sessions: [session("c")])
         XCTAssertEqual(model.slots[sessionSlot]?.id, "c")
-        XCTAssertEqual(model.slots.count, 4)
+        XCTAssertEqual(model.slots.count, 5)
         XCTAssertEqual(model.slots.compactMap { $0 }.count, 1, "Only one session slot")
     }
 
@@ -144,43 +144,52 @@ final class SessionWheelTests: XCTestCase {
         }
     }
 
-    /// RR-614: four segments, clockwise: Terminal, Settings, Notetaker, then
-    /// Workspace. History is gone. RR-615: diagonal quadrants, Terminal at the
-    /// top right, turned 45° clockwise.
-    func testRootHasFourSegmentsTerminalSettingsNotetakerAndWorkspaceClockwise() {
+    /// RR-629: five equal segments, clockwise: Terminal centred at the top,
+    /// Settings, Notetaker, Digests beside it, then Workspace. History is gone.
+    func testRootHasFiveSegmentsWithDigestsBesideNotetaker() {
         let model = SessionWheelModel()
-        XCTAssertEqual(geometry.slotCount, 4)
+        XCTAssertEqual(geometry.slotCount, 5)
         XCTAssertEqual(geometry.sessionSlots, [0])
-        XCTAssertEqual(geometry.sliceAngle, .pi / 2, accuracy: 0.0001)
-        XCTAssertEqual((0..<4).filter { model.shortcut(at: $0) == nil }, [0])
-        XCTAssertEqual((1..<4).compactMap { model.shortcut(at: $0) }, [.settings, .noteTaker, .workspace])
-        XCTAssertEqual(SessionWheelShortcut.allCases.count, 3)
+        XCTAssertEqual(geometry.sliceAngle, 2 * .pi / 5, accuracy: 0.0001)
+        XCTAssertEqual((0..<5).filter { model.shortcut(at: $0) == nil }, [0])
+        XCTAssertEqual((1..<5).compactMap { model.shortcut(at: $0) }, [.settings, .noteTaker, .digests, .workspace])
+        XCTAssertEqual(SessionWheelShortcut.allCases.count, 4)
         XCTAssertFalse(SessionWheelShortcut.allCases.map(\.title).contains("History"))
-        XCTAssertEqual(geometry.rotation, .pi / 4, accuracy: 0.0001)
-        let positions = (0..<4).map { geometry.position(slot: $0, radius: 119) }
-        // Terminal top right, Settings bottom right, Notetaker bottom left,
-        // Workspace top left, each on its quadrant's diagonal.
-        let diagonal = 119 / 2.squareRoot()
-        let quadrants: [(x: CGFloat, y: CGFloat)] = [(1, -1), (1, 1), (-1, 1), (-1, -1)]
-        for (slot, quadrant) in quadrants.enumerated() {
-            XCTAssertEqual(positions[slot].x, geometry.center.x + quadrant.x * diagonal, accuracy: 0.0001, "slot \(slot)")
-            XCTAssertEqual(positions[slot].y, geometry.center.y + quadrant.y * diagonal, accuracy: 0.0001, "slot \(slot)")
+        XCTAssertEqual(abs(SessionWheelShortcut.digests.rawValue - SessionWheelShortcut.noteTaker.rawValue), 1,
+                       "Digests is beside Notetaker")
+        XCTAssertEqual(geometry.rotation, 0, accuracy: 0.0001)
+        let positions = (0..<5).map { geometry.position(slot: $0, radius: 119) }
+        // Terminal straight up; then each slice 72° further round.
+        for slot in 0..<5 {
+            let angle = CGFloat(slot) * 2 * .pi / 5
+            XCTAssertEqual(positions[slot].x, geometry.center.x + sin(angle) * 119, accuracy: 0.0001, "slot \(slot)")
+            XCTAssertEqual(positions[slot].y, geometry.center.y - cos(angle) * 119, accuracy: 0.0001, "slot \(slot)")
         }
+        XCTAssertEqual(positions[0].x, geometry.center.x, accuracy: 0.0001, "Terminal at the top")
+        XCTAssertTrue(positions[1].x > geometry.center.x && positions[1].y < geometry.center.y, "Settings upper right")
+        XCTAssertTrue(positions[2].x > geometry.center.x && positions[2].y > geometry.center.y, "Notetaker lower right")
+        XCTAssertTrue(positions[3].x < geometry.center.x && positions[3].y > geometry.center.y, "Digests lower left")
+        XCTAssertTrue(positions[4].x < geometry.center.x && positions[4].y < geometry.center.y, "Workspace upper left")
         XCTAssertEqual(SessionWheelShortcut.workspace.title, "Workspace")
         XCTAssertEqual(SessionWheelShortcut.settings.title, "Settings")
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
+        XCTAssertEqual(SessionWheelShortcut.digests.title, "Digests")
+        XCTAssertEqual(SessionWheelShortcut.digests.symbol, .mic, "A podcast is a microphone")
+        XCTAssertEqual(SessionWheelShortcut.noteTaker.symbol, .circle, "Notetaker is a record button")
+        XCTAssertEqual(SessionWheelShortcut.digests.hoverAction, "Open digests tab")
         XCTAssertEqual(SessionWheelSessionSlot.title, "Terminal")
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
         XCTAssertEqual(SessionWheelIntensity.slot, 1)
         model.refresh(sessions: [session("a")])
         XCTAssertEqual(model.slots[0]?.id, "a")
-        XCTAssertTrue([1, 2, 3].allSatisfy { model.slots[$0] == nil })
+        XCTAssertTrue([1, 2, 3, 4].allSatisfy { model.slots[$0] == nil })
     }
 
     /// RR-613: every slice is hit, hovered and named where it is drawn, and
     /// nowhere else; its centre and both sides of it, at every radius.
     func testEachSliceIsHitWhereItIsDrawn() {
-        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
+        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open digests tab",
+                     "Open workspace tab"]
         for slot in 0..<geometry.slotCount {
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.segmentInnerRadius,
                                            outerRadius: geometry.segmentOuterRadius).path(in: bounds)
@@ -205,16 +214,18 @@ final class SessionWheelTests: XCTestCase {
         }
     }
 
-    /// RR-615: hit testing in plain screen terms. Each quadrant owns its
-    /// diagonal and both sides of it up to the vertical and horizontal gaps
-    /// through the hub, which belong to the quadrants either side.
-    func testEachQuadrantIsHitAtItsCentreAndNearBothEdges() {
-        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
-        // Screen angles clockwise from straight up: each quadrant's anticlockwise edge.
-        let edges: [CGFloat] = [0, .pi / 2, .pi, 3 * .pi / 2]
+    /// RR-615: hit testing in plain screen terms. RR-629: each of the five
+    /// slices owns its centre line and both sides of it up to the gaps either
+    /// side, the first of them 36° anticlockwise of straight up.
+    func testEachSliceIsHitAtItsCentreAndNearBothEdges() {
+        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open digests tab",
+                     "Open workspace tab"]
+        // Screen angles clockwise from straight up: each slice's anticlockwise edge.
+        let slice = 2 * CGFloat.pi / 5
+        let edges: [CGFloat] = (0..<5).map { CGFloat($0) * slice - slice / 2 }
         let near = (geometry.segmentGap / 2 + 3) / geometry.segmentInnerRadius
         for (slot, edge) in edges.enumerated() {
-            for angle in [edge + near, edge + .pi / 4, edge + .pi / 2 - near] {
+            for angle in [edge + near, edge + slice / 2, edge + slice - near] {
                 for radius in [geometry.segmentInnerRadius + 4, 119, geometry.segmentOuterRadius - 4] {
                     let point = CGPoint(x: geometry.center.x + sin(angle) * radius,
                                         y: geometry.center.y - cos(angle) * radius)
@@ -227,7 +238,7 @@ final class SessionWheelTests: XCTestCase {
                                    "slot \(slot), angle \(angle), radius \(radius)")
                 }
             }
-            // The gap on the axis is inside the wheel but on no tile.
+            // The gap is inside the wheel but on no tile.
             let gap = CGPoint(x: geometry.center.x + sin(edge) * 119, y: geometry.center.y - cos(edge) * 119)
             XCTAssertTrue(geometry.contains(gap))
             for other in 0..<geometry.slotCount {
@@ -346,7 +357,7 @@ final class SessionWheelTests: XCTestCase {
     func testNoteControlsFollowCaptureLifecycle() {
         for phase in [MeetingNoteCoordinatorPhase.idle, .saved] {
             XCTAssertTrue(SessionWheelNoteAction.recording.isEnabled(for: phase))
-            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .mic)
+            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .pencil)
             XCTAssertFalse(SessionWheelNoteAction.cancel.isEnabled(for: phase))
             XCTAssertFalse(SessionWheelNoteAction.pause.isEnabled(for: phase))
         }
@@ -371,7 +382,7 @@ final class SessionWheelTests: XCTestCase {
                               offset: geometry.actionOffset($0.rawValue))
         }
         XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "Pause/Resume, Start/Save, Cancel read left to right")
-        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y > geometry.center.y }, "Bottom left")
+        XCTAssertTrue(positions.allSatisfy { $0.x > geometry.center.x && $0.y > geometry.center.y }, "Bottom right")
         XCTAssertEqual(SessionWheelNoteAction.pause.title(for: .paused), "Resume Notetaker")
         XCTAssertEqual(SessionWheelNoteAction.pause.symbol(for: .paused), .play)
         XCTAssertEqual(SessionWheelNoteAction.pause.symbol(for: .recording), .pause)
@@ -397,11 +408,11 @@ final class SessionWheelTests: XCTestCase {
             return true
         }
         controller.toggle()
-        for slot in [3, 2, 1] {
+        for slot in [4, 3, 2, 1] {
             controller.selectSlot(slot, fromPointer: false)
             XCTAssertTrue(controller.isVisible)
         }
-        XCTAssertEqual(shortcuts, [.workspace, .noteTaker, .settings])
+        XCTAssertEqual(shortcuts, [.workspace, .digests, .noteTaker, .settings])
         controller.performNoteAction(.pause)
         controller.performNoteAction(.cancel)
         XCTAssertTrue(actions.isEmpty)
@@ -419,12 +430,12 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(actions.count, 6, "Cannot stop or cancel while transcribing")
         controller.dismiss()
         controller.selectSlot(noteTaker, fromPointer: false)
-        XCTAssertEqual(shortcuts.count, 3)
+        XCTAssertEqual(shortcuts.count, 4)
     }
 
     /// RR-614: the Workspace slice's submenu: three icon-only actions whose
     /// short captions name them in the notch and to VoiceOver, reading top to
-    /// bottom down the top-left quadrant (RR-615).
+    /// bottom down the left of the wheel (RR-615, RR-629).
     func testWorkspaceSubmenuHasThreeIconActionsReadingDownTheLeft() throws {
         XCTAssertEqual(SessionWheelWorkspaceAction.allCases, [.newTicket, .newProject, .addProject])
         XCTAssertEqual(SessionWheelWorkspaceAction.allCases.map(\.caption), ["New ticket", "New project", "Add project"])
@@ -443,7 +454,7 @@ final class SessionWheelTests: XCTestCase {
                               offset: geometry.actionOffset($0.rawValue))
         }
         XCTAssertEqual(positions.map(\.y), positions.map(\.y).sorted(), "New ticket, New project, Add project read down")
-        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y < geometry.center.y }, "Top left")
+        XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x }, "Left")
         // Icons only: the cells pass a symbol and no label glyphs.
         let source = try String(contentsOfFile: #filePath
             .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
@@ -543,6 +554,161 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(performed.count, 4)
     }
 
+    /// RR-629: the Digests slice's submenu: New digest, Play / Pause and Stop,
+    /// icon-only, reading left to right like Notetaker's beside it. Play /
+    /// Pause is hidden while no digest can play, Stop while none is loaded.
+    func testDigestsSubmenuHasItsActionsReadingLeftToRight() throws {
+        XCTAssertEqual(SessionWheelDigestAction.allCases, [.newDigest, .playPause, .stop])
+        XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.caption(for: .paused) },
+                       ["New digest", "Play digest", "Stop digest"])
+        XCTAssertEqual(SessionWheelDigestAction.playPause.caption(for: .playing), "Pause digest")
+        XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.symbol(for: .paused) },
+                       [.plus, .play, .x])
+        XCTAssertEqual(SessionWheelDigestAction.playPause.symbol(for: .playing), .pause)
+        for playback in [SessionWheelDigestPlayback.none, .ready, .paused, .playing] {
+            for action in SessionWheelDigestAction.allCases {
+                let caption = action.caption(for: playback)
+                XCTAssertTrue(NotchHoverDescriptor.isValid(caption), caption)
+                XCTAssertLessThanOrEqual(caption.split(separator: " ").count, 3)
+            }
+        }
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .paused), [.stop, .playPause, .newDigest])
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .playing), [.stop, .playPause, .newDigest])
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .ready), [.playPause, .newDigest], "Stop is hidden")
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .none), [.newDigest], "Play / Pause and Stop are hidden")
+        let slot = SessionWheelShortcut.digests.rawValue
+        for playback in [SessionWheelDigestPlayback.ready, .paused] {
+            let arc = SessionWheelDigestAction.arc(for: playback)
+            let positions = SessionWheelDigestAction.allCases.compactMap { action in
+                arc.firstIndex(of: action).map {
+                    geometry.position(slot: slot, radius: geometry.actionRadius,
+                                      offset: geometry.actionOffset($0, subdivisions: arc.count))
+                }
+            }
+            XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "New digest first, Stop last")
+            XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y > geometry.center.y }, "Bottom left")
+        }
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/Board/SessionWheelView.swift"), encoding: .utf8)
+        let button = try XCTUnwrap(source.range(of: "private func digestActionButton"))
+        let body = String(source[button.lowerBound...].prefix(900))
+        XCTAssertTrue(body.contains("title: action.caption(for: playback)"), "The caption is the VoiceOver name")
+        XCTAssertTrue(body.contains("symbol: action.symbol(for: playback)"))
+        XCTAssertFalse(body.contains("labelGlyphs"))
+    }
+
+    /// RR-629: hovering Digests opens its submenu; each cell is hovered, named
+    /// and hit where it is drawn, with one, two or three cells.
+    func testDigestsSubmenuCellsAreHitWhereTheyAreDrawn() {
+        let slot = SessionWheelShortcut.digests.rawValue
+        for playback in [SessionWheelDigestPlayback.none, .ready, .paused, .playing] {
+            let model = SessionWheelModel()
+            model.digestPlayback = playback
+            model.hover(at: geometry.position(slot: slot, radius: 119))
+            XCTAssertTrue(model.isHoveringDigests)
+            XCTAssertEqual(model.submenuSlot, slot)
+            XCTAssertNil(model.hoveredDigestAction)
+            model.hover(at: geometry.position(slot: slot, radius: geometry.wheelRadius + 4))
+            XCTAssertEqual(model.submenuSlot, slot, "The radial gap keeps the submenu open")
+            let actions = model.digestActions
+            XCTAssertEqual(actions.count, playback == .none ? 1 : playback == .ready ? 2 : 3)
+            let edge = (geometry.segmentGap / 2 + 2) / geometry.actionRadius
+            for (index, action) in actions.enumerated() {
+                let centre = geometry.actionOffset(index, subdivisions: actions.count)
+                let half = geometry.sliceAngle / CGFloat(actions.count * 2)
+                for offset in [centre - half + edge, centre, centre + half - edge] {
+                    let point = geometry.position(slot: slot, radius: geometry.actionRadius, offset: offset)
+                    model.hover(at: point)
+                    XCTAssertEqual(model.hoveredDigestAction, action, "\(action), offset \(offset)")
+                    XCTAssertNil(model.hoveredNoteAction)
+                    XCTAssertNil(model.hoveredWorkspaceAction)
+                    XCTAssertTrue(geometry.contains(point, submenuSlot: slot))
+                    XCTAssertEqual(model.hoverDescriptor(at: point), action.caption(for: playback))
+                    XCTAssertTrue(model.isEnabled(action))
+                    if offset == centre {
+                        XCTAssertEqual(SessionWheelHaptics.target(at: point, model: model),
+                                       .action(slot: slot, index: index), "\(action)")
+                    }
+                }
+            }
+        }
+        XCTAssertFalse(SessionWheelModel().isEnabled(.playPause), "Nothing to play")
+        XCTAssertFalse(SessionWheelModel().isEnabled(.stop), "Nothing to stop")
+        // Without hovering Digests, its cells are not hovered.
+        let model = SessionWheelModel()
+        model.hover(at: geometry.position(slot: SessionWheelShortcut.noteTaker.rawValue, radius: 119))
+        model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius))
+        XCTAssertNil(model.hoveredDigestAction)
+    }
+
+    /// RR-629: New digest closes the wheel before the composer takes the
+    /// keyboard; Play / Pause and Stop keep it open, as the slices do.
+    @MainActor
+    func testDigestActionsReachTheAppAndOnlyNewDigestClosesTheWheel() {
+        _ = NSApplication.shared
+        let controller = makeController()
+        defer { controller.dismiss() }
+        var playback = SessionWheelDigestPlayback.none
+        controller.refresh = { model in model.digestPlayback = playback }
+        var performed: [SessionWheelDigestAction] = []
+        var succeeds = true
+        controller.digestAction = { action in
+            if action == .newDigest { XCTAssertFalse(controller.isVisible, "The wheel closes before the hand-off") }
+            performed.append(action)
+            if action == .playPause, succeeds { playback = playback == .playing ? .paused : .playing }
+            if action == .stop, succeeds { playback = .ready }
+            return succeeds
+        }
+        var shortcuts: [SessionWheelShortcut] = []
+        controller.openShortcut = { shortcuts.append($0) }
+        controller.toggle()
+        controller.performDigestAction(.playPause)
+        XCTAssertTrue(performed.isEmpty, "Play / Pause does nothing with nothing to play")
+        controller.performDigestAction(.stop)
+        XCTAssertTrue(performed.isEmpty, "Stop does nothing with nothing loaded")
+        playback = .ready
+        controller.refresh?(controller.model)
+        controller.performDigestAction(.playPause)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.model.digestPlayback, .playing)
+        controller.performDigestAction(.playPause)
+        XCTAssertEqual(controller.model.digestPlayback, .paused)
+        controller.performDigestAction(.stop)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.model.digestPlayback, .ready, "Stop empties the player")
+        controller.performDigestAction(.stop)
+        XCTAssertEqual(performed.filter { $0 == .stop }.count, 1, "Nothing left to stop")
+        succeeds = false
+        controller.performDigestAction(.playPause)
+        XCTAssertEqual(controller.model.notice, "Digests unavailable")
+        succeeds = true
+        controller.selectSlot(SessionWheelShortcut.digests.rawValue, fromPointer: true)
+        XCTAssertEqual(shortcuts, [.digests], "The slice opens the Digests tab")
+        XCTAssertTrue(controller.isVisible)
+        controller.performDigestAction(.newDigest)
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(performed, [.playPause, .playPause, .stop, .playPause, .newDigest])
+        controller.performDigestAction(.playPause)
+        XCTAssertEqual(performed.count, 5, "Nothing runs while the wheel is closed")
+    }
+
+    /// RR-629: the app opens the Digests tab, with the composer for New
+    /// digest, and Play / Pause drives the tab's own player.
+    func testDigestActionsUseTheDigestsTab() throws {
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/App/AppState.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("case .digests: self.programBoardOverlay.showDigests(activating: true)"))
+        XCTAssertTrue(source.contains("sessionWheel.digestAction = { [weak self] in self?.performDigestWheelAction($0) ?? false }"))
+        let action = try XCTUnwrap(source.range(of: "private func performDigestWheelAction"))
+        let body = String(source[action.lowerBound...].prefix(900))
+        XCTAssertTrue(body.contains("digests.beginComposer()"))
+        XCTAssertTrue(body.contains("digests.toggleWheelPlayback()"))
+        XCTAssertTrue(body.contains("digests.stopWheelPlayback()"))
+        XCTAssertTrue(source.contains("model.digestPlayback = programBoardOverlay.digests.wheelPlayback"))
+    }
+
     /// RR-614: the app routes each action to the Workspace's own entry points,
     /// and New ticket follows the lane header plus button's rule.
     @MainActor
@@ -617,7 +783,8 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertFalse(source[button.lowerBound..<end.lowerBound].contains("rotationEffect"), "Submenu icons are upright")
         let half = SessionWheelView.submenuIconSize / 2 + 2
         for slot in 0..<geometry.slotCount {
-            for (subdivisions, indices) in [(3, Array(0..<3)), (SessionWheelSettingsControl.subdivisionCount, [4, 5])] {
+            for (subdivisions, indices) in [(2, Array(0..<2)), (3, Array(0..<3)),
+                                            (SessionWheelSettingsControl.subdivisionCount, [4, 5])] {
                 for index in indices {
                     let center = geometry.position(slot: slot, radius: geometry.actionRadius,
                                                    offset: geometry.actionOffset(index, subdivisions: subdivisions))
@@ -877,18 +1044,18 @@ final class SessionWheelTests: XCTestCase {
             XCTAssertEqual(SessionWheelIntensity.shortestTurn(from: rotations[index - 1], to: rotations[index]),
                            geometry.sessionItemArc(index).width, accuracy: 0.0001, "No turn-over before item \(index)")
         }
-        // RR-615: the ring is centred on the top-right quadrant, its names
-        // reading clockwise from Puck near the top down to Sky near the right,
-        // tops facing out of the wheel.
+        // RR-629: the ring is centred on the top, under Terminal, its names
+        // reading clockwise from Puck at the upper left to Sky at the upper
+        // right, tops facing out of the wheel.
         let points = (0..<4).map { geometry.sessionAgentLayout($0, label: agents[$0].name).label.point }
         XCTAssertEqual(points.map(\.x), points.map(\.x).sorted(), "Puck first, Sky last")
-        XCTAssertEqual(points.map(\.y), points.map(\.y).sorted(), "Running down the top-right arc")
-        XCTAssertTrue(points.allSatisfy { $0.x > geometry.center.x && $0.y < geometry.center.y }, "Top right")
+        XCTAssertTrue(points.allSatisfy { $0.y < geometry.center.y }, "Across the top")
+        XCTAssertTrue(points[0].x < geometry.center.x && points[3].x > geometry.center.x)
         let first = geometry.sessionItemArc(0), last = geometry.sessionItemArc(3)
-        XCTAssertEqual(first.start + last.start + last.width, 0, accuracy: 0.0001, "Centred on its quadrant")
+        XCTAssertEqual(first.start + last.start + last.width, 0, accuracy: 0.0001, "Centred on its slice")
         let middle = geometry.position(slot: sessionSlot, radius: geometry.actionRadius)
-        XCTAssertEqual(middle.x - geometry.center.x, geometry.center.y - middle.y, accuracy: 0.0001, "On the diagonal")
-        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), .pi / 4, accuracy: 0.0001)
+        XCTAssertEqual(middle.x, geometry.center.x, accuracy: 0.0001, "Straight up")
+        XCTAssertEqual(geometry.sessionLabelRotation(offset: 0), 0, accuracy: 0.0001)
     }
 
     func testWorkspaceGlyphUsesNotchColoursAndMotionForEveryStatus() {
@@ -1041,6 +1208,9 @@ final class SessionWheelTests: XCTestCase {
         for phase in [MeetingNoteCoordinatorPhase.idle, .recording, .paused] {
             captions += SessionWheelNoteAction.allCases.map { $0.caption(for: phase) }
         }
+        for playback in [SessionWheelDigestPlayback.none, .paused, .playing] {
+            captions += SessionWheelDigestAction.allCases.map { $0.caption(for: playback) }
+        }
         let model = SessionWheelModel()
         mockupAgents(model)
         for item in model.sessionItems {
@@ -1103,6 +1273,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(hint(slot: sessionSlot), "Open terminal tab", "RR-521: also with no session running")
         XCTAssertEqual(hint(slot: SessionWheelShortcut.workspace.rawValue), "Open workspace tab")
         XCTAssertEqual(hint(slot: SessionWheelShortcut.noteTaker.rawValue), "Open notetaker tab")
+        XCTAssertEqual(hint(slot: SessionWheelShortcut.digests.rawValue), "Open digests tab")
         let settings = SessionWheelShortcut.settings.rawValue
         XCTAssertEqual(hint(slot: settings), "Open settings tab", "The parent alone, not its Autoplay control")
         XCTAssertEqual(hint(slot: settings, radius: geometry.wheelRadius + 4), "Open settings tab", "The gap keeps the parent")
@@ -1438,7 +1609,8 @@ final class SessionWheelTests: XCTestCase {
                       "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                       "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
                       "settings-restore", "settings-particles-off", "settings-dragging",
-                      "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project"]
+                      "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project",
+                      "digests-submenu", "digests-playing", "digests-none", "digests-new-hover"]
             + geometry.sessionSlots.map({ "contour-\($0)" }) {
             switch state {
             case "session-notice": model.notice = "Session could not start"
@@ -1514,6 +1686,18 @@ final class SessionWheelTests: XCTestCase {
                         model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
                                                           offset: geometry.actionOffset(SessionWheelWorkspaceAction.newTicket.rawValue)))
                     }
+                }
+            case "digests-submenu", "digests-playing", "digests-none", "digests-new-hover":
+                // RR-629's visual evidence: the Digests submenu beside Notetaker's.
+                model.reset(at: geometry.center)
+                model.notePhase = .idle
+                model.digestPlayback = state == "digests-none" ? .none : state == "digests-playing" ? .playing : .paused
+                let slot = SessionWheelShortcut.digests.rawValue
+                model.hover(at: geometry.position(slot: slot, radius: 119))
+                if state == "digests-new-hover" {
+                    let index = try XCTUnwrap(model.digestActions.firstIndex(of: .newDigest))
+                    model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
+                                                      offset: geometry.actionOffset(index, subdivisions: model.digestActions.count)))
                 }
             case "overflow-sessions":
                 model.reset(at: geometry.center)

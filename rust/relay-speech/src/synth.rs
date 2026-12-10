@@ -38,22 +38,29 @@ pub fn to_pcm16(samples: &[f32]) -> Result<Vec<i16>, String> {
         .collect())
 }
 
-/// 16-bit PCM WAV bytes.
-pub fn wav_bytes(audio: &Audio) -> Vec<u8> {
-    let data_bytes = (audio.samples.len() * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + audio.samples.len() * 2);
+/// The 44-byte header of a mono 16-bit PCM WAV holding `samples` samples.
+pub fn wav_header(sample_rate: u32, samples: usize) -> Vec<u8> {
+    let data_bytes = (samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16_u32.to_le_bytes());
     wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
     wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
-    wav.extend_from_slice(&audio.sample_rate.to_le_bytes());
-    wav.extend_from_slice(&(audio.sample_rate * 2).to_le_bytes()); // bytes per second
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // bytes per second
     wav.extend_from_slice(&2_u16.to_le_bytes()); // bytes per frame
     wav.extend_from_slice(&16_u16.to_le_bytes()); // bits per sample
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav
+}
+
+/// 16-bit PCM WAV bytes.
+pub fn wav_bytes(audio: &Audio) -> Vec<u8> {
+    let mut wav = wav_header(audio.sample_rate, audio.samples.len());
+    wav.reserve(audio.samples.len() * 2);
     for sample in &audio.samples {
         wav.extend_from_slice(&sample.to_le_bytes());
     }

@@ -1724,6 +1724,9 @@ final class ProgramBoardViewModel {
     var noteLoadErrorMessage: String?
     /// RR-549: the Notes chat, one conversation per note and one for the library.
     @ObservationIgnored let noteChat = NoteChatModel()
+    /// RR-627: the Digests tab. Its player lives here, not in a view, so a
+    /// digest keeps playing when the user switches tabs.
+    @ObservationIgnored let digests = DigestsViewModel()
     var noteCaptureSnapshot = MeetingNoteCoordinatorSnapshot(
         phase: .idle,
         noteID: nil,

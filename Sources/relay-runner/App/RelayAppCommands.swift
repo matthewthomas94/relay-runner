@@ -10,6 +10,8 @@ struct RelayAppCommandError: Error, Equatable {
 enum RelayAppDestination: Equatable {
     case workspace
     case notetaker
+    /// RR-629: the Digests tab.
+    case digests
     case terminal
     case settings(SettingsCategory?)
 }
@@ -26,7 +28,7 @@ struct RelayAppWorkspaceWindow: Equatable {
     }
 
     var state: State = .closed
-    /// The selected tab while it is open: work, terminal, notes or settings.
+    /// The selected tab while it is open: work, terminal, notes, digests or settings.
     var tab: String?
 
     var json: [String: Any] {
@@ -404,6 +406,7 @@ final class RelayAppCommands {
         switch name {
         case "workspace": destination = .workspace
         case "notetaker": destination = .notetaker
+        case "digests": destination = .digests
         case "terminal": destination = .terminal
         case "settings":
             destination = .settings(try page.map { page in
@@ -413,7 +416,7 @@ final class RelayAppCommands {
                 return category
             })
         default:
-            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, terminal, settings.")
+            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, digests, terminal, settings.")
         }
         if page != nil, name != "settings" {
             throw RelayAppCommandError("settings_page applies only to destination settings.")
