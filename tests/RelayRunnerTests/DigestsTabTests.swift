@@ -210,6 +210,64 @@ final class DigestModelTests: XCTestCase {
     }
 }
 
+// RR-628: asking about a digest or the whole library.
+@MainActor
+final class DigestChatTests: XCTestCase {
+    func testTheLibraryAndEachDigestKeepSeparateConversations() async {
+        var asked: [(DigestChatScope, [NoteChatMessage])] = []
+        var service = FakeDigests().service
+        service.chat = { scope, messages in
+            asked.append((scope, messages))
+            return "answer \(messages.count)"
+        }
+        let model = DigestsViewModel(service: service)
+        let one = DigestChatScope.digest(id: "digest-1")
+
+        model.chat.setDraft("Across everything?", for: .digestLibrary)
+        await model.chat.send(in: .digestLibrary)?.value
+        model.chat.setDraft("About this one?", for: one)
+        await model.chat.send(in: one)?.value
+        model.chat.setDraft("And more?", for: one)
+        await model.chat.send(in: one)?.value
+
+        XCTAssertEqual(model.chat.conversation(for: .digestLibrary).messages.map(\.text), ["Across everything?", "answer 1"])
+        XCTAssertEqual(model.chat.conversation(for: one).messages.map(\.text), ["About this one?", "answer 1", "And more?", "answer 3"])
+        XCTAssertEqual(asked.map(\.0), [.digestLibrary, one, one])
+        XCTAssertEqual(asked.last?.1.map(\.role), [.user, .assistant, .user])
+    }
+
+    func testChatRequestsUseTheDigestChatRoute() throws {
+        let messages = [
+            NoteChatMessage(role: .user, text: "Hi"),
+            NoteChatMessage(role: .assistant, text: "Hello"),
+            NoteChatMessage(role: .user, text: "Why tides?"),
+        ]
+        let request = try XCTUnwrap(OrchestratorClient.digestChatRequest(digest: "digest-abc", messages: messages, port: 7634))
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/v1/artifacts/digests/chat")
+        XCTAssertGreaterThan(request.timeoutInterval, 120)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["digest"] as? String, "digest-abc")
+        XCTAssertFalse((body["request_id"] as? String ?? "").isEmpty)
+        XCTAssertNil(body["repo_path"], "The digest library is personal: no project scope")
+        XCTAssertEqual(body["messages"] as? [[String: String]], [
+            ["role": "user", "text": "Hi"],
+            ["role": "assistant", "text": "Hello"],
+            ["role": "user", "text": "Why tides?"],
+        ])
+
+        let library = try XCTUnwrap(OrchestratorClient.digestChatRequest(digest: nil, messages: [messages[0]], port: 7634))
+        let libraryBody = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(library.httpBody)) as? [String: Any])
+        XCTAssertNil(libraryBody["digest"])
+
+        let response = try JSONDecoder().decode(
+            OrchestratorClient.DigestChatResponse.self,
+            from: Data(#"{"reply": "Gravity.", "digest_ids": ["digest-abc"]}"#.utf8)
+        )
+        XCTAssertEqual(response, OrchestratorClient.DigestChatResponse(reply: "Gravity.", digestIDs: ["digest-abc"]))
+    }
+}
+
 @MainActor
 final class DigestPlayerTests: XCTestCase {
     private var engine: FakeEngine!
@@ -536,6 +594,7 @@ final class DigestsTabSourceTests: XCTestCase {
         XCTAssertTrue(view.contains("BoardSurfaceLayout.boardColumnWidth(rowWidth: geometry.size.width)"),
                       "The list is as wide as the Projects panel, as on Notes")
         XCTAssertTrue(view.contains("SkeletonLoader(layout: .digests"))
-        XCTAssertTrue(view.contains("RR-628"), "The chat's space is marked for RR-628")
+        XCTAssertTrue(view.contains("scope: .digestLibrary"), "With no digest open the chat covers the library")
+        XCTAssertTrue(view.contains("scope: .digest(id: digest.id)"), "An open digest's chat covers that digest")
     }
 }

@@ -219,6 +219,9 @@ fn dispatch(daemon: &Daemon, request: &Request) -> Outcome<Reply> {
     {
         return daemon.artifact_note_delete(request);
     }
+    if post && is(&["v1", "artifacts", "digests", "chat"]) {
+        return daemon.digest_chat(request);
+    }
     if post && is(&["v1", "artifacts", "digests", "create"]) {
         return daemon.digest_create(request);
     }

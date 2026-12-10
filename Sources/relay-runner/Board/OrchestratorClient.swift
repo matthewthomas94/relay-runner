@@ -459,6 +459,38 @@ enum OrchestratorClient {
         )
     }
 
+    struct DigestChatResponse: Decodable, Equatable {
+        let reply: String
+        let digestIDs: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case reply
+            case digestIDs = "digest_ids"
+        }
+    }
+
+    /// RR-628: the request for one chat question; `digest` nil asks the whole library.
+    static func digestChatRequest(digest: String?, messages: [NoteChatMessage], port: Int) -> URLRequest? {
+        var payload: [String: Any] = [
+            "request_id": UUID().uuidString,
+            "messages": messages.map { ["role": $0.role.rawValue, "text": $0.text] },
+        ]
+        if let digest { payload["digest"] = digest }
+        return postRequest(
+            path: "/v1/artifacts/digests/chat",
+            payload: payload,
+            port: port,
+            timeout: noteChatTimeout
+        )
+    }
+
+    static func chatAboutDigests(digest: String?, messages: [NoteChatMessage]) async throws -> DigestChatResponse {
+        guard let request = digestChatRequest(digest: digest, messages: messages, port: readPort()) else {
+            throw OrchestratorClientError.invalidRequest
+        }
+        return try await response(DigestChatResponse.self, for: request)
+    }
+
     static func fetchDigests() async throws -> DigestListResponse {
         guard let request = digestListRequest(port: readPort()) else { throw OrchestratorClientError.invalidRequest }
         return try await response(DigestListResponse.self, for: request)

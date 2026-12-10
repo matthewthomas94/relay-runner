@@ -702,6 +702,9 @@ pub struct Daemon {
     /// RR-625: the digest library under `<state root>/digests` and its job
     /// queue.
     pub digests: Digests,
+    /// RR-628: the same provider with the digest chat's prompt, for
+    /// `POST /v1/artifacts/digests/chat`.
+    pub digest_chat: Arc<dyn Chat>,
 
     /// `[orchestrator] agent`, or `[general] provider`.
     pub agent_kind: String,
@@ -817,6 +820,10 @@ impl Daemon {
             note_provider(),
             history_chat::SYSTEM_PROMPT,
         ));
+        let digest_chat: Arc<dyn Chat> = Arc::new(NoteChatProvider::with_system_prompt(
+            note_provider(),
+            relay_services::digests::chat::SYSTEM_PROMPT,
+        ));
         let digests = Digests::new(
             &paths.state_root.join("digests"),
             Arc::new(ClaudeScriptProvider::new(Box::new(
@@ -862,6 +869,7 @@ impl Daemon {
             note_chat,
             history_chat,
             digests,
+            digest_chat,
             agent_kind: agent,
             agent_bin: Mutex::new(agent_bin),
             board_lock: Mutex::new(()),

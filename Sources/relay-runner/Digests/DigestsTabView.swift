@@ -262,10 +262,17 @@ private struct DigestsDetailPanel: View {
                         .id(detail.id)
                         .transition(ProgramWorkspaceModalMotion.transition(replacing: true))
                 } else {
-                    DigestsEmptyHint()
-                        .padding(20)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.relayReplacing(.surface))
+                    // RR-628: with no digest selected the panel chats with the library.
+                    NoteChatPanel(
+                        chat: model.chat,
+                        scope: .digestLibrary,
+                        placeholder: "Ask about your digests",
+                        hintTitle: "Ask about all your digests",
+                        hintDetail: "Select a digest to play it or ask about just that one. New digest turns a link, text or a document into a short podcast with Isabella and Puck."
+                    )
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.relayReplacing(.surface))
                 }
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: contentKey)
@@ -274,22 +281,6 @@ private struct DigestsDetailPanel: View {
 
     private var contentKey: String {
         model.composer != nil ? "composer" : model.detail?.id ?? "empty"
-    }
-}
-
-private struct DigestsEmptyHint: View {
-    var body: some View {
-        VStack(spacing: 6) {
-            Text("Select a digest to play it")
-                .font(AppTypography.font(.sectionHeading))
-                .foregroundStyle(ProgramBoardStyle.secondaryText)
-            Text("Or choose New digest to turn a link, text or a document into a short podcast with Isabella and Puck.")
-                .font(AppTypography.font(.supporting))
-                .foregroundStyle(ProgramBoardStyle.mutedText)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: 390)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -488,10 +479,16 @@ private struct DigestDetailView: View {
                         isPlayable: playerIsLoaded
                     )
                 }
-                // RR-628: "Ask about this digest" (a NoteChatPanel over a
-                // digest chat scope) takes this space, as Notes' chat does.
-                DigestChatPlaceholder()
-                    .frame(maxHeight: .infinity)
+                // RR-628: the chat about this digest, as Notes' chat sits
+                // beside a note.
+                NoteChatPanel(
+                    chat: model.chat,
+                    scope: .digest(id: digest.id),
+                    placeholder: "Ask about this digest",
+                    hintTitle: "Ask about this digest",
+                    hintDetail: "Answers draw on its source and script."
+                )
+                .frame(maxHeight: .infinity)
             }
             .frame(width: 300)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -509,28 +506,6 @@ private struct DigestDetailView: View {
             model.detailLoading,
             digest.script == nil,
         ]
-    }
-}
-
-/// RR-627 leaves this space for RR-628's chat about the open digest.
-private struct DigestChatPlaceholder: View {
-    var body: some View {
-        VStack(spacing: 6) {
-            Text("Ask about this digest")
-                .font(AppTypography.font(.cardHeading))
-                .foregroundStyle(ProgramBoardStyle.secondaryText)
-            Text("Coming soon: questions answered from the source and the script.")
-                .font(AppTypography.font(.supporting))
-                .foregroundStyle(ProgramBoardStyle.mutedText)
-                .multilineTextAlignment(.center)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: BoardDarkSurfaceStyle.nestedCardCornerRadius)
-                .strokeBorder(ProgramBoardStyle.mutedText.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-        )
-        .accessibilityElement(children: .combine)
     }
 }
 

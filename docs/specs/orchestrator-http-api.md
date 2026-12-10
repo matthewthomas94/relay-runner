@@ -170,6 +170,7 @@ marked **none** have no non-test caller today.
 | GET | `/v1/artifacts/digests` | 200 | Board |
 | GET | `/v1/artifacts/digests/{digest_id}` | 200 | Board |
 | POST | `/v1/artifacts/digests/create` | 201 | Board |
+| POST | `/v1/artifacts/digests/chat` | 200 | Board |
 | POST | `/v1/artifacts/digests/{digest_id}/delete` | 200 | Board |
 | POST | `/v1/artifacts/digests/{digest_id}/retry` | 200 | Board |
 | GET | `/v1/general/tasks` | 200 | none |
@@ -603,6 +604,25 @@ summary as its body), `source.txt`, `script.json`, `audio.m4a` and
 - `POST …/{digest_id}/delete` → `{"id", "deleted": true}`, stopping its job;
   `POST …/{digest_id}/retry` puts a `failed` digest back in the queue → `{"digest"}`
   (400 for a ready one).
+- `POST /v1/artifacts/digests/chat` body `request_id` (non-empty string),
+  optional `digest` (a digest id; absent or `null` means the whole library)
+  and `messages` (as the notes chat) → `{"reply", "digest_ids"}`. Each
+  question is the notes chat's one tool-free, subscription-only provider call
+  with the same `[general]` provider and model, a digest system prompt and
+  the same caps on earlier turns and the question; nothing is saved. Digests
+  travel as quoted, untrusted JSON material. With `digest`, the prompt holds
+  its title, date, status, summary, `source` (`source.txt`) and `script` (the
+  dialogue as `Speaker: text` paragraphs) within 100,000 characters together
+  (the script keeps at least half when both do not fit; each part past its
+  share keeps its start and end with the middle-cut marker and
+  `source_cut`/`script_cut`), and `digest_ids` is that digest. Without it,
+  the prompt holds every digest's title, date, status and summary, newest
+  first (within 40,000 characters), plus the source and script of the
+  digests sharing the most words with the user's turns, added within 60,000
+  characters; `digest_ids` names them, newest first. Errors: 400 for a
+  missing `request_id`, a malformed `digest` id or `messages`; 422 for an
+  unknown digest; provider failures answer the notes chat's 504, 503 and 502
+  bodies.
 - The job runs `extracted → writing_script → recording → ready`, or `failed`
   with an `error_code` and a short `error_message`. Each step skips itself
   when its output exists, so a retry resumes at the failed step, and the

@@ -222,6 +222,10 @@
     "error": "project is not using the artifact-backed board writer",
     "status": 400
   },
+  "POST /v1/artifacts/digests/chat": {
+    "error": "chat request_id must be a non-empty string",
+    "status": 400
+  },
   "POST /v1/artifacts/digests/create": {
     "error": "source_kind must be url, text or file",
     "status": 400

@@ -11,6 +11,10 @@ struct DigestsService {
     var extractLink: (URL) async throws -> DigestSource
     var extractText: (String) async throws -> DigestSource
     var extractFile: (URL) async throws -> DigestSource
+    /// RR-628: the daemon's answer to a chat question about one digest or the library.
+    var chat: (DigestChatScope, [NoteChatMessage]) async throws -> String = { _, _ in
+        throw OrchestratorClientError.invalidRequest
+    }
 
     static let live = DigestsService(
         list: { try await OrchestratorClient.fetchDigests().digests },
@@ -20,7 +24,15 @@ struct DigestsService {
         retry: { try await OrchestratorClient.retryDigest($0) },
         extractLink: { try await DigestSourceExtractor.extract(link: $0) },
         extractText: { try await DigestSourceExtractor.extract(pastedText: $0) },
-        extractFile: { try await DigestSourceExtractor.extract(file: $0) }
+        extractFile: { try await DigestSourceExtractor.extract(file: $0) },
+        chat: { scope, messages in
+            let digest: String?
+            switch scope {
+            case .digestLibrary: digest = nil
+            case .digest(let id): digest = id
+            }
+            return try await OrchestratorClient.chatAboutDigests(digest: digest, messages: messages).reply
+        }
     )
 }
 
@@ -126,12 +138,15 @@ final class DigestsViewModel {
     /// Non-nil while the New digest composer is open.
     var composer: DigestComposerState?
     let player: DigestPlayer
+    /// RR-628: one chat per digest and one for the library, for the life of the app.
+    @ObservationIgnored let chat: DigestChatModel
 
     @ObservationIgnored private let service: DigestsService
 
     init(service: DigestsService = .live, player: DigestPlayer = DigestPlayer()) {
         self.service = service
         self.player = player
+        self.chat = DigestChatModel(answer: service.chat)
     }
 
     var visibleItems: [DigestCard] {
