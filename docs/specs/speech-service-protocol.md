@@ -267,7 +267,7 @@ These existed before the split and are unchanged.
 - **`SPEECH_EVENT_LOG`** gets one JSON object per line for every proposal, decision and playback stage. It never holds reply text.
 - **`voice-audio.lock`** is held with `flock` while audio plays, so two speech processes never play over each other.
 
-`/tmp/tts_in.fifo` and `/tmp/voice_bridge-<uid>.sock` stay with the bridge, which turns their input into the requests above. The tutorial's standalone mode (`relay-speech tutorial`) is a separate process and does not use the service; it speaks as Puck.
+`/tmp/tts_in.fifo` and `/tmp/voice_bridge-<uid>.sock` stay with the bridge, which turns their input into the requests above. The tutorial's standalone mode (`relay-speech tutorial`) is a separate process and does not use the service; it speaks as Puck. `relay-speech render --script <path> --out <dir>` (RR-624) is a separate process too: it records a Digests script as `audio.m4a` and `timings.json` with its own copy of the model, at a lower priority. It uses none of the files and sockets above and opens no audio device, so it runs beside a session's service without touching it. `rust/relay-speech/src/render.rs` describes its input and output.
 
 ## Restarts
 
