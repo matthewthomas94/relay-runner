@@ -1221,6 +1221,7 @@ final class AppState {
             // front once the wheel closes.
             case .workspace: self.programBoardOverlay.showWork(activating: true)
             case .noteTaker: self.programBoardOverlay.showNotes(activating: true)
+            case .digests: self.programBoardOverlay.showDigests(activating: true)
             case .settings: self.programBoardOverlay.showSettings(activating: true)
             }
         }
@@ -1236,6 +1237,7 @@ final class AppState {
             case .addProject: self.addExistingProject()
             }
         }
+        sessionWheel.digestAction = { [weak self] in self?.performDigestWheelAction($0) ?? false }
         sessionWheel.previewIntensity = { [weak self] value in
             guard let self else { return }
             var awareness = self.config.awareness
@@ -3812,6 +3814,9 @@ final class AppState {
         model.autoPlay = config.tts.auto_play
         model.particleFieldEnabled = config.awareness.screen_glow
         model.canCreateTicket = programBoardOverlay.canCreateTicket
+        // The wheel runs on the main thread.
+        MainActor.assumeIsolated { programBoardOverlay.digests.loadIfNeeded() }
+        model.digestPlayback = programBoardOverlay.digests.wheelPlayback
         if !model.isAdjustingIntensity { model.particleIntensity = config.awareness.glow_intensity }
         if pendingSessionLaunchID != nil {
             model.startUnavailableReason = "Agent starting"
@@ -3832,6 +3837,26 @@ final class AppState {
     }
 
     static let wheelSessionID = "pm-session"
+
+    /// RR-629: the wheel's Digests submenu. New digest opens the tab with
+    /// its composer; Play / Pause drives the tab's own player.
+    private func performDigestWheelAction(_ action: SessionWheelDigestAction) -> Bool {
+        guard allowsAppShellAccess else { return false }
+        let digests = programBoardOverlay.digests
+        switch action {
+        case .newDigest:
+            if overlayController == nil { startOverlay() }
+            programBoardOverlay.showDigests(activating: true)
+            MainActor.assumeIsolated { digests.beginComposer() }
+            return true
+        case .playPause:
+            return MainActor.assumeIsolated { digests.toggleWheelPlayback() }
+        case .openDigests:
+            if overlayController == nil { startOverlay() }
+            programBoardOverlay.showDigests(activating: true)
+            return true
+        }
+    }
 
     /// RR-521: the wheel's only start, switch and stop paths. A start resumes
     /// the agent's conversation and makes it active without opening
@@ -5998,6 +6023,7 @@ final class AppState {
         switch destination {
         case .workspace: programBoardOverlay.showWork()
         case .notetaker: programBoardOverlay.showNotes()
+        case .digests: programBoardOverlay.showDigests()
         case .terminal: programBoardOverlay.showTerminal()
         case .settings(let page):
             if let page { requestedSettingsCategory = page }

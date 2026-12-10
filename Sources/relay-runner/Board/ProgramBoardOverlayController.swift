@@ -1249,6 +1249,9 @@ final class ProgramBoardOverlayController {
         }
     }
 
+    /// RR-629: the Digests tab's library and player, for the session wheel.
+    var digests: DigestsViewModel { model.digests }
+
     /// RR-627: opens the Workspace on the Digests tab.
     func showDigests(activating: Bool = false) {
         if isVisible {

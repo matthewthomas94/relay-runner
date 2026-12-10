@@ -266,11 +266,14 @@ final class RelayAppCommandsTests: XCTestCase {
     func testNavigateOpensEachSurfaceAndSettingsPage() async throws {
         try await ok("navigate", ["destination": "workspace"])
         try await ok("navigate", ["destination": "notetaker"])
+        // RR-629: the Digests tab, which the session wheel's Digests slice opens.
+        let digests = try await ok("navigate", ["destination": "digests"])
+        XCTAssertEqual(digests["opened"] as? String, "digests")
         try await ok("navigate", ["destination": "terminal"])
         try await ok("navigate", ["destination": "settings"])
         let page = try await ok("navigate", ["destination": "settings", "settings_page": "relay_remote"])
         XCTAssertEqual(page["settings_page"] as? String, "relay_remote")
-        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .terminal, .settings(nil), .settings(.relayRemote)])
+        XCTAssertEqual(app.destinations, [.workspace, .notetaker, .digests, .terminal, .settings(nil), .settings(.relayRemote)])
         for (name, category) in RelayAppCommands.settingsPages {
             try await ok("navigate", ["destination": "settings", "settings_page": name])
             XCTAssertEqual(app.destinations.last, .settings(category))
@@ -279,11 +282,13 @@ final class RelayAppCommandsTests: XCTestCase {
 
         // RR-613: History is no longer a destination; it is refused like any unknown one.
         let history = await refused("navigate", ["destination": "history"])
-        XCTAssertEqual(history, "Unknown destination 'history'. Destinations: workspace, notetaker, terminal, settings.")
+        XCTAssertEqual(history, "Unknown destination 'history'. Destinations: workspace, notetaker, digests, terminal, settings.")
         let unknownPage = await refused("navigate", ["destination": "settings", "settings_page": "secrets"])
         XCTAssertTrue(unknownPage.hasPrefix("Unknown settings_page 'secrets'"))
         let misplaced = await refused("navigate", ["destination": "workspace", "settings_page": "general"])
         XCTAssertEqual(misplaced, "settings_page applies only to destination settings.")
+        let misplacedDigests = await refused("navigate", ["destination": "digests", "settings_page": "general"])
+        XCTAssertEqual(misplacedDigests, "settings_page applies only to destination settings.")
         app.navigationRefusal = "Relay Runner is still in first-run setup."
         let blocked = await refused("navigate", ["destination": "workspace"])
         XCTAssertEqual(blocked, "Relay Runner is still in first-run setup.")
@@ -588,6 +593,9 @@ final class RelayAppCommandsTests: XCTestCase {
 
     func testAppStatusReportsTheFocusedAgentNotetakerWorkspaceAndUpdate() async throws {
         app.notePhase = .paused
+        app.window = .init(state: .detached, tab: "digests")
+        let onDigests = try await ok("app_status")
+        XCTAssertEqual(onDigests["workspace"] as? NSDictionary, ["state": "detached", "open": true, "tab": "digests"])
         app.window = .init(state: .detached, tab: "notes")
         app.update = .init(updaterAvailable: true, availableVersion: "9.9.10")
         let status = try await ok("app_status")

@@ -15,6 +15,8 @@ final class SessionWheelController {
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
     /// RR-614: the Workspace submenu: a new ticket, a new project or an existing one.
     var workspaceAction: ((SessionWheelWorkspaceAction) -> Void)?
+    /// RR-629: the Digests submenu: a new digest, Play / Pause, or the tab.
+    var digestAction: ((SessionWheelDigestAction) -> Bool)?
     /// Live particle preview while dragging; `commitIntensity` persists the final value.
     var previewIntensity: ((Double) -> Void)?
     var commitIntensity: ((Double) -> Void)?
@@ -64,6 +66,7 @@ final class SessionWheelController {
                 dismiss: { [weak self] in self?.dismiss() },
                 performNoteAction: { [weak self] in self?.performNoteAction($0) },
                 performWorkspaceAction: { [weak self] in self?.performWorkspaceAction($0) },
+                performDigestAction: { [weak self] in self?.performDigestAction($0) },
                 hoverFeedback: { [weak self] point, target in self?.hoverFeedback(at: point, target: target) },
                 adjustIntensity: { [weak self] in self?.adjustIntensity(to: $0) },
                 finishIntensity: { [weak self] in self?.finishIntensity(at: $0) },
@@ -248,6 +251,27 @@ final class SessionWheelController {
         haptics.activate()
         dismiss()
         workspaceAction(action)
+    }
+
+    /// RR-629: New digest hands off to the composer's text field, which the
+    /// wheel's panel would keep the keyboard from, so the wheel closes first.
+    /// Play / Pause and Open Digests leave it open, as the slices do.
+    func performDigestAction(_ action: SessionWheelDigestAction) {
+        guard isVisible, model.isEnabled(action), let digestAction else { return }
+        if action == .newDigest {
+            haptics.activate()
+            dismiss()
+            _ = digestAction(action)
+            return
+        }
+        guard digestAction(action) else {
+            model.notice = "Digests unavailable"
+            return
+        }
+        model.notice = nil
+        haptics.activate()
+        refresh?(model)
+        panel?.orderFrontRegardless()
     }
 
     func adjustIntensity(to point: CGPoint) {
