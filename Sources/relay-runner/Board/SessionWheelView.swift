@@ -8,6 +8,7 @@ struct SessionWheelView: View {
     let dismiss: () -> Void
     var performNoteAction: (SessionWheelNoteAction) -> Void = { _ in }
     var performWorkspaceAction: (SessionWheelWorkspaceAction) -> Void = { _ in }
+    var performDigestAction: (SessionWheelDigestAction) -> Void = { _ in }
     var hoverFeedback: (CGPoint?, SessionWheelHaptics.Target?) -> Void = { _, _ in }
     var adjustIntensity: (CGPoint) -> Void = { _ in }
     var finishIntensity: (CGPoint) -> Void = { _ in }
@@ -107,6 +108,22 @@ struct SessionWheelView: View {
                         .allowsHitTesting(model.isHoveringWorkspace
                             && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
                         .accessibilityHidden(!model.isHoveringWorkspace)
+                        .transition(.identity)
+                        .transaction { $0.animation = nil }
+                    } else if index == SessionWheelShortcut.digests.rawValue,
+                              menu.shortcut(at: index) == .digests, frame.progress > 0 {
+                        let actions = model.digestActions
+                        ZStack {
+                            ForEach(Array(actions.enumerated()), id: \.element) { position, action in
+                                digestActionButton(action, index: position, subdivisions: actions.count)
+                            }
+                        }
+                        .compositingGroup()
+                        .scaleEffect(frame.scale)
+                        .opacity(frame.controlsOpacity)
+                        .allowsHitTesting(model.isHoveringDigests
+                            && frame.controlsTakeClicks(pointerOnRing: model.isPointerOnSubmenuRing))
+                        .accessibilityHidden(!model.isHoveringDigests)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
                     } else if index == SessionWheelIntensity.slot,
@@ -229,6 +246,7 @@ struct SessionWheelView: View {
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
             : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
+            : shortcut == .digests ? "Open Digests. Move outward to create, play or open digests."
             : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice autoplay."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
@@ -246,6 +264,13 @@ struct SessionWheelView: View {
                 ForEach(SessionWheelWorkspaceAction.allCases, id: \.rawValue) { action in
                     if model.isEnabled(action) {
                         Button(action.caption) { performWorkspaceAction(action) }
+                    }
+                }
+            }
+            if shortcut == .digests {
+                ForEach(SessionWheelDigestAction.allCases, id: \.self) { action in
+                    if model.isEnabled(action) {
+                        Button(action.title(for: model.digestPlayback)) { performDigestAction(action) }
                     }
                 }
             }
@@ -311,6 +336,20 @@ struct SessionWheelView: View {
                       hovered: model.hoveredWorkspaceAction == action, destructive: false) {
             guard model.isHoveringWorkspace else { return }
             performWorkspaceAction(action)
+        }
+    }
+
+    /// RR-629: icon-only cells, like the Workspace submenu's. `index` is the
+    /// cell's subdivision; Play / Pause drops out while nothing can play.
+    private func digestActionButton(_ action: SessionWheelDigestAction, index: Int, subdivisions: Int) -> some View {
+        let playback = model.digestPlayback
+        return submenuButton(index: index, slot: SessionWheelShortcut.digests.rawValue,
+                             title: action.caption(for: playback), help: action.title(for: playback),
+                             symbol: action.symbol(for: playback), enabled: model.isEnabled(action),
+                             hovered: model.hoveredDigestAction == action, destructive: false,
+                             subdivisions: subdivisions) {
+            guard model.isHoveringDigests else { return }
+            performDigestAction(action)
         }
     }
 

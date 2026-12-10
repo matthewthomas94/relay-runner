@@ -128,6 +128,7 @@ final class DigestsViewModel {
     let player: DigestPlayer
 
     @ObservationIgnored private let service: DigestsService
+    @ObservationIgnored private var initialLoad: Task<Void, Never>?
 
     init(service: DigestsService = .live, player: DigestPlayer = DigestPlayer()) {
         self.service = service
@@ -179,6 +180,47 @@ final class DigestsViewModel {
         guard let detail, detail.status != card.status || detail.progress != card.progress
             || detail.title != card.title || detail.summary != card.summary else { return }
         await loadDetail(selectedID)
+    }
+
+    /// RR-629: the session wheel can open before the tab ever has, so it
+    /// fetches the library once to find a digest to play.
+    @MainActor
+    func loadIfNeeded() {
+        guard !loaded, initialLoad == nil else { return }
+        initialLoad = Task { @MainActor [weak self] in
+            await self?.refresh()
+            self?.initialLoad = nil
+        }
+    }
+
+    // MARK: Wheel playback
+
+    /// RR-629: the newest digest with audio, which the wheel's Play starts
+    /// when the player holds none.
+    var latestPlayableDigest: DigestCard? {
+        items.filter { $0.audioURL != nil }.max { $0.createdAt < $1.createdAt }
+    }
+
+    /// What the wheel's Play / Pause controls: the digest in the player, or
+    /// else the newest one that can play.
+    var wheelPlayback: SessionWheelDigestPlayback {
+        if let id = player.digestID, player.isLoaded(id) { return player.isPlaying ? .playing : .paused }
+        return latestPlayableDigest == nil ? .none : .paused
+    }
+
+    /// Pauses or resumes the player's digest, or loads and plays the newest
+    /// one. False when there is nothing to play.
+    @MainActor
+    @discardableResult
+    func toggleWheelPlayback() -> Bool {
+        if let id = player.digestID, player.isLoaded(id) {
+            player.togglePlayback()
+            return true
+        }
+        guard let latest = latestPlayableDigest, let audioURL = latest.audioURL else { return false }
+        player.load(digestID: latest.id, audioURL: audioURL, timings: latest.timings)
+        player.play()
+        return player.isPlaying
     }
 
     // MARK: Detail

@@ -59,15 +59,16 @@ struct SessionWheelAgent: Identifiable, Equatable {
 }
 
 /// RR-614: clockwise from the Terminal session slot: Settings, Notetaker,
-/// then Workspace. RR-615: the slices are diagonal quadrants, Terminal at the
-/// top right and Workspace at the top left.
+/// then Workspace. RR-629: five equal slices, Terminal centred at the top and
+/// Digests between Notetaker and Workspace.
 enum SessionWheelShortcut: Int, CaseIterable {
-    case settings = 1, noteTaker = 2, workspace = 3
+    case settings = 1, noteTaker = 2, digests = 3, workspace = 4
 
     var title: String {
         switch self {
         case .workspace: return "Workspace"
         case .noteTaker: return "Notetaker"
+        case .digests: return "Digests"
         case .settings: return "Settings"
         }
     }
@@ -77,6 +78,7 @@ enum SessionWheelShortcut: Int, CaseIterable {
         switch self {
         case .workspace: return "Open workspace tab"
         case .noteTaker: return "Open notetaker tab"
+        case .digests: return "Open digests tab"
         case .settings: return "Open settings tab"
         }
     }
@@ -85,6 +87,9 @@ enum SessionWheelShortcut: Int, CaseIterable {
         switch self {
         case .workspace: return .columns3
         case .noteTaker: return .notebookText
+        // Rune has no headphones or podcast icon at the pinned commit; the
+        // speaker with sound waves is the closest.
+        case .digests: return .volume2
         case .settings: return .settings
         }
     }
@@ -135,7 +140,7 @@ enum SessionWheelWorkspaceAction: Int, CaseIterable {
 }
 
 enum SessionWheelNoteAction: Int, CaseIterable {
-    // The lower-left arc reads from the left down to the bottom, against the clockwise subdivisions.
+    // RR-629: the lower-right arc reads left to right, from the bottom out to the right, against the clockwise subdivisions.
     case pause = 2, recording = 1, cancel = 0
 
     func title(for phase: MeetingNoteCoordinatorPhase) -> String {
@@ -168,6 +173,50 @@ enum SessionWheelNoteAction: Int, CaseIterable {
         case .recording: return !phase.ownsForeground || phase == .recording || phase == .paused
         case .pause: return phase == .recording || phase == .paused
         case .cancel: return phase == .recording || phase == .paused || phase == .cancelling
+        }
+    }
+}
+
+/// RR-629: whether a digest can play from the wheel: the one in the player,
+/// or else the newest ready one.
+enum SessionWheelDigestPlayback: Equatable {
+    case none, paused, playing
+}
+
+/// RR-629: the Digests slice's submenu, in reading order.
+enum SessionWheelDigestAction: CaseIterable {
+    case newDigest, playPause, openDigests
+
+    /// The actions on the arc, by subdivision. The lower-left arc's clockwise
+    /// subdivisions climb from the bottom towards the left, so the arc reads
+    /// left to right, like Notetaker's beside it, against them. Play / Pause
+    /// is hidden while no digest can play, and the other two share the arc.
+    static func arc(for playback: SessionWheelDigestPlayback) -> [Self] {
+        allCases.reversed().filter { $0 != .playPause || playback != .none }
+    }
+
+    func title(for playback: SessionWheelDigestPlayback) -> String {
+        switch self {
+        case .newDigest: return "Create new digest"
+        case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
+        case .openDigests: return "Open Digests"
+        }
+    }
+
+    /// The notch hover descriptor and VoiceOver name, three words at most.
+    func caption(for playback: SessionWheelDigestPlayback) -> String {
+        switch self {
+        case .newDigest: return "New digest"
+        case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
+        case .openDigests: return "Open digests"
+        }
+    }
+
+    func symbol(for playback: SessionWheelDigestPlayback) -> LucideIcon {
+        switch self {
+        case .newDigest: return .plus
+        case .playPause: return playback == .playing ? .pause : .play
+        case .openDigests: return .squareArrowOutUpRight
         }
     }
 }
@@ -235,9 +284,9 @@ enum SessionWheelIntensity {
 }
 
 enum SessionWheelGeometry {
-    /// RR-614: four segments: the Terminal session slot, then the three
+    /// RR-629: five segments: the Terminal session slot, then the four
     /// shortcuts clockwise.
-    static let slotCount = 4
+    static let slotCount = 5
     static let sessionSlots = [0]
     static let diameter: CGFloat = 528
     static let hubRadius: CGFloat = 52
@@ -256,10 +305,10 @@ enum SessionWheelGeometry {
     static let center = CGPoint(x: diameter / 2, y: diameter / 2)
     static let sliceAngle = 2 * CGFloat.pi / CGFloat(slotCount)
     /// RR-615: the whole wheel's turn clockwise from straight up. Slot 0's
-    /// centre sits this far round, so the slices are diagonal quadrants and the
-    /// gaps between them run vertically and horizontally through the hub.
-    /// Every slot angle goes through `screenAngle(slot:offset:)`.
-    static let rotation: CGFloat = .pi / 4
+    /// centre sits this far round. RR-629: none, so Terminal is centred at the
+    /// top and a gap runs straight down from the hub. Every slot angle goes
+    /// through `screenAngle(slot:offset:)`.
+    static let rotation: CGFloat = 0
 
     /// The on-screen angle, clockwise from straight up, of `offset` from slot
     /// `slot`'s centre.
@@ -464,6 +513,8 @@ final class SessionWheelModel {
         return slots
     }
     var notePhase: MeetingNoteCoordinatorPhase = .idle
+    /// RR-629: what the Digests submenu's Play / Pause controls, if anything.
+    var digestPlayback: SessionWheelDigestPlayback = .none
     var particleIntensity = 0.6
     var particleFieldEnabled = true
     /// RR-614: whether the Workspace has a project a new ticket could go in.
@@ -528,6 +579,16 @@ final class SessionWheelModel {
         isHoveringWorkspace ? hoveredControl.flatMap(SessionWheelWorkspaceAction.init(rawValue:)) : nil
     }
     var isHoveringWorkspace: Bool { hoveredSlot == SessionWheelShortcut.workspace.rawValue }
+    /// RR-629: the Digests submenu's actions, by subdivision.
+    var digestActions: [SessionWheelDigestAction] { SessionWheelDigestAction.arc(for: digestPlayback) }
+    var hoveredDigestAction: SessionWheelDigestAction? {
+        guard isHoveringDigests, let hoveredControl, digestActions.indices.contains(hoveredControl) else { return nil }
+        return digestActions[hoveredControl]
+    }
+    var isHoveringDigests: Bool { hoveredSlot == SessionWheelShortcut.digests.rawValue }
+    func isEnabled(_ action: SessionWheelDigestAction) -> Bool {
+        action != .playPause || digestPlayback != .none
+    }
     func isEnabled(_ action: SessionWheelWorkspaceAction) -> Bool {
         action.isEnabled(canCreateTicket: canCreateTicket)
     }
@@ -538,7 +599,8 @@ final class SessionWheelModel {
     }
     var isHoveringSession: Bool { hoveredSlot == SessionWheelGeometry.sessionSlots.first }
     var submenuSlot: Int? {
-        isHoveringSession || isHoveringNoteTaker || isHoveringSettings || isHoveringWorkspace ? hoveredSlot : nil
+        isHoveringSession || isHoveringNoteTaker || isHoveringSettings || isHoveringWorkspace || isHoveringDigests
+            ? hoveredSlot : nil
     }
     /// Hovering or dragging the enabled slider previews the particle field.
     var isPreviewingIntensity: Bool {
@@ -560,6 +622,7 @@ final class SessionWheelModel {
         if let action = hoveredAgentAction { return caption(for: action) }
         if let action = hoveredNoteAction { return action.caption(for: notePhase) }
         if let action = hoveredWorkspaceAction { return action.caption }
+        if let action = hoveredDigestAction { return action.caption(for: digestPlayback) }
         if let control = hoveredSettingsControl {
             switch control {
             case .intensity:
@@ -631,7 +694,8 @@ final class SessionWheelModel {
                   geometry.slot(at: pointer) == hoveredSlot,
                   distance >= geometry.actionInnerRadius, distance <= geometry.actionOuterRadius {
             let localAngle = geometry.angle(at: pointer).truncatingRemainder(dividingBy: geometry.sliceAngle)
-            let subdivisions = isHoveringSettings ? SessionWheelSettingsControl.subdivisionCount : 3
+            let subdivisions = isHoveringSettings ? SessionWheelSettingsControl.subdivisionCount
+                : isHoveringDigests ? digestActions.count : 3
             hoveredControl = min(subdivisions - 1, Int(localAngle / (geometry.sliceAngle / CGFloat(subdivisions))))
         }
         // The radial gap retains its parent, so travelling into the submenu is continuous.

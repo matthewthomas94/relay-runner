@@ -336,6 +336,51 @@ final class DigestsViewModelTests: XCTestCase {
         XCTAssertEqual(model.items.first?.statusLabel, "Recording 7 of 18")
     }
 
+    /// RR-629: the session wheel's Play / Pause. Hidden with nothing to play;
+    /// otherwise it starts the newest ready digest, then toggles whatever the
+    /// player holds.
+    func testWheelPlaybackStartsTheNewestReadyDigestThenTogglesThePlayer() async {
+        XCTAssertEqual(model.wheelPlayback, .none)
+        XCTAssertFalse(model.toggleWheelPlayback(), "Nothing to play")
+        let older = DigestCard(id: "digest-old", title: "Old", sourceKind: "text",
+                               createdAt: "2026-12-09T08:00:00+00:00", status: .ready, audioPath: "/tmp/old.m4a")
+        let newer = DigestCard(id: "digest-new", title: "New", sourceKind: "text",
+                               createdAt: "2026-12-10T07:00:00+00:00", status: .ready, audioPath: "/tmp/new.m4a")
+        fake.digests = [card("digest-making", status: .recording), older, newer]
+        await model.refresh()
+        XCTAssertEqual(model.latestPlayableDigest?.id, "digest-new", "A digest still recording has no audio")
+        XCTAssertEqual(model.wheelPlayback, .paused)
+
+        XCTAssertTrue(model.toggleWheelPlayback())
+        XCTAssertEqual(model.player.digestID, "digest-new")
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(model.wheelPlayback, .playing)
+        XCTAssertTrue(model.toggleWheelPlayback())
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(model.wheelPlayback, .paused)
+
+        // The digest in the player wins over the newest one.
+        model.player.load(digestID: "digest-old", audioURL: URL(fileURLWithPath: "/tmp/old.m4a"), timings: nil)
+        XCTAssertTrue(model.toggleWheelPlayback())
+        XCTAssertEqual(model.player.digestID, "digest-old")
+        XCTAssertEqual(model.wheelPlayback, .playing)
+    }
+
+    /// RR-629: the wheel can open before the tab has, so it loads the library once.
+    func testTheWheelLoadsTheLibraryWhenTheTabHasNot() async {
+        fake.digests = [DigestCard(id: "digest-a", title: "A", sourceKind: "text",
+                                   createdAt: "2026-12-10T07:00:00+00:00", status: .ready, audioPath: "/tmp/a.m4a")]
+        model.loadIfNeeded()
+        model.loadIfNeeded()
+        for _ in 0..<200 where !model.loaded { await Task.yield() }
+        XCTAssertTrue(model.loaded)
+        XCTAssertEqual(model.wheelPlayback, .paused)
+        fake.digests = []
+        model.loadIfNeeded()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(model.items.count, 1, "Once loaded, the tab's own refresh keeps the list")
+    }
+
     func testAFailedLoadShowsAMessageAndLeavesTheSkeleton() async {
         fake.listError = URLError(.cannotConnectToHost)
         await model.refresh()
