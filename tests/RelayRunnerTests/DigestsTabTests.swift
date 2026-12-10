@@ -407,7 +407,7 @@ final class DigestsViewModelTests: XCTestCase {
         fake.digests = [card("digest-making", status: .recording), older, newer]
         await model.refresh()
         XCTAssertEqual(model.latestPlayableDigest?.id, "digest-new", "A digest still recording has no audio")
-        XCTAssertEqual(model.wheelPlayback, .paused)
+        XCTAssertEqual(model.wheelPlayback, .ready)
 
         XCTAssertTrue(model.toggleWheelPlayback())
         XCTAssertEqual(model.player.digestID, "digest-new")
@@ -422,6 +422,12 @@ final class DigestsViewModelTests: XCTestCase {
         XCTAssertTrue(model.toggleWheelPlayback())
         XCTAssertEqual(model.player.digestID, "digest-old")
         XCTAssertEqual(model.wheelPlayback, .playing)
+
+        // Stop ends playback and empties the player; Play then starts over.
+        model.stopWheelPlayback()
+        XCTAssertNil(model.player.digestID)
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(model.wheelPlayback, .ready)
     }
 
     /// RR-629: the wheel can open before the tab has, so it loads the library once.
@@ -432,7 +438,7 @@ final class DigestsViewModelTests: XCTestCase {
         model.loadIfNeeded()
         for _ in 0..<200 where !model.loaded { await Task.yield() }
         XCTAssertTrue(model.loaded)
-        XCTAssertEqual(model.wheelPlayback, .paused)
+        XCTAssertEqual(model.wheelPlayback, .ready)
         fake.digests = []
         model.loadIfNeeded()
         for _ in 0..<20 { await Task.yield() }

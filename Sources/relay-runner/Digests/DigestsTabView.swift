@@ -244,8 +244,7 @@ private struct DigestsDetailPanel: View {
                 SettingsActionButton(
                     title: "New digest",
                     icon: .plus,
-                    prominence: model.composer == nil ? .primary : .secondary,
-                    isEnabled: model.composer == nil,
+                    prominence: .primary,
                     accessibilityLabel: "New digest",
                     helpText: "Make a digest",
                     action: { model.beginComposer() }
@@ -254,10 +253,7 @@ private struct DigestsDetailPanel: View {
             .padding(.horizontal, 22)
             .frame(height: 60)
             ZStack {
-                if model.composer != nil {
-                    DigestComposerView(model: model)
-                        .transition(.relayReplacing(.surface))
-                } else if let detail = model.detail {
+                if let detail = model.detail {
                     DigestDetailView(model: model, digest: detail)
                         .id(detail.id)
                         .transition(ProgramWorkspaceModalMotion.transition(replacing: true))
@@ -280,7 +276,7 @@ private struct DigestsDetailPanel: View {
     }
 
     private var contentKey: String {
-        model.composer != nil ? "composer" : model.detail?.id ?? "empty"
+        model.detail?.id ?? "empty"
     }
 }
 
@@ -744,7 +740,8 @@ private struct DigestChapterList: View {
 
 // MARK: - Composer
 
-private struct DigestComposerView: View {
+/// New digest's form, shown in a Workspace modal over the tab.
+struct DigestComposerView: View {
     @Bindable var model: DigestsViewModel
     @State private var isDropTargeted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -764,6 +761,7 @@ private struct DigestComposerView: View {
                 }
                 Spacer(minLength: 0)
                 ProgramIconButton(icon: .x, help: "Cancel new digest") { model.cancelComposer() }
+                    .keyboardShortcut(.cancelAction)
             }
 
             SettingsSegmentedPicker(
@@ -803,7 +801,9 @@ private struct DigestComposerView: View {
                     .transition(.relayElement)
             }
 
+            Spacer(minLength: 0)
             HStack(spacing: 8) {
+                Spacer(minLength: 0)
                 if state.mode != .file {
                     ProgramDetailActionButton(
                         icon: .fileText,
@@ -824,9 +824,7 @@ private struct DigestComposerView: View {
                     action: { Task { await model.create() } }
                 )
             }
-            Spacer(minLength: 0)
         }
-        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: state)
     }

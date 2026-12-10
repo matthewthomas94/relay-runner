@@ -86,10 +86,10 @@ enum SessionWheelShortcut: Int, CaseIterable {
     var symbol: LucideIcon {
         switch self {
         case .workspace: return .columns3
-        case .noteTaker: return .notebookText
-        // Rune has no headphones or podcast icon at the pinned commit; the
-        // speaker with sound waves is the closest.
-        case .digests: return .volume2
+        // A podcast is a microphone, so Digests has it and Notetaker shows
+        // a record button.
+        case .noteTaker: return .circle
+        case .digests: return .mic
         case .settings: return .settings
         }
     }
@@ -162,7 +162,7 @@ enum SessionWheelNoteAction: Int, CaseIterable {
 
     func symbol(for phase: MeetingNoteCoordinatorPhase) -> LucideIcon {
         switch self {
-        case .recording: return phase.ownsForeground ? .check : .mic
+        case .recording: return phase.ownsForeground ? .check : .pencil
         case .pause: return phase == .paused ? .play : .pause
         case .cancel: return .x
         }
@@ -177,29 +177,39 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// RR-629: whether a digest can play from the wheel: the one in the player,
-/// or else the newest ready one.
+/// RR-629: whether a digest can play from the wheel: the one in the player
+/// (playing or paused), or else the newest ready one (ready).
 enum SessionWheelDigestPlayback: Equatable {
-    case none, paused, playing
+    case none, ready, paused, playing
+
+    /// A digest is in the player, so Stop has something to end.
+    var isLoaded: Bool { self == .paused || self == .playing }
 }
 
 /// RR-629: the Digests slice's submenu, in reading order.
 enum SessionWheelDigestAction: CaseIterable {
-    case newDigest, playPause, openDigests
+    case newDigest, playPause, stop
 
     /// The actions on the arc, by subdivision. The lower-left arc's clockwise
     /// subdivisions climb from the bottom towards the left, so the arc reads
     /// left to right, like Notetaker's beside it, against them. Play / Pause
-    /// is hidden while no digest can play, and the other two share the arc.
+    /// is hidden while no digest can play, and Stop while none is in the
+    /// player; the rest share the arc.
     static func arc(for playback: SessionWheelDigestPlayback) -> [Self] {
-        allCases.reversed().filter { $0 != .playPause || playback != .none }
+        allCases.reversed().filter {
+            switch $0 {
+            case .newDigest: return true
+            case .playPause: return playback != .none
+            case .stop: return playback.isLoaded
+            }
+        }
     }
 
     func title(for playback: SessionWheelDigestPlayback) -> String {
         switch self {
         case .newDigest: return "Create new digest"
         case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
-        case .openDigests: return "Open Digests"
+        case .stop: return "Stop digest"
         }
     }
 
@@ -208,7 +218,7 @@ enum SessionWheelDigestAction: CaseIterable {
         switch self {
         case .newDigest: return "New digest"
         case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
-        case .openDigests: return "Open digests"
+        case .stop: return "Stop digest"
         }
     }
 
@@ -216,7 +226,7 @@ enum SessionWheelDigestAction: CaseIterable {
         switch self {
         case .newDigest: return .plus
         case .playPause: return playback == .playing ? .pause : .play
-        case .openDigests: return .squareArrowOutUpRight
+        case .stop: return .x
         }
     }
 }
@@ -587,7 +597,11 @@ final class SessionWheelModel {
     }
     var isHoveringDigests: Bool { hoveredSlot == SessionWheelShortcut.digests.rawValue }
     func isEnabled(_ action: SessionWheelDigestAction) -> Bool {
-        action != .playPause || digestPlayback != .none
+        switch action {
+        case .newDigest: return true
+        case .playPause: return digestPlayback != .none
+        case .stop: return digestPlayback.isLoaded
+        }
     }
     func isEnabled(_ action: SessionWheelWorkspaceAction) -> Bool {
         action.isEnabled(canCreateTicket: canCreateTicket)

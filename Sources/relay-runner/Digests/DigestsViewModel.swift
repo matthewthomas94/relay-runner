@@ -220,7 +220,14 @@ final class DigestsViewModel {
     /// else the newest one that can play.
     var wheelPlayback: SessionWheelDigestPlayback {
         if let id = player.digestID, player.isLoaded(id) { return player.isPlaying ? .playing : .paused }
-        return latestPlayableDigest == nil ? .none : .paused
+        return latestPlayableDigest == nil ? .none : .ready
+    }
+
+    /// The wheel's Stop: ends playback and empties the player, so Play
+    /// starts over rather than resuming.
+    @MainActor
+    func stopWheelPlayback() {
+        player.unload()
     }
 
     /// Pauses or resumes the player's digest, or loads and plays the newest

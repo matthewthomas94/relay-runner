@@ -174,7 +174,8 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelShortcut.settings.title, "Settings")
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
         XCTAssertEqual(SessionWheelShortcut.digests.title, "Digests")
-        XCTAssertEqual(SessionWheelShortcut.digests.symbol, .volume2, "Rune's closest icon to headphones")
+        XCTAssertEqual(SessionWheelShortcut.digests.symbol, .mic, "A podcast is a microphone")
+        XCTAssertEqual(SessionWheelShortcut.noteTaker.symbol, .circle, "Notetaker is a record button")
         XCTAssertEqual(SessionWheelShortcut.digests.hoverAction, "Open digests tab")
         XCTAssertEqual(SessionWheelSessionSlot.title, "Terminal")
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
@@ -356,7 +357,7 @@ final class SessionWheelTests: XCTestCase {
     func testNoteControlsFollowCaptureLifecycle() {
         for phase in [MeetingNoteCoordinatorPhase.idle, .saved] {
             XCTAssertTrue(SessionWheelNoteAction.recording.isEnabled(for: phase))
-            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .mic)
+            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .pencil)
             XCTAssertFalse(SessionWheelNoteAction.cancel.isEnabled(for: phase))
             XCTAssertFalse(SessionWheelNoteAction.pause.isEnabled(for: phase))
         }
@@ -553,29 +554,30 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(performed.count, 4)
     }
 
-    /// RR-629: the Digests slice's submenu: New digest, Play / Pause and Open
-    /// Digests, icon-only, reading left to right like Notetaker's beside it.
-    /// Play / Pause is hidden while no digest can play.
+    /// RR-629: the Digests slice's submenu: New digest, Play / Pause and Stop,
+    /// icon-only, reading left to right like Notetaker's beside it. Play /
+    /// Pause is hidden while no digest can play, Stop while none is loaded.
     func testDigestsSubmenuHasItsActionsReadingLeftToRight() throws {
-        XCTAssertEqual(SessionWheelDigestAction.allCases, [.newDigest, .playPause, .openDigests])
+        XCTAssertEqual(SessionWheelDigestAction.allCases, [.newDigest, .playPause, .stop])
         XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.caption(for: .paused) },
-                       ["New digest", "Play digest", "Open digests"])
+                       ["New digest", "Play digest", "Stop digest"])
         XCTAssertEqual(SessionWheelDigestAction.playPause.caption(for: .playing), "Pause digest")
         XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.symbol(for: .paused) },
-                       [.plus, .play, .squareArrowOutUpRight])
+                       [.plus, .play, .x])
         XCTAssertEqual(SessionWheelDigestAction.playPause.symbol(for: .playing), .pause)
-        for playback in [SessionWheelDigestPlayback.none, .paused, .playing] {
+        for playback in [SessionWheelDigestPlayback.none, .ready, .paused, .playing] {
             for action in SessionWheelDigestAction.allCases {
                 let caption = action.caption(for: playback)
                 XCTAssertTrue(NotchHoverDescriptor.isValid(caption), caption)
                 XCTAssertLessThanOrEqual(caption.split(separator: " ").count, 3)
             }
         }
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .paused), [.openDigests, .playPause, .newDigest])
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .playing), [.openDigests, .playPause, .newDigest])
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .none), [.openDigests, .newDigest], "Play / Pause is hidden")
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .paused), [.stop, .playPause, .newDigest])
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .playing), [.stop, .playPause, .newDigest])
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .ready), [.playPause, .newDigest], "Stop is hidden")
+        XCTAssertEqual(SessionWheelDigestAction.arc(for: .none), [.newDigest], "Play / Pause and Stop are hidden")
         let slot = SessionWheelShortcut.digests.rawValue
-        for playback in [SessionWheelDigestPlayback.none, .paused] {
+        for playback in [SessionWheelDigestPlayback.ready, .paused] {
             let arc = SessionWheelDigestAction.arc(for: playback)
             let positions = SessionWheelDigestAction.allCases.compactMap { action in
                 arc.firstIndex(of: action).map {
@@ -583,7 +585,7 @@ final class SessionWheelTests: XCTestCase {
                                       offset: geometry.actionOffset($0, subdivisions: arc.count))
                 }
             }
-            XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "New digest first, Open Digests last")
+            XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "New digest first, Stop last")
             XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y > geometry.center.y }, "Bottom left")
         }
         let source = try String(contentsOfFile: #filePath
@@ -597,10 +599,10 @@ final class SessionWheelTests: XCTestCase {
     }
 
     /// RR-629: hovering Digests opens its submenu; each cell is hovered, named
-    /// and hit where it is drawn, with two cells or three.
+    /// and hit where it is drawn, with one, two or three cells.
     func testDigestsSubmenuCellsAreHitWhereTheyAreDrawn() {
         let slot = SessionWheelShortcut.digests.rawValue
-        for playback in [SessionWheelDigestPlayback.none, .paused, .playing] {
+        for playback in [SessionWheelDigestPlayback.none, .ready, .paused, .playing] {
             let model = SessionWheelModel()
             model.digestPlayback = playback
             model.hover(at: geometry.position(slot: slot, radius: 119))
@@ -610,7 +612,7 @@ final class SessionWheelTests: XCTestCase {
             model.hover(at: geometry.position(slot: slot, radius: geometry.wheelRadius + 4))
             XCTAssertEqual(model.submenuSlot, slot, "The radial gap keeps the submenu open")
             let actions = model.digestActions
-            XCTAssertEqual(actions.count, playback == .none ? 2 : 3)
+            XCTAssertEqual(actions.count, playback == .none ? 1 : playback == .ready ? 2 : 3)
             let edge = (geometry.segmentGap / 2 + 2) / geometry.actionRadius
             for (index, action) in actions.enumerated() {
                 let centre = geometry.actionOffset(index, subdivisions: actions.count)
@@ -632,6 +634,7 @@ final class SessionWheelTests: XCTestCase {
             }
         }
         XCTAssertFalse(SessionWheelModel().isEnabled(.playPause), "Nothing to play")
+        XCTAssertFalse(SessionWheelModel().isEnabled(.stop), "Nothing to stop")
         // Without hovering Digests, its cells are not hovered.
         let model = SessionWheelModel()
         model.hover(at: geometry.position(slot: SessionWheelShortcut.noteTaker.rawValue, radius: 119))
@@ -640,7 +643,7 @@ final class SessionWheelTests: XCTestCase {
     }
 
     /// RR-629: New digest closes the wheel before the composer takes the
-    /// keyboard; Play / Pause and Open Digests keep it open, as the slices do.
+    /// keyboard; Play / Pause and Stop keep it open, as the slices do.
     @MainActor
     func testDigestActionsReachTheAppAndOnlyNewDigestClosesTheWheel() {
         _ = NSApplication.shared
@@ -654,6 +657,7 @@ final class SessionWheelTests: XCTestCase {
             if action == .newDigest { XCTAssertFalse(controller.isVisible, "The wheel closes before the hand-off") }
             performed.append(action)
             if action == .playPause, succeeds { playback = playback == .playing ? .paused : .playing }
+            if action == .stop, succeeds { playback = .ready }
             return succeeds
         }
         var shortcuts: [SessionWheelShortcut] = []
@@ -661,15 +665,20 @@ final class SessionWheelTests: XCTestCase {
         controller.toggle()
         controller.performDigestAction(.playPause)
         XCTAssertTrue(performed.isEmpty, "Play / Pause does nothing with nothing to play")
-        controller.performDigestAction(.openDigests)
-        XCTAssertTrue(controller.isVisible)
-        playback = .paused
+        controller.performDigestAction(.stop)
+        XCTAssertTrue(performed.isEmpty, "Stop does nothing with nothing loaded")
+        playback = .ready
         controller.refresh?(controller.model)
         controller.performDigestAction(.playPause)
         XCTAssertTrue(controller.isVisible)
         XCTAssertEqual(controller.model.digestPlayback, .playing)
         controller.performDigestAction(.playPause)
         XCTAssertEqual(controller.model.digestPlayback, .paused)
+        controller.performDigestAction(.stop)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.model.digestPlayback, .ready, "Stop empties the player")
+        controller.performDigestAction(.stop)
+        XCTAssertEqual(performed.filter { $0 == .stop }.count, 1, "Nothing left to stop")
         succeeds = false
         controller.performDigestAction(.playPause)
         XCTAssertEqual(controller.model.notice, "Digests unavailable")
@@ -679,8 +688,8 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertTrue(controller.isVisible)
         controller.performDigestAction(.newDigest)
         XCTAssertFalse(controller.isVisible)
-        XCTAssertEqual(performed, [.openDigests, .playPause, .playPause, .playPause, .newDigest])
-        controller.performDigestAction(.openDigests)
+        XCTAssertEqual(performed, [.playPause, .playPause, .stop, .playPause, .newDigest])
+        controller.performDigestAction(.playPause)
         XCTAssertEqual(performed.count, 5, "Nothing runs while the wheel is closed")
     }
 
@@ -696,6 +705,7 @@ final class SessionWheelTests: XCTestCase {
         let body = String(source[action.lowerBound...].prefix(900))
         XCTAssertTrue(body.contains("digests.beginComposer()"))
         XCTAssertTrue(body.contains("digests.toggleWheelPlayback()"))
+        XCTAssertTrue(body.contains("digests.stopWheelPlayback()"))
         XCTAssertTrue(source.contains("model.digestPlayback = programBoardOverlay.digests.wheelPlayback"))
     }
 

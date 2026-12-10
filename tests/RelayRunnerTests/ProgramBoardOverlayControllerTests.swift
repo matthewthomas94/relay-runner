@@ -657,7 +657,7 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
             ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
                 help: "Record new note",
-                icon: .mic
+                icon: .pencil
             )
         )
         XCTAssertEqual(

@@ -3839,7 +3839,7 @@ final class AppState {
     static let wheelSessionID = "pm-session"
 
     /// RR-629: the wheel's Digests submenu. New digest opens the tab with
-    /// its composer; Play / Pause drives the tab's own player.
+    /// its composer; Play / Pause and Stop drive the tab's own player.
     private func performDigestWheelAction(_ action: SessionWheelDigestAction) -> Bool {
         guard allowsAppShellAccess else { return false }
         let digests = programBoardOverlay.digests
@@ -3851,9 +3851,8 @@ final class AppState {
             return true
         case .playPause:
             return MainActor.assumeIsolated { digests.toggleWheelPlayback() }
-        case .openDigests:
-            if overlayController == nil { startOverlay() }
-            programBoardOverlay.showDigests(activating: true)
+        case .stop:
+            MainActor.assumeIsolated { digests.stopWheelPlayback() }
             return true
         }
     }

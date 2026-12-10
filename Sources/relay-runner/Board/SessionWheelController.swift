@@ -15,7 +15,7 @@ final class SessionWheelController {
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
     /// RR-614: the Workspace submenu: a new ticket, a new project or an existing one.
     var workspaceAction: ((SessionWheelWorkspaceAction) -> Void)?
-    /// RR-629: the Digests submenu: a new digest, Play / Pause, or the tab.
+    /// RR-629: the Digests submenu: a new digest, Play / Pause or Stop.
     var digestAction: ((SessionWheelDigestAction) -> Bool)?
     /// Live particle preview while dragging; `commitIntensity` persists the final value.
     var previewIntensity: ((Double) -> Void)?
@@ -255,7 +255,7 @@ final class SessionWheelController {
 
     /// RR-629: New digest hands off to the composer's text field, which the
     /// wheel's panel would keep the keyboard from, so the wheel closes first.
-    /// Play / Pause and Open Digests leave it open, as the slices do.
+    /// Play / Pause and Stop leave it open, as the slices do.
     func performDigestAction(_ action: SessionWheelDigestAction) {
         guard isVisible, model.isEnabled(action), let digestAction else { return }
         if action == .newDigest {

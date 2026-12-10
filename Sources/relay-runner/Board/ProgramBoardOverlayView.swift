@@ -166,6 +166,8 @@ enum ProgramWorkspaceModalKind: Equatable {
     case createTicket
     case editTicket
     case spikeFollowup
+    /// New digest's form, over the Digests tab.
+    case createDigest
     /// A Graphical alert dialog, in its own panel above the board.
     case dialog
 }
@@ -185,6 +187,7 @@ struct ProgramWorkspaceModalPresentation: Equatable {
         showsEditTicket: Bool,
         showsSpikeFollowup: Bool,
         showsHistory: Bool = false,
+        showsCreateDigest: Bool = false,
         showsDialog: Bool = false,
         viewportHeight: CGFloat,
         fillsViewport: Bool = false
@@ -200,6 +203,8 @@ struct ProgramWorkspaceModalPresentation: Equatable {
             modalKind = .spikeFollowup
         } else if showsTicketDetail {
             modalKind = .ticketDetail
+        } else if showsCreateDigest {
+            modalKind = .createDigest
         } else if showsDialog {
             modalKind = .dialog
         } else {
@@ -486,6 +491,7 @@ struct ProgramBoardOverlayView: View {
             showsCreateTicket: model.creating != nil,
             showsEditTicket: model.editing != nil,
             showsSpikeFollowup: model.spikeFollowupBatch != nil,
+            showsCreateDigest: model.digests.composer != nil,
             showsDialog: GraphicalDialogWorkspacePresence.shared.count > 0,
             viewportHeight: viewportSize.height,
             fillsViewport: workspace.isDetached
@@ -739,6 +745,14 @@ struct ProgramBoardOverlayView: View {
                 .id(batch.id)
                 .transition(modalTransition)
             }
+
+            if model.digests.composer != nil {
+                ProgramBoardModalLayer(onDismiss: { model.digests.cancelComposer() }) {
+                    DigestComposerView(model: model.digests)
+                        .programTicketPanelChrome()
+                }
+                .transition(modalTransition)
+            }
         }
         .frame(width: viewportSize.width, height: viewportSize.height, alignment: .topLeading)
         .environment(\.workspaceColumnHeight, ProgramBoardBackdropStyle.columnHeight(surfaceHeight: surfaceHeight))
@@ -752,6 +766,7 @@ struct ProgramBoardOverlayView: View {
         .onChange(of: workspace.selectedTab) { _, tab in
             // RR-595: View ticket and View note belong to the tab that opened them.
             model.closeViewedDetail()
+            if tab != .digests { model.digests.cancelComposer() }
             onWorkspaceTabChange(tab)
         }
         .onChange(of: modalPresentation.modalKind, initial: true) { _, kind in
@@ -777,6 +792,8 @@ struct ProgramBoardOverlayView: View {
             onNoteClose()
         } else if model.selectedTicketDetail != nil {
             model.clearSelectedTicket()
+        } else if model.digests.composer != nil {
+            model.digests.cancelComposer()
         }
     }
 
@@ -4762,7 +4779,7 @@ struct ProgramNoteToolbarPresentation: Equatable {
             : ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
                 help: "Record new note",
-                icon: .mic
+                icon: .pencil
             )
     }
 }
