@@ -13,6 +13,9 @@ use relay_artifacts::store::{ArtifactStore, StoreOptions};
 use relay_artifacts::{paths, toml};
 use relay_intents::json::{Dict, Value};
 use relay_services::continuity::lifecycle::ContinuityLifecycleAdapter;
+use relay_services::digests::Digests;
+use relay_services::digests::render::SpeechRender;
+use relay_services::digests::script::ClaudeScriptProvider;
 use relay_services::general_work::GeneralWork;
 use relay_services::history_chat;
 use relay_services::notes::NoteManager;
@@ -696,6 +699,9 @@ pub struct Daemon {
     /// RR-550: the same provider with the ticket history chat's prompt, for
     /// `POST /v1/artifacts/history/chat`.
     pub history_chat: Arc<dyn Chat>,
+    /// RR-625: the digest library under `<state root>/digests` and its job
+    /// queue.
+    pub digests: Digests,
 
     /// `[orchestrator] agent`, or `[general] provider`.
     pub agent_kind: String,
@@ -811,6 +817,16 @@ impl Daemon {
             note_provider(),
             history_chat::SYSTEM_PROMPT,
         ));
+        let digests = Digests::new(
+            &paths.state_root.join("digests"),
+            Arc::new(ClaudeScriptProvider::new(Box::new(
+                |provider: &str, configured: &str| {
+                    find_agent_bin(provider, configured)
+                        .map_err(|failure| relay_services::Error::runtime(failure.message))
+                },
+            ))),
+            Arc::new(SpeechRender::new()),
+        );
         let daemon = Arc::new(Self {
             port: Mutex::new(port),
             branch_prefix: config_text(&orchestrator, "branch_prefix", "relay/"),
@@ -845,6 +861,7 @@ impl Daemon {
             note_metadata,
             note_chat,
             history_chat,
+            digests,
             agent_kind: agent,
             agent_bin: Mutex::new(agent_bin),
             board_lock: Mutex::new(()),
@@ -922,6 +939,12 @@ impl Daemon {
         if let Err(error) = self.reconcile_queue_drains(None, Some("daemon-startup")) {
             eprintln!("[orchestrator] queue-drain startup reconcile failed: {error}");
         }
+        // A digest job the previous daemon left unfinished resumes at its
+        // step; none is left stuck.
+        let resumed = self.digests.recover();
+        if resumed > 0 {
+            eprintln!("[orchestrator] resumed {resumed} unfinished digest(s) on startup");
+        }
     }
 
     /// `cfg.get(name, {})` of the current configuration.
@@ -997,6 +1020,7 @@ impl Daemon {
         if let Some(queue) = &self.note_metadata {
             queue.shutdown();
         }
+        self.digests.shutdown();
         self.cancel_workers();
     }
 }

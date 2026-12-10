@@ -94,6 +94,12 @@ fn dispatch(daemon: &Daemon, request: &Request) -> Outcome<Reply> {
     if get && n == 4 && prefix(&["v1", "artifacts", "notes"]) {
         return daemon.artifact_note_get(request);
     }
+    if get && is(&["v1", "artifacts", "digests"]) {
+        return daemon.digest_list(request);
+    }
+    if get && n == 4 && prefix(&["v1", "artifacts", "digests"]) {
+        return daemon.digest_get(request);
+    }
     if get && n == 4 && prefix(&["v1", "artifacts", "history"]) {
         return daemon.artifact_history_detail(request);
     }
@@ -212,6 +218,15 @@ fn dispatch(daemon: &Daemon, request: &Request) -> Outcome<Reply> {
         && (s[4] == "delete" || s[4] == "cancel")
     {
         return daemon.artifact_note_delete(request);
+    }
+    if post && is(&["v1", "artifacts", "digests", "create"]) {
+        return daemon.digest_create(request);
+    }
+    if post && n == 5 && prefix(&["v1", "artifacts", "digests"]) && s[4] == "delete" {
+        return daemon.digest_delete(request);
+    }
+    if post && n == 5 && prefix(&["v1", "artifacts", "digests"]) && s[4] == "retry" {
+        return daemon.digest_retry(request);
     }
     if post && is(&["v1", "artifacts", "tickets", "write"]) {
         return daemon.artifact_board_write_ticket(request);

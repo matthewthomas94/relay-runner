@@ -167,6 +167,11 @@ marked **none** have no non-test caller today.
 | POST | `/v1/artifacts/notes/{note_id}/archive` | 200 | none |
 | POST | `/v1/artifacts/notes/{note_id}/delete` | 200 | Board |
 | POST | `/v1/artifacts/notes/{note_id}/cancel` | 200 | Board |
+| GET | `/v1/artifacts/digests` | 200 | none |
+| GET | `/v1/artifacts/digests/{digest_id}` | 200 | none |
+| POST | `/v1/artifacts/digests/create` | 201 | none |
+| POST | `/v1/artifacts/digests/{digest_id}/delete` | 200 | none |
+| POST | `/v1/artifacts/digests/{digest_id}/retry` | 200 | none |
 | GET | `/v1/general/tasks` | 200 | none |
 | POST | `/v1/general/tasks` | 201 | none |
 | GET | `/v1/general/tasks/{task_id}` | 200 | none |
@@ -576,6 +581,44 @@ is independent of `repo_path`.
   `subscription_unverified` (the error sends the user to subscription
   sign-in, never an API key), and 502 for any other provider failure.
 
+## Digests
+
+The personal digest library (RR-625) lives under the state root in
+`digests/`, beside the notes library, one folder per digest: `digest.md`
+(front matter of `key: <JSON value>` lines — `id`, `title`, `source_kind`,
+`source_url`, `file_name`, `created_at`, `updated_at`, `status`, `progress`,
+`error_code`, `error_message`, `duration`, `source_truncated` — and the
+summary as its body), `source.txt`, `script.json`, `audio.m4a` and
+`timings.json`. Only the daemon reads and writes them.
+
+- `POST /v1/artifacts/digests/create` body `title` (a hint), `source_kind`
+  (`url`, `text` or `file`), `source_url` (http or https, for `url`),
+  `file_name` (for `file`) and `text` (the extracted text) → `201
+  {"digest"}`. Text past 100,000 characters is cut, `source_truncated` is
+  true and `digest.md` says so. 400 for another kind, a missing URL or file
+  name, or empty text.
+- `GET /v1/artifacts/digests` → `{"digests", "total_count"}`, newest first;
+  `GET …/{digest_id}` → `{"digest"}` with `folder`, `audio_path` (once
+  ready), `script` and `timings`. A malformed id is 400, an unknown one 422.
+- `POST …/{digest_id}/delete` → `{"id", "deleted": true}`, stopping its job;
+  `POST …/{digest_id}/retry` puts a `failed` digest back in the queue → `{"digest"}`
+  (400 for a ready one).
+- The job runs `extracted → writing_script → recording → ready`, or `failed`
+  with an `error_code` and a short `error_message`. Each step skips itself
+  when its output exists, so a retry resumes at the failed step, and the
+  daemon queues every unfinished digest again when it starts. The script is
+  one tool-free, subscription-only `claude` call (the notes' launch line with
+  `--json-schema`) pinned to `claude-opus-5-5` at `--effort medium`, whatever
+  provider Settings names; the source travels on stdin as quoted JSON
+  material. It is checked for its word target (Kokoro's measured 185 words a
+  minute: about 3 minutes, plus a minute per 1,500 source words beyond the
+  first 1,500, at most 12; within 25%), the `isabella` and `puck` speakers
+  and no web addresses, code or markdown, and asked for again at most twice
+  with stricter instructions before it fails as `script_invalid`. Recording
+  runs `relay-speech render` (`RELAY_SPEECH_BINARY`, else beside the daemon)
+  as a child process, one at a time, and its per-turn lines become
+  `progress` ("Recording 7 of 18"). Codex is not used for scripts.
+
 ## General tasks and personal storage
 
 - `GET /v1/general/tasks?limit=100` → `{"tasks", "total_count", "scope": "general"}`;
@@ -613,7 +656,7 @@ Under the data root (default `~/Library/Application Support/relay-runner/orchest
 The parent directory (the state root) holds `projects/registry-v2.json` (owned
 by the app), `program/projects.json`, the artifact rollout state and
 per-project artifact state (`artifacts/`, `locks/`), the notes library
-(`notes/`, a git repository), personal storage (`files/`,
+(`notes/`, a git repository), the digest library (`digests/`), personal storage (`files/`,
 `personal-storage/catalog.sqlite3`) and the General task ledger
 (`general/work.db`).
 
