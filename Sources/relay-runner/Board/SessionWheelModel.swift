@@ -86,9 +86,9 @@ enum SessionWheelShortcut: Int, CaseIterable {
     var symbol: LucideIcon {
         switch self {
         case .workspace: return .columns3
-        // A podcast is a microphone, so Digests has it and Notetaker shows
-        // a record button.
-        case .noteTaker: return .circle
+        // A podcast is a microphone, so Digests has it. Notetaker is a
+        // pencil; its record button is the start control in the submenu.
+        case .noteTaker: return .pencil
         case .digests: return .mic
         case .settings: return .settings
         }
@@ -162,7 +162,7 @@ enum SessionWheelNoteAction: Int, CaseIterable {
 
     func symbol(for phase: MeetingNoteCoordinatorPhase) -> LucideIcon {
         switch self {
-        case .recording: return phase.ownsForeground ? .check : .pencil
+        case .recording: return phase.ownsForeground ? .check : .circle
         case .pause: return phase == .paused ? .play : .pause
         case .cancel: return .x
         }
@@ -182,7 +182,7 @@ enum SessionWheelNoteAction: Int, CaseIterable {
 enum SessionWheelDigestPlayback: Equatable {
     case none, ready, paused, playing
 
-    /// A digest is in the player, so Stop has something to end.
+    /// A digest is in the player, so Cancel has something to end.
     var isLoaded: Bool { self == .paused || self == .playing }
 }
 
@@ -192,24 +192,15 @@ enum SessionWheelDigestAction: CaseIterable {
 
     /// The actions on the arc, by subdivision. The lower-left arc's clockwise
     /// subdivisions climb from the bottom towards the left, so the arc reads
-    /// left to right, like Notetaker's beside it, against them. Play / Pause
-    /// is hidden while no digest can play, and Stop while none is in the
-    /// player; the rest share the arc.
-    static func arc(for playback: SessionWheelDigestPlayback) -> [Self] {
-        allCases.reversed().filter {
-            switch $0 {
-            case .newDigest: return true
-            case .playPause: return playback != .none
-            case .stop: return playback.isLoaded
-            }
-        }
-    }
+    /// left to right, like Notetaker's beside it, against them. All three are
+    /// always on the arc, dimmed while they have nothing to act on.
+    static let arc: [Self] = allCases.reversed()
 
     func title(for playback: SessionWheelDigestPlayback) -> String {
         switch self {
         case .newDigest: return "Create new digest"
         case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
-        case .stop: return "Stop digest"
+        case .stop: return "Cancel digest"
         }
     }
 
@@ -218,7 +209,7 @@ enum SessionWheelDigestAction: CaseIterable {
         switch self {
         case .newDigest: return "New digest"
         case .playPause: return playback == .playing ? "Pause digest" : "Play digest"
-        case .stop: return "Stop digest"
+        case .stop: return "Cancel digest"
         }
     }
 
@@ -590,7 +581,7 @@ final class SessionWheelModel {
     }
     var isHoveringWorkspace: Bool { hoveredSlot == SessionWheelShortcut.workspace.rawValue }
     /// RR-629: the Digests submenu's actions, by subdivision.
-    var digestActions: [SessionWheelDigestAction] { SessionWheelDigestAction.arc(for: digestPlayback) }
+    var digestActions: [SessionWheelDigestAction] { SessionWheelDigestAction.arc }
     var hoveredDigestAction: SessionWheelDigestAction? {
         guard isHoveringDigests, let hoveredControl, digestActions.indices.contains(hoveredControl) else { return nil }
         return digestActions[hoveredControl]
