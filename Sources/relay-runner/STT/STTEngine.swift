@@ -40,7 +40,11 @@ struct STTEngineDependencies {
             return try await manager.transcribe(audio, decoderState: &decoderState).text
         },
         makeCapture: { sampleHandler, isRecording in
-            AudioCaptureLifecycle(sampleHandler: sampleHandler, isRecording: isRecording)
+            AudioCaptureLifecycle(
+                backend: SystemDefaultAudioCaptureBackend(levelMeter: .voice),
+                sampleHandler: sampleHandler,
+                isRecording: isRecording
+            )
         },
         makeGesture: { CapsLockGesture(activationKey: $0) },
         prepareVoiceOutput: { FIFOWriter.ensureFifo(FIFOWriter.voiceFifoPath) },

@@ -183,13 +183,14 @@ final class OverlayPresentationMotionTests: XCTestCase {
                 scene.step(1.31)
                 assertAligned(scene)
                 XCTAssertEqual(scene.pill.alphaValue, 0)
+                scene.step(1.6)
                 XCTAssertEqual(scene.particles.opacity, 0)
                 XCTAssertFalse(scene.pill.isFrontCardDismissed)
 
                 // Late updates from the stopped attempt cannot restore its UI.
                 scene.state.handleServiceEvent(source: "tts", newState: phase,
                                                text: "Response.", presentation: active)
-                scene.step(1.4)
+                scene.step(1.7)
                 XCTAssertEqual(scene.pill.alphaValue, 0)
 
                 let replay = SpeechPresentation(utteranceID: "replay", originalUtteranceID: "reply",
@@ -221,6 +222,7 @@ final class OverlayPresentationMotionTests: XCTestCase {
                 scene.step(1)
                 scene.step(1.31)
                 XCTAssertEqual(scene.pill.alphaValue, 0)
+                scene.step(1.6)
                 XCTAssertEqual(scene.particles.opacity, 0)
 
                 // The bridge's own report and late updates from the stopped attempt change nothing.
@@ -229,7 +231,7 @@ final class OverlayPresentationMotionTests: XCTestCase {
                 scene.state.handleServiceEvent(source: "tts", newState: "idle", text: nil, presentation: stopped)
                 scene.state.handleServiceEvent(source: "tts", newState: phase,
                                                text: "Response.", presentation: active)
-                scene.step(1.4)
+                scene.step(1.7)
                 XCTAssertEqual(scene.pill.alphaValue, 0)
             }
         }
@@ -301,7 +303,7 @@ final class OverlayPresentationMotionTests: XCTestCase {
     func testWheelIntensityPreviewShowsPlaybackParticlesWithoutTouchingState() throws {
         let scene = Scene(showsCard: false)
         defer { scene.stop() }
-        let half = VoiceOverlayMotion.travelDuration / 2
+        let half = VoiceOverlayMotion.fieldTravelDuration / 2
         scene.controller.setParticlePreview(true)
         scene.step(0)
         scene.step(half)
@@ -364,15 +366,17 @@ final class OverlayPresentationMotionTests: XCTestCase {
         XCTAssertEqual(reduced.motion.overlayDeparture, 1)
     }
 
+    /// The pill and the screen dots each follow their own travel: the dots
+    /// fade as they rise and sink, without scale or blur.
     private func assertAligned(_ scene: Scene, reduceMotion: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
-        let departure = scene.motion.overlayDeparture
-        XCTAssertEqual(scene.motion.pillDeparture, departure, accuracy: 0.001, file: file, line: line)
+        let departure = scene.motion.pillDeparture
         XCTAssertEqual(scene.pill.alphaValue, 1 - departure, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(CGFloat(scene.particles.opacity), 0.6 * (1 - departure), accuracy: 0.001, file: file, line: line)
+        XCTAssertEqual(CGFloat(scene.particles.opacity), 0.6 * (1 - scene.motion.overlayDeparture),
+                       accuracy: 0.001, file: file, line: line)
         XCTAssertEqual(scene.pill.frame.minY, 56, accuracy: 0.001, file: file, line: line)
         let scale = reduceMotion ? 1 : 1 - (1 - RelayMotion.Style.surface.hiddenScale) * departure
         XCTAssertEqual(scene.pill.layer?.transform.m11 ?? 0, scale, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(scene.particles.transform.m11, scale, accuracy: 0.001, file: file, line: line)
+        XCTAssertEqual(scene.particles.transform.m11, 1, file: file, line: line)
     }
 
     private final class Scene {

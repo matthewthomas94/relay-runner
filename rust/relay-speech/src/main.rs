@@ -16,6 +16,7 @@ mod config;
 mod coordinator;
 mod intent;
 mod kokoro;
+mod level;
 mod player;
 mod remote_audio;
 mod render;

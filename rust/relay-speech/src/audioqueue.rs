@@ -137,6 +137,7 @@ unsafe fn fill(context: &Context, buffer: *mut AudioQueueBuffer) {
         let samples =
             std::slice::from_raw_parts_mut((*buffer).audio_data.cast::<i16>(), context.samples);
         context.feed.render(samples);
+        crate::level::publish(samples);
         (*buffer).audio_data_byte_size = context.bytes;
     }
 }
@@ -167,6 +168,7 @@ impl AudioQueueOutput {
         rate: f64,
         feed: Arc<Feed>,
     ) -> Result<Arc<dyn Output>, PlaybackError> {
+        crate::level::prepare();
         let samples = format.buffer_samples();
         let bytes = u32::try_from(samples * 2).map_err(|_| PlaybackError("playback_failed"))?;
         let context = Box::into_raw(Box::new(Context {

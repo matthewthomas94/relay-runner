@@ -4,13 +4,15 @@ import QuartzCore
 /// One presentation clock keeps the screen particles and pill moving together.
 final class VoiceOverlayMotion {
     static let travelDuration = TranscriptionPill.MotionStyle.visibilityDuration
+    /// The screen dots rise from the bottom edge and sink back into it, more
+    /// slowly than the pill appears and leaves.
+    static let fieldTravelDuration: TimeInterval = 0.5
 
     private(set) var overlayDeparture: CGFloat = 1
     private(set) var pillDeparture: CGFloat = 1
-    var overlayBlurRadius: CGFloat { overlayDeparture * TranscriptionPill.MotionStyle.exitBlurRadius }
     var pillBlurRadius: CGFloat { pillDeparture * TranscriptionPill.MotionStyle.exitBlurRadius }
-    private var overlayTravel = Travel(value: 1)
-    private var pillTravel = Travel(value: 1)
+    private var overlayTravel = Travel(value: 1, duration: fieldTravelDuration)
+    private var pillTravel = Travel(value: 1, duration: travelDuration)
     private var departingTheme: ParticleFieldRenderer.Theme?
 
     /// Called by the existing overlay display loop, including while idle.
@@ -37,8 +39,8 @@ final class VoiceOverlayMotion {
     func reset() {
         overlayDeparture = 1
         pillDeparture = 1
-        overlayTravel = Travel(value: 1)
-        pillTravel = Travel(value: 1)
+        overlayTravel = Travel(value: 1, duration: Self.fieldTravelDuration)
+        pillTravel = Travel(value: 1, duration: Self.travelDuration)
         departingTheme = nil
     }
 
@@ -47,9 +49,11 @@ final class VoiceOverlayMotion {
         private var startValue: CGFloat
         private var target: CGFloat
         private var startedAt: TimeInterval = 0
+        private let duration: TimeInterval
 
-        init(value: CGFloat) {
+        init(value: CGFloat, duration: TimeInterval) {
             self.value = value
+            self.duration = duration
             startValue = value
             target = value
         }
@@ -70,7 +74,7 @@ final class VoiceOverlayMotion {
         private mutating func advance(now: TimeInterval) {
             let distance = abs(target - startValue)
             guard distance > 0 else { return }
-            let t = max(0, min(1, (now - startedAt) / (travelDuration * distance)))
+            let t = max(0, min(1, (now - startedAt) / (duration * distance)))
             let eased = t * t * (3 - 2 * t)
             value = startValue + (target - startValue) * eased
         }

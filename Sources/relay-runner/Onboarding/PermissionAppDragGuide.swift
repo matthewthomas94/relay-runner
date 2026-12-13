@@ -283,9 +283,8 @@ private struct PermissionTargetParticleGlow: NSViewRepresentable {
 
 private final class PermissionTargetParticleGlowView: NSView {
     private let particleField = PerimeterParticleField(
-        theme: .tts,
-        thicknessFraction: 0.48,
-        falloffExponent: 0.85
+        palette: .blue,
+        thicknessFraction: 0.48
     )
     private var attached = false
 
