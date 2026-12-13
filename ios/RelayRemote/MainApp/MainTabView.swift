@@ -23,6 +23,8 @@ struct MainTabView: View {
     /// How far that panel is out of the tab bar (`PanelPop`).
     @State private var panelOut: Double
     @State private var popCache = PanelPopCache()
+    /// Debug only: the voice beam `--sample-glow` shows (`LaunchOptions`).
+    @State private var beamSample: AppGlowState?
     /// The tabs' panels and the tab bar share one glass container (RR-552, RR-553).
     @Namespace private var glassMorph
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -70,12 +72,12 @@ struct MainTabView: View {
         // The content ends at the tab bar's top; with the keyboard up the bar
         // steps aside and the content sits on the keyboard.
         .safeAreaPadding(.bottom, keyboardShown ? 0 : GlassTabBar.contentInset)
-        // The state glow: on Agents over the chat; on Workspace and Settings
-        // behind the tickets and the Settings panel, showing faintly through
-        // their glass (user, 2026-11-28). Both stay alive so a tab switch
-        // keeps the glow where it is.
-        .background { AppGlowLayer(model: model).opacity(selection == .agents ? 0 : 1) }
-        .overlay { AppGlowLayer(model: model).opacity(selection == .agents ? 1 : 0) }
+        // The voice beam rises from the base of the whole app: on Agents over
+        // the chat; on Workspace and Settings behind the tickets and the
+        // Settings panel (user, 2026-11-28 and 2026-12-13). Both stay alive
+        // so a tab switch keeps the beam where it is.
+        .background { VoiceBeamLayer(model: model, sample: beamSample).opacity(selection == .agents ? 0 : 1) }
+        .overlay { VoiceBeamLayer(model: model, sample: beamSample).opacity(selection == .agents ? 1 : 0) }
         .overlayPreferenceValue(HostedPanelKey.self) { panels in
             glassLayer(panels)
         }
@@ -110,6 +112,7 @@ struct MainTabView: View {
         // RR-545: a tapped reply notification opens the Agents tab on its agent.
         .onChange(of: model.agentsTabRequests) { withAnimation(RelayMotion.move) { tabSelection.wrappedValue = .agents } }
         #if DEBUG
+        .task { await playBeamSample() }
         .task { await cycleTabsForRecording() }
         .task { await edgeSwipesForRecording() }
         .task { await cycleTicketForRecording() }
@@ -287,6 +290,23 @@ struct MainTabView: View {
     }
 
     #if DEBUG
+    /// `--sample-glow=listening|playing` holds that beam; `cycle` raises
+    /// listening, lets it go, raises playback and lets it go, over and over.
+    private func playBeamSample() async {
+        switch LaunchOptions.current.sampleGlow {
+        case "listening": beamSample = .listening
+        case "playing": beamSample = .playing
+        case "cycle":
+            while !Task.isCancelled {
+                for (state, hold) in [(AppGlowState.listening, 2.0), (.none, 1.5), (.playing, 2.0), (.none, 1.5)] {
+                    beamSample = state
+                    try? await Task.sleep(for: .seconds(hold))
+                }
+            }
+        default: break
+        }
+    }
+
     /// `--cycle-tabs=<seconds>`: steps through every pair of tabs both ways on
     /// its own, so the glass morphs can be recorded in the simulator.
     /// Debug: opens the sample ticket from the first card and closes it again.
@@ -445,5 +465,26 @@ private struct PageSwipe: ViewModifier, Animatable {
                 for tab in panels.keys { panels[tab]?.page = page }
             }
             .visualEffect { page, geometry in page.offset(x: shift * geometry.size.width) }
+    }
+}
+
+/// The voice beam along the base of the app, fed by the live voice layer
+/// (or, in Debug, `--sample-glow`): listening while the user talks, playing
+/// while a reply plays on the phone. Its own view, so the voice layer's
+/// changes redraw only it.
+private struct VoiceBeamLayer: View {
+    let model: AppModel
+    var sample: AppGlowState?
+
+    var body: some View {
+        VoiceBeam(state: state, cornerRadius: 0, fullView: true)
+            .ignoresSafeArea()
+    }
+
+    private var state: AppGlowState {
+        if let sample { return sample }
+        guard let voice = model.voice else { return .none }
+        let listening = voice.isListening || voice.activity == .listening || voice.activity == .hearing
+        return .resolve(listening: listening, playing: voice.isSpeaking)
     }
 }

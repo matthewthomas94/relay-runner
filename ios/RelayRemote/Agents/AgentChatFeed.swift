@@ -211,8 +211,8 @@ struct AgentChatFeed: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .modifier(FeedGlass())
-                    // Libraries.dev's Border Beam in the playback glow's
-                    // purples only, matching the dock's Play (`playbackBeam`).
+                    // The playback beam in its purples, matching the dock's
+                    // Play (`playbackBeam`).
                     .playbackBeam(active: waiting, cornerRadius: RelayMetrics.panelRadius,
                                   lap: PlaybackBeam.replyLap, strength: 1)
                 // RR-617: a card per web link, its preview fetched by the Mac.

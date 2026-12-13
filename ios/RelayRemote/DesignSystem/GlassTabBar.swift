@@ -86,9 +86,19 @@ struct GlassTabBar: View {
             // with the glass's lit rim, as the agent and project tabs (user,
             // 2026-11-28).
             if selected {
-                Color.clear
-                    .modifier(RelayGlassSurface(glass: .selected,
-                                                shape: RoundedRectangle(cornerRadius: Self.pillRadius, style: .continuous)))
+                let shape = RoundedRectangle(cornerRadius: Self.pillRadius, style: .continuous)
+                Group {
+                    if morph != nil {
+                        // Under `MainTabView` the pill is Liquid Glass over
+                        // the voice beam, so it bends the dots it lies over
+                        // (user, 2026-12-13), with the glass's lit rim.
+                        Color.clear
+                            .overlay(RelayGlassRim(shape: shape, light: RelayGlass.selected.rimLight))
+                            .background(Color.clear.glassEffect(Self.pillGlass, in: shape))
+                    } else {
+                        Color.clear.modifier(RelayGlassSurface(glass: .selected, shape: shape))
+                    }
+                }
                     .matchedGeometryEffect(id: "pill", in: pill)
                     .modifier(PillShift(shift: shift))
             }
@@ -133,6 +143,11 @@ private struct BarGlass: ViewModifier {
 
 extension GlassTabBar {
     static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+    /// The selected tab's Liquid Glass, tinted towards #101314 (the flat
+    /// pill's `RelayGlass.selected` fill over the bar's black), so on the
+    /// black bar it is the same colour as before.
+    static let pillGlass = Glass.clear.tint(Color(hex: 0x101314).opacity(0.6))
 
     /// The bar's glass alone, with its glass ID, for `MainTabView`'s
     /// `GlassEffectContainer`, so another surface can morph into it. The bar,

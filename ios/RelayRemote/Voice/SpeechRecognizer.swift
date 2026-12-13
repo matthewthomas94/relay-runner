@@ -29,7 +29,7 @@ final class SpeechRecognizer {
     private(set) var isCapturing = false
     private var isPreparing = false
     private(set) var locale = Locale.current
-    /// The microphone's loudness and bands, per buffer (`VoiceLevelAnalysis`).
+    /// The microphone's loudness, per buffer (`VoiceLevelAnalysis`).
     var onVoiceLevel: ((VoiceLevel) -> Void)?
     /// The transcript so far: finalized text followed by the volatile tail.
     var onTranscript: ((String) -> Void)?
