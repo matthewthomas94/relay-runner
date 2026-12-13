@@ -5,7 +5,6 @@
 //! sentence of a reply concatenate into one stream the phone decodes as it
 //! arrives.
 
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -38,29 +37,14 @@ pub fn encode(audio: &Audio) -> Result<Vec<u8>, &'static str> {
     result
 }
 
-fn encode_in(folder: &Path, audio: &Audio) -> Result<Vec<u8>, &'static str> {
+fn encode_in(folder: &std::path::Path, audio: &Audio) -> Result<Vec<u8>, &'static str> {
     let input = folder.join("speech.wav");
     let output = folder.join("speech.aac");
     write_wav(&input, audio).map_err(|_| "encoder_unavailable")?;
-    convert(&input, &output, "adts", ENCODE_TIMEOUT)?;
-    match std::fs::read(&output) {
-        Ok(data) if !data.is_empty() => Ok(data),
-        _ => Err("encoding_failed"),
-    }
-}
-
-/// Run afconvert on the WAV at `input`: AAC-LC at 24 kHz and 48 kbit/s in
-/// `container`, `adts` for a stream or `m4af` for an MPEG-4 audio file.
-pub fn convert(
-    input: &Path,
-    output: &Path,
-    container: &str,
-    timeout: Duration,
-) -> Result<(), &'static str> {
     let mut child = Command::new(AFCONVERT)
         .args([
             "-f",
-            container,
+            "adts",
             "-d",
             &format!("aac@{SAMPLE_RATE}"),
             "-b",
@@ -68,14 +52,14 @@ pub fn convert(
             "-s",
             "0",
         ])
-        .arg(input)
-        .arg(output)
+        .arg(&input)
+        .arg(&output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "encoder_unavailable")?;
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + ENCODE_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -90,7 +74,10 @@ pub fn convert(
     if !status.success() {
         return Err("encoding_failed");
     }
-    Ok(())
+    match std::fs::read(&output) {
+        Ok(data) if !data.is_empty() => Ok(data),
+        _ => Err("encoding_failed"),
+    }
 }
 
 /// Consecutive base64 slices, each at most `MAX_AUDIO_DATA_BYTES`.

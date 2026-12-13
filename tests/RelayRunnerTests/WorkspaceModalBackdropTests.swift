@@ -44,7 +44,6 @@ final class WorkspaceModalBackdropTests: XCTestCase {
             presentation(showsEditTicket: true),
             presentation(showsSpikeFollowup: true),
             presentation(showsHistory: true),
-            presentation(showsCreateDigest: true),
         ]
 
         XCTAssertFalse(none.isVisible)
@@ -61,7 +60,6 @@ final class WorkspaceModalBackdropTests: XCTestCase {
             .editTicket,
             .spikeFollowup,
             .history,
-            .createDigest,
         ])
 
         let shortScreen = presentation(showsCreateTicket: true, viewportHeight: 320)
@@ -144,7 +142,6 @@ final class WorkspaceModalBackdropTests: XCTestCase {
         showsEditTicket: Bool = false,
         showsSpikeFollowup: Bool = false,
         showsHistory: Bool = false,
-        showsCreateDigest: Bool = false,
         viewportHeight: CGFloat = ProgramBoardBackdropStyle.backdropHeight + 100
     ) -> ProgramWorkspaceModalPresentation {
         ProgramWorkspaceModalPresentation.resolve(
@@ -153,7 +150,6 @@ final class WorkspaceModalBackdropTests: XCTestCase {
             showsEditTicket: showsEditTicket,
             showsSpikeFollowup: showsSpikeFollowup,
             showsHistory: showsHistory,
-            showsCreateDigest: showsCreateDigest,
             viewportHeight: viewportHeight
         )
     }
