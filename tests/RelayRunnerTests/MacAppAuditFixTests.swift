@@ -139,7 +139,7 @@ final class MacAppAuditFixTests: XCTestCase {
             let motion = PerimeterParticleField.motion(pulsing: pulsing, reduceMotion: true)
             XCTAssertFalse(motion.animatesDots)
             XCTAssertFalse(motion.pulses)
-            XCTAssertGreaterThan(motion.opacity, 0, "The glow still shows, as a static one")
+            XCTAssertGreaterThan(motion.brightness, 0, "The glow still shows, as a static one")
         }
         let moving = PerimeterParticleField.motion(pulsing: true, reduceMotion: false)
         XCTAssertTrue(moving.animatesDots)

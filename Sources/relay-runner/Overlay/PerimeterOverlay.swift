@@ -33,11 +33,10 @@ enum RelayVisionOverlayWindowPolicy {
 // Architecture:
 // - One NSPanel per NSScreen, above every Relay Runner surface, click-through,
 //   transparent, and excluded from capture.
-// - Each panel hosts a PerimeterParticleField — same dot grid + animation as
-//   ParticleFieldRenderer, but the visibility mask favors dots within ~90pt
-//   of any edge instead of along the bottom. Uses the `.stt` color palette
-//   because ActionGlow means "the agent is reading the screen" — a recording
-//   surface, conceptually, not a playback one.
+// - Each panel hosts a PerimeterParticleField — a band of Relay's dot matrix
+//   (DotMatrixStyle) along every edge, brightest at the edge. Uses the warm
+//   palette, the listening colours, because ActionGlow means "the agent is
+//   reading the screen" — a recording surface, conceptually, not a playback one.
 // - Rebuilds on NSApplication.didChangeScreenParametersNotification so screen
 //   add/remove takes effect immediately.
 //
@@ -117,7 +116,7 @@ final class PerimeterOverlayManager {
             let panel = PerimeterPanel(for: screen)
             // Panel itself stays at full alpha — visibility is controlled
             // entirely by the particle field's layer opacity, which fades
-            // between 0 (hidden) / 0.75 (steady CV) / pulse-animated (waiting).
+            // between 0 (hidden) and 1 (shown; a pending prompt pulses brightness).
             // Earlier this was alphaValue=0 with the intention of crossfading
             // the whole panel, but the refactor moved opacity control into
             // PerimeterParticleField — leaving the panel at 0 made the
@@ -177,7 +176,7 @@ private final class PerimeterPanel: NSPanel {
         view.layer?.backgroundColor = NSColor.clear.cgColor
         self.hostView = view
 
-        let field = PerimeterParticleField(theme: .stt)
+        let field = PerimeterParticleField(palette: .warm)
         // Match the host screen's backing scale before attach so the bitmap
         // context is sized correctly — multi-display setups can mix 1× and 2×.
         field.setBackingScale(screen.backingScaleFactor)
