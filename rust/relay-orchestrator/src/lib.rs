@@ -16,7 +16,6 @@ pub mod actions;
 pub mod activity;
 pub mod board;
 pub mod daemon;
-pub mod digests;
 pub mod dispatch;
 pub mod execution;
 pub mod failure;

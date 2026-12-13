@@ -184,7 +184,7 @@ struct AgentsScreen: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            AgentOrb(state: state.orb, frameSize: AgentOrb.headerSize, step: AgentOrb.headerStep, gradualColor: true)
+            AgentOrb(state: state.orb, frameSize: AgentOrb.headerSize)
             // The name and status swap with the chat, the old ones gone first.
             ZStack(alignment: .leading) {
                 VStack(alignment: .leading, spacing: 0) {

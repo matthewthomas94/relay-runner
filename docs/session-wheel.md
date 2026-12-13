@@ -261,10 +261,10 @@ The reference behavior was inspected in
 [Vorssaint at commit 5d1ffa07](https://github.com/vorssaint/vorssaint-utils/tree/5d1ffa07c83665c83123fdf734a70843cd1f8771/Sources/Vorssaint/Services/RadialMenu)
 and its adjacent MiddleClick service. Relay's implementation is written for its
 own session lifecycle and design system; no Vorssaint source files are vendored.
-The submenu morph follows the shared-silhouette technique in
-[Libraries.dev's Gooey component at commit d243bdd3](https://github.com/Jakubantalik/Libraries.dev/tree/d243bdd327a1215753e6b605e1e1957d7e0dcc59/packages/liquid-gooey),
-implemented with SwiftUI Canvas filters and native interruptible springs. The React
-package is not embedded; the interactive controls retain Relay's own styling.
+The submenu morph draws the wheel and its submenus as one shared silhouette: a
+SwiftUI Canvas blurs the shapes together and an alpha threshold cuts them back to a
+hard edge, driven by native interruptible springs. The interactive controls keep
+Relay's own styling.
 
 ## Verification
 

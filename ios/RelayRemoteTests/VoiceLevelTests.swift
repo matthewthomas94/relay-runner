@@ -14,36 +14,48 @@ final class VoiceLevelTests: XCTestCase {
         return buffer
     }
 
-    func testRoomNoiseIsGatedOut() {
+    private func rms(dB: Float) -> Float { pow(10, dB / 20) }
+
+    func testDecibelsMapFromSilentToFull() {
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: 0), 0)
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: rms(dB: -60)), 0, "below -52 dB is silent")
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: rms(dB: -52)), 0, accuracy: 1e-5)
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: rms(dB: -34)), 0.5, accuracy: 1e-5)
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: rms(dB: -16)), 1, accuracy: 1e-5)
+        XCTAssertEqual(VoiceLevelAnalysis.level(rms: 1), 1, "louder stays at 1")
+    }
+
+    func testBufferLevelIsItsRMS() {
         XCTAssertEqual(VoiceLevelAnalysis.analyse(tone(200, amplitude: 0)), .silent)
-        XCTAssertEqual(VoiceLevelAnalysis.analyse(tone(200, amplitude: 0.0005)).level, 0,
-                       "below Voice's 0.015 gate")
+        // A sine's RMS is its amplitude over √2: -34 dB reads halfway.
+        let level = VoiceLevelAnalysis.analyse(tone(200, amplitude: rms(dB: -34) * Float(2).squareRoot())).level
+        XCTAssertEqual(level, 0.5, accuracy: 0.01)
     }
 
-    func testSpeechLoudnessReadsHighButStaysWithinOne() {
-        let level = VoiceLevelAnalysis.analyse(tone(200, amplitude: 0.1)).level
-        XCTAssertGreaterThan(level, 0.5)
-        XCTAssertLessThanOrEqual(level, 1)
+    func testMicSmoothingRisesFasterThanItFalls() {
+        let up = VoiceSmoothing.mic.step(0, toward: 1, dt: 0.05)
+        XCTAssertEqual(up, 1 - exp(-1), accuracy: 1e-12)
+        let fallen = 1 - VoiceSmoothing.mic.step(1, toward: 0, dt: 0.05)
+        XCTAssertEqual(fallen, 1 - exp(-0.05 / 0.22), accuracy: 1e-12)
+        XCTAssertGreaterThan(up, fallen)
+        XCTAssertGreaterThan(VoiceSmoothing.mic.step(0, toward: 1, dt: 0.05),
+                             VoiceSmoothing.synthetic.step(0, toward: 1, dt: 0.05), "the mic is the quicker")
+        XCTAssertEqual(VoiceSmoothing.mic.step(0, toward: 1, dt: 1), up, "dt holds at 0.05 s")
+        XCTAssertEqual(VoiceSmoothing.mic.step(0.3, toward: 1, dt: -1), 0.3, "no step back in time")
     }
 
-    func testBandsFollowWhereTheEnergyIs() {
-        let low = VoiceLevelAnalysis.analyse(tone(150, amplitude: 0.1))
-        XCTAssertGreaterThan(low.bands.x, low.bands.z, "a low voice moves the lows")
-        let high = VoiceLevelAnalysis.analyse(tone(3_500, amplitude: 0.1))
-        XCTAssertGreaterThan(high.bands.z, high.bands.x, "sibilance moves the highs")
-        XCTAssertLessThanOrEqual(high.bands.max(), high.level, "no band outruns the level")
+    func testEnvelopeKeepsItsOwnClock() {
+        let envelope = VoiceEnvelope()
+        XCTAssertEqual(envelope.follow(1, at: 10, smoothing: .mic), 0, "the first frame has no dt")
+        XCTAssertEqual(envelope.follow(1, at: 10.05, smoothing: .mic), 1 - exp(-1), accuracy: 1e-12)
     }
 
-    func testEnvelopeRisesFasterThanItFalls() {
-        let envelope = VoiceEnvelope(attack: 0.05, release: 0.5)
-        _ = envelope.follow(.silent, at: 0)
-        let up = envelope.follow(VoiceLevel(level: 1, bands: SIMD3(repeating: 1)), at: 0.05).level
-        let down = VoiceEnvelope(attack: 0.05, release: 0.5)
-        _ = down.follow(VoiceLevel(level: 1, bands: SIMD3(repeating: 1)), at: 0)
-        _ = down.follow(VoiceLevel(level: 1, bands: SIMD3(repeating: 1)), at: 0.1)
-        _ = down.follow(VoiceLevel(level: 1, bands: SIMD3(repeating: 1)), at: 0.2)
-        let held = down.value.level
-        let fallen = held - down.follow(.silent, at: 0.25).level
-        XCTAssertGreaterThan(up, fallen, "a syllable lands faster than it fades")
+    @MainActor
+    func testStaleMicrophoneReadsSilent() {
+        let meter = MicLevelMeter()
+        XCTAssertEqual(meter.level(at: 100), 0, "nothing heard yet")
+        meter.update(VoiceLevel(level: 0.75), at: 100)
+        XCTAssertEqual(meter.level(at: 100.2), 0.75)
+        XCTAssertEqual(meter.level(at: 100.3), 0, "no buffer for 0.25 s")
     }
 }

@@ -1,39 +1,35 @@
 import SwiftUI
 import UIKit
 
-/// What the agent orb's edge colour and motion follow.
+/// What the agent orb's palette and motion follow. The desktop's orb has
+/// stopped, standing by, thinking, listening and responding; the phone's has
+/// these three, and `idle` draws as standing by.
 enum AgentOrbState: String, CaseIterable, Equatable {
-    /// Navy (#11161D) edge, resting motion.
+    /// Standing by: the grey palette, resting motion.
     case idle
-    /// Orange edge while the user talks.
+    /// The warm palette while the user talks.
     case listening
-    /// Blue-purple edge while a reply plays.
+    /// The blue palette while a reply plays (responding, speaking).
     case playing
 }
 
-/// The agent's blob: a SwiftUI port of `buildOrbGrid` in the desktop's
-/// `ParticleFieldRenderer`. Three Gaussian lobes on a halftone dot grid form
-/// one liquid volume with a white core whose sparse edge takes the state's
-/// colour. 168 × 112 pt on a 7 pt grid, or the Agents header's 60 × 56 pt on
-/// a 6 pt grid. It is never dimmed, and it holds still with Reduce Motion on.
+/// The agent's blob: a port of `buildOrbGrid` in the desktop's
+/// `ParticleFieldRenderer`, three Gaussian lobes moving as one liquid volume,
+/// drawn in the pixel dot matrix (`DotMatrix`, the branding board's
+/// `agent-cards`): same-size dots on the 5 pt grid whose colour climbs with
+/// the lobes' density to a small hot core, as bright as the state allows.
+/// 168 × 112 pt, or the Agents header's 60 × 56 pt. It is never dimmed, and
+/// it holds still with Reduce Motion on.
 struct AgentOrb: View {
     let state: AgentOrbState
     /// Where in its cycle the orb starts, so neighbouring orbs do not move in step.
     var phase: Double = 0
 
-    /// The frame, and the grid the dots sit on. The biggest dot is half the
-    /// step across, as on the desktop (10 pt grid, 5 pt dots).
     var frameSize = Self.size
-    var step = AgentOrbEngine.step
-    /// The state colour fades toward the centre across the whole orb rather
-    /// than ringing its edge (`AgentOrbEngine.grid`).
-    var gradualColor = false
 
     static let size = CGSize(width: 168, height: 112)
-    /// The Agents header (Figma Final 21, 2026-11-28): fewer, bigger dots, the
-    /// biggest 3 pt like the status glyph's.
+    /// The Agents header (Figma Final 21, 2026-11-28).
     static let headerSize = CGSize(width: 60, height: 56)
-    static let headerStep: CGFloat = 6
 
     /// Frames a second. At rest the orb drifts well under a pixel a frame,
     /// so it draws half as often as while it follows talking or playback
@@ -48,13 +44,9 @@ struct AgentOrb: View {
 
     var body: some View {
         FrameCanvas(fps: state == .idle && !blending ? Self.restingFPS : Self.activeFPS,
-                    paused: reduceMotion) { [engine, state, phase, step, gradualColor, reduceMotion] context, size, now in
-            for dot in engine.dots(state: state, phase: phase, size: size, step: step,
-                                   gradualColor: gradualColor, now: now, reduceMotion: reduceMotion) {
-                context.setFillColor(red: dot.rgb.x, green: dot.rgb.y, blue: dot.rgb.z, alpha: dot.alpha)
-                context.fillEllipse(in: CGRect(x: dot.x - dot.radius, y: dot.y - dot.radius,
-                                               width: dot.radius * 2, height: dot.radius * 2))
-            }
+                    paused: reduceMotion) { [engine, state, phase, reduceMotion] context, size, now in
+            let frame = engine.frame(state: state, phase: phase, size: size, now: now, reduceMotion: reduceMotion)
+            DotMatrix.draw(frame.dots, palette: frame.palette, in: context)
         }
         .frame(width: frameSize.width, height: frameSize.height)
         .accessibilityHidden(true)
@@ -66,17 +58,9 @@ struct AgentOrb: View {
     }
 }
 
-/// The orb's maths and the state it carries between frames: the edge colour
+/// The orb's maths and the state it carries between frames: the palette
 /// crossfade and the motion blend when the state changes.
 final class AgentOrbEngine {
-    struct Dot {
-        let x: CGFloat
-        let y: CGFloat
-        let radius: CGFloat
-        let alpha: Double
-        let rgb: SIMD3<Double>
-    }
-
     /// Multipliers on the orb's resting motion, from the desktop's `OrbActivity`.
     struct Motion: Equatable {
         var speed: Double
@@ -93,7 +77,6 @@ final class AgentOrbEngine {
         }
     }
 
-    static let step: CGFloat = 7
     /// How far the volume's outer bounds (each lobe's 1.3 radii) overrun the
     /// frame. Only faint edge dots live out there, so the phone lets them
     /// run off the frame and draws the body at the size of the designs.
@@ -102,31 +85,41 @@ final class AgentOrbEngine {
     static let motionBlendDuration: TimeInterval = 0.8
 
     private var state: AgentOrbState?
-    private var previousRim: SIMD3<Double>?
-    private var displayedRim: SIMD3<Double>?
+    private var previousLook: Look?
+    private var displayedLook: Look?
     private var colorChangedAt: TimeInterval = 0
     private var motionFrom = Motion.of(.idle)
     private var motionChangedAt: TimeInterval = 0
     private var phaseAtChange: Double = 0
 
-    static func rim(_ state: AgentOrbState) -> SIMD3<Double> {
-        switch state {
-        case .idle: return SIMD3(17.0 / 255, 22.0 / 255, 29.0 / 255)
-        case .listening: return hsb(hue: 0.04, saturation: 0.95)
-        case .playing: return hsb(hue: 0.68, saturation: 0.80)
+    /// A state's palette and the brightest level its orb reaches.
+    struct Look: Equatable {
+        var palette: DotMatrix.Palette
+        var cap: Double
+
+        static func of(_ state: AgentOrbState) -> Look {
+            switch state {
+            case .idle: return Look(palette: DotMatrix.grey, cap: 0.86)
+            case .listening: return Look(palette: DotMatrix.warm, cap: 0.96)
+            case .playing: return Look(palette: DotMatrix.blue, cap: 1.04)
+            }
+        }
+
+        func mixed(to other: Look, _ amount: Double) -> Look {
+            Look(palette: zip(palette, other.palette).map { $0 + ($1 - $0) * amount },
+                 cap: cap + (other.cap - cap) * amount)
         }
     }
 
-    private static func hsb(hue: CGFloat, saturation: CGFloat) -> SIMD3<Double> {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        UIColor(hue: hue, saturation: saturation, brightness: 1, alpha: 1)
-            .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        return SIMD3(Double(red), Double(green), Double(blue))
+    /// One frame: the dots and the palette to draw them in.
+    struct Frame {
+        let dots: [DotMatrix.Dot]
+        let palette: DotMatrix.Palette
     }
 
-    /// The orb's dots at `now`, in SwiftUI's y-down coordinates.
-    func dots(state: AgentOrbState, phase initialPhase: Double, size: CGSize, step: CGFloat = step,
-              gradualColor: Bool = false, now: TimeInterval, reduceMotion: Bool) -> [Dot] {
+    /// The orb at `now`, in SwiftUI's y-down coordinates.
+    func frame(state: AgentOrbState, phase initialPhase: Double, size: CGSize, now: TimeInterval,
+               reduceMotion: Bool) -> Frame {
         if self.state == nil {
             self.state = state
             motionFrom = Motion.of(state)
@@ -138,19 +131,19 @@ final class AgentOrbEngine {
             motionFrom = shown.motion
             phaseAtChange = shown.phase
             motionChangedAt = now
-            previousRim = displayedRim
+            previousLook = displayedLook
             colorChangedAt = now
             self.state = state
         }
 
-        let target = Self.rim(state)
+        // The palette crossfades over 0.3 s, as the old rim colour did.
+        let target = Look.of(state)
         let progress = reduceMotion ? 1 : min(1, max(0, (now - colorChangedAt) / Self.colorBlendDuration))
-        let previous = previousRim ?? target
-        let rim = previous + (target - previous) * RelayMotion.smoothstep(progress)
-        displayedRim = rim
+        let look = (previousLook ?? target).mixed(to: target, RelayMotion.smoothstep(progress))
+        displayedLook = look
 
         let (motion, phase) = self.motion(at: now, reduceMotion: reduceMotion)
-        return Self.grid(rim: rim, motion: motion, phase: phase, size: size, step: step, gradualColor: gradualColor)
+        return Frame(dots: Self.grid(cap: look.cap, motion: motion, phase: phase, size: size), palette: look.palette)
     }
 
     /// The motion and phase at `now`. Speed ramps linearly over the blend, so
@@ -173,13 +166,10 @@ final class AgentOrbEngine {
                        spread: mix(motionFrom.spread, target.spread, ease)), phase)
     }
 
-    /// `buildOrbGrid`, sized for the phone. The desktop whitens every dot
-    /// past 70% of the body, so on a coarse grid the colour is one ring at
-    /// the edge. `gradualColor` whitens by the raw density against the orb's
-    /// peak instead, so only the very centre is white and the colour reaches
-    /// in gradually (user, 2026-11-28).
-    static func grid(rim: SIMD3<Double>, motion: Motion, phase: Double, size: CGSize,
-                     step: CGFloat = step, gradualColor: Bool = false) -> [Dot] {
+    /// `buildOrbGrid`, sized for the phone, on the dot matrix's grid. The
+    /// level climbs over the lobes' full density rather than the clamped
+    /// body, so the hot core is a few dots that blend out through every step.
+    static func grid(cap: Double, motion: Motion, phase: Double, size: CGSize) -> [DotMatrix.Dot] {
         let spread = motion.spread
         let stretch = sin(phase * 0.72) * 0.10 * motion.stretch
         let curl = sin(phase * 0.53) * 0.055 * motion.wander
@@ -197,10 +187,11 @@ final class AgentOrbEngine {
         let top = lobes.map { $0.y + $0.ry * 1.3 }.max()!
         let scale = min(max(1, Double(size.width)) / (right - left),
                         max(1, Double(size.height)) / (top - bottom)) * overscale
+        let step = DotMatrix.pitch
         let cols = Int(size.width / step)
         let rows = Int(size.height / step)
-        var cells: [(x: CGFloat, y: CGFloat, density: Double)] = []
-        cells.reserveCapacity(cols * rows)
+        var result: [DotMatrix.Dot] = []
+        result.reserveCapacity(cols * rows)
         for row in 0..<rows {
             for col in 0..<cols {
                 // Desktop maths runs y-up; draw it flipped into y-down.
@@ -214,22 +205,14 @@ final class AgentOrbEngine {
                     let dy = (ny - lobe.y) / lobe.ry
                     density += exp(-2 * (dx * dx + dy * dy))
                 }
-                cells.append((x, y, density))
+                let body = DotMatrix.clamp((density - 0.035) / 0.85)
+                guard body > 0.001 else { continue }
+                let level = 0.12 + (cap - 0.12) * pow(DotMatrix.clamp((density - 0.035) / 1.75), 1.1)
+                let drawnRow = rows - 1 - row
+                let index = DotMatrix.step(level, ix: col, iy: drawnRow)
+                guard index > 0 else { continue }
+                result.append(DotMatrix.Dot(x: x, y: size.height - y, step: index))
             }
-        }
-        let peak = max(0.001, cells.map(\.density).max() ?? 1)
-        var result: [Dot] = []
-        result.reserveCapacity(cells.count)
-        for (x, y, density) in cells {
-            let body = max(0, min(1, (density - 0.035) / 0.85))
-            guard body > 0.001 else { continue }
-            let highlight = gradualColor ? density / peak : min(1, body / 0.7)
-            let white = highlight * highlight * (3 - 2 * highlight)
-            let rgb = rim + (SIMD3<Double>(repeating: 1) - rim) * white
-            let radius = step * 0.25 * CGFloat(pow(body, 0.72))
-            let alpha = min(1, body * 5)
-            guard radius > 0.1, alpha > 0.02 else { continue }
-            result.append(Dot(x: x, y: size.height - y, radius: radius, alpha: alpha, rgb: rgb))
         }
         return result
     }

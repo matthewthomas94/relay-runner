@@ -270,6 +270,12 @@ final class SystemDefaultAudioCaptureBackend: AudioCaptureBackend {
     private var renderer: HALInputRenderer?
     private var ring: CaptureChunkRing?
     private var deviceWatch: CapturedDeviceWatch?
+    private let levelMeter: InputLevelMeter?
+
+    /// `levelMeter`, when given, receives each IO cycle's loudness.
+    init(levelMeter: InputLevelMeter? = nil) {
+        self.levelMeter = levelMeter
+    }
 
     func start(sampleHandler: @escaping ([Float]) -> Void) throws -> AudioInputRoute {
         stop()
@@ -313,6 +319,7 @@ final class SystemDefaultAudioCaptureBackend: AudioCaptureBackend {
         ring?.stop()
         ring = nil
         renderer = nil
+        levelMeter?.reset()
     }
 
     private func startCapture(
@@ -372,7 +379,9 @@ final class SystemDefaultAudioCaptureBackend: AudioCaptureBackend {
             unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
             Self.maximumIOFrames, "size the input buffers"
         )
-        let renderer = HALInputRenderer(unit: unit, ring: ring, maximumFrames: Self.maximumIOFrames)
+        let renderer = HALInputRenderer(
+            unit: unit, ring: ring, maximumFrames: Self.maximumIOFrames, levelMeter: levelMeter
+        )
         self.renderer = renderer
         self.ring = ring
         try Self.setProperty(
@@ -477,9 +486,11 @@ private final class HALInputRenderer {
     private let ring: CaptureChunkRing
     private let maximumFrames: UInt32
     private let buffers: UnsafeMutableAudioBufferListPointer
+    private let levelMeter: InputLevelMeter?
 
-    init(unit: AudioUnit, ring: CaptureChunkRing, maximumFrames: UInt32) {
+    init(unit: AudioUnit, ring: CaptureChunkRing, maximumFrames: UInt32, levelMeter: InputLevelMeter? = nil) {
         self.unit = unit
+        self.levelMeter = levelMeter
         self.ring = ring
         self.maximumFrames = maximumFrames
         buffers = AudioBufferList.allocate(maximumBuffers: Int(ring.format.channelCount))
@@ -515,6 +526,9 @@ private final class HALInputRenderer {
         let status = AudioUnitRender(unit, flags, timeStamp, bus, frameCount, buffers.unsafeMutablePointer)
         guard status == noErr else { return status }
         ring.write(buffers, frameCount: Int(frameCount))
+        if let levelMeter, let samples = buffers[0].mData?.assumingMemoryBound(to: Float.self) {
+            levelMeter.record(samples, count: Int(frameCount))
+        }
         return noErr
     }
 }

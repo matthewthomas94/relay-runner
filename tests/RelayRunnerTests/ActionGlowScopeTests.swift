@@ -67,8 +67,8 @@ final class ActionGlowScopeTests: XCTestCase {
     }
 
     func testGPUDotLayoutMatchesShaderAndPipelineCompiles() throws {
-        XCTAssertEqual(MemoryLayout<PerimeterGPUDot>.stride, 9 * MemoryLayout<Float>.size)
-        XCTAssertEqual(MemoryLayout<PerimeterDotUniforms>.stride, 4 * MemoryLayout<Float>.size)
+        XCTAssertEqual(MemoryLayout<PerimeterGPUDot>.stride, 7 * MemoryLayout<Float>.size)
+        XCTAssertEqual(MemoryLayout<PerimeterDotUniforms>.stride, 7 * MemoryLayout<Float>.size)
         guard MTLCreateSystemDefaultDevice() != nil else {
             throw XCTSkip("No Metal device on this machine")
         }

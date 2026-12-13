@@ -78,8 +78,9 @@ struct SessionWheelSubmenuAnimation<Content: View>: View, Animatable {
     var body: some View { content(progress) }
 }
 
-/// Native equivalent of liquid-gooey's shared silhouette, kept separate from interactive content.
-/// Reference: Libraries.dev d243bdd3, packages/liquid-gooey/src/filter.tsx (blur + alpha threshold).
+/// The wheel and its submenus as one liquid silhouette: the shapes are blurred
+/// together, then their alpha is cut back to a hard edge so neighbours merge.
+/// Kept separate from the interactive content.
 struct SessionWheelLiquidBackdrop: View {
     let progress: SessionWheelSubmenuProgress
     let reduceMotion: Bool

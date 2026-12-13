@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import UniformTypeIdentifiers
 
 enum WorkspaceDirectoryPicker {
     static func pick(
@@ -46,17 +45,6 @@ enum WorkspaceDirectoryPicker {
         panel.allowedContentTypes = [.image]
         panel.message = message
         return runAppKitPanel(panel) == nil ? [] : panel.urls
-    }
-
-    /// RR-627: one document of the given types, for a new digest.
-    static func runAppKitDocumentPanel(message: String, allowedContentTypes: [UTType]) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = allowedContentTypes
-        panel.message = message
-        return runAppKitPanel(panel)
     }
 
     static func runAppKitPanel(_ panel: NSSavePanel) -> URL? {

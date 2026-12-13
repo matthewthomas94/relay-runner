@@ -417,10 +417,7 @@ final class OverlayController {
             reduceMotion: reduceMotion,
             now: now
         )
-        particleField.setDeparture(
-            voiceMotion.overlayDeparture,
-            blurRadius: voiceMotion.overlayBlurRadius
-        )
+        particleField.setDeparture(voiceMotion.overlayDeparture)
         particleField.transition(to: particleTheme, reduceMotion: reduceMotion)
         pill.setPresentation(
             departure: voiceMotion.pillDeparture,

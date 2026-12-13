@@ -268,39 +268,42 @@ final class SettingsAgentCardTests: XCTestCase {
         }
     }
 
-    func testOverlayBlurAndFadeRemoveFiltersAtRest() throws {
-        for coverage in [ParticleFieldRenderer.Coverage.lowerScreen] {
-            for theme in [ParticleFieldRenderer.Theme.stt, .tts] {
-                let host = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 640))
-                host.wantsLayer = true
-                let renderer = ParticleFieldRenderer(coverage: coverage)
-                renderer.attach(to: host)
-                renderer.transition(to: theme)
-                defer { renderer.transition(to: nil) }
-                let particles = try XCTUnwrap(host.layer?.sublayers?.last)
+    func testScreenFieldRisesAndSinksWithoutBlurOrScale() throws {
+        for theme in [ParticleFieldRenderer.Theme.stt, .tts] {
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+            host.wantsLayer = true
+            let renderer = ParticleFieldRenderer()
+            renderer.attach(to: host)
+            renderer.layoutInBounds(host.bounds, backingScale: 1)
+            renderer.beam.microphoneLevel = { 1 }
+            renderer.beam.speechLevel = { 1 }
+            renderer.transition(to: theme, now: 0)
+            defer { renderer.transition(to: nil) }
+            let particles = try XCTUnwrap(host.layer?.sublayers?.last)
+            for time in stride(from: 0.0, to: 1, by: 1.0 / 30) { renderer.renderFrame(at: time) }
 
-                renderer.setDeparture(0.5, blurRadius: TranscriptionPill.MotionStyle.entranceBlurRadius / 2)
-                let entranceBlur = try XCTUnwrap(particles.filters?.first as? CIFilter)
-                XCTAssertEqual(entranceBlur.name, "motionBlur")
-                XCTAssertEqual(entranceBlur.value(forKey: kCIInputRadiusKey) as? CGFloat, TranscriptionPill.MotionStyle.exitBlurRadius / 2)
-                XCTAssertEqual(particles.opacity, 0.3, accuracy: 0.001)
-                XCTAssertNil(host.layer?.filters)
-
-                renderer.transition(to: theme, reduceMotion: true)
-                XCTAssertTrue(particles.filters?.isEmpty ?? true)
-                renderer.transition(to: theme)
-                renderer.setDeparture(0, blurRadius: 0)
-                XCTAssertEqual(particles.opacity, 0.6, accuracy: 0.001)
-                XCTAssertTrue(particles.filters?.isEmpty ?? true)
-
-                renderer.setDeparture(0.5, blurRadius: TranscriptionPill.MotionStyle.exitBlurRadius / 2)
-                let exitBlur = try XCTUnwrap(particles.filters?.first as? CIFilter)
-                XCTAssertEqual(exitBlur.value(forKey: kCIInputRadiusKey) as? CGFloat, TranscriptionPill.MotionStyle.exitBlurRadius / 2)
-                XCTAssertEqual(particles.opacity, 0.3, accuracy: 0.001)
-                renderer.setDeparture(1, blurRadius: TranscriptionPill.MotionStyle.exitBlurRadius)
-                XCTAssertEqual(particles.opacity, 0)
-                XCTAssertTrue(particles.filters?.isEmpty ?? true)
+            func top() throws -> Int {
+                renderer.renderFrame(at: 1)
+                let image = try XCTUnwrap(renderer.renderedParticleImage)
+                let data = try XCTUnwrap(image.dataProvider?.data) as Data
+                for row in 0..<image.height {
+                    for col in 0..<image.width where data[row * image.bytesPerRow + col * 4 + 3] > 0 {
+                        return image.height - row
+                    }
+                }
+                return 0
             }
+            renderer.setDeparture(0)
+            let full = try top()
+            renderer.setDeparture(0.5)
+            XCTAssertEqual(particles.opacity, 0.3, accuracy: 0.001, "fades as it sinks")
+            XCTAssertTrue(particles.filters?.isEmpty ?? true, "no blur")
+            XCTAssertEqual(particles.transform.m11, 1, "no scale")
+            let half = try top()
+            XCTAssertLessThan(half, full * 3 / 4, "sinks into the bottom edge")
+            XCTAssertGreaterThan(half, 0)
+            renderer.setDeparture(1)
+            XCTAssertEqual(particles.opacity, 0)
         }
     }
 
@@ -421,17 +424,17 @@ final class SettingsAgentCardTests: XCTestCase {
     func testOverlayMotionReversesContinuouslyAndRetainsItsDepartingTheme() {
         let motion = VoiceOverlayMotion()
         XCTAssertEqual(motion.update(theme: .tts, reduceMotion: false, now: 10), .tts)
-        _ = motion.update(theme: .tts, reduceMotion: false, now: 10 + VoiceOverlayMotion.travelDuration / 2)
+        let half = 10 + VoiceOverlayMotion.fieldTravelDuration / 2
+        _ = motion.update(theme: .tts, reduceMotion: false, now: half)
+        XCTAssertEqual(motion.overlayDeparture, 0.5, accuracy: 0.001, "the dots rise more slowly")
+        XCTAssertEqual(motion.pillDeparture, 0, "than the pill arrives")
+        XCTAssertEqual(motion.update(theme: nil, reduceMotion: false, now: half), .tts)
         XCTAssertEqual(motion.overlayDeparture, 0.5, accuracy: 0.001)
-        XCTAssertEqual(motion.pillDeparture, motion.overlayDeparture)
-        XCTAssertEqual(motion.overlayBlurRadius, TranscriptionPill.MotionStyle.exitBlurRadius / 2, accuracy: 0.001)
-        XCTAssertEqual(motion.update(theme: nil, reduceMotion: false, now: 10 + VoiceOverlayMotion.travelDuration / 2), .tts)
-        XCTAssertEqual(motion.overlayDeparture, 0.5, accuracy: 0.001)
-        _ = motion.update(theme: nil, reduceMotion: false, now: 10.2)
+        _ = motion.update(theme: nil, reduceMotion: false, now: half + 0.1)
         let departure = motion.overlayDeparture
-        XCTAssertEqual(motion.update(theme: .stt, reduceMotion: false, now: 10.2), .stt)
+        XCTAssertEqual(motion.update(theme: .stt, reduceMotion: false, now: half + 0.1), .stt)
         XCTAssertEqual(motion.overlayDeparture, departure)
-        _ = motion.update(theme: .stt, reduceMotion: false, now: 10.5)
+        _ = motion.update(theme: .stt, reduceMotion: false, now: 11.5)
         XCTAssertEqual(motion.overlayDeparture, 0)
         XCTAssertEqual(motion.pillDeparture, 0)
         XCTAssertNil(motion.update(theme: nil, reduceMotion: true, now: 11))
@@ -440,7 +443,7 @@ final class SettingsAgentCardTests: XCTestCase {
         XCTAssertEqual(motion.pillDeparture, 1)
     }
 
-    func testBlobFillsTheCardAndIdleParticlesGradeWhiteToNavyWithReducedMotion() throws {
+    func testBlobFillsTheCardAndAnIdleOrbIsGreyscaleWithReducedMotion() throws {
         for size in [CGSize(width: 220, height: 480), CGSize(width: 480, height: 683)] {
             let host = NSView(frame: CGRect(origin: .zero, size: size))
             host.wantsLayer = true
@@ -461,9 +464,10 @@ final class SettingsAgentCardTests: XCTestCase {
             XCTAssertGreaterThan(Double(maxX - minX), size.width * 0.72)
             XCTAssertLessThan(Double(maxX - minX), size.width * 0.95)
             XCTAssertLessThan(Double(maxY), size.height - 120)
-            XCTAssertTrue(pixels.contains { $0.r > 245 && $0.g > 245 && $0.b > 245 })
-            XCTAssertTrue(pixels.contains { $0.b > $0.r + 4 })
-            XCTAssertTrue(pixels.allSatisfy { $0.r <= $0.g && $0.g <= $0.b })
+            // A standing-by agent is greyscale, light at its core and dark at its edge.
+            XCTAssertTrue(pixels.allSatisfy { max($0.r, $0.g, $0.b) - min($0.r, $0.g, $0.b) <= 3 })
+            XCTAssertTrue(pixels.contains { $0.r > 190 })
+            XCTAssertTrue(pixels.contains { $0.r < 50 })
             XCTAssertFalse(renderer.isAnimationRunning)
             let frame = try XCTUnwrap(image.dataProvider?.data) as Data
             renderer.renderFrame(at: 100)
@@ -471,35 +475,36 @@ final class SettingsAgentCardTests: XCTestCase {
         }
     }
 
-    func testActiveBlobHasAWhiteCoreBlendingThroughPastelsToTheStateColour() throws {
+    /// Only a listening or speaking agent is in colour: warm while listening,
+    /// blue while speaking, each brightest at a small core near the middle.
+    /// Dots are one size: brightness only picks the colour.
+    func testListeningAndSpeakingOrbsAreInColourWithABrightCore() throws {
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 683))
         host.wantsLayer = true
         let renderer = ParticleFieldRenderer(coverage: .agentOrb)
         renderer.attach(to: host)
         renderer.layoutInBounds(host.bounds, backingScale: 1)
         defer { renderer.transition(to: nil) }
-        for theme in [ParticleFieldRenderer.Theme.stt, .tts] {
-            renderer.transition(to: theme, reduceMotion: true)
+        for activity in [ParticleFieldRenderer.OrbActivity.listening, .responding] {
+            renderer.setOrbActivity(activity)
+            renderer.transition(to: .idle, reduceMotion: true)
+            renderer.renderFrame(at: 1)
             let pixels = try pixelSamples(XCTUnwrap(renderer.renderedParticleImage))
             let red = pixels.reduce(0) { $0 + $1.r }
             let blue = pixels.reduce(0) { $0 + $1.b }
-            if theme == .stt { XCTAssertGreaterThan(red, blue) }
-            else { XCTAssertGreaterThan(blue, red) }
-            let white = pixels.filter { min($0.r, $0.g, $0.b) > 245 }
-            let rim = pixels.filter { max($0.r, $0.g, $0.b) - min($0.r, $0.g, $0.b) > 80 }
-            let pastels = pixels.filter {
-                let minimum = min($0.r, $0.g, $0.b)
-                let maximum = max($0.r, $0.g, $0.b)
-                return minimum > 100 && maximum - minimum > 20 && maximum - minimum < 80
-            }
-            XCTAssertGreaterThan(white.count, pixels.count / 8)
-            XCTAssertGreaterThan(rim.count, 100)
-            XCTAssertGreaterThan(pastels.count, 100)
+            if activity == .listening { XCTAssertGreaterThan(red, blue * 2) }
+            else { XCTAssertGreaterThan(blue, red * 2) }
+            let bright = pixels.filter { min($0.r, $0.g, $0.b) > 190 }
+            let deep = pixels.filter { max($0.r, $0.g, $0.b) - min($0.r, $0.g, $0.b) > 120 }
+            XCTAssertGreaterThan(bright.count, 0)
+            XCTAssertLessThan(bright.count, pixels.count / 6, "the hot core is small")
+            XCTAssertGreaterThan(deep.count, bright.count)
             func meanDistanceFromCentre(_ samples: [Pixel]) -> Double {
                 samples.reduce(0.0) { $0 + hypot(Double($1.x) - 240, Double($1.y) - 341.5) }
                     / Double(samples.count)
             }
-            XCTAssertLessThan(meanDistanceFromCentre(white), meanDistanceFromCentre(rim))
+            XCTAssertLessThan(meanDistanceFromCentre(bright), meanDistanceFromCentre(deep))
+            renderer.transition(to: nil)
         }
     }
 
@@ -611,12 +616,12 @@ final class SettingsAgentCardTests: XCTestCase {
         renderer.renderFrame(at: 11)
         let deformed = try pixels()
         XCTAssertNotEqual(first, deformed)
-        renderer.transition(to: .tts, now: 11)
+        renderer.setOrbActivity(.responding, now: 11)
         renderer.renderFrame(at: 11)
         XCTAssertEqual(try pixels(), deformed)
         renderer.renderFrame(at: 11.15)
         let midway = try pixels()
-        renderer.transition(to: .stt, now: 11.15)
+        renderer.setOrbActivity(.listening, now: 11.15)
         renderer.renderFrame(at: 11.15)
         XCTAssertEqual(try pixels(), midway)
         renderer.renderFrame(at: 11.5)

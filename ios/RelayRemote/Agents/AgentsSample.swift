@@ -147,20 +147,18 @@ enum AgentsSample: String, CaseIterable {
 import SwiftUI
 
 /// `--agents-sample=play-demo`: presses Play on its own every few seconds,
-/// with the playback glow behind, so the dock's Play and Replay swap and the
-/// glow can be recorded in the simulator.
+/// so the dock's Play and Replay swap can be recorded in the simulator. The
+/// voice beam follows the live voice layer, not this demo; add
+/// `--sample-glow=cycle` to see it.
 struct AgentsPlayDemo: View {
     @State private var playing = false
     /// One model for both states, so the messages keep their identities.
     @State private var agents = AgentsSample.ready.agents
 
     var body: some View {
-        ZStack {
-            StateGlowLayer(target: playing ? .playing : .none)
-            AgentsScreen(state: AgentsScreenState(agents: agents,
-                                                  voice: (playing ? AgentsSample.playing : .ready).voice,
-                                                  talkMode: .hold))
-        }
+        AgentsScreen(state: AgentsScreenState(agents: agents,
+                                              voice: (playing ? AgentsSample.playing : .ready).voice,
+                                              talkMode: .hold))
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.5))

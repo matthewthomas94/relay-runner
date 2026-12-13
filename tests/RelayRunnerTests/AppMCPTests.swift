@@ -43,8 +43,6 @@ final class AppMCPTests: XCTestCase {
         XCTAssertTrue(full.contains("**Never drive Relay Runner's UI.**"))
         XCTAssertTrue(full.contains(Self.neverDriveRelayRunner))
         XCTAssertTrue(full.contains("mcp__computer-use__*"))
-        // RR-629: the generated rules name the Digests tab among navigate's surfaces.
-        XCTAssertTrue(full.contains("`navigate` opens the Workspace, Notetaker, Digests, Terminal or Settings tab"))
         XCTAssertEqual((codexResult?["serverInfo"] as? [String: Any])?["name"] as? String, "relay-app")
     }
 
@@ -83,9 +81,7 @@ final class AppMCPTests: XCTestCase {
         let noteActions = ((schemas["notetaker"]?["properties"] as? [String: Any])?["action"] as? [String: Any])?["enum"] as? [String]
         XCTAssertEqual(noteActions, ["start", "pause", "resume", "save", "cancel"])
         let destinations = ((schemas["navigate"]?["properties"] as? [String: Any])?["destination"] as? [String: Any])?["enum"] as? [String]
-        XCTAssertEqual(destinations, ["workspace", "notetaker", "digests", "terminal", "settings"])
-        let navigateDescription = tools.first { $0["name"] as? String == "navigate" }?["description"] as? String ?? ""
-        XCTAssertTrue(navigateDescription.contains("the Digests tab"), "RR-629")
+        XCTAssertEqual(destinations, ["workspace", "notetaker", "terminal", "settings"])
         // RR-588: only the path is required; the agent defaults to the session's.
         XCTAssertEqual(schemas["relay_remote_send_media"]?["required"] as? [String], ["path"])
         // RR-617: only the text is required; it is never spoken.

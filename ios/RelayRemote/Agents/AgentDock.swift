@@ -442,35 +442,33 @@ struct DockTalkButton: View {
 }
 
 /// Lucide's `audio-lines`, its six bars moving with the user's voice
-/// (`MicLevelMeter`), as libraries.dev's Voice maps its bands: the middle
-/// pair follows the lows, the next pair the mids and the outer pair the
-/// highs. A slight shimmer keeps the bars apart; silence leaves them low.
-/// Reduce Motion, or no microphone, holds the icon still.
+/// (`MicLevelMeter`, smoothed as the voice beam smooths it): the middle
+/// pair reaches highest, the outer pair least. A slight shimmer keeps the
+/// bars apart; silence leaves them low. Reduce Motion, or no microphone,
+/// holds the icon still.
 struct TalkingWave: View {
     let size: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.micLevel) private var meter
-    /// Quick to rise and fall, so the bars keep up with syllables.
-    @State private var envelope = VoiceEnvelope(attack: 0.05, release: 0.18)
+    @State private var envelope = VoiceEnvelope()
 
     /// Each bar's resting height in Lucide's 24 pt grid, centred on y = 12.
     private static let bars: [CGFloat] = [3, 11, 18, 7, 13, 3]
-    /// Which band each bar follows: highs, mids, lows, lows, mids, highs.
-    private static let bandOfBar = [2, 1, 0, 0, 1, 2]
+    /// How far each bar reaches at full level.
+    private static let reach: [CGFloat] = [0.6, 0.8, 1, 1, 0.8, 0.6]
 
     var body: some View {
         let still = reduceMotion || meter == nil
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: still)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
-            let voice = still ? nil : envelope.follow(meter?.current ?? .silent, at: time)
+            let voice = still ? nil : envelope.follow(meter?.level(at: time) ?? 0, at: time, smoothing: .mic)
             Canvas { context, canvas in
                 let scale = canvas.width / 24
                 for (index, rest) in Self.bars.enumerated() {
                     var height = rest
                     if let voice {
-                        let band = CGFloat(voice.bands[Self.bandOfBar[index]])
                         let shimmer = 0.85 + 0.15 * CGFloat(sin(time * 9 + Double(index) * 1.7))
-                        height = 3 + 17 * band * shimmer
+                        height = 3 + 17 * CGFloat(voice) * Self.reach[index] * shimmer
                     }
                     let x = (2 + CGFloat(index) * 4) * scale
                     var path = Path()

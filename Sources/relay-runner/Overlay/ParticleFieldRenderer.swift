@@ -75,6 +75,25 @@ final class ParticleFieldRenderer {
             case .responding: return OrbMotion(speed: 2.8, stretch: 2, wander: 1.5, spread: 1.05)
             }
         }
+
+        /// Only a listening or speaking agent is in colour; every other orb is greyscale.
+        var palette: DotMatrixStyle.Palette {
+            switch self {
+            case .listening: return .warm
+            case .responding: return .blue
+            case .stopped, .standingBy, .thinking: return .grey
+            }
+        }
+
+        /// The brightest level the orb's core reaches.
+        var brightness: Double {
+            switch self {
+            case .stopped: return 0.74
+            case .standingBy: return 0.86
+            case .listening, .thinking: return 0.96
+            case .responding: return 1.04
+            }
+        }
     }
 
     /// Multipliers on the orb's resting motion: how fast its lobes cycle, how
@@ -88,13 +107,11 @@ final class ParticleFieldRenderer {
 
     private let gradientLayer = CAGradientLayer()
     private let particleLayer = CALayer()
-    private let motionBlur = CIFilter(name: "CIGaussianBlur")!
 
     private var currentTheme: Theme?
     private var intensityMultiplier: Double = 0.6
     private var reduceMotion = false
     private var departure: CGFloat = 0
-    private var blurRadius: CGFloat = 0
 
     private var animationTimer: Timer?
     private var startTime: CFTimeInterval = 0
@@ -111,7 +128,6 @@ final class ParticleFieldRenderer {
     private struct PresentationInputs: Equatable {
         let fieldSize: CGSize
         let departure: CGFloat
-        let blurRadius: CGFloat
         let intensity: Double
         let visible: Bool
         let reduceMotion: Bool
@@ -136,10 +152,16 @@ final class ParticleFieldRenderer {
         let baseAlpha: CGFloat
         let r: CGFloat, g: CGFloat, b: CGFloat
     }
-    private var dots: [Theme: [Dot]] = [:]
-    private var displayedOrbColor: SIMD3<Double>?
-    private var previousOrbColor: SIMD3<Double>?
-    private var orbColorStartedAt: CFTimeInterval = 0
+    /// The screen field: the voice beam, warm while listening, blue while speaking.
+    let beam = VoiceBeamField()
+    /// How much of the theme's field height the beam may rise into.
+    static let beamRiseShare: CGFloat = 0.54
+    /// Each activity change crossfades the orb's colours and brightness from
+    /// what it showed, oldest first; the last entry is the current activity.
+    private var orbLayers: [(activity: OrbActivity, since: CFTimeInterval)] = []
+    static let orbPaletteCrossfadeDuration: TimeInterval = 0.3
+    /// Palette steps converted once from sRGB into the bitmap's colour space.
+    private var paletteColors: [DotMatrixStyle.Palette: [SIMD3<Double>]] = [:]
     private var orbActivity: OrbActivity = .standingBy
     /// The motion and phase the orb had when its activity last changed.
     private var orbMotionFrom = OrbActivity.standingBy.motion
@@ -148,14 +170,29 @@ final class ParticleFieldRenderer {
     static let orbMotionBlendDuration: TimeInterval = 0.8
     /// Card height the orb leaves free, half above it for the name and picker.
     static let orbVerticalReserve: CGFloat = 150
+    /// The lobe density where the orb's body ends; sparks stay inside it.
+    static let orbEdgeDensity: Double = 0.13
+    /// The frayed outer edge: every dot above `solid` density is drawn, none
+    /// below `gone`, and in between each survives on a fixed per-dot chance
+    /// that falls toward the outside, so the edge breaks up like the inner
+    /// rings instead of ending on a clean line.
+    static let orbFray = (gone: 0.05, solid: 0.24)
+
+    static func orbKeepsDot(density: Double, column: Int, row: Int) -> Bool {
+        if density >= orbFray.solid { return true }
+        if density <= orbFray.gone { return false }
+        let t = (density - orbFray.gone) / (orbFray.solid - orbFray.gone)
+        let chance = t * t * (3 - 2 * t)
+        return DotMatrixStyle.hash(column, row, 7) < chance * chance
+    }
+    /// How far past each lobe's radius the orb is fitted, in lobe radii:
+    /// just past where `orbEdgeDensity` ends it.
+    static let orbReach: Double = 1.12
     /// Screen fields crossfade from the theme they were showing.
     private var previousTheme: Theme?
     private var themeChangedAt: CFTimeInterval = 0
     static let themeCrossfadeDuration: TimeInterval = 0.45 * RelayMotion.durationScale
 
-    private let spacing: CGFloat = 8
-    private let maxDotRadius: CGFloat = 3
-    private let minDotRadius: CGFloat = 0.3
     private let coverage: Coverage
 
     init(coverage: Coverage = .lowerScreen) {
@@ -173,7 +210,6 @@ final class ParticleFieldRenderer {
 
         particleLayer.opacity = 0
         particleLayer.actions = ["opacity": NSNull()]
-        motionBlur.name = "motionBlur"
     }
 
     deinit {
@@ -204,7 +240,7 @@ final class ParticleFieldRenderer {
             screenScale = resolvedScale
             bitmapColorSpace = resolvedColorSpace
             rebuildContext()
-            dots.removeAll()
+            paletteColors.removeAll()
             if currentTheme != nil, reduceMotion {
                 renderFrame()
             }
@@ -217,10 +253,10 @@ final class ParticleFieldRenderer {
         applyPresentation()
     }
 
-    /// Driven by the same presentation clock as the transcription pill.
-    func setDeparture(_ value: CGFloat, blurRadius: CGFloat = 0) {
+    /// How far the field has left: 0 shown, 1 gone. The dots sink into the
+    /// bottom edge as they fade and rise out of it as they return.
+    func setDeparture(_ value: CGFloat) {
         departure = max(0, min(1, value))
-        self.blurRadius = max(0, blurRadius)
         applyPresentation()
     }
 
@@ -230,7 +266,6 @@ final class ParticleFieldRenderer {
         let inputs = PresentationInputs(
             fieldSize: fieldSize,
             departure: departure,
-            blurRadius: blurRadius,
             intensity: intensityMultiplier,
             visible: currentTheme != nil,
             reduceMotion: reduceMotion
@@ -239,29 +274,15 @@ final class ParticleFieldRenderer {
         appliedPresentation = inputs
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        particleLayer.transform = CATransform3DIdentity
         particleLayer.frame = CGRect(origin: .zero, size: fieldSize)
-        let scale = reduceMotion ? 1 : 1 - (1 - RelayMotion.Style.surface.hiddenScale) * departure
-        particleLayer.transform = RelayLayerMotion.centeredScale(scale, on: particleLayer)
         particleLayer.opacity = currentTheme == nil ? 0 : Float(intensityMultiplier * (1 - departure))
         gradientLayer.opacity = currentTheme == nil ? 0 : Float(intensityMultiplier * (1 - departure))
-        if currentTheme != nil, !reduceMotion, departure > 0, departure < 1, blurRadius > 0 {
-            motionBlur.setValue(blurRadius, forKey: kCIInputRadiusKey)
-            particleLayer.filters = [motionBlur]
-        } else {
-            // Keep resting, hidden, and reduced-motion fields unfiltered.
-            particleLayer.filters = nil
-        }
         CATransaction.commit()
     }
 
     func transition(to theme: Theme?, reduceMotion: Bool = false,
                     now: CFTimeInterval = CACurrentMediaTime()) {
         guard theme != currentTheme || reduceMotion != self.reduceMotion else { return }
-        if coverage == .agentOrb, theme != currentTheme {
-            previousOrbColor = displayedOrbColor
-            orbColorStartedAt = now
-        }
         if coverage != .agentOrb, let currentTheme, let theme, currentTheme != theme,
            !reduceMotion {
             previousTheme = currentTheme
@@ -271,11 +292,11 @@ final class ParticleFieldRenderer {
         }
         currentTheme = theme
         self.reduceMotion = reduceMotion
+        if theme == .tts { beam.setMode(.speaking) } else if theme == .stt { beam.setMode(.listening) }
         applyPresentation()
 
         guard theme != nil else {
-            displayedOrbColor = nil
-            previousOrbColor = nil
+            orbLayers = []
             stopAnimation()
             return
         }
@@ -301,6 +322,12 @@ final class ParticleFieldRenderer {
             orbMotionFrom = shown.motion
             orbPhaseAtChange = shown.phase
             orbMotionChangedAt = now
+        }
+        if animationTimer != nil, !reduceMotion {
+            if orbLayers.isEmpty { orbLayers = [(orbActivity, -.infinity)] }
+            orbLayers.append((activity, now))
+        } else {
+            orbLayers = []
         }
         orbActivity = activity
         if currentTheme != nil, reduceMotion { renderFrame(at: now) }
@@ -356,13 +383,32 @@ final class ParticleFieldRenderer {
         let elapsed = reduceMotion ? 0 : time - startTime
         let scale = screenScale
 
-        let grid: [Dot]
         if coverage == .agentOrb {
-            grid = buildOrbGrid(theme: theme, size: size, now: time)
-        } else {
-            guard let cached = cachedGrid(for: theme, size: size) else { return }
-            grid = cached
+            ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
+            ctx.saveGState()
+            ctx.scaleBy(x: scale, y: scale)
+            if orbLayers.isEmpty || reduceMotion { orbLayers = [(orbActivity, -.infinity)] }
+            var arrivals = orbLayers.map { layer -> CGFloat in
+                layer.since == -.infinity ? 1 : RelayMotion.changeCurve.progress(
+                    CGFloat((time - layer.since) / Self.orbPaletteCrossfadeDuration))
+            }
+            // Layers under one that has fully arrived are hidden: drop them.
+            if let settled = arrivals.lastIndex(where: { $0 >= 1 }), settled > 0 {
+                orbLayers.removeFirst(settled)
+                arrivals.removeFirst(settled)
+            }
+            for (index, layer) in orbLayers.enumerated() {
+                let covered = arrivals[(index + 1)...].reduce(CGFloat(1)) { $0 * (1 - $1) }
+                drawDots(buildOrbGrid(activity: layer.activity, size: size, now: time), theme: theme,
+                         elapsed: elapsed, alphaScale: arrivals[index] * covered, in: ctx)
+            }
+            ctx.restoreGState()
+            let image = ctx.makeImage()
+            latestParticleImage = image
+            particleLayer.contents = image
+            return
         }
+        beam.advance(to: time, reduceMotion: reduceMotion)
 
         // Clear
         ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
@@ -374,14 +420,16 @@ final class ParticleFieldRenderer {
             arrival = RelayMotion.changeCurve.progress(
                 CGFloat((time - themeChangedAt) / Self.themeCrossfadeDuration)
             )
-            if arrival < 1, let previousGrid = cachedGrid(for: previousTheme, size: size) {
-                drawDots(previousGrid, theme: previousTheme, elapsed: elapsed, alphaScale: 1 - arrival, in: ctx)
+            if arrival < 1 {
+                drawDots(beamDots(theme: previousTheme, size: size, time: time),
+                         theme: previousTheme, elapsed: elapsed, alphaScale: 1 - arrival, in: ctx)
             } else {
                 self.previousTheme = nil
                 arrival = 1
             }
         }
-        drawDots(grid, theme: theme, elapsed: elapsed, alphaScale: arrival, in: ctx)
+        drawDots(beamDots(theme: theme, size: size, time: time),
+                 theme: theme, elapsed: elapsed, alphaScale: arrival, in: ctx)
 
         ctx.restoreGState()
         let image = ctx.makeImage()
@@ -389,47 +437,41 @@ final class ParticleFieldRenderer {
         particleLayer.contents = image
     }
 
-    private func cachedGrid(for theme: Theme, size: CGSize) -> [Dot]? {
-        if dots[theme] == nil {
-            dots[theme] = convertedToBitmapColorSpace(buildDotGrid(theme: theme, size: size))
+    private func paletteColors(_ palette: DotMatrixStyle.Palette) -> [SIMD3<Double>] {
+        if let known = paletteColors[palette] { return known }
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let converted = palette.steps.map { step -> SIMD3<Double> in
+            let components = CGColor(colorSpace: sRGB, components: [step.x, step.y, step.z, 1])?
+                .converted(to: bitmapColorSpace, intent: .defaultIntent, options: nil)?
+                .components
+            guard let components, components.count >= 3 else { return step }
+            return SIMD3(Double(components[0]), Double(components[1]), Double(components[2]))
         }
-        return dots[theme]
+        paletteColors[palette] = converted
+        return converted
     }
 
-    /// Converts the device-RGB dot colours once per grid, matching the
-    /// conversion Core Animation otherwise applied to every frame's pixels.
-    private func convertedToBitmapColorSpace(_ grid: [Dot]) -> [Dot] {
-        let deviceRGB = CGColorSpaceCreateDeviceRGB()
-        guard bitmapColorSpace != deviceRGB else { return grid }
-        var converted: [SIMD3<Double>: SIMD3<Double>] = [:]
-        return grid.map { dot in
-            let source = SIMD3(Double(dot.r), Double(dot.g), Double(dot.b))
-            let rgb: SIMD3<Double>
-            if let known = converted[source] {
-                rgb = known
-            } else {
-                let components = CGColor(colorSpace: deviceRGB, components: [dot.r, dot.g, dot.b, 1])?
-                    .converted(to: bitmapColorSpace, intent: .defaultIntent, options: nil)?
-                    .components
-                if let components, components.count >= 3 {
-                    rgb = SIMD3(Double(components[0]), Double(components[1]), Double(components[2]))
-                } else {
-                    rgb = source
-                }
-                converted[source] = rgb
-            }
-            return Dot(x: dot.x, y: dot.y, baseRadius: dot.baseRadius, baseAlpha: dot.baseAlpha,
-                       r: CGFloat(rgb.x), g: CGFloat(rgb.y), b: CGFloat(rgb.z))
+    /// The beam's dots this frame in the theme's palette.
+    private func beamDots(theme: Theme, size: CGSize, time: CFTimeInterval) -> [Dot] {
+        let palette: DotMatrixStyle.Palette = theme == .stt ? .warm : theme == .tts ? .blue : .grey
+        let colors = paletteColors(palette)
+        let maxRise = Double(min(size.height, screenSize.height * theme.fieldFraction * Self.beamRiseShare))
+        let rise = reduceMotion ? 1 : Double(1 - departure)
+        var result: [Dot] = []
+        beam.forEachDot(size: size, maxRise: maxRise, rise: rise, now: time, reduceMotion: reduceMotion) { x, y, step in
+            let rgb = colors[step]
+            result.append(Dot(x: x, y: y, baseRadius: DotMatrixStyle.dotRadius, baseAlpha: 1,
+                              r: rgb.x, g: rgb.y, b: rgb.z))
         }
+        return result
     }
 
     /// Screen-field dot centres sit on device-pixel corners at the usual 1x
     /// and 2x scales, so each dot's coverage depends only on its radius.
     private var dotsAlignToPixels: Bool {
         guard coverage != .agentOrb else { return false }
-        let half = spacing / 2 * screenScale
-        let step = spacing * screenScale
-        return half == half.rounded() && step == step.rounded()
+        let step = DotMatrixStyle.pitch * screenScale
+        return screenScale == screenScale.rounded() && step == step.rounded()
     }
 
     private func drawDots(
@@ -447,16 +489,10 @@ final class ParticleFieldRenderer {
         let pixels = dotsAlignToPixels && !drawsDotsWithCoreGraphics
             ? ctx.data?.assumingMemoryBound(to: UInt8.self) : nil
         for dot in grid {
-            // The card's silhouette changes through the density field. Keep
-            // its dot centres fixed so the halftone grid stays crisp.
-            let wave = coverage == .agentOrb ? 0 : Self.wave(x: dot.x, y: dot.y, elapsed: elapsed)
-            let radiusScale: CGFloat = 1.0 + wave * 0.2
-            let radius = dot.baseRadius * radiusScale
-            guard radius > 0.1 else { continue }
-
-            let baseAlpha = dot.baseAlpha * (1.0 + wave * 0.1)
-            let alpha = baseAlpha * alphaScale
-            guard baseAlpha > 0.02, alpha > 0.002 else { continue }
+            // Dot centres and sizes stay fixed so the grid stays crisp.
+            let radius = dot.baseRadius
+            let alpha = dot.baseAlpha * alphaScale
+            guard alpha > 0.002 else { continue }
 
             if let pixels {
                 stampDot(dot, radius: radius, alpha: alpha, into: pixels, context: ctx)
@@ -539,20 +575,13 @@ final class ParticleFieldRenderer {
 
     // MARK: - Dot grid generation
 
-    private func buildOrbGrid(theme: Theme, size: CGSize, now: CFTimeInterval) -> [Dot] {
-        let color = NSColor(hue: theme.baseHue, saturation: theme.baseSaturation,
-                            brightness: 1, alpha: 1).usingColorSpace(.sRGB)!
-        // The monochrome orb fades from a white core to the card's navy
-        // (#11161D) at its sparse edge instead of staying flat white.
-        let target = theme.baseSaturation == 0
-            ? SIMD3(17.0 / 255, 22.0 / 255, 29.0 / 255)
-            : SIMD3(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
-        let progress = reduceMotion ? 1 : max(0, min(1, (now - orbColorStartedAt) / 0.3))
-        let blend = progress * progress * (3 - 2 * progress)
-        let previous = previousOrbColor ?? target
-        let rim = previous + (target - previous) * blend
-        displayedOrbColor = rim
-
+    /// The orb in the dot-matrix rule: same-size dots on the 8 pt grid, its
+    /// brightness stepping through the activity's palette, dithered so the
+    /// hot core blends out through every step.
+    private func buildOrbGrid(activity: OrbActivity, size: CGSize, now: CFTimeInterval) -> [Dot] {
+        let colors = paletteColors(activity.palette)
+        let cap = activity.brightness
+        let sparks = activity == .thinking && !reduceMotion
         // Overlapping, deforming lobes form one continuous liquid volume.
         // Opposing stretches redistribute its shape without a breathing scale
         // animation or moving the grid itself. Reduced Motion freezes this field.
@@ -570,13 +599,13 @@ final class ParticleFieldRenderer {
              0.50 + sin(phase * 0.67) * 0.035 * motion.stretch, 0.47 + stretch * 0.4)
         ]
         // Keep the changing volume centred and clear of the title and card edges.
-        let left = lobes.map { $0.x - $0.rx * 1.3 }.min()!
-        let right = lobes.map { $0.x + $0.rx * 1.3 }.max()!
-        let bottom = lobes.map { $0.y - $0.ry * 1.3 }.min()!
-        let top = lobes.map { $0.y + $0.ry * 1.3 }.max()!
-        let scale = min(max(1, size.width - 24) / (right - left),
+        let left = lobes.map { $0.x - $0.rx * Self.orbReach }.min()!
+        let right = lobes.map { $0.x + $0.rx * Self.orbReach }.max()!
+        let bottom = lobes.map { $0.y - $0.ry * Self.orbReach }.min()!
+        let top = lobes.map { $0.y + $0.ry * Self.orbReach }.max()!
+        let scale = min(max(1, size.width - 28) / (right - left),
                         max(1, size.height - Self.orbVerticalReserve) / (top - bottom))
-        let step: CGFloat = 10
+        let step = DotMatrixStyle.pitch
         let cols = Int(size.width / step)
         let rows = Int(size.height / step)
         var result: [Dot] = []
@@ -593,104 +622,22 @@ final class ParticleFieldRenderer {
                     let dy = (ny - lobe.y) / lobe.ry
                     density += exp(-2 * (dx * dx + dy * dy))
                 }
-                let body = max(0, min(1, (density - 0.035) / 0.85))
-                guard body > 0.001 else { continue }
-                let highlight = min(1, body / 0.7)
-                let white = highlight * highlight * (3 - 2 * highlight)
-                let rgb = rim + (SIMD3<Double>(repeating: 1) - rim) * white
+                let body = max(0, min(1, (density - Self.orbEdgeDensity) / 0.85))
+                guard Self.orbKeepsDot(density: density, column: col, row: row) else { continue }
+                // Brightness follows the lobes' full density, so only a few dots reach the top step.
+                var level = 0.12 + (cap - 0.12) * pow(max(0, min(1, (density - 0.035) / 1.75)), 1.1)
+                if sparks, body > 0.5, DotMatrixStyle.hash(col, row, Int(now * 5)) > 0.97 { level = 1 }
+                let index = DotMatrixStyle.step(level: level, column: col, row: row)
+                guard index > 0 else { continue }
+                let rgb = colors[index]
                 result.append(Dot(
                     x: x, y: y,
-                    baseRadius: step * 0.25 * pow(body, 0.72),
-                    baseAlpha: min(1, body * 5),
+                    baseRadius: DotMatrixStyle.dotRadius,
+                    baseAlpha: 1,
                     r: rgb.x, g: rgb.y, b: rgb.z
                 ))
             }
         }
-        return result
-    }
-
-    /// Diagonal waves at different angles and speeds.
-    static func wave(x: CGFloat, y: CGFloat, elapsed: Double) -> CGFloat {
-        let wave1 = sin(Double(x) * 0.012 - Double(y) * 0.008 - elapsed * 4.2)
-        let wave2 = sin(Double(x) * 0.007 + Double(y) * 0.011 - elapsed * 2.7) * 0.4
-        let wave3 = sin(Double(x) * 0.004 - elapsed * 1.1) * 0.3
-        return CGFloat(wave1 + wave2 + wave3) / 1.7
-    }
-
-    private func buildDotGrid(theme: Theme, size: CGSize) -> [Dot] {
-        let fieldHeight = min(
-            size.height,
-            size.height * (theme.fieldFraction / coverage.boundsFraction)
-        )
-        let cols = Int(size.width / spacing) + 1
-        let rows = Int(fieldHeight / spacing) + 1
-
-        let centerX = size.width / 2
-        let sigma = size.width * 0.45
-
-        var result: [Dot] = []
-        result.reserveCapacity(cols * rows)
-
-        // Deterministic pseudo-random for color variation
-        var seed: UInt64 = 12345
-
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let x = CGFloat(col) * spacing + spacing / 2
-                let y = CGFloat(row) * spacing + spacing / 2
-
-                let verticalT = CGFloat(row) / CGFloat(max(1, rows - 1))
-                let verticalFactor = pow(1.0 - verticalT, 1.6)
-                let dx = x - centerX
-                let horizontalFactor = exp(-(dx * dx) / (2 * sigma * sigma))
-                let combined = verticalFactor * horizontalFactor
-                guard combined > 0.02 else { continue }
-
-                let dotRadius = minDotRadius + (maxDotRadius - minDotRadius) * combined
-                let dotAlpha = 0.2 + 0.6 * combined
-
-                // Per-dot color variation
-                seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                let r1 = CGFloat(seed >> 33) / CGFloat(UInt32.max)
-                seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                let r2 = CGFloat(seed >> 33) / CGFloat(UInt32.max)
-                seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                let r3 = CGFloat(seed >> 33) / CGFloat(UInt32.max)
-
-                var cr: CGFloat = 0, cg: CGFloat = 0, cb: CGFloat = 0, ca: CGFloat = 0
-                if theme == .idle {
-                    let color = theme.baseHighlight
-                    cr = color.r
-                    cg = color.g
-                    cb = color.b
-                } else {
-                    let hue = theme.baseHue + (r1 - 0.5) * 0.08
-                    let sat = max(0.1, min(1.0, theme.baseSaturation + (r2 - 0.5) * 0.2))
-                    let bri = max(0.4, min(1.0, 0.7 + (r3 - 0.5) * 0.3))
-
-                    // Convert HSB to RGB
-                    let c = NSColor(hue: hue, saturation: sat, brightness: bri, alpha: 1.0)
-                    c.usingColorSpace(.sRGB)?.getRed(&cr, green: &cg, blue: &cb, alpha: &ca)
-                }
-
-                // Lift toward the theme highlight at the base of the field.
-                // row 0 sits at the visible bottom (CG bitmap origin), so low
-                // verticalT receives the most lift. Steep curve keeps the
-                // mid-field theme-saturated while the bottom strip pushes
-                // hard toward the highlight — giving vertical contrast.
-                let liftWeight = pow(1.0 - verticalT, 3.0) * 0.70
-                let h = theme.baseHighlight
-                let fr = cr * (1 - liftWeight) + h.r * liftWeight
-                let fg = cg * (1 - liftWeight) + h.g * liftWeight
-                let fb = cb * (1 - liftWeight) + h.b * liftWeight
-
-                result.append(Dot(
-                    x: x, y: y,
-                    baseRadius: dotRadius, baseAlpha: dotAlpha,
-                    r: fr, g: fg, b: fb))
-            }
-        }
-
         return result
     }
 
