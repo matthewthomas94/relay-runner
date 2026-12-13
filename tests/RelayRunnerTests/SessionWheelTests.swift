@@ -175,7 +175,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
         XCTAssertEqual(SessionWheelShortcut.digests.title, "Digests")
         XCTAssertEqual(SessionWheelShortcut.digests.symbol, .mic, "A podcast is a microphone")
-        XCTAssertEqual(SessionWheelShortcut.noteTaker.symbol, .circle, "Notetaker is a record button")
+        XCTAssertEqual(SessionWheelShortcut.noteTaker.symbol, .pencil, "Notetaker is a pencil")
         XCTAssertEqual(SessionWheelShortcut.digests.hoverAction, "Open digests tab")
         XCTAssertEqual(SessionWheelSessionSlot.title, "Terminal")
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
@@ -357,7 +357,7 @@ final class SessionWheelTests: XCTestCase {
     func testNoteControlsFollowCaptureLifecycle() {
         for phase in [MeetingNoteCoordinatorPhase.idle, .saved] {
             XCTAssertTrue(SessionWheelNoteAction.recording.isEnabled(for: phase))
-            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .pencil)
+            XCTAssertEqual(SessionWheelNoteAction.recording.symbol(for: phase), .circle, "Start is a record button")
             XCTAssertFalse(SessionWheelNoteAction.cancel.isEnabled(for: phase))
             XCTAssertFalse(SessionWheelNoteAction.pause.isEnabled(for: phase))
         }
@@ -554,13 +554,13 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(performed.count, 4)
     }
 
-    /// RR-629: the Digests slice's submenu: New digest, Play / Pause and Stop,
-    /// icon-only, reading left to right like Notetaker's beside it. Play /
-    /// Pause is hidden while no digest can play, Stop while none is loaded.
+    /// RR-629: the Digests slice's submenu: New digest, Play / Pause and Cancel,
+    /// icon-only, reading left to right like Notetaker's beside it. All three
+    /// are always shown, dimmed while they have nothing to act on.
     func testDigestsSubmenuHasItsActionsReadingLeftToRight() throws {
         XCTAssertEqual(SessionWheelDigestAction.allCases, [.newDigest, .playPause, .stop])
         XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.caption(for: .paused) },
-                       ["New digest", "Play digest", "Stop digest"])
+                       ["New digest", "Play digest", "Cancel digest"])
         XCTAssertEqual(SessionWheelDigestAction.playPause.caption(for: .playing), "Pause digest")
         XCTAssertEqual(SessionWheelDigestAction.allCases.map { $0.symbol(for: .paused) },
                        [.plus, .play, .x])
@@ -572,20 +572,17 @@ final class SessionWheelTests: XCTestCase {
                 XCTAssertLessThanOrEqual(caption.split(separator: " ").count, 3)
             }
         }
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .paused), [.stop, .playPause, .newDigest])
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .playing), [.stop, .playPause, .newDigest])
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .ready), [.playPause, .newDigest], "Stop is hidden")
-        XCTAssertEqual(SessionWheelDigestAction.arc(for: .none), [.newDigest], "Play / Pause and Stop are hidden")
+        XCTAssertEqual(SessionWheelDigestAction.arc, [.stop, .playPause, .newDigest])
         let slot = SessionWheelShortcut.digests.rawValue
-        for playback in [SessionWheelDigestPlayback.ready, .paused] {
-            let arc = SessionWheelDigestAction.arc(for: playback)
+        do {
+            let arc = SessionWheelDigestAction.arc
             let positions = SessionWheelDigestAction.allCases.compactMap { action in
                 arc.firstIndex(of: action).map {
                     geometry.position(slot: slot, radius: geometry.actionRadius,
                                       offset: geometry.actionOffset($0, subdivisions: arc.count))
                 }
             }
-            XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "New digest first, Stop last")
+            XCTAssertEqual(positions.map(\.x), positions.map(\.x).sorted(), "New digest first, Cancel last")
             XCTAssertTrue(positions.allSatisfy { $0.x < geometry.center.x && $0.y > geometry.center.y }, "Bottom left")
         }
         let source = try String(contentsOfFile: #filePath
@@ -599,7 +596,7 @@ final class SessionWheelTests: XCTestCase {
     }
 
     /// RR-629: hovering Digests opens its submenu; each cell is hovered, named
-    /// and hit where it is drawn, with one, two or three cells.
+    /// and hit where it is drawn; all three cells show whatever is playing.
     func testDigestsSubmenuCellsAreHitWhereTheyAreDrawn() {
         let slot = SessionWheelShortcut.digests.rawValue
         for playback in [SessionWheelDigestPlayback.none, .ready, .paused, .playing] {
@@ -612,7 +609,7 @@ final class SessionWheelTests: XCTestCase {
             model.hover(at: geometry.position(slot: slot, radius: geometry.wheelRadius + 4))
             XCTAssertEqual(model.submenuSlot, slot, "The radial gap keeps the submenu open")
             let actions = model.digestActions
-            XCTAssertEqual(actions.count, playback == .none ? 1 : playback == .ready ? 2 : 3)
+            XCTAssertEqual(actions, [.stop, .playPause, .newDigest], "Every cell shows, enabled or not")
             let edge = (geometry.segmentGap / 2 + 2) / geometry.actionRadius
             for (index, action) in actions.enumerated() {
                 let centre = geometry.actionOffset(index, subdivisions: actions.count)
@@ -625,10 +622,12 @@ final class SessionWheelTests: XCTestCase {
                     XCTAssertNil(model.hoveredWorkspaceAction)
                     XCTAssertTrue(geometry.contains(point, submenuSlot: slot))
                     XCTAssertEqual(model.hoverDescriptor(at: point), action.caption(for: playback))
-                    XCTAssertTrue(model.isEnabled(action))
+                    XCTAssertEqual(model.isEnabled(action),
+                                   action == .newDigest || (action == .playPause ? playback != .none : playback.isLoaded))
                     if offset == centre {
                         XCTAssertEqual(SessionWheelHaptics.target(at: point, model: model),
-                                       .action(slot: slot, index: index), "\(action)")
+                                       model.isEnabled(action) ? .action(slot: slot, index: index) : nil,
+                                       "\(action): a dimmed cell gives no tick")
                     }
                 }
             }
