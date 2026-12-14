@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""RR-637: how often a voice turn's final repeated what the messenger said.
+
+Reads the bridge's local utterance debug log (`RELAY_VOICE_UTTERANCE_LOG`,
+default `/tmp/relay_voice_utterances-<uid>.jsonl`), groups it by voice
+command and reports, for the most recent commands:
+
+- whether the messenger acknowledged or answered, and what the PM's final
+  spoke after it (whole, trimmed, or silent);
+- finals that still repeated the messenger: a spoken final sentence whose
+  content words were all in the messenger's words;
+- commands with more than one spoken final, and progress spoken after the
+  final.
+
+Explicit replays (the play gesture) never reach this log, so they are not
+counted as second finals. The log stays on this Mac; this script only reads it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "for", "from", "i", "in",
+    "is", "it", "me", "my", "of", "on", "or", "our", "so", "that", "the", "their", "them",
+    "they", "this", "to", "was", "we", "were", "with", "you", "your", "youre", "will", "going",
+}
+TOKEN = re.compile(r"[a-z0-9]+(?:[-_.:/][a-z0-9]+)*")
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def default_log() -> str:
+    configured = os.environ.get("RELAY_VOICE_UTTERANCE_LOG")
+    if configured:
+        return configured
+    runtime_dir = os.environ.get("RELAY_BRIDGE_RUNTIME_DIR", "").strip()
+    if runtime_dir:
+        return os.path.join(runtime_dir, "relay_voice_utterances.jsonl")
+    return f"/tmp/relay_voice_utterances-{os.getuid()}.jsonl"
+
+
+def tokens(text: str) -> list[str]:
+    normalized = text.lower().replace("’", "").replace("'", "")
+    return [token for token in TOKEN.findall(normalized) if token not in STOPWORDS]
+
+
+def sentences(text: str) -> list[str]:
+    return [part.strip() for part in SENTENCE_END.split(text.strip()) if part.strip()]
+
+
+def repeated_sentences(final: str, heard: list[str]) -> list[str]:
+    """The spoken final's sentences whose content words were all heard."""
+    words = {token for text in heard for token in tokens(text)}
+    return [
+        sentence
+        for sentence in sentences(final)
+        if tokens(sentence) and all(token in words for token in tokens(sentence))
+    ]
+
+
+def read_records(path: str) -> list[dict[str, Any]]:
+    records = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("relay_command_seq") is not None:
+            records.append(record)
+    return records
+
+
+def command_reports(records: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    commands: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for record in records:
+        key = (record["relay_command_seq"], str(record.get("relay_command_id") or ""))
+        commands.setdefault(key, []).append(record)
+    reports = []
+    for (seq, command_id), entries in list(commands.items())[-limit:]:
+        entries.sort(key=lambda entry: entry.get("at") or 0)
+        messenger = [e for e in entries if e.get("origin") == "messenger" and e.get("spoken")]
+        finals = [e for e in entries if e.get("origin") == "pm"]
+        spoken_finals = [e for e in finals if e.get("spoken")]
+        first_final_at = min((e.get("at") or 0 for e in spoken_finals), default=None)
+        progress_after = [
+            e
+            for e in entries
+            if e.get("origin") == "progress"
+            and e.get("spoken")
+            and first_final_at is not None
+            and (e.get("at") or 0) > first_final_at
+        ]
+        heard = [e.get("text") or "" for e in messenger]
+        repeats = [
+            sentence
+            for final in spoken_finals
+            for sentence in repeated_sentences(final.get("text") or "", heard)
+        ] if heard else []
+        reports.append(
+            {
+                "relay_command_seq": seq,
+                "relay_command_id": command_id,
+                "messenger": [
+                    {"kind": e.get("kind"), "text": e.get("text")} for e in messenger
+                ],
+                "finals": [
+                    {
+                        "decision": e.get("realization_decision"),
+                        "reason": e.get("suppression_reason"),
+                        "spoken": bool(e.get("spoken")),
+                        "text": e.get("text"),
+                        "authoritative_text": e.get("authoritative_text"),
+                        "arbitration_ms": e.get("arbitration_ms"),
+                    }
+                    for e in finals
+                ],
+                "repeated": repeats,
+                "spoken_finals": len(spoken_finals),
+                "progress_after_final": len(progress_after),
+            }
+        )
+    return reports
+
+
+def summary(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    with_both = [r for r in reports if r["messenger"] and r["finals"]]
+    latencies = [
+        final["arbitration_ms"]
+        for report in reports
+        for final in report["finals"]
+        if isinstance(final.get("arbitration_ms"), (int, float))
+    ]
+    return {
+        "commands": len(reports),
+        "messenger_then_final": len(with_both),
+        "finals_repeating_messenger": sum(1 for r in with_both if r["repeated"]),
+        "finals_trimmed": sum(
+            1 for r in reports for f in r["finals"] if f["decision"] == "delta"
+        ),
+        "finals_silent": sum(1 for r in reports for f in r["finals"] if not f["spoken"]),
+        "commands_with_two_spoken_finals": sum(1 for r in reports if r["spoken_finals"] > 1),
+        "progress_after_final": sum(r["progress_after_final"] for r in reports),
+        "max_arbitration_ms": max(latencies, default=None),
+    }
+
+
+def render(reports: list[dict[str, Any]], totals: dict[str, Any]) -> str:
+    lines = []
+    for report in reports:
+        lines.append(f"command {report['relay_command_seq']}")
+        for said in report["messenger"]:
+            lines.append(f"  messenger ({said['kind']}): {said['text']}")
+        for final in report["finals"]:
+            if final["spoken"]:
+                lines.append(f"  final ({final['decision']}, {final['reason']}): {final['text']}")
+            else:
+                lines.append(f"  final silent ({final['reason']})")
+            if final["authoritative_text"] and final["authoritative_text"] != final["text"]:
+                lines.append(f"    written: {final['authoritative_text']}")
+        for sentence in report["repeated"]:
+            lines.append(f"  REPEATED: {sentence}")
+        if report["spoken_finals"] > 1:
+            lines.append(f"  TWO FINALS: {report['spoken_finals']} spoken")
+        if report["progress_after_final"]:
+            lines.append(f"  PROGRESS AFTER FINAL: {report['progress_after_final']}")
+    lines.append("")
+    lines.append(
+        "{finals_repeating_messenger} of {messenger_then_final} finals after a messenger reply "
+        "repeated it; {finals_trimmed} trimmed, {finals_silent} silent, "
+        "{commands_with_two_spoken_finals} commands with two spoken finals, "
+        "{progress_after_final} progress lines after a final, "
+        "slowest arbitration {max_arbitration_ms} ms, over {commands} commands.".format(**totals)
+    )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--log", default=default_log(), help="utterance debug log")
+    parser.add_argument("--commands", type=int, default=20, help="recent commands to report")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    args = parser.parse_args(argv)
+    records = read_records(args.log)
+    if not records:
+        print(f"No utterances recorded in {args.log}.", file=sys.stderr)
+        return 1
+    reports = command_reports(records, max(1, args.commands))
+    totals = summary(reports)
+    if args.json:
+        print(json.dumps({"summary": totals, "commands": reports}, indent=2))
+    else:
+        print(render(reports, totals))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

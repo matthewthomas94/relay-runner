@@ -549,6 +549,12 @@ final class ProcessManagerLaunchTests: XCTestCase {
             "If it was wrong or promised something that will not happen, correct it in a few words",
             "never mention a messenger",
             "Words it reports as interrupted or replaced may not have been heard",
+            // RR-637: start with the new fact, never re-answer, correct briefly.
+            "Start with the new fact, never re-answer",
+            "Correct in a few words",
+            "as I said",
+            "like I mentioned",
+            "Relay drops the sentences of a final that the user already heard",
             "Provider responses, reasoning summaries, tool calls, progress, and final output should remain visible",
         ] {
             XCTAssertTrue(codexScript.contains(phrase), phrase)
