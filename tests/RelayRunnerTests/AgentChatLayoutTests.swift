@@ -317,6 +317,84 @@ final class AgentChatLayoutTests: XCTestCase {
         bannerWindow.close()
     }
 
+    /// RR-636: frames 10a, 10b and 10c, each waiting and answered, from the
+    /// recorded provider screens. Answers go through the real responder to a
+    /// terminal that shows each prompt gone once its keys arrive.
+    func testRenderPromptCards() throws {
+        guard ProcessInfo.processInfo.environment["RELAY_CHAT_RENDER_DIR"] != nil else {
+            throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the prompt cards")
+        }
+        typealias F = AgentPromptFixtures
+        let wide: CGFloat = 1456
+        let cases: [(name: String, screen: AgentPromptScreen, answer: AgentPromptAction)] = [
+            ("10a-permission", F.claudeBash, .allow),
+            ("10b-question", F.claudeQuestion, .choose(2)),
+            ("10c-several-questions", F.claudeSeveralQuestionsTicked, .next),
+            ("10c-submit-step", F.claudeSeveralQuestionsSubmit, .choose(1)),
+        ]
+        for item in cases {
+            let model = sampleModel(working: false)
+            let screen = PromptScreen(screen: item.screen, after: F.claudeQuestionAnswered)
+            model.promptTerminal = { _ in screen }
+            let waiting = AgentChatSessionSnapshot(agent: .puck, turnActive: true,
+                                                   signals: .init(phase: .running, promptOnScreen: false),
+                                                   promptStyle: .claude, screen: item.screen)
+            model.refresh([waiting])
+            model.refresh([waiting])
+            XCTAssertNotNil(model.promptCards[.puck], item.name)
+            let terminal = sampleTerminal(.claude)
+            let window = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: model, terminal: terminal),
+                              size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
+            feedPrompt(terminal, item.screen)
+            try export(window, as: "\(item.name)-waiting")
+            if item.name == "10c-several-questions" {
+                // Next moves to the submit step; the answered card is the submit step's.
+                window.close()
+                continue
+            }
+            model.answerPrompt(item.answer, for: .puck)
+            XCTAssertTrue(wait { model.promptCards[.puck] == nil }, item.name)
+            terminal.feed(text: "\u{1B}[2J\u{1B}[H")
+            feedSample(terminal, style: .claude)
+            settle(0.3)
+            try export(window, as: "\(item.name)-answered")
+            window.close()
+        }
+    }
+
+    /// A terminal showing one recorded prompt until a key arrives.
+    private final class PromptScreen: AgentPromptTerminal {
+        var promptStyle: RelayPromptLayout.Style? { .claude }
+        var screen: AgentPromptScreen
+        let after: AgentPromptScreen
+
+        init(screen: AgentPromptScreen, after: AgentPromptScreen) {
+            self.screen = screen
+            self.after = after
+        }
+
+        func readPromptScreen() -> AgentPromptScreen? { screen }
+
+        func sendPromptKeys(_ keys: [UInt8]) -> Bool {
+            screen = after
+            return true
+        }
+    }
+
+    /// The prompt's rows, from its rule down, under a short history.
+    private func feedPrompt(_ terminal: RelayTerminalView, _ screen: AgentPromptScreen) {
+        let cols = terminal.getTerminal().cols
+        let start = screen.rows.lastIndex { $0.hasPrefix("────") } ?? 0
+        let rows = screen.rows[start...].map { row -> String in
+            row.hasPrefix("────") ? String(repeating: "─", count: cols) : String(row.prefix(cols))
+        }
+        terminal.feed(text: "> Nice. Start all four agents when the app opens, too.\r\n\r\n"
+            + "● Update(Sources/relay-runner/App/AppState.swift)\r\n  ⎿ Updated with 63 additions\r\n\r\n"
+            + rows.joined(separator: "\r\n"))
+        terminal.providerOutputDidArrive()
+        settle(0.3)
+    }
+
     private func split(mode: WorkspaceTerminalMode, width: CGFloat, height: CGFloat, model: AgentChatModel,
                        terminal: RelayTerminalView) -> some View {
         WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
