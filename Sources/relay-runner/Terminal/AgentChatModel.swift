@@ -69,6 +69,10 @@ struct AgentChatTranscript: Equatable {
             // The same line twice in a row is one row.
             if let last = messages.last, last.role == .status, last.text == text { return false }
             append(AgentChatMessage(role: .status, text: text, date: date, status: kind))
+        case .media(let media, let text, let date):
+            // The same item twice is one row.
+            guard !messages.contains(where: { $0.media?.id == media.id }) else { return false }
+            append(AgentChatMessage(role: .agent, text: text ?? "", date: date, media: media))
         }
         return true
     }
@@ -124,6 +128,7 @@ final class AgentChatModel {
     @ObservationIgnored private let store: AgentChatStore
     @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
     @ObservationIgnored private let link: AgentChatLinking
+    @ObservationIgnored let mediaLibrary: AgentChatMediaLibrary
     @ObservationIgnored var now: () -> Date = Date.init
     /// The agent a frame or trace that names none belongs to.
     @ObservationIgnored var activeAgent: () -> SessionAgent? = { nil }
@@ -143,13 +148,16 @@ final class AgentChatModel {
     static let refreshInterval: TimeInterval = 0.5
 
     init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
-         link: AgentChatLinking = AgentChatLink()) {
+         link: AgentChatLinking = AgentChatLink(), mediaLibrary: AgentChatMediaLibrary = .standard) {
         self.store = store
+        self.mediaLibrary = mediaLibrary
         self.modeStore = modeStore
         self.link = link
         modes = modeStore.all()
         for agent in SessionAgent.allCases { transcripts[agent] = AgentChatTranscript(store.load(agent)) }
         link.onFrame = { [weak self] frame in self?.receive(frame) }
+        // Media the chats no longer show (older than the last 200 rows) goes.
+        mediaLibrary.prune(keeping: Set(transcripts.values.flatMap { $0.messages.compactMap { $0.media?.id } }))
     }
 
     deinit { timer?.invalidate() }
@@ -269,6 +277,14 @@ final class AgentChatModel {
         }
     }
 
+    /// RR-635: an image, GIF, video or snippet an agent sent, as a row in the
+    /// chat of the agent it names, else the active agent. Fed from the same
+    /// item the phone receives, once it is filed in the library.
+    func receiveMedia(_ media: AgentChatMedia, text: String?, agentSlug: String?) {
+        guard let agent = agentSlug.flatMap(SessionAgent.init(rawValue:)) ?? activeAgent() else { return }
+        apply(.media(media, text: text, date: now()), to: agent)
+    }
+
     /// A public trace from the state socket, filed under the agent whose
     /// command it names, or the active agent when it names none.
     func receive(_ trace: AgentChatTrace) {
@@ -346,7 +362,7 @@ extension AgentChatEvent {
     var date: Date {
         switch self {
         case .userTurn(_, _, _, let date), .finalMessage(_, let date), .spoken(_, _, let date),
-             .question(_, let date), .status(_, _, let date):
+             .question(_, let date), .status(_, _, let date), .media(_, _, let date):
             return date
         }
     }

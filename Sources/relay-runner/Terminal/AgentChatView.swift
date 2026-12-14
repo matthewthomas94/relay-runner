@@ -384,7 +384,44 @@ struct AgentChatRow: View, Equatable {
         .accessibilityLabel("You: \(message.text)")
     }
 
+    @ViewBuilder
     private var agent: some View {
+        if let media = message.media { mediaRow(media) } else { reply }
+    }
+
+    /// RR-635: an image, GIF, video or snippet the agent sent. The caption
+    /// leads the meta line, as in the design, unless it is too long for one.
+    private func mediaRow(_ media: AgentChatMedia) -> some View {
+        let caption = Self.captionInMeta(media)
+        return VStack(alignment: .leading, spacing: 5) {
+            if media.kind == .snippet {
+                AgentChatSnippetBubble(title: media.caption, language: media.language, text: message.text)
+                AgentChatLinkCards(text: message.text)
+            } else {
+                AgentChatMediaBubble(media: media)
+                if let long = media.caption, caption == nil {
+                    Text(long)
+                        .font(AppTypography.font(.body))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: AgentChatMediaBubble.width, alignment: .leading)
+                }
+            }
+            meta([caption, "\(agentName) · \(Self.time(message.date))"].compactMap { $0 }.joined(separator: " · "))
+        }
+        .padding(.trailing, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A media caption short enough for the meta line, else nil.
+    static func captionInMeta(_ media: AgentChatMedia) -> String? {
+        guard media.kind != .snippet, let caption = media.caption, caption.count <= 80,
+              !caption.contains(where: \.isNewline) else { return nil }
+        return caption
+    }
+
+    private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
             AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
                 .equatable()
@@ -394,6 +431,7 @@ struct AgentChatRow: View, Equatable {
                 .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
                                                        fill: BoardDarkSurfaceStyle.contentFill))
                 .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+            AgentChatLinkCards(text: message.text)
             meta("\(agentName) · \(Self.time(message.date))")
         }
         .padding(.trailing, 24)
@@ -428,7 +466,7 @@ struct AgentChatRow: View, Equatable {
 
     static func icon(_ kind: AgentChatMessage.StatusKind?) -> LucideIcon {
         switch kind {
-        case .ticket: return .kanban
+        case .ticket: return .ticket
         case .worker: return .gitBranch
         case .notice: return .info
         case .progress, nil: return .sparkles

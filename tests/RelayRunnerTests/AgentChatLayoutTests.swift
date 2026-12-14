@@ -29,6 +29,11 @@ final class AgentChatLayoutTests: XCTestCase {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
                                    modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
                                    link: SilentLink())
+        // RR-635: the sample's link gets its card at once, so no preview fetch
+        // changes the feed's height while a layout test measures it.
+        MainActor.assumeIsolated {
+            AgentChatLinkPreviews.shared.preload(.plain, for: URL(string: "https://example.com/relay/workspace-chat")!)
+        }
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
         let events: [AgentChatEvent] = [
