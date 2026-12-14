@@ -30,6 +30,13 @@ final class AgentChatPasteTests: XCTestCase {
         XCTAssertEqual(urls[0].pathExtension, "png")
         XCTAssertTrue(urls[0].path.hasPrefix(directory.path))
         XCTAssertNotNil(NSImage(contentsOf: urls[0]))
+
+        // Sent, it previews at the file's own proportions.
+        let preview = try XCTUnwrap(AgentChatMedia.sentImage(urls[0]))
+        XCTAssertEqual(preview.kind, .image)
+        XCTAssertEqual(preview.path, urls[0].path)
+        XCTAssertNotNil(preview.width)
+        XCTAssertEqual(preview.aspectRatio, 1)
     }
 
     func testCopiedFilesAttachAsTheyAre() throws {

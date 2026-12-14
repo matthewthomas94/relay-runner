@@ -267,6 +267,10 @@ final class AgentChatModelTests: XCTestCase {
                        "what is wrong here?\n\nI attached a file. It is on this Mac at:\n- /tmp/screens/shot one.png")
         XCTAssertEqual(model.messages(.puck).first?.text, "what is wrong here?")
         XCTAssertEqual(model.messages(.puck).first?.files, ["shot one.png"])
+        // The image shows as a preview in the user's own message.
+        XCTAssertEqual(model.messages(.puck).first?.sentImages?.map(\.filename), ["shot one.png"])
+        XCTAssertEqual(model.messages(.puck).first?.sentImages?.first?.path, shot.path)
+        XCTAssertNil(AgentChatMedia.sentImage(notes))
         XCTAssertEqual(model.attachments[.puck], [])
 
         let files = [AgentChatAttachment(url: shot), AgentChatAttachment(url: notes)]

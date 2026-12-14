@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import RelayRemoteProtocol
 
 /// RR-556: one row of an agent's Workspace chat. The Mac's counterpart of the
@@ -73,6 +74,9 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
     var media: AgentChatMedia?
     /// RR-634: a spoken message its agent has not taken yet; never saved.
     var pending: Bool?
+    /// The images and GIFs sent with a message of the user's, shown as
+    /// previews like the ones agents send.
+    var sentImages: [AgentChatMedia]?
 
     /// RR-634: the meta line under a message of the user's: where it came
     /// from and when, or "Waiting to send" until its agent takes it.
@@ -104,6 +108,20 @@ struct AgentChatMedia: Codable, Equatable {
     var durationMs: Int?
 
     var fileURL: URL? { path.map { URL(fileURLWithPath: $0) } }
+
+    /// A preview of an image or GIF the user attached, or nil for any other
+    /// file. Its size comes from the file's header.
+    static func sentImage(_ url: URL) -> AgentChatMedia? {
+        guard AgentChatComposerLayout.isImage(url) else { return nil }
+        var media = AgentChatMedia(id: url.path, kind: url.pathExtension.lowercased() == "gif" ? .gif : .image,
+                                   filename: url.lastPathComponent, path: url.path)
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            media.width = properties[kCGImagePropertyPixelWidth] as? Int
+            media.height = properties[kCGImagePropertyPixelHeight] as? Int
+        }
+        return media
+    }
 
     /// Width over height, 16:9 when the sender gave no size.
     var aspectRatio: CGFloat {

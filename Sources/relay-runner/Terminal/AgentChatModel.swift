@@ -15,9 +15,11 @@ struct AgentChatTranscript: Equatable {
     /// A message the user just sent from the chat, shown at once. Its Relay
     /// command is bound when the bridge accepts it.
     @discardableResult
-    mutating func appendSent(text: String, files: [String], date: Date) -> AgentChatMessage.ID {
-        let message = AgentChatMessage(role: .user, text: text, date: date, source: .chat,
+    mutating func appendSent(text: String, files: [String], images: [AgentChatMedia] = [],
+                             date: Date) -> AgentChatMessage.ID {
+        var message = AgentChatMessage(role: .user, text: text, date: date, source: .chat,
                                        files: files.isEmpty ? nil : files)
+        message.sentImages = images.isEmpty ? nil : images
         append(message)
         return message.id
     }
@@ -307,7 +309,8 @@ final class AgentChatModel {
             return false
         }
         var transcript = transcripts[agent] ?? AgentChatTranscript()
-        let id = transcript.appendSent(text: text, files: files.map(\.name), date: now())
+        let id = transcript.appendSent(text: text, files: files.map(\.name),
+                                       images: files.compactMap { AgentChatMedia.sentImage($0.url) }, date: now())
         commit(transcript, for: agent)
         unaccepted[clientID] = (agent, id)
         awaiting[agent] = now()
