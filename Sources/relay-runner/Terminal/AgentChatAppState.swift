@@ -9,7 +9,7 @@ extension AppState {
     /// The selected agent's panel mode. Without a running session the panel
     /// is the terminal's empty state, which has the Start control.
     var terminalPanelMode: WorkspaceTerminalMode {
-        sessionRegistry.hasLiveSessions ? agentChat.mode(for: terminalPanelAgent) : .tui
+        sessionRegistry.hasLiveSessions ? agentChat.mode(for: terminalPanelAgent) : .terminal
     }
 
     func setTerminalPanelMode(_ mode: WorkspaceTerminalMode) {
@@ -24,13 +24,22 @@ extension AppState {
     }
 
     /// Keyboard focus follows the panel's mode: the terminal's prompt, or the
-    /// chat's text box. The terminal never takes the keys while the chat shows.
+    /// chat's text box. The terminal never takes the keys by itself while the
+    /// chat shows; RR-632: clicking it in the split still focuses it.
     func focusTerminalPanel() {
-        if terminalPanelMode == .tui {
+        if terminalPanelMode == .terminal {
             embeddedTerminal.focus()
         } else {
             agentChatFocusRequest += 1
         }
+    }
+
+    /// RR-632: Command-L puts keyboard focus in the chat box. False, leaving
+    /// the key alone, while the panel shows the terminal and no chat box.
+    func focusChatBox() -> Bool {
+        guard terminalPanelMode == .chat else { return false }
+        agentChatFocusRequest += 1
+        return true
     }
 
     /// Starts the chat's refresh of the live sessions; called once with the overlay.

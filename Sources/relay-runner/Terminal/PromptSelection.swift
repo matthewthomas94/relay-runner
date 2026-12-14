@@ -334,6 +334,7 @@ extension RelayTerminalView {
 
     /// New output may be the CLI redrawing its prompt after a press.
     func providerOutputDidArrive() {
+        scheduleInputChromeMeasure()
         guard promptSelection != nil else { return }
         let soon = Date().addingTimeInterval(0.04)
         if let scheduled = promptSelectionCheckDate, scheduled <= soon { return }
@@ -504,7 +505,7 @@ extension RelayTerminalView {
         ))
     }
 
-    private var isShowingLatestOutput: Bool { !canScroll || scrollPosition >= 1 }
+    var isShowingLatestOutput: Bool { !canScroll || scrollPosition >= 1 }
 
     /// RR-556: whether the hosted CLI's own prompt box is what the screen
     /// shows at the cursor. False while something else has taken its place,
@@ -536,7 +537,7 @@ extension RelayTerminalView {
             && layout.isShown(cols: terminal.cols, cell: promptCell)
     }
 
-    private func promptCell(col: Int, row: Int) -> RelayPromptLayout.Cell? {
+    func promptCell(col: Int, row: Int) -> RelayPromptLayout.Cell? {
         let terminal = getTerminal()
         guard let data = terminal.getCharData(col: col, row: row) else { return nil }
         return .init(

@@ -11,6 +11,9 @@ enum AgentChatLayout {
     static let bubbleCornerRadius: CGFloat = 14
     static let rowSpacing: CGFloat = 18
     static let sideInset: CGFloat = 20
+    /// RR-632: the chat box's bottom sits level with the bottom of the split's
+    /// divider, this far above the panel's bottom edge.
+    static let bottomInset: CGFloat = AgentPanelLayout.inset
     /// How close to the newest row still counts as following the chat.
     static let followDistance: CGFloat = 48
     /// The text box grows to this many lines, then scrolls.
@@ -65,8 +68,13 @@ struct AgentChatPanel: View {
                 .padding(.top, 10)
         }
         .padding(.horizontal, AgentChatLayout.sideInset)
-        .padding(.vertical, 14)
+        .padding(.top, 14)
+        .padding(.bottom, AgentChatLayout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // RR-632: a click anywhere in the chat pane gives the text box the
+        // keyboard, as a click in the terminal pane gives it the terminal.
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { composerFocused = true })
         .environment(\.colorScheme, .dark)
         .environment(\.openURL, OpenURLAction { url in
             // A path in a reply is shown in Finder, not opened or run.

@@ -542,6 +542,20 @@ final class RelayTerminalView: TerminalView {
     var promptSelectionCheckDate: Date?
     var promptSelectionFailed = false
     var promptSelectionLayers: [CALayer] = []
+    /// RR-632: true while the chat's split shows this terminal as output only,
+    /// hiding the CLI's own prompt, input rules and status line.
+    var hidesInputChrome = false {
+        didSet {
+            guard hidesInputChrome != oldValue else { return }
+            measureInputChrome()
+        }
+    }
+    /// The scrollback line the CLI's input starts on, from the last reading.
+    var inputChromeLine: Int?
+    var inputChromeMeasure: DispatchWorkItem?
+    var reportedHiddenInputRows = 0
+    /// Called when the hidden rows change, so the host clips again.
+    var onInputChromeChange: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -631,12 +645,14 @@ final class RelayTerminalView: TerminalView {
         clearPromptSelection()
         super.scrolled(source: terminal, yDisp: yDisp)
         updateEdgeFade()
+        if hidesInputChrome { measureInputChrome() }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         if promptSelection != nil { clearPromptSelection() }
         updateEdgeFade()
+        scheduleInputChromeMeasure()
     }
 
     /// Lines scrolled past either edge fade out instead of being cut off.
@@ -4155,14 +4171,55 @@ final class EmbeddedTerminalHostNSView: NSView {
     /// takes the keyboard for itself.
     var takesFocus = true
 
+    /// RR-632: true in the chat's split, where the terminal shows output only.
+    var hidesInput = false {
+        didSet {
+            guard hidesInput != oldValue else { return }
+            (installedView as? RelayTerminalView)?.hidesInputChrome = hidesInput
+            needsLayout = true
+        }
+    }
+
+    /// RR-632: holds the terminal and cuts off the rows of the CLI's own
+    /// input while output only shows. The terminal keeps its full frame, so
+    /// hiding them never resizes the PTY or makes the CLI redraw.
+    private let clipView: NSView = {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        view.layer?.cornerRadius = EmbeddedTerminalHostNSView.terminalCornerRadius
+        view.layer?.cornerCurve = .continuous
+        return view
+    }()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipView.clipsToBounds = true
+        addSubview(clipView)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipView.clipsToBounds = true
+        addSubview(clipView)
+    }
+
     func install(_ terminalView: NSView?) {
         guard installedView !== terminalView else { return }
+        if let previous = installedView as? RelayTerminalView {
+            previous.onInputChromeChange = nil
+            previous.hidesInputChrome = false
+        }
         installedView?.removeFromSuperview()
         installedView = terminalView
         guard let terminalView else { return }
 
         terminalView.translatesAutoresizingMaskIntoConstraints = true
-        addSubview(terminalView)
+        clipView.addSubview(terminalView)
+        if let relayView = terminalView as? RelayTerminalView {
+            relayView.onInputChromeChange = { [weak self] in self?.needsLayout = true }
+            relayView.hidesInputChrome = hidesInput
+        }
         terminalView.wantsLayer = true
         terminalView.layer?.cornerRadius = Self.terminalCornerRadius
         terminalView.layer?.cornerCurve = .continuous
@@ -4176,9 +4233,24 @@ final class EmbeddedTerminalHostNSView: NSView {
 
     override func layout() {
         super.layout()
-        guard let installedView else { return }
+        guard let installedView else {
+            clipView.frame = bounds
+            return
+        }
         let cell = (installedView as? TerminalView).flatMap(Self.cellSize(of:))
-        installedView.frame = Self.terminalFrame(in: bounds, cellSize: cell)
+        let frame = Self.terminalFrame(in: bounds, cellSize: cell)
+        let hidden = hidesInput ? min(frame.height, (installedView as? RelayTerminalView)?.hiddenInputHeight ?? 0) : 0
+        let clip = Self.clipFrame(terminalFrame: frame, hiddenHeight: hidden)
+        clipView.frame = clip
+        installedView.frame = frame.offsetBy(dx: -clip.minX, dy: -clip.minY)
+    }
+
+    /// RR-632: the part of the terminal's frame left showing once the bottom
+    /// `hiddenHeight` is cut off; the whole frame when nothing is hidden.
+    static func clipFrame(terminalFrame frame: CGRect, hiddenHeight: CGFloat) -> CGRect {
+        let hidden = max(0, min(frame.height, hiddenHeight))
+        // Unflipped: the bottom rows are the low y values.
+        return CGRect(x: frame.minX, y: frame.minY + hidden, width: frame.width, height: frame.height - hidden)
     }
 
     /// The grid inside the inset, trimmed to whole cells and centred across,
@@ -4211,8 +4283,15 @@ final class EmbeddedTerminalHostNSView: NSView {
         return CGSize(width: optimal.width / CGFloat(terminal.cols), height: optimal.height / CGFloat(terminal.rows))
     }
 
+    /// Whether `view` is the terminal this host shows.
+    func hosts(_ view: NSView) -> Bool { view.superview === clipView }
+
     func detach() {
-        if installedView?.superview === self {
+        if let relayView = installedView as? RelayTerminalView, relayView.superview === clipView {
+            relayView.onInputChromeChange = nil
+            relayView.hidesInputChrome = false
+        }
+        if installedView?.superview === clipView {
             installedView?.removeFromSuperview()
         }
         installedView = nil
@@ -4222,10 +4301,12 @@ final class EmbeddedTerminalHostNSView: NSView {
 private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     @Bindable var session: EmbeddedTerminalSession
     var takesFocus = true
+    var hidesInput = false
 
     func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
         let host = EmbeddedTerminalHostNSView()
         host.takesFocus = takesFocus
+        host.hidesInput = hidesInput
         host.install(session.hostedView)
         return host
     }
@@ -4233,6 +4314,7 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {
         _ = session.presentationRevision
         nsView.takesFocus = takesFocus
+        nsView.hidesInput = hidesInput
         nsView.install(session.hostedView)
     }
 
@@ -4248,6 +4330,8 @@ struct EmbeddedTerminalTab: View {
     var sessionControl: ProgramSessionControl? = nil
     /// RR-556: false while the chat covers the terminal.
     var takesFocus = true
+    /// RR-632: true in the chat's split, which shows the terminal's output only.
+    var hidesInput = false
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4323,7 +4407,7 @@ struct EmbeddedTerminalTab: View {
                 // left; a restart (new presentation revision) swaps in place.
                 if session.presentsTerminal {
                     ZStack {
-                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus)
+                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput)
                             .id(session.presentationRevision)
                     }
                     // Stays mounted, sized, and hidden while the loader stands
@@ -4417,7 +4501,6 @@ struct EmbeddedTerminalTab: View {
 struct WorkspaceTerminalPanel: View {
     @Bindable var appState: AppState
     @Environment(\.workspaceColumnHeight) private var columnHeight
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
@@ -4437,10 +4520,21 @@ struct WorkspaceTerminalPanel: View {
             mode: mode,
             setMode: { appState.setTerminalPanelMode($0) }
         ) {
-            // RR-556: the terminal stays mounted and sized under the chat, so
-            // switching modes never restarts it, resizes its PTY or loses its
-            // scrollback; it only stops showing and taking input.
-            ZStack {
+            // RR-556: the terminal stays mounted under the chat, so switching
+            // modes never restarts it or loses its scrollback. RR-632: Chat
+            // shows it beside the chat, output only; Terminal shows it whole.
+            AgentPanelSplit(mode: mode, agentName: appState.terminalPanelAgent.name) {
+                AgentChatPanel(
+                    model: appState.agentChat,
+                    agent: appState.terminalPanelAgent,
+                    canMessage: session.phase == .running,
+                    unavailableReason: Self.unavailableReason(session.phase, agent: appState.terminalPanelAgent),
+                    workingDirectory: session.workingDirectory,
+                    focusRequest: appState.agentChatFocusRequest,
+                    chooseFiles: { appState.chooseChatAttachments(completion: $0) },
+                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) }
+                )
+            } terminal: { hidesInput in
                 EmbeddedTerminalTab(
                     session: session,
                     recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
@@ -4454,26 +4548,10 @@ struct WorkspaceTerminalPanel: View {
                                          end: { appState.endSession() },
                                          start: { _ = appState.newSession(agent: $0) })
                     ),
-                    takesFocus: mode == .tui
+                    takesFocus: mode == .terminal,
+                    hidesInput: hidesInput
                 )
-                .opacity(mode == .tui ? 1 : 0)
-                .allowsHitTesting(mode == .tui)
-                .accessibilityHidden(mode != .tui)
-                if mode == .gui {
-                    AgentChatPanel(
-                        model: appState.agentChat,
-                        agent: appState.terminalPanelAgent,
-                        canMessage: session.phase == .running,
-                        unavailableReason: Self.unavailableReason(session.phase, agent: appState.terminalPanelAgent),
-                        workingDirectory: session.workingDirectory,
-                        focusRequest: appState.agentChatFocusRequest,
-                        chooseFiles: { appState.chooseChatAttachments(completion: $0) },
-                        switchToTerminal: { appState.setTerminalPanelMode(.tui) }
-                    )
-                    .transition(.relayReplacing(.surface))
-                }
             }
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: mode)
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
         .frame(height: columnHeight, alignment: .top)

@@ -4,9 +4,9 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-556: the GUI | TUI mode of each agent's Workspace terminal panel, its
-/// shortcut, the raised mode tab in the panel outline, and the banner that
-/// sends the user to the terminal.
+/// RR-556: the Chat | Terminal mode (RR-632; GUI | TUI before) of each agent's
+/// Workspace terminal panel, its shortcuts, the mode toggle beside the panel
+/// outline, and the banner that sends the user to the terminal.
 final class WorkspaceTerminalModeTests: XCTestCase {
     private var defaults: UserDefaults!
     private var suite: String!
@@ -25,26 +25,36 @@ final class WorkspaceTerminalModeTests: XCTestCase {
     func testEveryAgentDefaultsToTheChat() {
         let store = WorkspaceTerminalModeStore(defaults: defaults)
         for agent in SessionAgent.allCases {
-            XCTAssertEqual(store.mode(for: agent), .gui, agent.name)
+            XCTAssertEqual(store.mode(for: agent), .chat, agent.name)
         }
-        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["GUI", "TUI"])
-        XCTAssertEqual(WorkspaceTerminalMode.gui.toggled, .tui)
-        XCTAssertEqual(WorkspaceTerminalMode.tui.toggled, .gui)
+        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["Chat", "Terminal"])
+        XCTAssertEqual(WorkspaceTerminalMode.chat.toggled, .terminal)
+        XCTAssertEqual(WorkspaceTerminalMode.terminal.toggled, .chat)
     }
 
     func testTheModeIsRememberedPerAgentAcrossRelaunch() {
         let store = WorkspaceTerminalModeStore(defaults: defaults)
-        store.set(.tui, for: .george)
-        XCTAssertEqual(store.mode(for: .george), .tui)
-        XCTAssertEqual(store.mode(for: .puck), .gui, "Only George's panel changed")
+        store.set(.terminal, for: .george)
+        XCTAssertEqual(store.mode(for: .george), .terminal)
+        XCTAssertEqual(store.mode(for: .puck), .chat, "Only George's panel changed")
 
         // A relaunch reads the same defaults.
         let relaunched = WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: suite)!)
-        XCTAssertEqual(relaunched.mode(for: .george), .tui)
-        XCTAssertEqual(relaunched.all(), [.puck: .gui, .isabella: .gui, .george: .tui, .sky: .gui])
+        XCTAssertEqual(relaunched.mode(for: .george), .terminal)
+        XCTAssertEqual(relaunched.all(), [.puck: .chat, .isabella: .chat, .george: .terminal, .sky: .chat])
 
         defaults.set("neither", forKey: WorkspaceTerminalModeStore.keyPrefix + "sky")
-        XCTAssertEqual(store.mode(for: .sky), .gui, "A value that is not a mode is the default")
+        XCTAssertEqual(store.mode(for: .sky), .chat, "A value that is not a mode is the default")
+    }
+
+    /// RR-632 renamed GUI | TUI to Chat | Terminal; a choice saved under the
+    /// old names still reads back as the same mode.
+    func testAChoiceSavedAsGUIOrTUIReadsAsChatOrTerminal() {
+        defaults.set("tui", forKey: WorkspaceTerminalModeStore.keyPrefix + "george")
+        defaults.set("gui", forKey: WorkspaceTerminalModeStore.keyPrefix + "puck")
+        let store = WorkspaceTerminalModeStore(defaults: defaults)
+        XCTAssertEqual(store.mode(for: .george), .terminal)
+        XCTAssertEqual(store.mode(for: .puck), .chat)
     }
 
     func testTheModelSwitchesOnlyTheGivenAgentAndPersistsIt() {
@@ -53,13 +63,13 @@ final class WorkspaceTerminalModeTests: XCTestCase {
                            modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
         }
         let first = model()
-        XCTAssertEqual(first.mode(for: .isabella), .gui)
+        XCTAssertEqual(first.mode(for: .isabella), .chat)
         first.toggleMode(for: .isabella)
-        XCTAssertEqual(first.mode(for: .isabella), .tui)
-        XCTAssertEqual(first.mode(for: .puck), .gui)
-        XCTAssertEqual(model().mode(for: .isabella), .tui, "The choice survives a relaunch")
-        first.setMode(.gui, for: .isabella)
-        XCTAssertEqual(model().mode(for: .isabella), .gui)
+        XCTAssertEqual(first.mode(for: .isabella), .terminal)
+        XCTAssertEqual(first.mode(for: .puck), .chat)
+        XCTAssertEqual(model().mode(for: .isabella), .terminal, "The choice survives a relaunch")
+        first.setMode(.chat, for: .isabella)
+        XCTAssertEqual(model().mode(for: .isabella), .chat)
     }
 
     // MARK: Shortcut
@@ -89,10 +99,28 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertTrue(shortcut.contains("case .toggleMode:\n            toggleTerminalMode()"))
     }
 
+    /// RR-632: Command-L puts keyboard focus in the chat box, on the terminal
+    /// tab of a running session; it is none of the terminal's own commands.
+    func testCommandLFocusesTheChatBox() throws {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "l", charactersIgnoringModifiers: "l",
+                                     isARepeat: false, keyCode: 37)!
+        XCTAssertEqual(PMTabShortcut(event: event), .focusChat)
+        XCTAssertEqual(PMTabShortcut.route(.focusChat, terminalTabShowing: true, sessionRunning: true, liveTabCount: 1),
+                       .focusChat)
+        XCTAssertEqual(PMTabShortcut.route(.focusChat, terminalTabShowing: false, sessionRunning: true, liveTabCount: 1),
+                       .passThrough)
+        XCTAssertNil(RelayTerminalView.keyCommand(keyCode: 37, charactersIgnoringModifiers: "l", modifierFlags: .command))
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shortcut = try String(contentsOf: root.appendingPathComponent("Sources/relay-runner/Board/PMTabShortcut.swift"), encoding: .utf8)
+        XCTAssertTrue(shortcut.contains("case .focusChat:\n            return focusChatBox()"))
+    }
+
     // MARK: Outline
 
     func testTheOutlineRisesOnlyIntoTheAgentTabAndTheModeSwitchIsDetached() {
-        // The GUI | TUI switch is a free-standing toggle (user, 2026-11-29):
+        // The Chat | Terminal switch is a free-standing toggle (user, 2026-11-29):
         // the panel rises into the selected agent's tab and nowhere else.
         let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
         let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
@@ -195,7 +223,7 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertEqual(callers.sorted(), [
             "setMode: { appState.setTerminalPanelMode($0) }",
             "setTerminalPanelMode(terminalPanelMode.toggled)",
-            "switchToTerminal: { appState.setTerminalPanelMode(.tui) }",
+            "switchToTerminal: { appState.setTerminalPanelMode(.terminal) }",
         ])
     }
 }
