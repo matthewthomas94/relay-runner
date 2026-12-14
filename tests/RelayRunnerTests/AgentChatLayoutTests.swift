@@ -29,6 +29,11 @@ final class AgentChatLayoutTests: XCTestCase {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
                                    modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
                                    link: SilentLink())
+        // RR-635: the sample's link gets its card at once, so no preview fetch
+        // changes the feed's height while a layout test measures it.
+        MainActor.assumeIsolated {
+            AgentChatLinkPreviews.shared.preload(.plain, for: URL(string: "https://example.com/relay/workspace-chat")!)
+        }
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
         let events: [AgentChatEvent] = [
@@ -449,6 +454,121 @@ final class AgentChatLayoutTests: XCTestCase {
         func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {
             nsView.hidesInput = hidesInput
         }
+    }
+
+    // MARK: RR-633 text box
+
+    /// The B2 message: five lines in the box.
+    private static let fiveLines = """
+    Can you also keep my draft when I switch to another agent, and bring it back when I switch back?
+    It should survive the app restarting too.
+    Same for attachments I've added but not sent yet.
+    And if I dictate into the box, keep that as well.
+    Thanks!
+    """
+
+    private func lines(_ count: Int) -> String {
+        (1...count).map { "Line \($0) of a long message in the text box" }.joined(separator: "\n")
+    }
+
+    /// The chat beside nothing else, so the feed's height is the panel less the box.
+    private func composerWindow(_ model: AgentChatModel, width: CGFloat = 900, micAvailable: Bool = true) -> NSWindow {
+        if micAvailable { model.dictationAvailability = .available }
+        let view = surface(mode: .chat, width: width) { self.chat(model) }
+        return host(view, size: NSSize(width: width + 24, height: Self.panelHeight + 24))
+    }
+
+    private func feedHeight(_ window: NSWindow) throws -> CGFloat {
+        try XCTUnwrap(scrollView(in: window)).frame.height
+    }
+
+    func testTheTextBoxGrowsUpwardToEightLinesThenScrolls() throws {
+        var heights: [Int: CGFloat] = [:]
+        for count in [1, 5, 8, 12] {
+            let model = sampleModel(working: false)
+            model.drafts[.puck] = lines(count)
+            let window = composerWindow(model)
+            defer { window.close() }
+            heights[count] = try feedHeight(window)
+            if count == 12 { try export(window, as: "textbox-12-lines-scrolling") }
+            if count == 1 { try export(window, as: "textbox-one-line") }
+        }
+        // The feed gives up exactly what the box grows by; the box's bottom stays put.
+        for count in [5, 8, 12] {
+            let grown = try XCTUnwrap(heights[1]) - XCTUnwrap(heights[count])
+            let expected = AgentChatComposerLayout.boxHeight(lines: count) - AgentChatComposerLayout.boxHeight(lines: 1)
+            XCTAssertEqual(grown, expected, accuracy: 2, "\(count) lines")
+        }
+        XCTAssertEqual(try XCTUnwrap(heights[8]), try XCTUnwrap(heights[12]), accuracy: 0.5,
+                       "Past eight lines the box scrolls instead of growing")
+    }
+
+    func testExportsTheTextBoxStates() throws {
+        let empty = sampleModel(working: false)
+        var window = composerWindow(empty)
+        try export(window, as: "textbox-empty")
+        window.close()
+
+        let long = sampleModel(working: false)
+        long.drafts[.puck] = Self.fiveLines
+        window = composerWindow(long)
+        try export(window, as: "textbox-b2-five-lines")
+        window.close()
+
+        let files = sampleModel(working: false)
+        files.drafts[.puck] = "Why does it crash on launch? Log and screenshot attached."
+        files.attach([URL(fileURLWithPath: "/tmp/crash-screenshot.png"), URL(fileURLWithPath: "/tmp/relay-runner.log")], to: .puck)
+        window = composerWindow(files)
+        try export(window, as: "textbox-attachments")
+        window.close()
+
+        let dictating = sampleModel(working: false)
+        dictating.drafts[.puck] = "Can you also keep my draft when I switch to another agent"
+        dictating.dictation.start(agent: .puck, draft: dictating.drafts[.puck]!, selection: nil)
+        dictating.dictationAvailability = .available
+        dictating.dictationLevel = 0.7
+        window = composerWindow(dictating)
+        try export(window, as: "textbox-dictating")
+        window.close()
+
+        let unavailable = sampleModel(working: false)
+        unavailable.dictationAvailability = .unavailable("Speech-to-text is still loading.")
+        window = composerWindow(unavailable, micAvailable: false)
+        try export(window, as: "textbox-mic-unavailable")
+        window.close()
+    }
+
+    func testExportsTheButtonStyleInItsStates() throws {
+        func secondary(_ icon: LucideIcon, pressed: Bool = false, enabled: Bool = true) -> some View {
+            SecondaryIconButtonFace(isPressed: pressed) { LucideImage(icon, size: SecondaryIconButtonStyle.iconSize) }
+                .disabled(!enabled)
+        }
+        func send(pressed: Bool = false, enabled: Bool = true) -> some View {
+            SendIconButtonFace(isPressed: pressed) { LucideImage(.arrowUp, size: SecondaryIconButtonStyle.iconSize) }
+                .disabled(!enabled)
+        }
+        let view = VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                secondary(.paperclip)
+                secondary(.mic)
+                secondary(.micOff)
+                secondary(.mic, enabled: false)
+                send()
+            }
+            HStack(spacing: 12) {
+                secondary(.paperclip, pressed: true)
+                secondary(.mic, pressed: true)
+                secondary(.micOff, pressed: true)
+                send(pressed: true)
+                send(enabled: false)
+            }
+        }
+        .padding(24)
+        .background(Color(white: 0.05))
+        .environment(\.colorScheme, .dark)
+        let window = host(view, size: NSSize(width: 300, height: 140))
+        defer { window.close() }
+        try export(window, as: "button-states")
     }
 
     private func host<Content: View>(_ content: Content, size: NSSize) -> NSWindow {

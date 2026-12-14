@@ -12,6 +12,7 @@ enum LucideIcon: String, CaseIterable {
     case arrowDown = "arrow-down"
     case arrowDownToLine = "arrow-down-to-line"
     case arrowRight = "arrow-right"
+    case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
     case badgeCheck = "badge-check"
     case check = "check"
@@ -31,6 +32,7 @@ enum LucideIcon: String, CaseIterable {
     case ellipsis = "ellipsis"
     case externalLink = "external-link"
     case fastForward = "fast-forward"
+    case file = "file"
     case fileText = "file-text"
     case folder = "folder"
     case folderOpen = "folder-open"
@@ -87,6 +89,7 @@ enum LucideIcon: String, CaseIterable {
     case squarePen = "square-pen"
     case squareTerminal = "square-terminal"
     case terminal = "terminal"
+    case ticket = "ticket"
     case trash = "trash"
     case triangleExclamationPoint = "triangle-exclamation-point"
     case video = "video"
@@ -109,6 +112,10 @@ enum LucideIcon: String, CaseIterable {
         case .arrowRight: // arrows/arrow-right
             return [
                 .path("M5 12H19M12 19L19 12L12 5"),
+            ]
+        case .arrowUp: // arrows/arrow-up
+            return [
+                .path("M19 12L12 5L5 12M12 5V19"),
             ]
         case .arrowUpRight: // arrows/arrow-up-right
             return [
@@ -191,6 +198,10 @@ enum LucideIcon: String, CaseIterable {
         case .fastForward: // arrows/skip-forward
             return [
                 .path("M21 4V20M6.029 4.28502C5.72551 4.10292 5.37913 4.00462 5.02523 4.00016C4.67133 3.99569 4.32259 4.08522 4.0146 4.2596C3.70661 4.43398 3.45041 4.68697 3.27216 4.99274C3.09391 5.2985 3 5.64609 3 6.00002V18C3 18.3539 3.09391 18.7015 3.27216 19.0073C3.45041 19.3131 3.70661 19.5661 4.0146 19.7404C4.32259 19.9148 4.67133 20.0043 5.02523 19.9999C5.37913 19.9954 5.72551 19.8971 6.029 19.715L16.026 13.717C16.3228 13.5397 16.5685 13.2885 16.7393 12.9879C16.91 12.6873 16.9999 12.3476 17.0002 12.0019C17.0005 11.6562 16.9112 11.3163 16.741 11.0154C16.5708 10.7145 16.3255 10.4628 16.029 10.285L6.029 4.28502Z"),
+            ]
+        case .file: // documents/file
+            return [
+                .path("M14 2H6C5.46957 2 4.96086 2.21072 4.58579 2.58579C4.21071 2.96086 4 3.46957 4 4V20C4 20.5304 4.21071 21.0391 4.58579 21.4142C4.96086 21.7893 5.46957 22 6 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V8M14 2C14.3166 1.99949 14.6301 2.06161 14.9225 2.18277C15.215 2.30394 15.4806 2.48176 15.704 2.706L19.292 6.294C19.5168 6.51751 19.6952 6.78335 19.8167 7.07616C19.9382 7.36898 20.0005 7.68297 20 8M14 2V7C14 7.26522 14.1054 7.51957 14.2929 7.70711C14.4804 7.89464 14.7348 8 15 8L20 8"),
             ]
         case .fileText: // documents/file-text
             return [
@@ -424,6 +435,12 @@ enum LucideIcon: String, CaseIterable {
         case .terminal: // code/terminal
             return [
                 .path("M12 19H20M4 17L10 11L4 5"),
+            ]
+        case .ticket: // money/tag
+            return [
+                .filled(.path("M7.5 8C7.77614 8 8 7.77614 8 7.5C8 7.22386 7.77614 7 7.5 7C7.22386 7 7 7.22386 7 7.5C7 7.77614 7.22386 8 7.5 8Z")),
+                .path("M12.586 2.586C12.211 2.2109 11.7024 2.00011 11.172 2H4C3.46957 2 2.96086 2.21071 2.58579 2.58579C2.21071 2.96086 2 3.46957 2 4V11.172C2.00011 11.7024 2.2109 12.211 2.586 12.586L11.29 21.29C11.7445 21.7416 12.3592 21.9951 13 21.9951C13.6408 21.9951 14.2555 21.7416 14.71 21.29L21.29 14.71C21.7416 14.2555 21.9951 13.6408 21.9951 13C21.9951 12.3592 21.7416 11.7445 21.29 11.29L12.586 2.586Z"),
+                .path("M7.5 8C7.77614 8 8 7.77614 8 7.5C8 7.22386 7.77614 7 7.5 7C7.22386 7 7 7.22386 7 7.5C7 7.77614 7.22386 8 7.5 8Z"),
             ]
         case .trash: // tools/trash
             return [

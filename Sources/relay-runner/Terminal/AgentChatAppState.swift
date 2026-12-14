@@ -50,6 +50,23 @@ extension AppState {
         }
         agentChat.promptTerminal = { [weak self] agent in self?.liveSession(of: agent) }
         agentChat.start { [weak self] in self?.agentChatSessions ?? [] }
+        // RR-633: the text box's mic dictates through the session's own
+        // speech engine, which writes nothing to the voice pipe meanwhile.
+        agentChat.dictationSource = { [weak self] in
+            guard let self else { return (nil, "Speech-to-text is not running.") }
+            return Self.chatDictationSource(microphoneGranted: self.permissions.microphone == .granted,
+                                            engine: self.sttEngine)
+        }
+    }
+
+    /// The engine the chat dictates with, or why there is none.
+    static func chatDictationSource(microphoneGranted: Bool, engine: STTEngine?)
+        -> (source: AgentChatDictationSource?, reason: String?) {
+        guard microphoneGranted else {
+            return (nil, "Relay Runner needs microphone access. Turn it on in System Settings, Privacy & Security, Microphone.")
+        }
+        guard let engine else { return (nil, "Speech-to-text is not running.") }
+        return (engine, nil)
     }
 
     /// RR-636: the agent's live session, whose terminal its cards answer through.

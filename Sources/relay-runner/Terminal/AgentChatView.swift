@@ -96,10 +96,13 @@ struct AgentChatPanel: View {
         .onDisappear {
             if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
             pasteMonitor = nil
+            model.stopDictation()
         }
         .onChange(of: focusRequest) { _, _ in composerFocused = true }
         .onChange(of: canMessage) { _, _ in installPasteMonitor() }
         .onChange(of: agent) { _, _ in
+            // The words heard so far stay in the previous agent's box.
+            model.stopDictation()
             installPasteMonitor()
             follow.isFollowing = true
             follow.hasUnseen = false
@@ -224,7 +227,7 @@ struct AgentChatPanel: View {
     private var files: [AgentChatAttachment] { model.attachments[agent] ?? [] }
 
     private var canSend: Bool {
-        canMessage && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty)
+        AgentChatComposerLayout.canSend(canMessage: canMessage, draft: draft, attachmentCount: files.count)
     }
 
     private var placeholder: String {
@@ -258,66 +261,148 @@ struct AgentChatPanel: View {
         return true
     }
 
+    private var isDictating: Bool { model.dictation.isListening(for: agent) }
+
+    /// RR-633 (Figma B, B2, 05, 06): every control inside the box. The
+    /// paperclip on the left, the text (with any files above it), then the mic
+    /// and Send, all on the box's bottom line as the text grows upward.
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !files.isEmpty {
-                // The chips wrap onto more rows instead of scrolling sideways.
-                AgentChatFlowLayout(spacing: 6) {
-                    ForEach(files) { file in
-                        AgentChatAttachmentChip(name: file.name) { model.removeAttachment(file.id, from: agent) }
-                            .transition(.relayElement)
-                    }
-                }
+        HStack(alignment: .bottom, spacing: AgentChatComposerLayout.textSpacing) {
+            Button {
+                chooseFiles { urls in model.attach(urls, to: agent) }
+            } label: {
+                LucideImage(.paperclip, size: SecondaryIconButtonStyle.iconSize)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                ProgramIconButton(icon: .paperclip, help: "Attach files", isEnabled: canMessage) {
-                    chooseFiles { urls in model.attach(urls, to: agent) }
-                }
-                .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
-                TextField(
-                    placeholder,
-                    text: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
-                    prompt: Text(""),
-                    axis: .vertical
-                )
-                .appPlaceholder(placeholder, when: draft.isEmpty)
-                .textFieldStyle(.plain)
-                .font(AppTypography.font(.field))
-                .foregroundStyle(ProgramBoardStyle.primaryText)
-                .lineLimit(1...AgentChatLayout.composerMaxLines)
-                .padding(.horizontal, GraphicalTheme.spaceS)
-                .padding(.vertical, 8)
-                .frame(minHeight: ProgramTicketPanelStyle.compactFieldHeight)
-                .background(ProgramTicketFieldBackground(isFocused: composerFocused))
-                .focused($composerFocused)
-                .disabled(!canMessage)
-                .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-                    pickWithNumberKey(press.characters) ? .handled : .ignored
-                }
-                .onKeyPress(.return, phases: .down) { press in
-                    // Return sends; Shift-Return adds a new line.
-                    switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
-                    case .send: send()
-                    case .insertNewline: model.drafts[agent] = draft + "\n"
-                    }
-                    return .handled
-                }
-                .accessibilityLabel("Message \(agent.name)")
-                ZStack {
-                    if isWorking {
-                        ProgramIconButton(icon: .square, help: "Stop \(agent.name)") { model.stop(agent) }
-                            .transition(.relayReplacing(.element))
+            .buttonStyle(.secondaryIcon)
+            .disabled(!canMessage)
+            .notchHint("Attach files")
+            .accessibilityLabel("Attach files")
+            VStack(alignment: .leading, spacing: 10) {
+                if !files.isEmpty {
+                    // The chips wrap onto more rows instead of scrolling sideways.
+                    AgentChatFlowLayout(spacing: 8) {
+                        ForEach(files) { file in
+                            AgentChatAttachmentChip(file: file) { model.removeAttachment(file.id, from: agent) }
+                                .transition(.relayElement)
+                        }
                     }
                 }
-                .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
-                ProgramIconButton(icon: .arrowRight, help: "Send", isEnabled: canSend) { send() }
-                    .frame(height: ProgramTicketPanelStyle.compactFieldHeight)
+                field
             }
+            .padding(.top, AgentChatComposerLayout.textTopInset)
+            .padding(.bottom, AgentChatComposerLayout.textBottomInset)
+            .frame(maxWidth: .infinity, minHeight: SecondaryIconButtonStyle.size, alignment: .leading)
+            actions
         }
+        .padding(AgentChatComposerLayout.padding)
+        .background(
+            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
+                .fill(Color.black.opacity(0.5))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(composerFocused ? 0.16 : 0.08), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .animation(RelayMotion.hover, value: composerFocused)
         .frame(maxWidth: AgentChatLayout.columnMaxWidth)
         .frame(maxWidth: .infinity)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: files.map(\.id))
+    }
+
+    private var field: some View {
+        TextField(
+            placeholder,
+            text: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
+            prompt: Text(""),
+            axis: .vertical
+        )
+        .appPlaceholder(placeholder, when: draft.isEmpty)
+        .textFieldStyle(.plain)
+        .font(AgentChatComposerLayout.font)
+        .foregroundStyle(ProgramBoardStyle.primaryText)
+        .lineLimit(1...AgentChatLayout.composerMaxLines)
+        .focused($composerFocused)
+        .disabled(!canMessage)
+        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+            pickWithNumberKey(press.characters) ? .handled : .ignored
+        }
+        .onKeyPress(.return, phases: .down) { press in
+            // Return sends; Shift-Return adds a new line.
+            switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
+            case .send: send()
+            case .insertNewline: model.drafts[agent] = draft + "\n"
+            }
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            // Esc while dictating stops it; the words stay in the box.
+            guard isDictating else { return .ignored }
+            model.stopDictation()
+            return .handled
+        }
+        .accessibilityLabel("Message \(agent.name)")
+    }
+
+    private var actions: some View {
+        HStack(spacing: AgentChatComposerLayout.actionSpacing) {
+            if isDictating {
+                AgentChatListeningIndicator(model: model)
+                    .transition(.relayElement)
+            }
+            if isWorking {
+                Button { model.stop(agent) } label: {
+                    LucideImage(.square, size: SecondaryIconButtonStyle.iconSize)
+                }
+                .buttonStyle(.secondaryIcon)
+                .notchHint("Stop \(agent.name)")
+                .accessibilityLabel("Stop \(agent.name)")
+                .transition(.relayElement)
+            }
+            micButton
+            Button { send() } label: {
+                LucideImage(.arrowUp, size: SecondaryIconButtonStyle.iconSize)
+            }
+            .buttonStyle(.sendIcon)
+            .disabled(!canSend)
+            .notchHint("Send")
+            .accessibilityLabel("Send")
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isDictating)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
+    }
+
+    /// Tap to talk: Relay's speech-to-text fills the box, never sends.
+    private var micButton: some View {
+        let reason = AgentChatComposerLayout.micUnavailableReason(
+            canMessage: canMessage, agentName: agent.name,
+            dictating: isDictating, availability: model.dictationAvailability
+        )
+        return Button {
+            model.toggleDictation(for: agent, selection: composerSelection())
+            composerFocused = true
+        } label: {
+            RelaySwap(isDictating) { dictating in
+                LucideImage(dictating ? .micOff : .mic, size: SecondaryIconButtonStyle.iconSize)
+            }
+        }
+        .buttonStyle(.secondaryIcon)
+        .disabled(reason != nil)
+        // A disabled button takes no hover, so its container says why.
+        .padding(0.5)
+        .contentShape(Rectangle())
+        .help(reason ?? "")
+        .notchHint(reason == nil ? (isDictating ? "Stop dictating" : "Tap to talk") : "")
+        .accessibilityLabel(isDictating ? "Stop dictating" : "Tap to talk")
+        .accessibilityHint(reason ?? "")
+    }
+
+    /// Where the cursor is in the text box, as a UTF-16 range of the draft;
+    /// nil (the end) when the box does not have the keyboard.
+    private func composerSelection() -> NSRange? {
+        guard composerFocused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+              editor.string == draft else { return nil }
+        return editor.selectedRange()
     }
 
     /// Command-V in the text box attaches copied files or a copied image;
@@ -427,7 +512,44 @@ struct AgentChatRow: View, Equatable {
         .accessibilityLabel("You: \(message.text)")
     }
 
+    @ViewBuilder
     private var agent: some View {
+        if let media = message.media { mediaRow(media) } else { reply }
+    }
+
+    /// RR-635: an image, GIF, video or snippet the agent sent. The caption
+    /// leads the meta line, as in the design, unless it is too long for one.
+    private func mediaRow(_ media: AgentChatMedia) -> some View {
+        let caption = Self.captionInMeta(media)
+        return VStack(alignment: .leading, spacing: 5) {
+            if media.kind == .snippet {
+                AgentChatSnippetBubble(title: media.caption, language: media.language, text: message.text)
+                AgentChatLinkCards(text: message.text)
+            } else {
+                AgentChatMediaBubble(media: media)
+                if let long = media.caption, caption == nil {
+                    Text(long)
+                        .font(AppTypography.font(.body))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: AgentChatMediaBubble.width, alignment: .leading)
+                }
+            }
+            meta([caption, "\(agentName) · \(Self.time(message.date))"].compactMap { $0 }.joined(separator: " · "))
+        }
+        .padding(.trailing, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A media caption short enough for the meta line, else nil.
+    static func captionInMeta(_ media: AgentChatMedia) -> String? {
+        guard media.kind != .snippet, let caption = media.caption, caption.count <= 80,
+              !caption.contains(where: \.isNewline) else { return nil }
+        return caption
+    }
+
+    private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
             AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
                 .equatable()
@@ -437,6 +559,7 @@ struct AgentChatRow: View, Equatable {
                 .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
                                                        fill: BoardDarkSurfaceStyle.contentFill))
                 .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+            AgentChatLinkCards(text: message.text)
             meta("\(agentName) · \(Self.time(message.date))")
         }
         .padding(.trailing, 24)
@@ -471,7 +594,7 @@ struct AgentChatRow: View, Equatable {
 
     static func icon(_ kind: AgentChatMessage.StatusKind?) -> LucideIcon {
         switch kind {
-        case .ticket: return .kanban
+        case .ticket: return .ticket
         case .worker: return .gitBranch
         case .notice: return .info
         case .allowed: return .circleCheck
@@ -567,32 +690,35 @@ private struct AgentChatJumpButton: View {
     }
 }
 
+/// A file waiting in the text box (Figma 06): an image or file icon, its
+/// name and a remove button, on #212529 at 65%.
 private struct AgentChatAttachmentChip: View {
-    let name: String
+    let file: AgentChatAttachment
     let remove: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            LucideImage(.paperclip, size: 14)
-            Text(name)
-                .font(AppTypography.font(.label))
+        HStack(spacing: 8) {
+            LucideImage(AgentChatComposerLayout.isImage(file.url) ? .image : .file, size: 14)
+            Text(file.name)
+                .font(AppTypography.font(.label, size: 13))
+                .foregroundStyle(Color.white.opacity(0.85))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 220)
             Button(action: remove) {
                 LucideImage(.x, size: 12)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 16, height: 16)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.graphicalPress)
-            .notchHint("Remove \(name)")
-            .accessibilityLabel("Remove \(name)")
+            .notchHint("Remove \(file.name)")
+            .accessibilityLabel("Remove \(file.name)")
         }
         .foregroundStyle(ProgramBoardStyle.secondaryText)
-        .padding(.leading, 9)
-        .padding(.trailing, 5)
-        .frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 8).fill(BoardDarkSurfaceStyle.cardFill))
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(GraphicalTheme.neutral4.opacity(0.65)))
     }
 }
 

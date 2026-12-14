@@ -5245,6 +5245,14 @@ final class AppState {
         let control = RelaySessionControl(host: controlHost)
         // RR-588: images, GIFs and videos agents send the phone wait here.
         let media = RelayRemoteMedia()
+        // RR-635: the Mac's Agents chat shows what the phone's does.
+        media.stored = { [weak self] header, file in
+            guard let library = self?.agentChat.mediaLibrary,
+                  let filed = library.record(header, from: file) else { return }
+            DispatchQueue.main.async {
+                self?.agentChat.receiveMedia(filed.media, text: filed.text, agentSlug: header.agent)
+            }
+        }
         let commands = MainActor.assumeIsolated {
             RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
                              media: media)
@@ -5556,6 +5564,7 @@ final class AppState {
 
     private func runSTTPollPass() {
         sttPollPass?()
+        agentChat.syncDictation()
         updateSTTPollTimer()
     }
 

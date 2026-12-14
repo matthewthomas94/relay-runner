@@ -69,6 +69,10 @@ struct AgentChatTranscript: Equatable {
             // The same line twice in a row is one row.
             if let last = messages.last, last.role == .status, last.text == text { return false }
             append(AgentChatMessage(role: .status, text: text, date: date, status: kind))
+        case .media(let media, let text, let date):
+            // The same item twice is one row.
+            guard !messages.contains(where: { $0.media?.id == media.id }) else { return false }
+            append(AgentChatMessage(role: .agent, text: text ?? "", date: date, media: media))
         }
         return true
     }
@@ -126,10 +130,20 @@ final class AgentChatModel {
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
+    /// RR-633: tap to talk in the text box (`AgentChatDictation.swift`).
+    var dictation = AgentChatDictation()
+    var dictationAvailability: AgentChatDictationAvailability = .unavailable("Speech-to-text is not running.")
+    /// The microphone's level while dictating, 0 to 1.
+    var dictationLevel: Float = 0
+    /// The speech engine, or why there is none to dictate with.
+    @ObservationIgnored var dictationSource: () -> (source: AgentChatDictationSource?, reason: String?) = {
+        (nil, "Speech-to-text is not running.")
+    }
 
     @ObservationIgnored private let store: AgentChatStore
     @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
     @ObservationIgnored private let link: AgentChatLinking
+    @ObservationIgnored let mediaLibrary: AgentChatMediaLibrary
     @ObservationIgnored var now: () -> Date = Date.init
     /// The agent a frame or trace that names none belongs to.
     @ObservationIgnored var activeAgent: () -> SessionAgent? = { nil }
@@ -157,13 +171,16 @@ final class AgentChatModel {
     static let refreshInterval: TimeInterval = 0.5
 
     init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
-         link: AgentChatLinking = AgentChatLink()) {
+         link: AgentChatLinking = AgentChatLink(), mediaLibrary: AgentChatMediaLibrary = .standard) {
         self.store = store
+        self.mediaLibrary = mediaLibrary
         self.modeStore = modeStore
         self.link = link
         modes = modeStore.all()
         for agent in SessionAgent.allCases { transcripts[agent] = AgentChatTranscript(store.load(agent)) }
         link.onFrame = { [weak self] frame in self?.receive(frame) }
+        // Media the chats no longer show (older than the last 200 rows) goes.
+        mediaLibrary.prune(keeping: Set(transcripts.values.flatMap { $0.messages.compactMap { $0.media?.id } }))
     }
 
     deinit { timer?.invalidate() }
@@ -212,6 +229,8 @@ final class AgentChatModel {
         let text = (drafts[agent] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments[agent] ?? []
         guard !text.isEmpty || !files.isEmpty else { return false }
+        // What was dictated is in the text; nothing heard later is added.
+        if dictation.agent == agent { cancelDictation() }
         // RR-636: while a card waits, the text box answers it: "No, and tell
         // it what to do differently" then the message, or the question's own
         // free-text answer.
@@ -301,6 +320,14 @@ final class AgentChatModel {
         default:
             break
         }
+    }
+
+    /// RR-635: an image, GIF, video or snippet an agent sent, as a row in the
+    /// chat of the agent it names, else the active agent. Fed from the same
+    /// item the phone receives, once it is filed in the library.
+    func receiveMedia(_ media: AgentChatMedia, text: String?, agentSlug: String?) {
+        guard let agent = agentSlug.flatMap(SessionAgent.init(rawValue:)) ?? activeAgent() else { return }
+        apply(.media(media, text: text, date: now()), to: agent)
     }
 
     /// A public trace from the state socket, filed under the agent whose
@@ -479,7 +506,7 @@ extension AgentChatEvent {
     var date: Date {
         switch self {
         case .userTurn(_, _, _, let date), .finalMessage(_, let date), .spoken(_, _, let date),
-             .question(_, let date), .status(_, _, let date):
+             .question(_, let date), .status(_, _, let date), .media(_, _, let date):
             return date
         }
     }
