@@ -2641,6 +2641,31 @@ fn remote_mirror_is_sent_the_text_of_what_the_mac_speaks() {
     assert!(mirror.controls().is_empty() && mirror.audio().is_empty());
 }
 
+/// A reply to a typed turn reaches the chats as text and is never played or
+/// queued on the Mac (user, 2026-12-15).
+#[test]
+fn text_only_reply_is_mirrored_and_never_played() {
+    let h = Harness::new();
+    let mirror = FakeDevice::new("device-1");
+    h.coordinator.attach_remote_mirror(mirror.clone());
+    let command = h.command();
+
+    let intent = Arc::new(intent::build(reply("Typed reply.", &command)));
+    assert!(h.coordinator.show_text(intent.clone()));
+
+    assert!(h.queue().is_empty());
+    assert_eq!(
+        mirror.frames(),
+        [
+            json!({"kind": "final", "source": "orchestrator", "text": "Typed reply.",
+                "relay_command_seq": command.0, "spoken_by": "mac"})
+        ]
+    );
+    // The same final again is a duplicate, as for a played reply.
+    assert!(!h.coordinator.show_text(intent));
+    assert_eq!(mirror.frames().len(), 1);
+}
+
 /// `mirror`: "the Mac keeps speaking", also when the device refuses the text.
 #[test]
 fn remote_mirror_that_fails_never_stops_mac_speech() {

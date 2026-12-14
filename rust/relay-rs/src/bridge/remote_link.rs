@@ -18,6 +18,10 @@ use crate::remote::server::{Event, Server};
 /// `relay_remote.INPUT_SOURCE`.
 pub const INPUT_SOURCE: &str = "remote";
 
+/// The Mac's Agents chat as a bridge device (`AgentChatLink.deviceID`).
+/// What it sends is typed, so its replies are shown, not spoken.
+pub const MAC_CHAT_DEVICE_ID: &str = "mac-workspace-chat";
+
 /// `RemoteItem`: one utterance or mapped control token for the relay loop.
 #[derive(Clone, Debug)]
 pub struct RemoteItem {

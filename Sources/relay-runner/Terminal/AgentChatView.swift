@@ -485,34 +485,39 @@ struct AgentChatRow: View, Equatable {
 
     private var user: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            VStack(alignment: .leading, spacing: 8) {
-                if !message.text.isEmpty {
-                    Text(message.text)
-                        .font(AppTypography.font(.body))
-                        .foregroundStyle(ProgramBoardStyle.primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                // The files sent with it, by name.
-                ForEach(Array((message.files ?? []).enumerated()), id: \.offset) { _, name in
-                    HStack(spacing: 6) {
-                        LucideImage(.paperclip, size: 14)
-                        Text(name)
-                            .font(AppTypography.font(.caption))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+            // Attached images show as previews, as an agent's do.
+            ForEach(message.sentImages ?? [], id: \.id) { AgentChatMediaBubble(media: $0) }
+            if !message.text.isEmpty || !otherFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !message.text.isEmpty {
+                        Text(message.text)
+                            .font(AppTypography.font(.body))
+                            .foregroundStyle(ProgramBoardStyle.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
-                    .foregroundStyle(ProgramBoardStyle.secondaryText)
+                    // The other files sent with it, by name.
+                    ForEach(Array(otherFiles.enumerated()), id: \.offset) { _, name in
+                        HStack(spacing: 6) {
+                            LucideImage(.paperclip, size: 14)
+                            Text(name)
+                                .font(AppTypography.font(.caption))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
+                                                       fill: BoardDarkSurfaceStyle.cardActiveFill))
+                .frame(maxWidth: AgentChatLayout.userBubbleMaxWidth, alignment: .trailing)
+                .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+                // RR-634 (Figma 04): a spoken message its agent has not taken yet.
+                .opacity(message.pending == true ? 0.6 : 1)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
-                                                   fill: BoardDarkSurfaceStyle.cardActiveFill))
-            .frame(maxWidth: AgentChatLayout.userBubbleMaxWidth, alignment: .trailing)
-            .modifier(AgentChatCopyable(text: message.text, copied: $copied))
-            // RR-634 (Figma 04): a spoken message its agent has not taken yet.
-            .opacity(message.pending == true ? 0.6 : 1)
+            AgentChatLinkCards(text: message.text)
             meta(message.userMeta(time: Self.time(message.date)))
                 .opacity(message.pending == true ? 0.6 : 1)
         }
@@ -520,6 +525,12 @@ struct AgentChatRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("You: \(message.text)")
+    }
+
+    /// The files sent with a message of the user's that are not previewed.
+    private var otherFiles: [String] {
+        let previewed = Set((message.sentImages ?? []).map(\.filename))
+        return (message.files ?? []).filter { !previewed.contains($0) }
     }
 
     @ViewBuilder

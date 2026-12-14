@@ -334,6 +334,43 @@ pub fn session_key_for_command(
     String::new()
 }
 
+/// Whether a Relay command was typed in the Mac's Agents chat, from the
+/// shared command ledger. Its replies are shown in the chat and never spoken
+/// (user, 2026-12-15: only a spoken message gets a spoken reply).
+pub fn command_was_typed(
+    command_seq: Option<i64>,
+    command_id: Option<&str>,
+    state_path: &str,
+) -> bool {
+    let (Some(seq), Some(id)) = (command_seq, command_id.filter(|id| !id.is_empty())) else {
+        return false;
+    };
+    let state = read_json_file(state_path);
+    let typed = |entry: &Dict| {
+        entry
+            .get("relay_command_id")
+            .is_some_and(|value| value.is_str(id))
+            && entry
+                .get("relay_command_seq")
+                .is_some_and(|value| json::py_eq(value, &Value::Int(seq)))
+            && entry
+                .get("device_id")
+                .is_some_and(|value| value.is_str(super::remote_link::MAC_CHAT_DEVICE_ID))
+    };
+    if typed(&state) {
+        return true;
+    }
+    state
+        .get("session_commands")
+        .and_then(Value::as_dict)
+        .is_some_and(|sessions| {
+            sessions
+                .iter()
+                .filter_map(|(_, entry)| entry.as_dict())
+                .any(typed)
+        })
+}
+
 /// The keyword arguments of `_queue_tts_text`, with its defaults.
 #[derive(Clone, Debug)]
 pub struct TtsOptions {
@@ -508,6 +545,7 @@ pub fn queue_tts_text(speech: &dyn Speech, raw: &str, options: TtsOptions) -> bo
         && command_seq.is_some()
         && command_id.is_some())
     .then(|| "final".to_string());
+    let text_only = command_was_typed(command_seq, command_id.as_deref(), &options.state_path);
     speech.submit_text(SpeechText {
         text,
         display_text: display_preview,
@@ -527,7 +565,12 @@ pub fn queue_tts_text(speech: &dyn Speech, raw: &str, options: TtsOptions) -> bo
         realization_decision: options.realization_decision,
         suppression_reason: options.suppression_reason,
         session_key,
-        waiting_playback_kind,
+        waiting_playback_kind: if text_only {
+            None
+        } else {
+            waiting_playback_kind
+        },
+        text_only,
     })
 }
 
@@ -941,6 +984,56 @@ mod tests {
         }
         assert_eq!(sent[0].source, "messenger");
         assert_eq!(sent[1].source, "lifecycle");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Replies to a message typed in the Mac's Agents chat are shown, never
+    /// spoken; a spoken turn's replies still are (user, 2026-12-15).
+    #[test]
+    fn replies_to_a_chat_typed_command_are_text_only() {
+        let folder =
+            std::env::temp_dir().join(format!("relay-rs-speech-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let state_path = folder.join("voice_command_state.json");
+        let speech = Recorded::default();
+        for (seq, device) in [
+            (
+                8,
+                r#", "input_source": "remote", "device_id": "mac-workspace-chat""#,
+            ),
+            (9, ""),
+        ] {
+            std::fs::write(
+                &state_path,
+                format!(
+                    r#"{{"relay_command_seq": {seq}, "relay_command_id": "cmd-{seq}"{device},
+                    "session_commands": {{"transport-sky": {{"relay_command_seq": {seq},
+                    "relay_command_id": "cmd-{seq}"{device}}}}}}}"#
+                ),
+            )
+            .unwrap();
+            assert!(queue_tts_text(
+                &speech,
+                &tagged_payload("Done.", None, seq, &format!("cmd-{seq}")),
+                TtsOptions {
+                    command_path: folder
+                        .join("voice_cmd_ready")
+                        .to_string_lossy()
+                        .into_owned(),
+                    state_path: state_path.to_string_lossy().into_owned(),
+                    source: "orchestrator".to_string(),
+                    kind: "final".to_string(),
+                    authoritative: true,
+                    ..TtsOptions::default()
+                },
+            ));
+        }
+        let sent = speech.0.lock().unwrap().clone();
+        assert!(sent[0].text_only);
+        assert_eq!(sent[0].waiting_playback_kind, None);
+        assert!(!sent[1].text_only);
+        assert_eq!(sent[1].waiting_playback_kind.as_deref(), Some("final"));
         let _ = std::fs::remove_dir_all(folder);
     }
 
