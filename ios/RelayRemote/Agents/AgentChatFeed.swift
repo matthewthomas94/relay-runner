@@ -211,10 +211,9 @@ struct AgentChatFeed: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .modifier(FeedGlass())
-                    // The playback beam in its purples, matching the dock's
-                    // Play (`playbackBeam`).
-                    .playbackBeam(active: waiting, cornerRadius: RelayMetrics.panelRadius,
-                                  lap: PlaybackBeam.replyLap, strength: 1)
+                    // The purple dot matrix runs round the reply Play will
+                    // play; the dock's buttons have no glow (user, 2026-12-14).
+                    .playbackBeam(active: waiting, cornerRadius: RelayMetrics.panelRadius)
                 // RR-617: a card per web link, its preview fetched by the Mac.
                 LinkCardList(text: message.text)
                 // "speaking" swaps in and out without the two lines overlapping.

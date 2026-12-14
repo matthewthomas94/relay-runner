@@ -1082,6 +1082,8 @@ struct RelayTerminalInputTracker: Equatable {
     private var pendingInputUnits: [InputUnit] = []
 
     var hasUnsubmittedInput: Bool { pendingByteCount > 0 }
+    /// Characters in the draft: how many Backspaces it takes to empty.
+    var pendingUnitCount: Int { pendingInputUnits.count }
 
     @discardableResult
     mutating func record(data: ArraySlice<UInt8>) -> Transition {
@@ -1421,6 +1423,12 @@ final class RelayVoiceCommandDelivery {
     private let queueIdentity = UUID()
     private var timer: DispatchSourceTimer?
     private var inputTracker = RelayTerminalInputTracker()
+    /// When the terminal draft last changed by the person's hand.
+    private var draftTypedAt: Date?
+    /// A voice prompt replaces a terminal draft nobody has touched for this
+    /// long, so text left in the composer never holds voice back; a draft
+    /// still being typed is left alone (user, 2026-12-14).
+    static let draftSupersedeDelay: TimeInterval = 1
     private var continuationInputBuffer: [[UInt8]]?
     private let continuationCancellationLock = NSLock()
     private var insertedContinuation: (id: String, cancelled: Bool, humanInput: [[UInt8]])?
@@ -1617,6 +1625,7 @@ final class RelayVoiceCommandDelivery {
                 return false
             }
             let transition = self.inputTracker.record(data: ArraySlice(bytes))
+            if transition != .none { self.draftTypedAt = recordedAt }
             self.recordUserInputTransition(transition, recordedAt: recordedAt)
             return true
         }
@@ -1651,6 +1660,7 @@ final class RelayVoiceCommandDelivery {
             let transition = inputTracker.record(data: ArraySlice(event))
             recordUserInputTransition(transition, recordedAt: now())
             send(ArraySlice(event))
+            draftTypedAt = now()
         }
     }
 
@@ -1834,7 +1844,12 @@ final class RelayVoiceCommandDelivery {
         guard let key = pendingCommandKey() else { return false }
         observeQueuedCommand(key)
         if inputTracker.hasUnsubmittedInput {
-            deferForTerminalDraft(key: key)
+            if let typedAt = draftTypedAt,
+               now().timeIntervalSince(typedAt) < Self.draftSupersedeDelay {
+                deferForTerminalDraft(key: key)
+            } else {
+                clearTerminalDraft(for: key)
+            }
             touchPendingCommand()
             return false
         }
@@ -2165,6 +2180,7 @@ final class RelayVoiceCommandDelivery {
         }
         bufferedManualInput = buffered.events.isEmpty ? nil : buffered
         guard replayedEventCount > 0 else { return }
+        draftTypedAt = now()
         recordDeliveryEvent(
             "manual_draft_restored",
             key: buffered.key,
@@ -2250,6 +2266,22 @@ final class RelayVoiceCommandDelivery {
     private func pendingCommandModificationDate() -> Date? {
         let attributes = try? fileManager.attributesOfItem(atPath: paths.command)
         return attributes?[.modificationDate] as? Date
+    }
+
+    /// Empties the composer so the voice prompt goes in on its own: Ctrl-K
+    /// and Ctrl-U clear the line either side of the cursor in Codex and
+    /// Claude, and Backspaces take any earlier lines of a longer draft. The
+    /// usual cleared-draft boundary then waits a moment before the prompt.
+    private func clearTerminalDraft(for key: RelayCommandKey) {
+        let pendingByteCount = inputTracker.pendingByteCount
+        send(ArraySlice([11, 21] + Array(repeating: UInt8(127), count: inputTracker.pendingUnitCount)))
+        recordDeliveryEvent(
+            "terminal_draft_superseded",
+            key: key,
+            fields: ["pending_byte_count": pendingByteCount]
+        )
+        let transition = inputTracker.record(data: ArraySlice([21]))
+        recordUserInputTransition(transition, recordedAt: now())
     }
 
     private func deferForTerminalDraft(key: RelayCommandKey) {

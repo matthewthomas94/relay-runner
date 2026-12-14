@@ -50,6 +50,18 @@ final class VoiceBeamTests: XCTestCase {
         XCTAssertGreaterThan(count, 500)
     }
 
+    /// The field's top edge frays like the agent card's orb: solid dots all
+    /// stay, faint ones all go, and in between some go and some stay.
+    func testFieldEdgeFraysLikeTheOrb() {
+        let fray = VoiceBeamField.fray
+        let cells = (0..<40).flatMap { col in (0..<40).map { (col, $0) } }
+        XCTAssertTrue(cells.allSatisfy { VoiceBeamField.keepsDot(value: fray.solid, column: $0.0, row: $0.1) })
+        XCTAssertFalse(cells.contains { VoiceBeamField.keepsDot(value: fray.gone, column: $0.0, row: $0.1) })
+        let midway = (fray.gone + fray.solid) / 2
+        let kept = cells.filter { VoiceBeamField.keepsDot(value: midway, column: $0.0, row: $0.1) }.count
+        XCTAssert((cells.count / 10..<cells.count * 9 / 10).contains(kept), "midway keeps \(kept) of \(cells.count)")
+    }
+
     func testListeningIsWarmAndSpeakingIsBlue() throws {
         let warm = try rgba(XCTUnwrap(screenField(micLevel: 1).renderedParticleImage)).totals
         XCTAssertGreaterThan(Double(warm.r), Double(warm.b) * 1.4, "White core included")
