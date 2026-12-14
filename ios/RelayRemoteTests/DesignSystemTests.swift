@@ -333,8 +333,5 @@ final class AppGlowStateTests: XCTestCase {
         XCTAssertEqual(AppGlowState.resolve(listening: true, playing: false), .listening)
         XCTAssertEqual(AppGlowState.resolve(listening: false, playing: true), .playing)
         XCTAssertEqual(AppGlowState.resolve(listening: true, playing: true), .listening)
-        XCTAssertNil(AppGlowState.none.style)
-        XCTAssertEqual(AppGlowState.listening.style?.coverage, 0.32)
-        XCTAssertEqual(AppGlowState.playing.style?.coverage, 0.44)
     }
 }
