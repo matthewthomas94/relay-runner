@@ -92,7 +92,7 @@ struct TutorialScreen: View {
     var onSkip: (() -> Void)?
     var actions = TutorialActions()
     /// Debug only: draws a glow here, where the app root has no voice to follow.
-    var sampleGlow: DotFieldStyle?
+    var sampleGlow: AppGlowState?
 
     private var subtitle: String {
         if let problem { return problem.line }
@@ -102,7 +102,7 @@ struct TutorialScreen: View {
     var body: some View {
         ZStack {
             if let sampleGlow {
-                DotField(style: sampleGlow).ignoresSafeArea().allowsHitTesting(false)
+                VoiceBeam(state: sampleGlow, cornerRadius: 0, fullView: true).ignoresSafeArea()
             }
             OnboardingHeroLayout(hero: step.hero(talkMode: talkMode), onSkip: step == .allDone ? nil : onSkip,
                                  drawsBackground: false,
@@ -275,10 +275,10 @@ enum TutorialSample: String, CaseIterable {
         self == .play ? .init(seq: 1, skipping: []) : nil
     }
 
-    var glow: DotFieldStyle? {
+    var glow: AppGlowState? {
         switch self {
         case .release: return .listening
-        case .stop: return .playback
+        case .stop: return .playing
         default: return nil
         }
     }

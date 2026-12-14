@@ -82,7 +82,10 @@ struct SplashView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: finished)) { timeline in
                 let frame = SplashTimeline.frame(at: timeline.date.timeIntervalSince(start))
                 ZStack(alignment: .top) {
-                    DotField(style: .playback, reveal: frame.glow).opacity(frame.glowOpacity)
+                    // The desktop intro's field: the playing voice beam, fading up as it rises.
+                    VoiceBeam(state: frame.glow > 0 && frame.glowOpacity > 0 ? .playing : .none,
+                              cornerRadius: 0, fullView: true)
+                        .opacity(frame.glow * frame.glowOpacity)
                     HeroTextView(hero: Self.hero(frame))
                         .modifier(RelayHiddenModifier(hidden: frame.hidden))
                         .padding(.top, OnboardingHeroLayout<EmptyView, EmptyView>.heroTop)
