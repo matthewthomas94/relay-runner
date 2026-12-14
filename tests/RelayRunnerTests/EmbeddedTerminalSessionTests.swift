@@ -2195,6 +2195,43 @@ final class RelayVoiceCommandDeliveryTests: XCTestCase {
         XCTAssertFalse(feedback.contains("manual"))
     }
 
+    /// A draft nobody has touched for a second is cleared out of the composer
+    /// and the voice prompt goes in on its own (user, 2026-12-14).
+    func testVoiceReplacesAnIdleTerminalDraft() throws {
+        for provider in ["codex", "claude"] {
+            let fixture = try makeFixture()
+            try "Do the work\n".write(to: fixture.command, atomically: true, encoding: .utf8)
+            let metadata = "{\"provider\":\"\(provider)\",\"relay_command_id\":\"cmd-1\",\"relay_command_seq\":1}"
+            try metadata.write(to: fixture.metadata, atomically: true, encoding: .utf8)
+            try metadata.write(to: fixture.commandState, atomically: true, encoding: .utf8)
+            var currentTime = Date(timeIntervalSince1970: 200)
+            var sent: [[UInt8]] = []
+            let delivery = RelayVoiceCommandDelivery(
+                paths: fixture.paths,
+                send: { sent.append(Array($0)) },
+                schedule: { _, _, _ in },
+                isRunning: { true },
+                now: { currentTime }
+            )
+            XCTAssertTrue(delivery.recordUserInput(ArraySlice(Array("left over".utf8))), provider)
+
+            currentTime = Date(timeIntervalSince1970: 200.5)
+            XCTAssertFalse(delivery.claimAndSendIfPossible(), provider)
+            XCTAssertEqual(sent, [], "a draft still being typed is left alone")
+
+            currentTime = Date(timeIntervalSince1970: 201.2)
+            XCTAssertFalse(delivery.claimAndSendIfPossible(), provider)
+            XCTAssertEqual(sent, [[11, 21] + Array(repeating: 127, count: 9)], provider)
+
+            currentTime = Date(timeIntervalSince1970: 201.6)
+            XCTAssertTrue(delivery.claimAndSendIfPossible(), provider)
+            XCTAssertEqual(sent.last.map { String(decoding: $0, as: UTF8.self) }, "Do the work", provider)
+            let events = try String(contentsOf: fixture.deliveryEvents)
+            XCTAssertTrue(events.contains(#""event":"terminal_draft_superseded""#), provider)
+            XCTAssertFalse(events.contains("left over"), provider)
+        }
+    }
+
     func testManualReturnPublishesExactAppOwnedBoundaryForBothProviders() throws {
         for provider in ["codex", "claude"] {
             let fixture = try makeFixture()
