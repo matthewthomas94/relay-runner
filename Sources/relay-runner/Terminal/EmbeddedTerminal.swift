@@ -4517,6 +4517,7 @@ struct WorkspaceTerminalPanel: View {
             select: { appState.selectPMTab($0) },
             close: { appState.stopPMTab($0) },
             add: { appState.openPMTab(agent: $0) },
+            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs,
             mode: mode,
             setMode: { appState.setTerminalPanelMode($0) }
         ) {
@@ -4532,6 +4533,8 @@ struct WorkspaceTerminalPanel: View {
                     workingDirectory: session.workingDirectory,
                     focusRequest: appState.agentChatFocusRequest,
                     chooseFiles: { appState.chooseChatAttachments(completion: $0) },
+                    startAgent: { appState.startChatAgent() },
+                    cancelRecording: { appState.cancelChatRecording(for: appState.terminalPanelAgent) },
                     switchToTerminal: { appState.setTerminalPanelMode(.terminal) }
                 )
             } terminal: { hidesInput in
@@ -4561,7 +4564,8 @@ struct WorkspaceTerminalPanel: View {
     static func unavailableReason(_ phase: EmbeddedTerminalSession.Phase, agent: SessionAgent) -> String? {
         switch phase {
         case .running: return nil
-        case .preparing, .starting: return "\(agent.name) is starting"
+        // RR-634 (Figma 02): the box reads "Starting George…" until it is ready.
+        case .preparing, .starting: return "Starting \(agent.name)…"
         default: return "\(agent.name) is not running"
         }
     }
