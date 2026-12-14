@@ -169,7 +169,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelShortcut.workspace.title, "Workspace")
         XCTAssertEqual(SessionWheelShortcut.settings.title, "Settings")
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
-        XCTAssertEqual(SessionWheelSessionSlot.title, "Terminal")
+        XCTAssertEqual(SessionWheelSessionSlot.title, "Agents")
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
         XCTAssertEqual(SessionWheelIntensity.slot, 1)
         model.refresh(sessions: [session("a")])
@@ -180,7 +180,7 @@ final class SessionWheelTests: XCTestCase {
     /// RR-613: every slice is hit, hovered and named where it is drawn, and
     /// nowhere else; its centre and both sides of it, at every radius.
     func testEachSliceIsHitWhereItIsDrawn() {
-        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
+        let names = ["Open agents tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
         for slot in 0..<geometry.slotCount {
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.segmentInnerRadius,
                                            outerRadius: geometry.segmentOuterRadius).path(in: bounds)
@@ -209,7 +209,7 @@ final class SessionWheelTests: XCTestCase {
     /// diagonal and both sides of it up to the vertical and horizontal gaps
     /// through the hub, which belong to the quadrants either side.
     func testEachQuadrantIsHitAtItsCentreAndNearBothEdges() {
-        let names = ["Open terminal tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
+        let names = ["Open agents tab", "Open settings tab", "Open notetaker tab", "Open workspace tab"]
         // Screen angles clockwise from straight up: each quadrant's anticlockwise edge.
         let edges: [CGFloat] = [0, .pi / 2, .pi, 3 * .pi / 2]
         let near = (geometry.segmentGap / 2 + 3) / geometry.segmentInnerRadius
@@ -711,8 +711,8 @@ final class SessionWheelTests: XCTestCase {
         }
         let model = SessionWheelModel()
         openSessionSubmenu(model)
-        XCTAssertEqual(model.hoverDescriptor(at: geometry.position(slot: sessionSlot, radius: 119)), "Open terminal tab")
-        XCTAssertEqual(SessionWheelSessionSlot.title, "Terminal")
+        XCTAssertEqual(model.hoverDescriptor(at: geometry.position(slot: sessionSlot, radius: 119)), "Open agents tab")
+        XCTAssertEqual(SessionWheelSessionSlot.title, "Agents")
         let source = try? String(contentsOfFile: #filePath
             .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
                                   with: "Sources/relay-runner/Board/SessionWheelModel.swift"), encoding: .utf8)
@@ -1100,7 +1100,7 @@ final class SessionWheelTests: XCTestCase {
             model.hover(at: point)
             return model.hoverDescriptor(at: point)
         }
-        XCTAssertEqual(hint(slot: sessionSlot), "Open terminal tab", "RR-521: also with no session running")
+        XCTAssertEqual(hint(slot: sessionSlot), "Open agents tab", "RR-521: also with no session running")
         XCTAssertEqual(hint(slot: SessionWheelShortcut.workspace.rawValue), "Open workspace tab")
         XCTAssertEqual(hint(slot: SessionWheelShortcut.noteTaker.rawValue), "Open notetaker tab")
         let settings = SessionWheelShortcut.settings.rawValue
@@ -1128,7 +1128,7 @@ final class SessionWheelTests: XCTestCase {
                             offset: geometry.actionOffset(SessionWheelNoteAction.recording.rawValue)), "Start new note")
 
         // RR-521: the session slot never starts a session, so its hint never changes.
-        XCTAssertEqual(hint(slot: sessionSlot), "Open terminal tab")
+        XCTAssertEqual(hint(slot: sessionSlot), "Open agents tab")
         model.hover(at: labelPoint(0))
         XCTAssertEqual(model.hoverDescriptor(at: labelPoint(0)), "Start Puck")
         model.startUnavailableReason = "Finish notes first"
@@ -1136,7 +1136,7 @@ final class SessionWheelTests: XCTestCase {
         model.startUnavailableReason = nil
         model.refresh(sessions: [.init(id: "a", name: "general")])
         mockupAgents(model)
-        XCTAssertEqual(hint(slot: sessionSlot), "Open terminal tab")
+        XCTAssertEqual(hint(slot: sessionSlot), "Open agents tab")
         model.hover(at: labelPoint(0))
         XCTAssertEqual(model.hoverDescriptor(at: labelPoint(0)), "Puck active")
         model.hover(at: labelPoint(1))
@@ -1153,7 +1153,7 @@ final class SessionWheelTests: XCTestCase {
         let outside = CGPoint(x: -30, y: -30)
         model.hover(at: outside)
         XCTAssertNil(model.hoverDescriptor(at: outside))
-        for hint in ["Open terminal tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake", "Adjust particle intensity"] {
+        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake", "Adjust particle intensity"] {
             XCTAssertTrue(NotchHoverDescriptor.isValid(hint), hint)
         }
     }

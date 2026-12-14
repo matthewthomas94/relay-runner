@@ -1263,7 +1263,7 @@ final class AppState {
             return true
         }
         keepAwake.onStateChange = { [weak self] previous, next in self?.keepAwakeStateChanged(from: previous, to: next) }
-        // RR-521: the session slot only opens Workspace on the Terminal tab;
+        // RR-521: the session slot only opens Workspace on the Agents tab;
         // its submenu starts, switches to and stops the four agents.
         sessionWheel.openTerminal = { [weak self] in
             guard let self, self.allowsAppShellAccess else { return }

@@ -14,7 +14,7 @@ The wheel has four segments, diagonal quadrants with the gaps between them runni
 vertically and horizontally through the centre (RR-615). Clockwise they are the session,
 **Terminal**, at the top right, then **Settings** at the bottom right, **Notetaker** at
 the bottom left and **Workspace** at the top left. Every icon stays upright. Terminal is drawn with the terminal icon: it opens Workspace on the
-Terminal tab and never starts a session. Its submenu is a ring of the four agents,
+Agents tab and never starts a session. Its submenu is a ring of the four agents,
 centred outside it, each cell showing only the agent's name: clicking a name starts a
 stopped agent or switches to a running one. The wheel does not stop agents; Relay
 App's `stop_agent` and the Workspace's terminal tabs do. There is no project picker,
@@ -105,7 +105,7 @@ registered project.
     Relay Remote start without `agent`, the double-tap session prompt and the
     Notetaker hand-off they lead to start the most recently active agent, or Puck
     if none has run. The conversation saved before agents existed is Puck's.
-- Click **Terminal** to open Workspace on the Terminal tab, whether or not a session
+- Click **Agents** to open Workspace on the Agents tab, whether or not a session
   is running; with none running it shows its normal empty state. Its VoiceOver label
   names the active agent. The wheel stays open.
 

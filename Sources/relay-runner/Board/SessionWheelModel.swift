@@ -93,9 +93,9 @@ enum SessionWheelShortcut: Int, CaseIterable {
 }
 
 /// RR-521: the one session slot always reads Terminal and opens Workspace on
-/// the Terminal tab; agents start and switch from its submenu.
+/// the Agents tab; agents start and switch from its submenu.
 enum SessionWheelSessionSlot {
-    static let title = "Terminal"
+    static let title = "Agents"
     static let symbol: LucideIcon = .squareTerminal
 }
 
@@ -572,7 +572,7 @@ final class SessionWheelModel {
         }
         guard let hoveredSlot else { return nil }
         if let shortcut = shortcut(at: hoveredSlot) { return shortcut.hoverAction }
-        return isHoveringSession ? "Open terminal tab" : nil
+        return isHoveringSession ? "Open agents tab" : nil
     }
     private var pointerOrigin: CGPoint = SessionWheelGeometry.center
     private var pointerActivated = false
