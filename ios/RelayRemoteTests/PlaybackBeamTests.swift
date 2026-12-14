@@ -3,81 +3,67 @@ import XCTest
 @testable import RelayRemote
 
 final class PlaybackBeamTests: XCTestCase {
-    /// The head goes once round the border every lap and wraps back to the start.
-    func testHeadWrapsOncePerLap() {
-        let lap = PlaybackBeam.replyLap
-        XCTAssertEqual(PlaybackBeam.head(at: 0, lap: lap), 0)
-        XCTAssertEqual(PlaybackBeam.head(at: lap / 4, lap: lap), 0.25, accuracy: 1e-9)
-        XCTAssertEqual(PlaybackBeam.head(at: lap * 0.999, lap: lap), 0.999, accuracy: 1e-9)
-        XCTAssertEqual(PlaybackBeam.head(at: lap, lap: lap), 0, accuracy: 1e-9)
-        XCTAssertEqual(PlaybackBeam.head(at: lap * 3.5, lap: lap), 0.5, accuracy: 1e-9)
-
-        // Across one lap it only ever moves forward, and wraps exactly once.
-        var wraps = 0
-        var last = PlaybackBeam.head(at: 1_000, lap: lap)
-        for frame in 1...Int(lap * PlaybackBeam.fps) {
-            let now = PlaybackBeam.head(at: 1_000 + Double(frame) / PlaybackBeam.fps, lap: lap)
-            XCTAssertTrue((0..<1).contains(now))
-            if now < last { wraps += 1 }
-            last = now
-        }
-        XCTAssertEqual(wraps, 1)
+    private func swells(time: Double) -> [Double] {
+        PlaybackBeam.swells(at: time).map(Double.init)
     }
 
-    /// Play's, the reply's and the talk button's laps differ, so they never run in step.
-    func testLapsDiffer() {
-        XCTAssertEqual(Set([PlaybackBeam.playLap, PlaybackBeam.replyLap, PlaybackBeam.talkLap]).count, 3)
-    }
-
-    /// The light is one unbroken stretch of the tripled border, even across its start point.
-    func testTrailNeverWraps() {
-        for head in stride(from: 0.0, to: 1, by: 0.01) {
-            let trim = PlaybackBeam.loopTrim(head: head, back: PlaybackBeam.tail, front: -PlaybackBeam.lead)
-            XCTAssertGreaterThanOrEqual(trim.from, 0)
-            XCTAssertLessThanOrEqual(trim.to, 1)
-            XCTAssertEqual(Double(trim.to - trim.from) * 3, PlaybackBeam.tail + PlaybackBeam.lead, accuracy: 1e-9)
+    /// The whole border glows: even where the swell ebbs each layer keeps
+    /// some of its opacity, and nowhere is it dark.
+    func testTheWholeBorderGlows() {
+        for time in stride(from: 0.0, to: 12, by: 0.7) {
+            let sampled = PlaybackBeam.swells(at: time)
+            XCTAssertEqual(sampled.count, PlaybackBeam.samples)
+            for swell in sampled {
+                XCTAssert((0...1).contains(swell))
+                XCTAssertGreaterThanOrEqual(PlaybackBeam.window(swell: Double(swell)), Double(PlaybackBeam.windowFloor))
+            }
         }
     }
 
-    /// Brightest at the head: it fades up just ahead of it and dies away down the tail.
-    func testBrightnessPeaksAtTheHead() {
-        XCTAssertEqual(PlaybackBeam.brightness(behind: 0, falloff: 2), 1)
-        XCTAssertEqual(PlaybackBeam.brightness(behind: -PlaybackBeam.lead, falloff: 2), 0)
-        XCTAssertEqual(PlaybackBeam.brightness(behind: PlaybackBeam.tail, falloff: 2), 0)
-        XCTAssertLessThan(PlaybackBeam.brightness(behind: PlaybackBeam.tail / 2, falloff: 3),
-                          PlaybackBeam.brightness(behind: PlaybackBeam.tail / 2, falloff: 1.6),
-                          "the line is shorter than the glow")
+    /// It undulates: at any moment some stretches swell and others ebb, not
+    /// one bright patch, and the pattern moves on over time.
+    func testTheGlowUndulatesRoundTheBorder() {
+        for time in stride(from: 0.0, to: 12, by: 0.9) {
+            let now = swells(time: time)
+            XCTAssertGreaterThan(now.max()! - now.min()!, 0.5, "uneven round the border at \(time)")
+            XCTAssertGreaterThan(now.filter { $0 > 0.5 }.count, PlaybackBeam.samples / 6,
+                                 "more than one small patch swells at \(time)")
+        }
+        XCTAssertGreaterThan(zip(swells(time: 0), swells(time: 1.3)).map { abs($0 - $1) }.max()!, 0.3)
     }
 
-    /// Inactive draws nothing and runs no timeline; Reduce Motion holds a
-    /// still glow; otherwise the light travels.
+    /// The pattern is the same at the start and end of the border, so no seam shows.
+    func testTheBorderClosesWithoutASeam() {
+        for time in [0.0, 2.2, 7.9] {
+            XCTAssertEqual(PlaybackBeam.swell(at: 0, time: time), PlaybackBeam.swell(at: 1, time: time), accuracy: 1e-9)
+        }
+    }
+
+    /// Inactive draws nothing and runs no timeline; Reduce Motion holds the
+    /// glow still; otherwise it moves.
     func testModes() {
         XCTAssertEqual(PlaybackBeam.mode(active: false, reduceMotion: false), .hidden)
         XCTAssertEqual(PlaybackBeam.mode(active: false, reduceMotion: true), .hidden)
         XCTAssertEqual(PlaybackBeam.mode(active: true, reduceMotion: true), .still)
-        XCTAssertEqual(PlaybackBeam.mode(active: true, reduceMotion: false), .travelling)
+        XCTAssertEqual(PlaybackBeam.mode(active: true, reduceMotion: false), .moving)
     }
 
-    /// Playback is the app's purples, listening its oranges.
-    func testPalettes() {
-        XCTAssertEqual(PlaybackBeam.Palette.playback, .init(line: RelayColor.accent2, glow: RelayColor.playing))
-        XCTAssertEqual(PlaybackBeam.Palette.listening, .init(line: RelayColor.brand, glow: RelayColor.listening))
-        let environment = EnvironmentValues()
-        for colour in [PlaybackBeam.Palette.playback.line, PlaybackBeam.Palette.playback.glow] {
-            let rgb = colour.resolve(in: environment)
-            XCTAssertGreaterThan(rgb.blue, rgb.red, "purple")
-            XCTAssertGreaterThan(rgb.blue, rgb.green, "purple")
+    /// Border Beam's playback blobs are blue-violets; the inner glow's are
+    /// its border's at 0.9 the size and 0.45 alpha.
+    func testBorderBeamPalette() {
+        for blob in PlaybackBeam.blobs {
+            let floats = blob.floats()
+            XCTAssertGreaterThan(floats[6], floats[4], "blue over red")
+            XCTAssertGreaterThan(floats[6], floats[5], "blue over green")
         }
-        for colour in [PlaybackBeam.Palette.listening.line, PlaybackBeam.Palette.listening.glow] {
-            let rgb = colour.resolve(in: environment)
-            XCTAssertGreaterThan(rgb.red, rgb.green, "orange")
-            XCTAssertGreaterThan(rgb.green, rgb.blue, "orange")
-        }
+        XCTAssertEqual(PlaybackBeam.strokeBlobs.count, PlaybackBeam.blobs.count * 8)
+        XCTAssertEqual(PlaybackBeam.innerBlobs[0], 63)
+        XCTAssertEqual(PlaybackBeam.innerBlobs[7], 0.45)
     }
 
-    /// The glow stays within about 10 pt of the edge, and the dock's buttons run at half strength.
-    func testReachAndStrength() {
-        XCTAssertLessThanOrEqual(PlaybackBeam.reach, 10)
-        XCTAssertEqual(PlaybackBeam.buttonStrength, 0.5)
+    /// Border Beam's 1 pt stroke, never past its own strength.
+    func testStrokeAndStrength() {
+        XCTAssertEqual(PlaybackBeam.borderWidth, 1)
+        XCTAssertLessThanOrEqual(PlaybackBeam.strength, 1)
     }
 }
