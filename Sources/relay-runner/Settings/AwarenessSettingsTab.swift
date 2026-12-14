@@ -9,7 +9,7 @@ struct AwarenessSettingsTab: View {
     var body: some View {
         SettingsStack {
             if stt.input_mode == "push_to_talk" || stt.input_mode == "caps_lock_toggle" {
-                SettingsSection("Activation") {
+                SettingsSection("Activation", titleSpacing: ActivationRowLayout.headingSpacing) {
                     if stt.input_mode == "push_to_talk" {
                         SettingsControlRow("Push-to-talk Key") {
                             KeyCaptureView(label: "Push-to-talk Key", showsLabel: false, value: $stt.push_to_talk_key)
@@ -21,7 +21,7 @@ struct AwarenessSettingsTab: View {
                         // RR-640: one key talks to agents, the other dictates.
                         // Changing either row flips both.
                         Group {
-                            SettingsControlRow(
+                            SettingsBottomAlignedControlRow(
                                 "Talk",
                                 description: Self.talkDescription(holdsToTalk: stt.holdsToTalk)
                             ) {
@@ -29,7 +29,7 @@ struct AwarenessSettingsTab: View {
                                     .notchHint("Choose talk keys")
                             }
                             SettingsDivider()
-                            SettingsControlRow(
+                            SettingsBottomAlignedControlRow(
                                 "Dictate",
                                 description: Self.dictateDescription(holdsToTalk: stt.holdsToTalk)
                             ) {
