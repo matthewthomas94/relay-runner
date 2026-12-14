@@ -201,12 +201,12 @@ struct SessionWheelView: View {
         let shortcut = menu.shortcut(at: index)
         // Tiles show only their icon; the title names the tile to VoiceOver and
         // the notch names the action a click takes. RR-521: the session tile
-        // always reads Terminal and never starts a session.
+        // always reads Agents and never starts a session.
         let title = shortcut?.title ?? SessionWheelSessionSlot.title
-        let sessionHint = "Open Workspace on the Terminal tab. Move outward to start or switch to an agent."
+        let sessionHint = "Open Workspace on the Agents tab. Move outward to start or switch to an agent."
         let presentation = ProgramBoardInteractionPresentation.resolve(
             surface: .projectCard,
-            // RR-521: the session tile is always Terminal, so a running
+            // RR-521: the session tile is always Agents, so a running
             // session doesn't light it; only hover (and a recording Note Taker) does.
             isSelected: shortcut == .noteTaker && model.notePhase.ownsForeground,
             isHovered: !menuMotion.motion.isAnimating && model.hoveredSlot == index, reduceMotion: reduceMotion

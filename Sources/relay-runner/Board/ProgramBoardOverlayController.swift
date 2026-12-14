@@ -1400,7 +1400,7 @@ final class ProgramBoardOverlayController {
     /// RR-609: where the window is and which tab it shows, for Relay App.
     var relayAppWindow: RelayAppWorkspaceWindow {
         guard isVisible, let panel else { return .init() }
-        let tab = lastSelectedTab == .systemSettings ? "settings" : lastSelectedTab.rawValue
+        let tab = lastSelectedTab == .systemSettings ? "settings" : (lastSelectedTab == .terminal ? "agents" : lastSelectedTab.rawValue)
         return .init(state: panel.presentation == .detached ? .detached : .docked, tab: tab)
     }
 

@@ -5,7 +5,7 @@ final class SessionWheelController {
     let model = SessionWheelModel()
     let haptics: SessionWheelHaptics
     var refresh: ((SessionWheelModel) -> Void)?
-    /// RR-521: the session slot opens Workspace on the Terminal tab and never starts a session.
+    /// RR-521: the session slot opens Workspace on the Agents tab and never starts a session.
     var openTerminal: (() -> Void)?
     /// RR-521: a session submenu click: start, switch to or stop an agent.
     var agentAction: ((SessionWheelAgentAction) -> Bool)?
