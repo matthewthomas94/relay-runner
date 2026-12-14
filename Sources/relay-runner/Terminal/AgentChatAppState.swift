@@ -1,0 +1,65 @@
+import Foundation
+
+/// RR-556: what the Workspace chat needs from the app: which agent's panel
+/// shows, each live session's state, and where keyboard focus goes.
+extension AppState {
+    /// The agent whose panel the Workspace terminal shows.
+    var terminalPanelAgent: SessionAgent { SessionAgent(context: activeContext) }
+
+    /// The selected agent's panel mode. Without a running session the panel
+    /// is the terminal's empty state, which has the Start control.
+    var terminalPanelMode: WorkspaceTerminalMode {
+        sessionRegistry.hasLiveSessions ? agentChat.mode(for: terminalPanelAgent) : .tui
+    }
+
+    func setTerminalPanelMode(_ mode: WorkspaceTerminalMode) {
+        guard sessionRegistry.hasLiveSessions else { return }
+        agentChat.setMode(mode, for: terminalPanelAgent)
+        focusTerminalPanel()
+    }
+
+    /// Command-J: the chat instead of the terminal, or the reverse.
+    func toggleTerminalMode() {
+        setTerminalPanelMode(terminalPanelMode.toggled)
+    }
+
+    /// Keyboard focus follows the panel's mode: the terminal's prompt, or the
+    /// chat's text box. The terminal never takes the keys while the chat shows.
+    func focusTerminalPanel() {
+        if terminalPanelMode == .tui {
+            embeddedTerminal.focus()
+        } else {
+            agentChatFocusRequest += 1
+        }
+    }
+
+    /// Starts the chat's refresh of the live sessions; called once with the overlay.
+    func startAgentChat() {
+        agentChat.activeAgent = { [weak self] in
+            guard let self, self.sessionRegistry.isLive(self.activeContext.id) else { return nil }
+            return self.terminalPanelAgent
+        }
+        agentChat.start { [weak self] in self?.agentChatSessions ?? [] }
+    }
+
+    /// One snapshot per agent with a tab or a live session. An agent has one
+    /// session at a time; a live one wins over a finished one of another context.
+    var agentChatSessions: [AgentChatSessionSnapshot] {
+        var snapshots: [SessionAgent: AgentChatSessionSnapshot] = [:]
+        var liveAgents: Set<SessionAgent> = []
+        for (contextID, session) in sessionRegistry.sessions {
+            let live = sessionRegistry.isLive(contextID)
+            guard live || pmTabIDs.contains(contextID), let agent = SessionAgent(contextID: contextID),
+                  !liveAgents.contains(agent) else { continue }
+            if live { liveAgents.insert(agent) }
+            let spool = live ? sessionRegistry.spool(for: contextID) : nil
+            snapshots[agent] = AgentChatSessionSnapshot(
+                agent: agent,
+                journalPath: spool?.chatJournal,
+                turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
+                signals: AgentTerminalNeed.Signals(session: session)
+            )
+        }
+        return SessionAgent.allCases.compactMap { snapshots[$0] }
+    }
+}
