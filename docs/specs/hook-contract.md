@@ -58,7 +58,7 @@ The suite sets these and no others, apart from `PATH`, `HOME` and, in one case, 
 | `RELAY_PROVIDER_SESSION_ID` | both | The app's id for this provider launch (a UUID). |
 | `RELAY_SESSION_KEY` | both | The voice session key. The reply helper falls back to the last component of `RELAY_SESSION_SPOOL_DIR`. The hook claims this session's agent notices and checks its checkout claims. |
 | `ORCHESTRATOR_PORT_FILE`, `ORCHESTRATOR_DEFAULT_PORT` | hook | Where the orchestrator daemon listens (default `/tmp/relay_orchestrator-<uid>.port`, else port 7634), for the agent-notice claim and the checkout-claim check. |
-| `RELAY_SESSION_SPOOL_DIR` | reply helper | The session's spool directory. |
+| `RELAY_SESSION_SPOOL_DIR` | both | The session's spool directory. The hook keeps the chat journal in it (below). |
 | `VOICE_COMMAND_CLAIM_FILE` | both | The command this session claimed (input). |
 | `VOICE_COMMAND_STATE_FILE` | both | The newest command and its dispositions (input). |
 | `VOICE_FIFO` | both | The bridge's FIFO (output). |
@@ -87,9 +87,9 @@ Every event but `PreToolUse` first rewrites the session binding (see below). The
 | Event | Provider | Effect |
 | --- | --- | --- |
 | `SessionStart` | Claude | Appends `{"outcome":"ready","stage":"provider_session_start","timestamp":…}` to `RELAY_SESSION_EVENTS`. Needs no foreground ownership. |
-| `UserPromptSubmit` | both | Binds the prompt to the claimed command, or to a manual terminal submission, and announces `provider_started`. |
-| `Stop` | both | Closes the turn and publishes the final reply. |
-| `StopFailure` | Claude | Closes the turn as failed and publishes a completion without text. |
+| `UserPromptSubmit` | both | Records the user's turn in the chat journal, binds the prompt to the claimed command, or to a manual terminal submission, and announces `provider_started`. |
+| `Stop` | both | Records the final message in the chat journal, closes the turn and publishes the final reply. |
+| `StopFailure` | Claude | Records the end of the turn in the chat journal, closes the turn as failed and publishes a completion without text. |
 | `PreCompact`, `PostCompact` | both | Record a compaction attempt and its result. Need no foreground ownership. |
 | `PreToolUse` | both | Checks the checkout claim (below). Only that: no binding, turn or compaction work. Needs foreground ownership. |
 
@@ -119,6 +119,19 @@ A call that changes nothing of these prints nothing and asks no daemon. Otherwis
 ```
 
 Claude Code and Codex both block the call and show the reason to the model. An allowed call, a daemon that does not answer and a missing key print nothing, so the call goes ahead. Not seen: commands inside `$(…)` or backticks, `eval`, aliases and functions, scripts that run git themselves, and shell file writes (`>`, `sed -i`, `rm`, `mv`, `cp`). See [Checkout claims](../agent-presence.md#checkout-claims).
+
+### The chat journal
+
+Since RR-556 the Workspace chat shows each turn from `<RELAY_SESSION_SPOOL_DIR>/relay_chat_events.jsonl`, which the hook appends to on a foreground `UserPromptSubmit`, `Stop` and `StopFailure`, for Claude and Codex alike. Each line is one compact JSON object with sorted keys. The file is mode 0600 in the session's private spool, beside the claim that already holds the prompt, and is removed with the spool. Without `RELAY_SESSION_SPOOL_DIR` there is no journal, and a journal that cannot be written never fails the event. The prompt and the final message are written nowhere else and are never logged.
+
+| Event | Line |
+| --- | --- |
+| `UserPromptSubmit` whose prompt is the claimed command | `{"kind":"user","origin":"relay","text":<the claim's source_text>,"relay_command_seq":…,"relay_command_id":…,"at":…}`, with the claim's `input_source` and `device_id` when it has them (a Relay Remote turn). |
+| Any other `UserPromptSubmit` | `{"kind":"user","origin":"manual","text":<prompt>,"at":…}`: typed into the terminal. |
+| `Stop` | `{"kind":"final","text":<last_assistant_message>,"at":…}`: the whole message, not the bridge's shortened preview. |
+| `StopFailure` | `{"kind":"final","text":"","failed":true,"at":…}` |
+
+No line is written for an empty prompt, a provider continuation (`parent_tool_use_id`), or the app's own context continuation (manual-submission evidence with a `continuation_source` and the prompt's `prompt_sha256`). A text longer than 200000 bytes is cut on a character boundary and the line carries `"truncated":true`.
 
 ### Binding a prompt
 
@@ -257,6 +270,7 @@ Each case runs for both providers unless a class is named. File names are relati
 | Locked database | `test_hook_waits_for_a_briefly_locked_inbox`, `test_stop_while_the_inbox_stays_locked_publishes_nothing`, `test_inbox_is_read_while_a_writer_holds_it` |
 | Malformed stdin | `test_stdin_that_is_not_a_json_object_is_ignored`, `test_event_with_unusable_fields_is_ignored`, `test_malformed_request_is_blocked` |
 | Timing | `test_every_lifecycle_hook_finishes_within_the_budget` prints the median and slowest latency on stderr |
+| Chat journal (RR-556) | `test_hook_contract_chat.py`: `test_relay_turn_is_recorded_with_its_command_and_source`, `test_prompt_typed_in_the_terminal_is_recorded_as_manual`, `test_stop_records_the_whole_final_message`, `test_continuations_are_not_the_users_words`, `test_nothing_is_recorded_without_foreground_ownership`, `test_a_session_without_a_spool_keeps_no_journal`, `test_a_journal_that_cannot_be_written_does_not_fail_the_turn` |
 
 ## Known differences
 

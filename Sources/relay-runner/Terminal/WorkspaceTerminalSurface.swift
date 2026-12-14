@@ -27,6 +27,10 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var select: (String) -> Void = { _ in }
     var close: (String) -> Void = { _ in }
     var add: (SessionAgent) -> Void = { _ in }
+    /// RR-556: the selected agent's panel mode, switched from the raised
+    /// GUI | TUI tab on the strip's far right.
+    var mode: WorkspaceTerminalMode = .tui
+    var setMode: (WorkspaceTerminalMode) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,6 +55,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
                                           isMenuPresented: addMenuRequested, add: add)
                     Spacer(minLength: 0)
+                    WorkspaceModeSwitch(mode: mode, setMode: setMode)
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
                 .padding(.horizontal, WorkspaceTerminalLayout.horizontalPadding)
@@ -61,15 +66,14 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         .backgroundPreferenceValue(TerminalTabBounds.self) { anchors in
             GeometryReader { proxy in
                 let frame = selectedID.flatMap { anchors[$0] }.map { proxy[$0] } ?? .zero
-                WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
+                let outline = WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
+                outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
-                        WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
-                            .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                        outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
                     }
                     .background {
-                        PanelGlassUnderlay()
-                            .clipShape(WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop))
+                        PanelGlassUnderlay().clipShape(outline)
                     }
                     .animation(reduceMotion ? nil : RelayMotion.change, value: frame)
             }
@@ -129,6 +133,24 @@ struct WorkspaceTerminalOutline: Shape {
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: bounds.maxY), tangent2End: CGPoint(x: bounds.minX, y: bounds.maxY - radius), radius: radius)
         path.closeSubpath()
         return path
+    }
+}
+
+/// RR-556: GUI | TUI on the strip's far right switches the selected agent's
+/// panel between the chat and the terminal. It is the app's standard segmented
+/// toggle, detached from the panel outline (user, 2026-11-29).
+private struct WorkspaceModeSwitch: View {
+    let mode: WorkspaceTerminalMode
+    let setMode: (WorkspaceTerminalMode) -> Void
+
+    var body: some View {
+        SettingsSegmentedPicker(
+            "Panel mode",
+            selection: Binding(get: { mode }, set: setMode),
+            options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
+        )
+        .frame(width: 140)
+        .notchHint("Switch between chat and terminal (⌘J)")
     }
 }
 

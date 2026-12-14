@@ -257,6 +257,11 @@ final class AppState {
     let sessionRegistry = EmbeddedSessionRegistry()
     /// The focused context's session; a placeholder before any session starts.
     var embeddedTerminal: EmbeddedTerminalSession { sessionRegistry.focused }
+    /// RR-556: the Workspace chat: each agent's panel mode, chat and
+    /// terminal-needed state. See `AgentChatAppState.swift`.
+    let agentChat = AgentChatModel()
+    /// Bumped to move keyboard focus to the chat's text box.
+    var agentChatFocusRequest = 0
     let permissions = PermissionsManager()
     private(set) var activeContext = AssistantSessionContext.general
     /// RR-445: the project the board shows after navigation moved it off the
@@ -1803,7 +1808,7 @@ final class AppState {
             return false
         }
         contextSwitchMessage = nil
-        embeddedTerminal.focus()
+        focusTerminalPanel()
         if showsTerminal { programBoardOverlay.showTerminal() }
         return true
     }
@@ -5168,15 +5173,21 @@ final class AppState {
                     ?? .failed("component_action_unavailable")
             },
             onRemoteDeviceEvent: { [weak self] event in
+                // RR-556: the Workspace chat is a bridge device, not a phone.
+                guard event.deviceID != AgentChatLink.deviceID else { return }
                 self?.remoteDeviceSession.apply(event)
                 self?.sendHeldRemoteGreeting(after: event)
             },
             onRemoteAgentStart: { [weak self] agent in
                 self?.startAgentForRemoteMessage(agent)
+            },
+            onTraceEvent: { [weak self] trace in
+                self?.agentChat.receive(trace)
             }
         )
         eventBus = bus
         Task { await bus.start() }
+        startAgentChat()
 
         // Relay Actions confirmation bus (request/reply socket between the
         // RelayActionsMCP helper and the menu-bar app — drives perimeter
@@ -5300,7 +5311,7 @@ final class AppState {
         }
         programBoardOverlay.setTerminalFocusProvider(
             hasFocus: { [weak self] in self?.embeddedTerminal.hasTerminalFocus ?? false },
-            focus: { [weak self] in self?.embeddedTerminal.focus() }
+            focus: { [weak self] in self?.focusTerminalPanel() }
         )
         // Perimeter overlay (purple band on every screen while
         // .actionGlow is active; pulses while a confirmation is pending).
@@ -5981,6 +5992,11 @@ final class AppState {
 
     private func suspendWorkspaceForExternalWindow() {
         programBoardOverlay.suspendForExternalWindow()
+    }
+
+    /// RR-556: the chat's attach button opens the file panel.
+    func chooseChatAttachments(completion: @escaping ([URL]) -> Void) {
+        programBoardOverlay.chooseChatAttachments(completion: completion)
     }
 
     /// RR-456: the phone starts a session exactly as the Workspace Start button
