@@ -37,6 +37,7 @@ mod store;
 pub(crate) mod targets;
 mod traces;
 mod turns;
+mod utterance_log;
 mod wiring;
 
 // Shared with the daemon (RR-499).

@@ -462,6 +462,7 @@ fn start_messenger(bridge: &'static Bridge) -> Option<Arc<dyn Messenger>> {
                     &LocalDaemon,
                 );
             })),
+            utterance_observer: Some(Box::new(super::utterance_log::record)),
         },
     )?;
     runtime.start();

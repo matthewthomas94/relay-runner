@@ -6,8 +6,10 @@
 //! One worker thread turns user turns and public orchestrator events into
 //! prompts for the backend and hands what to say to the bridge's `speak`.
 //! Progress and lifecycle answers are arbitrated against the speech that
-//! already played for the command; authoritative finals are spoken word for
-//! word without asking the messenger. Both providers share all of it.
+//! already played for the command. Authoritative finals are never rewritten
+//! by the messenger: a deterministic check (RR-637) drops only the sentences
+//! the user already heard for the command, and speaks the whole final
+//! whenever that could lose anything. Both providers share all of it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
@@ -64,6 +66,26 @@ const SEMANTIC_STOPWORDS: [&str; 37] = [
 const WORK_LIFECYCLE_KINDS: [&str; 1] = ["sidecar-outcome"];
 const PROMPT_CONTEXT_ENTRY_LIMIT: usize = 4;
 const PROMPT_CONTEXT_ENTRY_CHAR_LIMIT: usize = 640;
+/// RR-637: the most a final's arbitration against played speech may take;
+/// past it the whole final is spoken.
+pub const FINAL_ARBITRATION_BUDGET: Duration = Duration::from_millis(800);
+/// RR-637: progress trace kinds that stay quiet once a command has its final.
+const QUIET_AFTER_FINAL_KINDS: [&str; 2] = ["progress", "reasoning-summary"];
+/// RR-637: the words a short answer opener ("Yes, done.", "No, nothing else
+/// for now.") is made of, and the ones it may start with.
+const OPENER_LEADS: [&str; 16] = [
+    "yes", "yeah", "yep", "yup", "no", "nope", "done", "sure", "okay", "ok", "right", "correct",
+    "exactly", "nothing", "all", "got",
+];
+const OPENER_WORDS: [&str; 33] = [
+    "yes", "yeah", "yep", "yup", "no", "nope", "not", "yet", "done", "sure", "okay", "ok", "right",
+    "correct", "exactly", "nothing", "else", "needed", "more", "for", "now", "all", "set", "good",
+    "fine", "got", "it", "thats", "its", "is", "at", "the", "moment",
+];
+const NEGATIVE_WORDS: [&str; 18] = [
+    "no", "nope", "not", "nothing", "none", "never", "nobody", "cant", "cannot", "dont", "doesnt",
+    "isnt", "wasnt", "wont", "didnt", "arent", "havent", "hasnt",
+];
 
 static SEMANTIC_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| pattern::compile(r"[a-z0-9]+(?:[-_.:/][a-z0-9]+)*", true));
@@ -92,6 +114,7 @@ pub struct Callbacks {
     pub realization_observer: Option<RealizationObserver>,
     pub timing_observer: Option<TimingObserver>,
     pub continuity_observer: Option<ContinuityObserver>,
+    pub utterance_observer: Option<UtteranceObserver>,
 }
 
 /// `speak(text, command_seq, command_id, display_text, speech_metadata)`;
@@ -113,6 +136,9 @@ pub type TimingObserver =
 /// `continuity_observer({"event", "relay_command_id", "provider",
 /// "recovery_generation"})`.
 pub type ContinuityObserver = Box<dyn Fn(&Dict) + Send + Sync>;
+/// RR-637: `utterance_observer(record)`: what one utterance said, or that a
+/// final was dropped as already heard, for the local debug log.
+pub type UtteranceObserver = Box<dyn Fn(&Dict) + Send + Sync>;
 
 /// `_command_key`'s `(relay_command_seq, relay_command_id)`.
 type CommandKey = (i64, String);
@@ -189,7 +215,9 @@ struct State {
     work_dispositions: HashMap<CommandKey, Dict>,
     user_response_texts: HashMap<CommandKey, String>,
     user_response_roles: HashMap<CommandKey, String>,
-    conversation_commands_answered: HashSet<CommandKey>,
+    /// RR-637: commands the messenger answered (`__ANSWER__`), whatever
+    /// their route.
+    answered_commands: HashSet<CommandKey>,
     started: bool,
     worker: Option<ThreadId>,
 }
@@ -231,15 +259,15 @@ impl State {
             self.work_dispositions.remove(&old);
             self.user_response_texts.remove(&old);
             self.user_response_roles.remove(&old);
-            self.conversation_commands_answered.remove(&old);
+            self.answered_commands.remove(&old);
         }
     }
 
     fn set_answered(&mut self, key: &CommandKey, answered: bool) {
         if answered {
-            self.conversation_commands_answered.insert(key.clone());
+            self.answered_commands.insert(key.clone());
         } else {
-            self.conversation_commands_answered.remove(key);
+            self.answered_commands.remove(key);
         }
     }
 
@@ -301,7 +329,7 @@ impl MessengerRuntime {
             work_dispositions: HashMap::new(),
             user_response_texts: HashMap::new(),
             user_response_roles: HashMap::new(),
-            conversation_commands_answered: HashSet::new(),
+            answered_commands: HashSet::new(),
             started: false,
             worker: None,
         };
@@ -542,8 +570,7 @@ impl Inner {
                 .user_response_roles
                 .insert(key.clone(), role.to_string());
         }
-        let answered = action_kind == "conversation"
-            && state.user_response_roles.get(&key).map(String::as_str) == Some("answer");
+        let answered = state.user_response_roles.get(&key).map(String::as_str) == Some("answer");
         state.set_answered(&key, answered);
         state.push_context(disposition_context(disposition));
         let (seq, id) = (Value::Int(key.0), Value::Str(key.1.clone()));
@@ -617,6 +644,13 @@ impl Inner {
                 else {
                     return false;
                 };
+                // RR-637: once the command's final is spoken, progress for
+                // it would only repeat or contradict it.
+                if QUIET_AFTER_FINAL_KINDS.contains(&kind.as_str())
+                    && state.final_commands.contains(&key)
+                {
+                    return true;
+                }
                 state.push_context(format!("ORCHESTRATOR UPDATE ({kind}): {message}"));
                 if kind == "clarification-request" {
                     self.discard_pending_kinds(&[Kind::OrchestratorTrace]);
@@ -653,7 +687,7 @@ impl Inner {
         }
         let speech_source = payload.string("speech_source");
         let fallback = speech_source == "fallback";
-        let (key, generation, interrupt_handoff, action_kind) = {
+        let (key, generation, interrupt_handoff, action_kind, answer) = {
             let mut state = self.lock();
             let key = key.or_else(|| state.current_command.clone());
             let Some(key) = key.filter(|key| state.current_command.as_ref() == Some(key)) else {
@@ -662,27 +696,21 @@ impl Inner {
             if state.final_commands.contains(&key) || state.finals(fallback).contains(&key) {
                 return true;
             }
-            // A conversational turn the messenger answered itself stays quiet
-            // only when the final adds nothing to that answer. A final with new
-            // substance is still spoken; the answer's phrasing must never
-            // decide whether the user hears the orchestrator.
-            let answered = state.action_kind(&key) == Some("self_explanation")
-                || (state.conversation_commands_answered.contains(&key) && {
-                    let answer = state
-                        .user_response_texts
-                        .get(&key)
-                        .map_or("", String::as_str);
-                    preserves_authoritative_content(
-                        &text,
-                        &[],
-                        &user_response_role(answer, "conversation").0,
-                    )
-                });
-            if answered {
+            // The Relay Runner introduction the messenger gave is the answer.
+            if state.action_kind(&key) == Some("self_explanation") {
                 state.finals(fallback).push(key);
                 state.push_context(format!("AUTHORITATIVE ORCHESTRATOR FINAL: {text}"));
                 return true;
             }
+            // RR-637: a turn the messenger answered (`__ANSWER__`), whatever
+            // its route, offers that answer as already said.
+            let answer = state.answered_commands.contains(&key).then(|| {
+                let answer = state
+                    .user_response_texts
+                    .get(&key)
+                    .map_or("", String::as_str);
+                user_response_role(answer, "conversation").0
+            });
             let finals = state.finals(fallback);
             finals.push(key.clone());
             if finals.len() > 100 {
@@ -695,7 +723,13 @@ impl Inner {
             state.push_context(format!("AUTHORITATIVE ORCHESTRATOR FINAL: {text}"));
             self.discard_pending_kinds(&[Kind::UserTurn, Kind::OrchestratorTrace]);
             let action_kind = state.action_kind(&key).unwrap_or_default().to_string();
-            (key, state.generation, interrupt_handoff, action_kind)
+            (
+                key,
+                state.generation,
+                interrupt_handoff,
+                action_kind,
+                answer,
+            )
         };
         if interrupt_handoff {
             self.backend.interrupt();
@@ -718,17 +752,47 @@ impl Inner {
         if !self.event_is_current(&event) {
             return false;
         }
-        let realization = Realization {
-            decision: "full",
-            spoken_text: text.clone(),
-            lifecycle_role: lifecycle_role_for(&event),
-            covered_facts: vec![text.clone()],
-            reason: "authoritative_final_direct",
+        let started = Instant::now();
+        let mut realization = if fallback {
+            final_realization(&event, "full", text.clone(), "authoritative_final_direct")
+        } else {
+            self.arbitrate_final(&event, answer.as_deref())
         };
+        let elapsed = started.elapsed();
+        if elapsed > FINAL_ARBITRATION_BUDGET {
+            realization =
+                final_realization(&event, "full", text.clone(), "arbitration_over_budget");
+        }
+        let arbitration_ms = (elapsed.as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0;
         self.observe_realization(&event, &realization);
-        let metadata = self.speech_metadata_for(&event, false, Some(&realization), Some(&text), "");
-        self.speak(&text, &event, Some(&text), metadata);
+        let mut extra = Dict::new();
+        extra.insert("authoritative_text", text.as_str());
+        extra.insert("arbitration_ms", arbitration_ms);
+        if realization.decision == "suppress" {
+            let metadata = self.speech_metadata_for(&event, false, Some(&realization), None, "");
+            self.observe_utterance("", &event, &metadata, false, extra);
+            return true;
+        }
+        let spoken = realization.spoken_text.clone();
+        let metadata =
+            self.speech_metadata_for(&event, false, Some(&realization), Some(&spoken), "");
+        self.speak_with(&spoken, &event, Some(&text), metadata, extra);
         true
+    }
+
+    /// RR-637: how much of a final to speak, given the speech that already
+    /// finished playing for its command and the messenger's own answer.
+    fn arbitrate_final(&self, event: &MessengerEvent, answer: Option<&str>) -> Realization {
+        let mut coverage = self.coverage_for(event);
+        if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
+            let mut entry = Dict::new();
+            entry.insert("lifecycle_role", "conversation");
+            entry.insert("covered_facts", vec![Value::from(answer)]);
+            entry.insert("spoken_text", answer);
+            coverage.push(entry);
+        }
+        let (decision, spoken, reason) = arbitrate_final_text(&event.text, &coverage, answer);
+        final_realization(event, decision, spoken, reason)
     }
 
     /// `focus`: switches the shared runtime to a session's context partition
@@ -1002,8 +1066,7 @@ impl Inner {
                 state
                     .user_response_roles
                     .insert(key.clone(), role.to_string());
-                let answered = state.action_kind(key) == Some("conversation") && role == "answer";
-                state.set_answered(key, answered);
+                state.set_answered(key, role == "answer");
             }
         }
         let display_text = (event.kind != Kind::UserTurn).then_some(event.text.as_str());
@@ -1213,13 +1276,22 @@ impl Inner {
         if !self.uses_coverage_arbitration(event) {
             return None;
         }
+        let role = lifecycle_role_for(event);
+        // RR-637: a progress line whose coverage cannot be proven stays
+        // quiet; the final carries the facts. Anything else fails open.
+        let fail = |reason: &'static str| {
+            if role == "progress" {
+                final_realization(event, "suppress", String::new(), "unproven_progress")
+            } else {
+                fallback_realization(event, reason)
+            }
+        };
         let Some((decision, spoken)) = parse_realization(response) else {
-            return Some(fallback_realization(event, "malformed_arbitration"));
+            return Some(fail("malformed_arbitration"));
         };
         let coverage = self.coverage_for(event);
-        let role = lifecycle_role_for(event);
         if decision == "suppress" && coverage.is_empty() {
-            return Some(fallback_realization(event, "no_played_coverage"));
+            return Some(fail("no_played_coverage"));
         }
         if decision == "suppress" && PROTECTED_LIFECYCLE_ROLES.contains(&role) {
             return Some(fallback_realization(event, "protected_lifecycle"));
@@ -1236,7 +1308,7 @@ impl Inner {
                 "delta" => "lossy_delta",
                 _ => "uncovered_content",
             };
-            return Some(fallback_realization(event, reason));
+            return Some(fail(reason));
         }
         let reason = match decision {
             "full" => "no_usable_coverage",
@@ -1423,11 +1495,70 @@ impl Inner {
         display_text: Option<&str>,
         metadata: Dict,
     ) {
+        self.speak_with(text, event, display_text, metadata, Dict::new());
+    }
+
+    /// `speak`, with `extra` fields for the utterance record.
+    fn speak_with(
+        &self,
+        text: &str,
+        event: &MessengerEvent,
+        display_text: Option<&str>,
+        metadata: Dict,
+        extra: Dict,
+    ) {
         let (seq, id) = match &event.command {
             Some((seq, id)) => (Some(*seq), Some(id.as_str())),
             None => (None, None),
         };
-        (self.callbacks.speak)(text, seq, id, display_text, &metadata);
+        let queued = (self.callbacks.speak)(text, seq, id, display_text, &metadata);
+        self.observe_utterance(text, event, &metadata, queued, extra);
+    }
+
+    /// RR-637: one utterance for the local debug log: what was said, who
+    /// said it (the messenger, or the PM's final), and how it was realized.
+    fn observe_utterance(
+        &self,
+        text: &str,
+        event: &MessengerEvent,
+        metadata: &Dict,
+        spoken: bool,
+        extra: Dict,
+    ) {
+        let Some(observer) = &self.callbacks.utterance_observer else {
+            return;
+        };
+        let origin = match event.kind {
+            Kind::UserTurn => "messenger",
+            Kind::OrchestratorTrace if event.work_lifecycle => "lifecycle",
+            Kind::OrchestratorTrace => "progress",
+            Kind::OrchestratorFinal => match event.speech_source.as_str() {
+                "fallback" => "fallback",
+                "lifecycle" => "lifecycle",
+                _ => "pm",
+            },
+        };
+        let mut record = Dict::new();
+        record.insert("at", now());
+        record.insert("relay_command_seq", event.command.as_ref().map(|key| key.0));
+        record.insert(
+            "relay_command_id",
+            event.command.as_ref().map(|key| key.1.clone()),
+        );
+        record.insert("origin", origin);
+        for field in [
+            "source",
+            "kind",
+            "lifecycle_role",
+            "realization_decision",
+            "suppression_reason",
+        ] {
+            record.insert(field, metadata.get(field).cloned().unwrap_or(Value::Null));
+        }
+        record.insert("spoken", spoken);
+        record.insert("text", text);
+        record.update(&extra);
+        observer(&record);
     }
 }
 
@@ -1446,6 +1577,9 @@ const USER_TURN_INSTRUCTIONS: &str = concat!(
     "request, so acknowledge an action request by naming the action, such as ",
     "'Opening Chrome.', with __HANDOFF__. ",
     "Do not claim unperformed work. ",
+    "A handoff names what is being looked at, in the user's words, and nothing else: ",
+    "never promise later steps or outcomes, and never state what a design, file, board, ",
+    "or screen currently shows. ",
     "Do not call yourself the orchestrator in the spoken response. ",
     "If authoritative context names workers, refer to the workers directly. Do not ",
     "invent scope or ",
@@ -1576,6 +1710,139 @@ fn event_is_unscoped_lifecycle(event: &MessengerEvent) -> bool {
         && event.command.is_none()
 }
 
+/// A final's realization: `decision` with the words to speak.
+fn final_realization(
+    event: &MessengerEvent,
+    decision: &'static str,
+    spoken_text: String,
+    reason: &'static str,
+) -> Realization {
+    let covered_facts = if spoken_text.is_empty() {
+        Vec::new()
+    } else {
+        vec![spoken_text.clone()]
+    };
+    Realization {
+        decision,
+        spoken_text,
+        lifecycle_role: lifecycle_role_for(event),
+        covered_facts,
+        reason,
+    }
+}
+
+/// RR-637: the deterministic arbitration of a final against `played`
+/// speech, oldest first, with the messenger's own `answer` when it gave
+/// one. A sentence is dropped only when every semantic token and every
+/// neighbouring pair and triple of it was already heard, or when it is the
+/// final's short opener ("Yes, done.", "No, nothing else for now.") and the
+/// answer already said the same yes or no. Anything else is spoken, so a
+/// correction, a new fact or a next step is never lost. Only an answered
+/// turn may go silent: an acknowledgement never covers a later result.
+fn arbitrate_final_text(
+    text: &str,
+    played: &[Dict],
+    answer: Option<&str>,
+) -> (&'static str, String, &'static str) {
+    if played.is_empty() {
+        return ("full", text.to_string(), "authoritative_final_direct");
+    }
+    let (anchors, relations) =
+        heard_semantics(played.iter().map(|item| item.string("spoken_text")));
+    let sentences = split_sentences(text);
+    let mut kept = Vec::new();
+    for (index, sentence) in sentences.iter().enumerate() {
+        let restated_opener = index == 0
+            && answer.is_some_and(|answer| {
+                is_answer_opener(sentence) && leads_negative(sentence) == leads_negative(answer)
+            });
+        let tokens = semantic_tokens(sentence);
+        let heard = tokens.iter().all(|token| anchors.contains(token))
+            && semantic_relations(&tokens)
+                .iter()
+                .all(|relation| relations.contains(relation));
+        if !restated_opener && !heard {
+            kept.push(*sentence);
+        }
+    }
+    if kept.len() == sentences.len() {
+        return ("full", text.to_string(), "authoritative_final_direct");
+    }
+    if kept.is_empty() {
+        return if answer.is_some() {
+            ("suppress", String::new(), "answered_by_messenger")
+        } else {
+            (
+                "full",
+                text.to_string(),
+                "acknowledgement_never_covers_result",
+            )
+        };
+    }
+    ("delta", kept.join(" "), "repeated_played_speech")
+}
+
+/// `text`'s sentences, each ending at `.`, `!`, `?` or `…` before a space
+/// or the end, trimmed.
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let mut characters = text.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        if !matches!(character, '.' | '!' | '?' | '…') {
+            continue;
+        }
+        let end = index + character.len_utf8();
+        let at_boundary = characters
+            .peek()
+            .is_none_or(|(_, next)| next.is_whitespace());
+        if at_boundary {
+            sentences.push(&text[start..end]);
+            start = end;
+        }
+    }
+    sentences.push(&text[start..]);
+    sentences
+        .into_iter()
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .collect()
+}
+
+/// Lowercase words without apostrophes, for the opener and polarity checks.
+fn plain_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace(['’', '\''], "")
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A short yes or no that opens a final, such as "Yes, done." or "No,
+/// nothing else for now.", with no fact of its own.
+fn is_answer_opener(sentence: &str) -> bool {
+    let words = plain_words(sentence);
+    words.len() <= 6
+        && words
+            .first()
+            .is_some_and(|first| OPENER_LEADS.contains(&first.as_str()))
+        && words
+            .iter()
+            .all(|word| OPENER_WORDS.contains(&word.as_str()))
+}
+
+/// Whether `text`'s first clause says no.
+fn leads_negative(text: &str) -> bool {
+    let clause = text
+        .split([',', ';', ':', '.', '!', '?', '—', '–'])
+        .find(|clause| !clause.trim().is_empty())
+        .unwrap_or("");
+    plain_words(clause)
+        .iter()
+        .any(|word| NEGATIVE_WORDS.contains(&word.as_str()))
+}
+
 /// `_fallback_realization`: the whole authoritative text, the demo
 /// explanation, or the degraded acknowledgement.
 fn fallback_realization(event: &MessengerEvent, reason: &'static str) -> Realization {
@@ -1600,22 +1867,27 @@ fn fallback_realization(event: &MessengerEvent, reason: &'static str) -> Realiza
 /// (which keep who owns an outcome or a negation), survive in what is spoken
 /// or already played.
 fn preserves_authoritative_content(authoritative: &str, coverage: &[Dict], spoken: &str) -> bool {
-    let covered: Vec<String> = coverage
-        .iter()
-        .map(|item| item.string("spoken_text"))
-        .collect();
-    let mut anchors = HashSet::new();
-    let mut relations = HashSet::new();
-    for text in std::iter::once(spoken).chain(covered.iter().map(String::as_str)) {
-        let tokens = semantic_tokens(text);
-        relations.extend(semantic_relations(&tokens));
-        anchors.extend(tokens);
-    }
+    let (anchors, relations) = heard_semantics(
+        std::iter::once(spoken.to_string())
+            .chain(coverage.iter().map(|item| item.string("spoken_text"))),
+    );
     let required = semantic_tokens(authoritative);
     required.iter().all(|token| anchors.contains(token))
         && semantic_relations(&required)
             .iter()
             .all(|relation| relations.contains(relation))
+}
+
+/// The semantic tokens, and neighbouring pairs and triples, of `texts`.
+fn heard_semantics(texts: impl Iterator<Item = String>) -> (HashSet<String>, HashSet<Vec<String>>) {
+    let mut anchors = HashSet::new();
+    let mut relations = HashSet::new();
+    for text in texts {
+        let tokens = semantic_tokens(&text);
+        relations.extend(semantic_relations(&tokens));
+        anchors.extend(tokens);
+    }
+    (anchors, relations)
 }
 
 /// `_semantic_relations`.
@@ -1740,6 +2012,7 @@ mod tests {
         spoken: Arc<Mutex<Vec<Spoken>>>,
         timing: Arc<Mutex<Vec<Stage>>>,
         realizations: Arc<Mutex<Vec<(String, String, String)>>>,
+        utterances: Arc<Mutex<Vec<Dict>>>,
     }
 
     impl Recorded {
@@ -1782,10 +2055,11 @@ mod tests {
 
     fn runtime(backend: &Arc<Fake>, options: Options) -> (MessengerRuntime, Recorded) {
         let recorded = Recorded::default();
-        let (spoken, timing, realizations) = (
+        let (spoken, timing, realizations, utterances) = (
             Arc::clone(&recorded.spoken),
             Arc::clone(&recorded.timing),
             Arc::clone(&recorded.realizations),
+            Arc::clone(&recorded.utterances),
         );
         let coverage = options.coverage.map(|text| {
             let items: Vec<Dict> = match json::parse(text) {
@@ -1828,6 +2102,9 @@ mod tests {
                 ));
             })),
             continuity_observer: None,
+            utterance_observer: Some(Box::new(move |record: &Dict| {
+                utterances.lock().unwrap().push(record.clone());
+            })),
         };
         let backend: Arc<dyn Backend> = Arc::clone(backend) as Arc<dyn Backend>;
         let provider = options.provider.map(str::to_string);
@@ -2131,7 +2408,12 @@ mod tests {
         let mut payload = scoping;
         payload.insert("text", final_text);
         assert!(runtime.submit_final(payload));
-        assert_eq!(recorded.texts()[2], final_text);
+        // RR-637: only what the answer had not said is spoken.
+        assert_eq!(
+            recorded.texts()[2],
+            "The Start button moves to the Projects header, and the wheel's project picker goes away."
+        );
+        assert_eq!(recorded.spoken()[2].display.as_deref(), Some(final_text));
         runtime.shutdown();
     }
 
@@ -2654,14 +2936,17 @@ mod tests {
         runtime.shutdown();
     }
 
+    /// RR-637: a progress line whose coverage cannot be proven stays quiet,
+    /// while a failure with a lossy delta still speaks its complete detail.
     #[test]
-    fn a_lossy_delta_speaks_the_complete_detail() {
-        let detail = "I found three verification-blocked tickets. I am separating their real-world \
-                      evidence requirements from the checks that can run in this worktree now.";
+    fn unproven_progress_is_quiet_but_a_lossy_failure_speaks_in_full() {
+        let detail = "RR-9 run 14 failed: the upload step timed out twice. I am retrying it \
+                      with a longer timeout.";
         let backend = Fake::replies(&[
             "I picked up the ticket review.",
             r#"{"decision": "delta", "spoken_text": "I found three verification-blocked tickets."}"#,
             "not-json",
+            r#"{"decision": "delta", "spoken_text": "RR-9 failed."}"#,
         ]);
         let (runtime, recorded) = runtime(
             &backend,
@@ -2677,31 +2962,47 @@ mod tests {
         );
         runtime.submit_user("Review the blocked tickets", &command);
         assert!(wait_until(|| recorded.spoken().len() == 1));
-        let mut trace = dict(r#"{"kind": "reasoning-summary", "message": "I found three..."}"#);
-        trace.insert("lifecycle_detail", detail);
-        trace.insert("command", command.clone());
-        runtime.submit_trace(trace);
+        for message in [
+            "I found three verification-blocked tickets and am separating their evidence.",
+            "Checking the logs now.",
+        ] {
+            let mut trace = dict(r#"{"kind": "reasoning-summary"}"#);
+            trace.insert("message", message);
+            trace.insert("command", command.clone());
+            runtime.submit_trace(trace);
+        }
+        assert!(wait_until(
+            || recorded.realizations.lock().unwrap().len() == 2
+        ));
+        assert_eq!(
+            *recorded.realizations.lock().unwrap(),
+            [
+                (
+                    "progress".into(),
+                    "suppress".into(),
+                    "unproven_progress".into()
+                ),
+                (
+                    "progress".into(),
+                    "suppress".into(),
+                    "unproven_progress".into()
+                ),
+            ]
+        );
+        assert_eq!(recorded.spoken().len(), 1);
+
+        let mut failure = dict(r#"{"kind": "run-failed", "message": "RR-9 run 14 failed"}"#);
+        failure.insert("lifecycle_detail", detail);
+        failure.insert("command", command);
+        runtime.submit_trace(failure);
         assert!(wait_until(|| recorded.spoken().len() == 2));
         let spoken = &recorded.spoken()[1];
-        assert!(backend.prompts()[1].contains(detail));
         assert_eq!(
             (spoken.text.as_str(), spoken.display.as_deref()),
             (detail, Some(detail))
         );
-        assert_eq!(spoken.metadata.string("kind"), "progress");
-        assert_eq!(spoken.metadata.string("realization_decision"), "full");
+        assert_eq!(spoken.metadata.string("lifecycle_role"), "failure");
         assert_eq!(spoken.metadata.string("suppression_reason"), "lossy_delta");
-
-        let mut malformed =
-            dict(r#"{"kind": "reasoning-summary", "message": "Checking the logs now."}"#);
-        malformed.insert("command", command);
-        runtime.submit_trace(malformed);
-        assert!(wait_until(|| recorded.spoken().len() == 3));
-        assert_eq!(recorded.texts()[2], "Checking the logs now.");
-        assert_eq!(
-            recorded.spoken()[2].metadata.string("suppression_reason"),
-            "malformed_arbitration"
-        );
         runtime.shutdown();
     }
 
@@ -2748,6 +3049,284 @@ mod tests {
         );
         assert_eq!(backend.prompts().len(), 1);
         runtime.shutdown();
+    }
+
+    /// The played messenger handoff for one command, as the speech service
+    /// reports it.
+    const PLAYED_HANDOFF: &str = r#"[{"lifecycle_role": "acknowledgement",
+        "covered_facts": ["Looking at the white option borders and the chat work."],
+        "spoken_text": "Looking at the white option borders and the chat work."}]"#;
+
+    /// Speaks `answer` for a new command, then submits `final_text` as its
+    /// final; the realized utterances that followed the messenger's.
+    fn answer_then_final(
+        answer: &str,
+        final_text: &str,
+        coverage: Option<&'static str>,
+    ) -> (Vec<Spoken>, Vec<Dict>) {
+        let backend = Fake::replies(&[answer]);
+        let (runtime, recorded) = runtime(
+            &backend,
+            Options {
+                coverage,
+                ..Options::default()
+            },
+        );
+        runtime.start();
+        let command = command(152, "cmd-152");
+        runtime.submit_user("Is anything else needed from me?", &command);
+        assert!(wait_until(|| recorded.spoken().len() == 1));
+        let mut payload = command;
+        payload.insert("text", final_text);
+        assert!(runtime.submit_final(payload));
+        runtime.shutdown();
+        let utterances = recorded.utterances.lock().unwrap().clone();
+        (recorded.spoken()[1..].to_vec(), utterances[1..].to_vec())
+    }
+
+    /// RR-637: a final that repeats the played acknowledgement is spoken
+    /// without the repeated part, and the debug record keeps both texts.
+    #[test]
+    fn a_final_that_repeats_the_played_acknowledgement_drops_the_repeat() {
+        for provider in ["codex", "claude"] {
+            let backend = Fake::replies(&[
+                "__HANDOFF__ Looking at the white option borders and the chat work.",
+            ]);
+            let (runtime, recorded) = runtime(
+                &backend,
+                Options {
+                    provider: Some(provider),
+                    coverage: Some(PLAYED_HANDOFF),
+                    ..Options::default()
+                },
+            );
+            runtime.start();
+            let command = command(150, provider);
+            runtime.submit_user(
+                "Drop the white option borders and ticket the chat work",
+                &command,
+            );
+            assert!(wait_until(|| recorded.spoken().len() == 1));
+            let final_text = "Looking at the white option borders and the chat work. The borders \
+                              are gone; the chat tickets wait because the dispatch was refused.";
+            let mut payload = command;
+            payload.insert("text", final_text);
+            assert!(runtime.submit_final(payload));
+            let spoken = recorded.spoken()[1].clone();
+            assert_eq!(
+                spoken.text,
+                "The borders are gone; the chat tickets wait because the dispatch was refused."
+            );
+            assert_eq!(spoken.display.as_deref(), Some(final_text));
+            assert_eq!(spoken.metadata.string("realization_decision"), "delta");
+            assert_eq!(
+                spoken.metadata.string("suppression_reason"),
+                "repeated_played_speech"
+            );
+            assert!(spoken.metadata.get("authoritative").unwrap().truthy());
+            let records = recorded.utterances.lock().unwrap().clone();
+            assert_eq!(records[0].string("origin"), "messenger");
+            assert_eq!(
+                records[0].string("text"),
+                "Looking at the white option borders and the chat work."
+            );
+            assert_eq!(records[1].string("origin"), "pm");
+            assert_eq!(records[1].string("text"), spoken.text);
+            assert_eq!(records[1].string("authoritative_text"), final_text);
+            assert!(records[1].get("spoken").unwrap().truthy());
+            let elapsed = records[1]
+                .get("arbitration_ms")
+                .unwrap()
+                .py_float()
+                .unwrap();
+            assert!(elapsed < FINAL_ARBITRATION_BUDGET.as_secs_f64() * 1000.0);
+            runtime.shutdown();
+        }
+    }
+
+    /// RR-637: a final with only new facts is spoken whole.
+    #[test]
+    fn a_final_with_only_new_facts_is_spoken_whole() {
+        let final_text = "The borders are gone. Three chat tickets are on the board.";
+        let (spoken, _) = answer_then_final(
+            "__HANDOFF__ Looking at the white option borders and the chat work.",
+            final_text,
+            Some(PLAYED_HANDOFF),
+        );
+        assert_eq!(spoken[0].text, final_text);
+        assert_eq!(
+            spoken[0].metadata.string("suppression_reason"),
+            "authoritative_final_direct"
+        );
+    }
+
+    /// RR-637: when trimming could lose a fact the whole final is spoken: a
+    /// sentence that adds one word to what was heard, and a result that only
+    /// an acknowledgement had named.
+    #[test]
+    fn a_final_whose_trimming_would_lose_a_fact_is_spoken_whole() {
+        let final_text = "The deploy failed on main.";
+        let (spoken, _) = answer_then_final("__ANSWER__ The deploy failed.", final_text, None);
+        assert_eq!(spoken[0].text, final_text);
+        assert_eq!(spoken[0].metadata.string("realization_decision"), "full");
+
+        let covered =
+            r#"[{"lifecycle_role": "acknowledgement", "spoken_text": "Opening Chrome."}]"#;
+        let (spoken, _) = answer_then_final(
+            "__HANDOFF__ Opening Chrome.",
+            "Opening Chrome.",
+            Some(covered),
+        );
+        assert_eq!(spoken[0].text, "Opening Chrome.");
+        assert_eq!(
+            spoken[0].metadata.string("suppression_reason"),
+            "acknowledgement_never_covers_result"
+        );
+    }
+
+    /// RR-637 (command 152): a status turn the messenger answered stays
+    /// answered. A final that adds nothing is silent; one that adds
+    /// something speaks only that.
+    #[test]
+    fn an_answered_status_turn_speaks_only_what_the_final_adds() {
+        let answer = "__ANSWER__ Nothing needed right now; the chat tickets wait behind the merge.";
+        let (spoken, records) = answer_then_final(
+            answer,
+            "No, nothing else needed right now. The chat tickets wait behind the merge.",
+            None,
+        );
+        assert!(spoken.is_empty(), "{spoken:?}");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].string("origin"), "pm");
+        assert!(!records[0].get("spoken").unwrap().truthy());
+        assert_eq!(records[0].string("realization_decision"), "suppress");
+        assert_eq!(
+            records[0].string("suppression_reason"),
+            "answered_by_messenger"
+        );
+
+        let (spoken, _) = answer_then_final(
+            answer,
+            "No, nothing else for now. The chat tickets start once the merge lands.",
+            None,
+        );
+        assert_eq!(
+            spoken[0].text,
+            "The chat tickets start once the merge lands."
+        );
+    }
+
+    /// RR-637: a final that corrects the answer speaks the correction and
+    /// anything new; only an opener that agrees with the answer drops.
+    #[test]
+    fn a_correcting_final_speaks_only_the_correction_and_anything_new() {
+        let (spoken, _) = answer_then_final(
+            "__ANSWER__ No, the release isn't out yet.",
+            "No, not yet. Actually, the build is done and only the upload is left.",
+            None,
+        );
+        assert_eq!(
+            spoken[0].text,
+            "Actually, the build is done and only the upload is left."
+        );
+
+        let final_text = "No, it isn't merged yet. The review asked for one change.";
+        let (spoken, _) = answer_then_final("__ANSWER__ Yes, it's merged.", final_text, None);
+        assert_eq!(spoken[0].text, final_text);
+    }
+
+    /// RR-637: one final per command, and no progress speech once it is
+    /// spoken.
+    #[test]
+    fn one_final_per_command_and_no_progress_after_it() {
+        let backend = Fake::replies(&["__HANDOFF__ Checking the merge queue."]);
+        let (runtime, recorded) = runtime(&backend, Options::default());
+        runtime.start();
+        let command = command(136, "cmd-136");
+        runtime.submit_user("What's in the merge queue?", &command);
+        assert!(wait_until(|| recorded.spoken().len() == 1));
+        assert!(runtime.submit_final(with(
+            command.clone(),
+            r#"{"text": "Two runs are waiting to merge."}"#
+        )));
+        assert!(runtime.submit_final(with(
+            command.clone(),
+            r#"{"text": "Two runs wait in the merge queue.", "speech_source": "completion"}"#
+        )));
+        let mut trace = dict(r#"{"kind": "reasoning-summary", "message": "Reading the queue."}"#);
+        trace.insert("command", command.clone());
+        assert!(runtime.submit_trace(trace));
+        let mut progress = dict(r#"{"message": "Still reading the queue."}"#);
+        progress.insert("command", command);
+        assert!(runtime.submit_trace(progress));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            recorded.texts(),
+            [
+                "Checking the merge queue.",
+                "Two runs are waiting to merge."
+            ]
+        );
+        assert_eq!(backend.prompts().len(), 1);
+        assert!(!context(&runtime).contains("Reading the queue."));
+        runtime.shutdown();
+    }
+
+    /// RR-637: the deterministic arbitration stays far inside its budget
+    /// for a long final against the most played speech it is given.
+    #[test]
+    fn final_arbitration_fits_its_time_budget() {
+        let played: Vec<Dict> = (0..8)
+            .map(|index| {
+                let mut entry = Dict::new();
+                entry.insert(
+                    "spoken_text",
+                    format!("Checking ticket RR-{index} and its run {index} for the merge queue. ")
+                        .repeat(10),
+                );
+                entry
+            })
+            .collect();
+        let final_text = (0..60)
+            .map(|index| format!("Ticket RR-{index} merged after run {index} passed its checks."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let started = Instant::now();
+        let (decision, _, _) = arbitrate_final_text(&final_text, &played, Some("Yes."));
+        let elapsed = started.elapsed();
+        assert_eq!(decision, "full");
+        assert!(
+            elapsed < FINAL_ARBITRATION_BUDGET / 8,
+            "arbitration took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn sentences_openers_and_polarity() {
+        assert_eq!(
+            split_sentences("Yes, done. Version 0.8.24 shipped! Next? Run it…  "),
+            ["Yes, done.", "Version 0.8.24 shipped!", "Next?", "Run it…"]
+        );
+        for opener in [
+            "Yes, done.",
+            "No, nothing else for now.",
+            "Got it.",
+            "Nope, not yet.",
+        ] {
+            assert!(is_answer_opener(opener), "{opener}");
+        }
+        for sentence in [
+            "Yes, the build passed.",
+            "No, it failed.",
+            "Done with RR-7.",
+        ] {
+            assert!(!is_answer_opener(sentence), "{sentence}");
+        }
+        assert!(leads_negative(
+            "Nothing needed right now; the tickets wait."
+        ));
+        assert!(leads_negative("No, it isn't."));
+        assert!(!leads_negative("Yes, but nothing else is needed."));
     }
 
     #[test]
@@ -2843,6 +3422,7 @@ mod tests {
             realization_observer: None,
             timing_observer: None,
             continuity_observer: None,
+            utterance_observer: None,
         };
         let disabled = dict(r#"{"general": {"provider": "claude", "messenger_enabled": false}}"#);
         assert!(create_messenger_runtime(&disabled, "/", callbacks()).is_none());
