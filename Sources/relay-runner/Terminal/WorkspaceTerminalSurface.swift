@@ -183,10 +183,6 @@ private struct WorkspaceSessionTab: View {
                         .font(AppTypography.font(.menuTab))
                         .lineLimit(1)
                         .opacity(tab.isLive ? 1 : 0.5)
-                    // RR-634: the agent's status glyph, as on the iPhone's tabs.
-                    if let state {
-                        AgentChatStatusGlyph(glyph: state.glyph)
-                    }
                     // A tab whose agent wants attention carries a white dot
                     // after its name until it is opened (user, 2026-11-28).
                     if tab.needsAttention {
