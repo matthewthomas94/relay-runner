@@ -32,5 +32,7 @@ final class RelayRuntimePathTests: XCTestCase {
         XCTAssertEqual(RelaySessionControlServer.defaultSocketPath, RelayRuntimePath.sessionControlSocket)
         XCTAssertEqual(RelaySessionControlServer.defaultBridgeSocketPath, RelayRuntimePath.remoteSocket)
         XCTAssertEqual(RelayRemoteEnvironment.defaultPairSocketPath, RelayRuntimePath.remotePairSocket)
+        // The Agents chat reaches the bridge over the same Relay Remote socket.
+        XCTAssertEqual(AgentChatLink.socketPath, RelayRuntimePath.remoteSocket)
     }
 }

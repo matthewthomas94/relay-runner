@@ -17,7 +17,7 @@ protocol AgentChatLinking: AnyObject {
 }
 
 /// RR-556: the chat's connection to the voice bridge, over the bridge's own
-/// Relay Remote socket (`/tmp/relay_remote.sock`, docs/specs/relay-remote.md).
+/// Relay Remote socket (`/tmp/relay_remote-<uid>.sock`, docs/specs/relay-remote.md).
 ///
 /// A message typed in the chat is sent exactly as a Relay Remote typed
 /// message is: an `utterance` frame naming its agent. The bridge gives it a
@@ -33,7 +33,8 @@ final class AgentChatLink: AgentChatLinking {
     /// `remote_device` events, so it never reads as a paired phone.
     static let deviceID = "mac-workspace-chat"
     static let deviceName = "Workspace chat"
-    static let socketPath = "/tmp/relay_remote.sock"
+    /// RR-574: the per-account path the bridge listens on.
+    static let socketPath = RelayRuntimePath.remoteSocket
 
     var onFrame: ((Frame) -> Void)?
 
