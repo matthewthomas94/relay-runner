@@ -16,9 +16,21 @@ struct AgentChatDictation: Equatable {
         case finishing
     }
 
+    /// Whose text box the words go into.
+    enum Target: Hashable {
+        case agent(SessionAgent)
+        /// RR-639: a text box outside the agents' chats, such as the
+        /// Notetaker's, by its id (`AgentChatModel.dictationBoxes`).
+        case box(String)
+    }
+
     private(set) var phase: Phase = .idle
-    /// The agent whose text box the words go into.
-    private(set) var agent: SessionAgent?
+    private(set) var target: Target?
+    /// The agent whose text box the words go into, if it is an agent's.
+    var agent: SessionAgent? {
+        if case .agent(let agent)? = target { return agent }
+        return nil
+    }
     /// The box's text before and after the cursor when dictation started.
     private var prefix = ""
     private var suffix = ""
@@ -30,17 +42,23 @@ struct AgentChatDictation: Equatable {
 
     var isActive: Bool { phase != .idle }
 
-    func isListening(for agent: SessionAgent) -> Bool { phase != .idle && self.agent == agent }
+    func isListening(for agent: SessionAgent) -> Bool { isListening(to: .agent(agent)) }
+
+    func isListening(to target: Target) -> Bool { phase != .idle && self.target == target }
+
+    mutating func start(agent: SessionAgent, draft: String, selection: NSRange?) {
+        start(target: .agent(agent), draft: draft, selection: selection)
+    }
 
     /// Starts at `selection`, a UTF-16 range of `draft` (the text box's
     /// cursor or selection; a selection is replaced). Nil starts at the end.
-    mutating func start(agent: SessionAgent, draft: String, selection: NSRange?) {
+    mutating func start(target: Target, draft: String, selection: NSRange?) {
         let text = draft as NSString
         let location = min(max(selection?.location ?? text.length, 0), text.length)
         let end = min(location + max(selection?.length ?? 0, 0), text.length)
         self = AgentChatDictation()
         phase = .listening
-        self.agent = agent
+        self.target = target
         prefix = text.substring(to: location)
         suffix = text.substring(from: end)
         composed = draft
@@ -125,9 +143,26 @@ protocol AgentChatDictationSource: AnyObject {
 
 extension STTEngine: AgentChatDictationSource {}
 
+/// RR-639: a text box outside the agents' chats that dictates with the same
+/// mic, so there is still one dictation at a time. It reads and writes its own draft.
+struct AgentChatDictationBox {
+    let read: () -> String
+    let write: (String) -> Void
+}
+
 extension AgentChatModel {
     /// The mic button: starts dictation into `agent`'s box at `selection`, or stops it.
     func toggleDictation(for agent: SessionAgent, selection: NSRange?) {
+        toggleDictation(into: .agent(agent), selection: selection)
+    }
+
+    /// RR-639: the mic button of the text box `id`, whose draft `box` holds.
+    func toggleDictation(box id: String, _ box: AgentChatDictationBox, selection: NSRange?) {
+        if !dictation.isActive { dictationBoxes[id] = box }
+        toggleDictation(into: .box(id), selection: selection)
+    }
+
+    private func toggleDictation(into target: AgentChatDictation.Target, selection: NSRange?) {
         if dictation.isActive {
             stopDictation()
             return
@@ -138,7 +173,7 @@ extension AgentChatModel {
             syncDictation()
             return
         }
-        dictation.start(agent: agent, draft: drafts[agent] ?? "", selection: selection)
+        dictation.start(target: target, draft: draft(for: target), selection: selection)
     }
 
     /// Tapped off, Esc, or another agent shown: the last words still land.
@@ -168,22 +203,36 @@ extension AgentChatModel {
         }
         if dictationAvailability != availability { dictationAvailability = availability }
 
-        guard dictation.isActive, let agent = dictation.agent else {
+        guard dictation.isActive, let target = dictation.target else {
             if dictationLevel != 0 { dictationLevel = 0 }
             return
         }
-        let draft = drafts[agent] ?? ""
+        let draft = draft(for: target)
         guard let source, source.isDictating else {
             if let text = dictation.finish(transcript: source?.dictationTranscript ?? "", draft: draft) {
-                drafts[agent] = text
+                setDraft(text, for: target)
             }
             dictationLevel = 0
             return
         }
         if let text = dictation.update(transcript: source.dictationTranscript, draft: draft) {
-            drafts[agent] = text
+            setDraft(text, for: target)
         }
         let level = source.dictationLevel
         if abs(level - dictationLevel) > 0.01 { dictationLevel = level }
+    }
+
+    private func draft(for target: AgentChatDictation.Target) -> String {
+        switch target {
+        case .agent(let agent): return drafts[agent] ?? ""
+        case .box(let id): return dictationBoxes[id]?.read() ?? ""
+        }
+    }
+
+    private func setDraft(_ text: String, for target: AgentChatDictation.Target) {
+        switch target {
+        case .agent(let agent): drafts[agent] = text
+        case .box(let id): dictationBoxes[id]?.write(text)
+        }
     }
 }

@@ -1780,7 +1780,10 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertNil(model.noteBodyModal, "Reopening a note does not reopen View note")
     }
 
-    func testNoteDetailShowsTheSummaryUnderItsTitleAndOneScrollView() throws {
+    /// RR-639: the open note's card shows its summary in full under the
+    /// title, scrolling only inside the header, and has no View note, Reveal
+    /// or summary retry.
+    func testNoteCardShowsTheWholeSummaryUnderItsTitleAndOnlyThreeActions() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
@@ -1789,11 +1792,13 @@ final class ProgramBoardStatusTests: XCTestCase {
         let end = try XCTUnwrap(board.range(of: "/// Everything that inserts or removes a control", range: start.upperBound..<board.endIndex))
         let panel = String(board[start.upperBound..<end.lowerBound])
         XCTAssertFalse(panel.contains("\"Summary\""), "No separate Summary heading")
-        XCTAssertFalse(panel.contains("ScrollView"), "The chat is the pane's only scroll view")
-        XCTAssertTrue(panel.contains("title: \"View note\""))
+        XCTAssertFalse(panel.contains("lineLimit(Self."), "The summary has no line limit")
+        for removed in ["\"View note\"", "\"Reveal\"", "\"Retry summary\"", "activateFileViewerSelecting"] {
+            XCTAssertFalse(panel.contains(removed), "\(removed) is gone from the open note")
+        }
         let title = try XCTUnwrap(panel.range(of: "RelaySwap(detail.item.title"))
         let summary = try XCTUnwrap(panel.range(of: "metadata?.summary"))
-        let actions = try XCTUnwrap(panel.range(of: "ProgramDetailActionButton("))
+        let actions = try XCTUnwrap(panel.range(of: "ProgramNoteAction.actions("))
         XCTAssertTrue(title.lowerBound < summary.lowerBound && summary.lowerBound < actions.lowerBound,
                       "The summary sits directly under the title, above the actions")
     }

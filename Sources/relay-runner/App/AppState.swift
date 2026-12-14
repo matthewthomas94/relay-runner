@@ -1150,6 +1150,7 @@ final class AppState {
         programBoardOverlay.setSessionProvider { [weak self] in
             self?.config.general.provider ?? .codex
         }
+        programBoardOverlay.setChatDictation(agentChat)
         programBoardOverlay.setNoteCaptureSnapshotProvider { [weak self] in
             self?.meetingNoteSnapshot ?? MeetingNoteCoordinatorSnapshot(
                 phase: .idle,

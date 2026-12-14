@@ -1724,6 +1724,8 @@ final class ProgramBoardViewModel {
     var noteLoadErrorMessage: String?
     /// RR-549: the Notes chat, one conversation per note and one for the library.
     @ObservationIgnored let noteChat = NoteChatModel()
+    /// RR-639: the Agents chat's model, whose mic the Notes chats dictate with.
+    @ObservationIgnored var chatDictation: AgentChatModel?
     var noteCaptureSnapshot = MeetingNoteCoordinatorSnapshot(
         phase: .idle,
         noteID: nil,

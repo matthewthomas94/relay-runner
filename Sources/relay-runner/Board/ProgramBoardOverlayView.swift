@@ -261,7 +261,6 @@ struct ProgramBoardOverlayView: View {
     var onNoteOpen: (ProgramBoardNoteItem) -> Void = { _ in }
     var onNoteClose: () -> Void = {}
     var onNoteDelete: (ProgramBoardNoteItem) -> Void = { _ in }
-    var onNoteMetadataRetry: (ProgramBoardNoteItem) -> Void = { _ in }
     var onNoteRecovery: (MeetingNoteRecoveryResolution, STTModel?) -> Void = { _, _ in }
     var onResumeRecoveredNote: () -> Void = {}
     let onCreateStart: (ProgramBoardLane) -> Void
@@ -407,65 +406,66 @@ struct ProgramBoardOverlayView: View {
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: noteStartFailureMessage)
     }
 
+    /// RR-639: the right panel chats with the library (Figma 01); an open
+    /// note is a card on top of it, inset so the panel shows round its edges,
+    /// with no scrim (Figma 02). The card covers Start Notetaker.
     private var notesDetailPanel: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                let ownsNote = model.noteCaptureSnapshot.phase.ownsForeground
-                let note = ProgramNoteToolbarPresentation.resolve(phase: model.noteCaptureSnapshot.phase)
-                // Starting is the page's primary action; Stop steps back to secondary.
-                SettingsActionButton(
-                    title: note.title,
-                    icon: note.icon,
-                    prominence: ownsNote ? .secondary : .primary,
-                    isEnabled: ownsNote || ProgramNoteControlPolicy.canStart(
-                        selectedProjectPath: model.selectedSessionProjectPath
-                    ),
-                    accessibilityLabel: note.title,
-                    helpText: note.help,
-                    action: ownsNote ? onStopNoteTaker : onStartNoteTaker
-                )
-            }
-            .padding(.horizontal, 22)
-            .frame(height: 60)
-            notesDetailContent
-        }
-    }
-
-    private var notesDetailContent: some View {
         ZStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    let ownsNote = model.noteCaptureSnapshot.phase.ownsForeground
+                    let note = ProgramNoteToolbarPresentation.resolve(phase: model.noteCaptureSnapshot.phase)
+                    // Starting is the page's primary action; Stop steps back to secondary.
+                    SettingsActionButton(
+                        title: note.title,
+                        icon: note.icon,
+                        prominence: ownsNote ? .secondary : .primary,
+                        isEnabled: ownsNote || ProgramNoteControlPolicy.canStart(
+                            selectedProjectPath: model.selectedSessionProjectPath
+                        ),
+                        accessibilityLabel: note.title,
+                        helpText: note.help,
+                        action: ownsNote ? onStopNoteTaker : onStartNoteTaker
+                    )
+                }
+                .padding(.horizontal, 22)
+                .frame(height: 60)
+                // RR-549: with no note selected the panel chats with the library.
+                NoteChatPanel(
+                    chat: model.noteChat,
+                    scope: .library,
+                    placeholder: "Ask about your notes",
+                    hintIcon: .notebookText,
+                    hintTitle: "Ask about all your notes",
+                    hintDetail: "Select a note to ask about just that note.",
+                    workingText: "Reading your notes…",
+                    dictation: model.chatDictation
+                )
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .accessibilityHidden(model.selectedNoteDetail != nil)
+
             if let detail = model.selectedNoteDetail {
                 ProgramNoteDetailPanel(
                     detail: detail,
                     chat: model.noteChat,
+                    dictation: model.chatDictation,
                     captureSnapshot: model.noteCaptureSnapshot,
-                    theme: model.theme,
                     onClose: onNoteClose,
                     onStop: onStopNoteTaker,
-                    onRetry: { onNoteOpen(detail.item) },
-                    onMetadataRetry: { onNoteMetadataRetry(detail.item) },
                     onDelete: { onNoteDelete(detail.item) },
-                    onViewNote: { model.viewedNoteID = detail.item.id },
                     recoveryOffer: model.selectedNoteRecoveryOffer,
                     recoveryInFlight: model.noteRecoveryInFlight,
                     recoveryErrorMessage: model.noteRecoveryErrorMessage,
                     onRecover: onNoteRecovery,
                     onResume: onResumeRecoveredNote
                 )
+                .padding(ProgramNoteCardStyle.inset)
+                // Picking another note swaps the card's contents.
                 .id(detail.item.id)
                 .transition(.programBoardLeaving(.surface, replacing: true))
-            } else {
-                // RR-549: with no note selected the panel chats with the library.
-                NoteChatPanel(
-                    chat: model.noteChat,
-                    scope: .library,
-                    placeholder: "Ask about your notes",
-                    hintTitle: "Ask about all your notes",
-                    hintDetail: "Select a note to ask about just that note."
-                )
-                .padding(20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.relayReplacing(.surface))
             }
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.selectedNoteDetail?.item.id)
@@ -2689,24 +2689,73 @@ private struct ProgramWorkCard: View {
     }
 }
 
+/// RR-639: the open note's actions (Figma 02), in order: Copy note, Copy
+/// transcript and Delete, then Stop and Resume only while it is being captured.
+enum ProgramNoteAction: Equatable {
+    case copyNote
+    case copyTranscript
+    case delete
+    case stop
+    case resume
+
+    static func actions(showsStop: Bool, showsResume: Bool) -> [ProgramNoteAction] {
+        [.copyNote, .copyTranscript, .delete] + (showsStop ? [.stop] : []) + (showsResume ? [.resume] : [])
+    }
+
+    /// Stop while this note is the capture in progress, as before RR-639.
+    static func showsStop(isCurrentCapture: Bool, phase: MeetingNoteCoordinatorPhase) -> Bool {
+        isCurrentCapture && phase.ownsForeground && phase != .cancelling
+    }
+
+    /// Resume while this note's recovered capture is paused, as before RR-639.
+    static func showsResume(hasRecoveryOffer: Bool, isCurrentCapture: Bool, phase: MeetingNoteCoordinatorPhase) -> Bool {
+        hasRecoveryOffer && isCurrentCapture && phase == .paused
+    }
+}
+
+/// RR-639: the open note's card over the Notetaker's right panel (Figma 02).
+enum ProgramNoteCardStyle {
+    /// From the panel's edges, which show round the card.
+    static let inset: CGFloat = 8
+    static let cornerRadius: CGFloat = 14
+    static let fill = Color(.sRGB, red: 0x13 / 255, green: 0x16 / 255, blue: 0x19 / 255)
+    static let borderOpacity: Double = 0.08
+    /// The close X sits this far in from the card's top-right corner.
+    static let closeInset: CGFloat = 12
+    static let padding: CGFloat = 20
+    /// The header (meta line, title and summary) takes at most this share of
+    /// the card's height; a longer summary scrolls inside it.
+    static let headerShare: CGFloat = 0.4
+    /// About the meta line and a one-line title, above the summary.
+    static let titleBlockHeight: CGFloat = 56
+
+    /// The tallest the summary may be in a card `cardHeight` tall.
+    static func summaryMaxHeight(cardHeight: CGFloat) -> CGFloat {
+        max(60, cardHeight * headerShare - titleBlockHeight)
+    }
+
+    /// "N19 · 25 Sep 2026": the note's id and the day it was taken.
+    static func meta(code: String, createdAt: String) -> String {
+        [code, ProgramBoardDate.label(iso8601: createdAt)].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 private struct ProgramNoteDetailPanel: View {
     let detail: ProgramBoardNoteDetail
     let chat: NoteChatModel
+    let dictation: AgentChatModel?
     let captureSnapshot: MeetingNoteCoordinatorSnapshot
-    let theme: ParticleFieldRenderer.Theme?
     let onClose: () -> Void
     let onStop: () -> Void
-    let onRetry: () -> Void
-    let onMetadataRetry: () -> Void
     let onDelete: () -> Void
-    /// RR-595: opens the note's full text over the Workspace.
-    let onViewNote: () -> Void
     let recoveryOffer: MeetingNoteRecoveryOffer?
     let recoveryInFlight: Bool
     let recoveryErrorMessage: String?
     let onRecover: (MeetingNoteRecoveryResolution, STTModel?) -> Void
     let onResume: () -> Void
     @State private var chosenTranscriptionModel: STTModel?
+    /// The whole summary's height, which its scroll box takes up to its limit.
+    @State private var summaryHeight: CGFloat = 0
 
     /// Replay waits for an explicit model when the tail has no reproducible one.
     private var awaitsTranscriptionModel: Bool {
@@ -2721,180 +2770,40 @@ private struct ProgramNoteDetailPanel: View {
     }
 
     private var showsStop: Bool {
-        isCurrentCapture && captureSnapshot.phase.ownsForeground && captureSnapshot.phase != .cancelling
+        ProgramNoteAction.showsStop(isCurrentCapture: isCurrentCapture, phase: captureSnapshot.phase)
     }
 
-    private var noteFileURL: URL? {
-        guard detail.item.card.materialized, !detail.item.isArchived else { return nil }
-        let url = detail.item.card.reference.materializedFileURL(repositoryPath: detail.item.projectPath)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    private var showsResume: Bool {
+        ProgramNoteAction.showsResume(hasRecoveryOffer: recoveryOffer != nil, isCurrentCapture: isCurrentCapture,
+                                      phase: captureSnapshot.phase)
     }
 
     var body: some View {
-        content.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        GeometryReader { geometry in
+            content(cardHeight: geometry.size.height)
+                .padding(ProgramNoteCardStyle.padding)
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: ProgramNoteCardStyle.cornerRadius, style: .continuous)
+                .fill(ProgramNoteCardStyle.fill)
+                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ProgramNoteCardStyle.cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(ProgramNoteCardStyle.borderOpacity), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .overlay(alignment: .topTrailing) {
+            ProgramIconButton(icon: .x, help: "Close note", action: onClose)
+                .padding(ProgramNoteCardStyle.closeInset)
+        }
     }
 
-    private var content: some View {
+    private func content(cardHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    RelaySwap(detail.item.title, style: .text, alignment: .leading) { title in
-                        Text(title)
-                            .font(AppTypography.font(.screenTitle))
-                            .foregroundStyle(ProgramBoardStyle.primaryText)
-                    }
-                    // RR-595: the summary sits under the title, with no heading
-                    // and no scroll box of its own; View note shows all of it.
-                    if let summary = detail.item.card.metadata?.summary {
-                        RelaySwap(summary, style: .text, alignment: .leading) { summary in
-                            Text(summary)
-                                .font(AppTypography.font(.label))
-                                .foregroundStyle(ProgramBoardStyle.secondaryText)
-                                .lineLimit(Self.summaryLineLimit)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                        .transition(.relayElement)
-                    }
-                }
-                Spacer(minLength: 0)
-                ProgramIconButton(icon: .x, help: "Close note", action: onClose)
-            }
-
-            HStack(alignment: .center, spacing: 8) {
-                ProgramDetailActionButton(
-                    icon: .notebookText, title: "View note",
-                    disabled: !detail.canViewNote,
-                    help: detail.canViewNote ? "View full note" : "No text yet"
-                ) {
-                    onViewNote()
-                }
-                ConfirmDeleteButton(
-                    disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
-                    help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
-                    action: onDelete
-                )
-                ProgramCopyActionButton(
-                    icon: .copy, title: "Copy note",
-                    disabled: !detail.canCopyNote,
-                    help: "Copy Markdown"
-                ) {
-                    detail.copyNote()
-                }
-                ProgramCopyActionButton(
-                    icon: .fileText, title: "Copy transcript",
-                    disabled: !detail.canCopyTranscript,
-                    help: detail.canCopyTranscript ? "Copy transcript text" : "No transcript yet"
-                ) {
-                    detail.copyTranscript()
-                }
-                ProgramDetailActionButton(
-                    icon: .folder, title: "Reveal",
-                    disabled: noteFileURL == nil,
-                    help: noteFileURL == nil ? "No local file" : "Reveal transcript"
-                ) {
-                    guard let url = noteFileURL else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                }
-                if detail.item.card.metadata?.statusLabel != nil, !detail.item.isArchived {
-                    ProgramDetailActionButton(
-                        icon: .refreshCw,
-                        title: "Retry summary",
-                        disabled: false,
-                        help: "Regenerate summary"
-                    ) {
-                        onMetadataRetry()
-                    }
-                    .transition(.relayElement)
-                }
-                if showsStop {
-                    ProgramDetailActionButton(
-                        icon: .square,
-                        title: "Stop",
-                        disabled: false,
-                        help: "Stop and save"
-                    ) {
-                        onStop()
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if recoveryOffer != nil,
-                   isCurrentCapture,
-                   captureSnapshot.phase == .paused {
-                    ProgramDetailActionButton(
-                        icon: .play,
-                        title: "Resume",
-                        disabled: recoveryInFlight,
-                        help: "Resume capture"
-                    ) {
-                        onResume()
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase == .cancelling {
-                    ProgramDetailActionButton(
-                        icon: .circleX, title: "Retry cancellation",
-                        disabled: recoveryInFlight,
-                        help: "Discard note",
-                        destructive: true
-                    ) {
-                        onRecover(.discardIncompleteTail, nil)
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase != .cancelling {
-                    if recoveryOffer.requiresTranscriptionModelChoice {
-                        SettingsMenuPicker(
-                            "Transcription model",
-                            selection: $chosenTranscriptionModel,
-                            options: [("Choose model", nil)]
-                                + recoveryOffer.transcriptionModelChoices.map { ($0.displayName, Optional($0)) }
-                        )
-                        .frame(width: 200)
-                        .disabled(recoveryInFlight)
-                        .notchHint("Choose transcription model")
-                        .transition(.relayReplacing(.element))
-                    }
-                    ProgramDetailActionButton(
-                        icon: .pause,
-                        title: "Recover paused",
-                        disabled: recoveryInFlight || awaitsTranscriptionModel,
-                        help: "Replay tail"
-                    ) {
-                        onRecover(.recoverPaused, chosenTranscriptionModel)
-                    }
-                    .transition(.relayReplacing(.element))
-                    ProgramDetailActionButton(
-                        icon: .check,
-                        title: "Finalize",
-                        disabled: recoveryInFlight || awaitsTranscriptionModel,
-                        help: "Replay and finish"
-                    ) {
-                        onRecover(.finalize, chosenTranscriptionModel)
-                    }
-                    .transition(.relayReplacing(.element))
-                    ProgramDetailActionButton(
-                        icon: .trash,
-                        title: "Discard tail",
-                        disabled: recoveryInFlight,
-                        help: "Finish without replay"
-                    ) {
-                        onRecover(.discardIncompleteTail, nil)
-                    }
-                    .transition(.relayReplacing(.element))
-                }
-                if detail.errorMessage != nil {
-                    ProgramDetailActionButton(
-                        icon: .refreshCw,
-                        title: "Retry",
-                        disabled: false,
-                        help: "Reload note"
-                    ) {
-                        onRetry()
-                    }
-                    .transition(.relayElement)
-                }
-            }
+            header(cardHeight: cardHeight)
+            actions
 
             if let status = detail.item.card.metadata?.statusLabel {
                 RelaySwap(status, style: .text, alignment: .leading) { status in
@@ -2930,6 +2839,10 @@ private struct ProgramNoteDetailPanel: View {
                     .transition(.relayElement)
             }
 
+            Rectangle()
+                .fill(Color.white.opacity(ProgramNoteCardStyle.borderOpacity))
+                .frame(height: 1)
+
             // RR-604: while the note opens, a skeleton of its chat stands in.
             ZStack {
                 if detail.isLoading {
@@ -2940,8 +2853,11 @@ private struct ProgramNoteDetailPanel: View {
                         chat: chat,
                         scope: .note(noteID: detail.item.card.noteID, projectPath: detail.item.projectPath),
                         placeholder: "Ask about this note",
+                        hintIcon: .messageCircle,
                         hintTitle: "Ask about this note",
-                        hintDetail: "Answers draw on its summary and transcript."
+                        hintDetail: "Answers draw on its summary and transcript.",
+                        workingText: "Reading this note…",
+                        dictation: dictation
                     )
                     .transition(.relayAfterDots(.surface))
                 }
@@ -2951,8 +2867,153 @@ private struct ProgramNoteDetailPanel: View {
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: motionState)
     }
 
-    /// A long summary stops here; View note shows the rest.
-    private static let summaryLineLimit = 5
+    /// The meta line, the title and the whole summary. A summary too long for
+    /// the header's share of the card scrolls inside it.
+    private func header(cardHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(ProgramNoteCardStyle.meta(code: detail.item.code, createdAt: detail.item.card.createdAt))
+                .font(AppTypography.monospacedFont(size: 12, weight: .regular))
+                .foregroundStyle(ProgramBoardStyle.mutedText)
+                .lineLimit(1)
+            RelaySwap(detail.item.title, style: .text, alignment: .leading) { title in
+                Text(title)
+                    .font(AppTypography.font(.screenTitle))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let summary = detail.item.card.metadata?.summary {
+                RelaySwap(summary, style: .text, alignment: .leading) { summary in
+                    ScrollView {
+                        summaryText(summary)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { summaryHeight = $0 }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // As tall as the summary, up to the header's share of the card.
+                    .frame(height: min(summaryHeight, ProgramNoteCardStyle.summaryMaxHeight(cardHeight: cardHeight)))
+                }
+                .transition(.relayElement)
+            }
+        }
+        // Clear of the close X.
+        .padding(.trailing, 40)
+    }
+
+    private func summaryText(_ summary: String) -> some View {
+        Text(summary)
+            .font(AppTypography.font(.label))
+            .foregroundStyle(ProgramBoardStyle.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+
+    private var actions: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ForEach(ProgramNoteAction.actions(showsStop: showsStop, showsResume: showsResume), id: \.self) { action in
+                actionButton(action)
+            }
+            if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase == .cancelling {
+                ProgramDetailActionButton(
+                    icon: .circleX, title: "Retry cancellation",
+                    disabled: recoveryInFlight,
+                    help: "Discard note",
+                    destructive: true
+                ) {
+                    onRecover(.discardIncompleteTail, nil)
+                }
+                .transition(.relayReplacing(.element))
+            }
+            if let recoveryOffer, !isCurrentCapture, recoveryOffer.phase != .cancelling {
+                if recoveryOffer.requiresTranscriptionModelChoice {
+                    SettingsMenuPicker(
+                        "Transcription model",
+                        selection: $chosenTranscriptionModel,
+                        options: [("Choose model", nil)]
+                            + recoveryOffer.transcriptionModelChoices.map { ($0.displayName, Optional($0)) }
+                    )
+                    .frame(width: 200)
+                    .disabled(recoveryInFlight)
+                    .notchHint("Choose transcription model")
+                    .transition(.relayReplacing(.element))
+                }
+                ProgramDetailActionButton(
+                    icon: .pause,
+                    title: "Recover paused",
+                    disabled: recoveryInFlight || awaitsTranscriptionModel,
+                    help: "Replay tail"
+                ) {
+                    onRecover(.recoverPaused, chosenTranscriptionModel)
+                }
+                .transition(.relayReplacing(.element))
+                ProgramDetailActionButton(
+                    icon: .check,
+                    title: "Finalize",
+                    disabled: recoveryInFlight || awaitsTranscriptionModel,
+                    help: "Replay and finish"
+                ) {
+                    onRecover(.finalize, chosenTranscriptionModel)
+                }
+                .transition(.relayReplacing(.element))
+                ProgramDetailActionButton(
+                    icon: .trash,
+                    title: "Discard tail",
+                    disabled: recoveryInFlight,
+                    help: "Finish without replay"
+                ) {
+                    onRecover(.discardIncompleteTail, nil)
+                }
+                .transition(.relayReplacing(.element))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(_ action: ProgramNoteAction) -> some View {
+        switch action {
+        case .copyNote:
+            ProgramCopyActionButton(
+                icon: .copy, title: "Copy note",
+                disabled: !detail.canCopyNote,
+                help: "Copy Markdown"
+            ) {
+                detail.copyNote()
+            }
+        case .copyTranscript:
+            ProgramCopyActionButton(
+                icon: .fileText, title: "Copy transcript",
+                disabled: !detail.canCopyTranscript,
+                help: detail.canCopyTranscript ? "Copy transcript text" : "No transcript yet"
+            ) {
+                detail.copyTranscript()
+            }
+        case .delete:
+            ConfirmDeleteButton(
+                disabled: detail.isLoading || detail.item.card.recordingState != .completed || showsStop || recoveryInFlight,
+                help: detail.item.card.recordingState == .completed ? "Delete note" : "Stop before deleting",
+                action: onDelete
+            )
+        case .stop:
+            ProgramDetailActionButton(
+                icon: .square,
+                title: "Stop",
+                disabled: false,
+                help: "Stop and save"
+            ) {
+                onStop()
+            }
+            .transition(.relayReplacing(.element))
+        case .resume:
+            ProgramDetailActionButton(
+                icon: .play,
+                title: "Resume",
+                disabled: recoveryInFlight,
+                help: "Resume capture"
+            ) {
+                onResume()
+            }
+            .transition(.relayReplacing(.element))
+        }
+    }
 
     /// Everything that inserts or removes a control, notice or the summary above the chat.
     private var motionState: [AnyHashable] {
@@ -3639,20 +3700,38 @@ private struct ProgramDetailMetadata: View {
     }
 }
 
-/// RR-549: one scope's chat thread with its composer pinned at the bottom.
-/// RR-550's Workspace History chat shows the same panel.
-struct NoteChatPanel<Scope: Hashable>: View {
-    let chat: ChatThreadModel<Scope>
-    let scope: Scope
+/// RR-549: one scope's chat thread with its text box pinned at the bottom.
+/// RR-639: it looks and works like the Agents chat: its rows (`AgentChatRow`),
+/// working row and text box (`AgentChatTextBox`), without the paperclip.
+struct NoteChatPanel: View {
+    let chat: NoteChatModel
+    let scope: NoteChatScope
     let placeholder: String
+    var hintIcon: LucideIcon? = nil
     let hintTitle: String
     let hintDetail: String
+    /// What the working row says while an answer is coming.
+    let workingText: String
+    /// The Agents chat's model, whose mic dictates into this box too, so there
+    /// is one dictation at a time. Nil leaves the mic off.
+    var dictation: AgentChatModel? = nil
     @FocusState private var composerFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let answererName = "Notetaker"
     private static var bottomID: String { "note-chat-bottom" }
 
     private var conversation: NoteChatConversation { chat.conversation(for: scope) }
+
+    /// This box's id among the text boxes that dictate.
+    var dictationBoxID: String {
+        switch scope {
+        case .library: return "notes"
+        case .note(let noteID, let projectPath): return "note|\(projectPath)|\(noteID)"
+        }
+    }
+
+    private var isDictating: Bool { dictation?.dictation.isListening(to: .box(dictationBoxID)) ?? false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -3667,10 +3746,19 @@ struct NoteChatPanel<Scope: Hashable>: View {
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.messages.isEmpty)
             composer
         }
+        .onDisappear {
+            // The words heard so far stay in this box.
+            if isDictating { dictation?.stopDictation() }
+        }
     }
 
     private var hint: some View {
         VStack(spacing: 6) {
+            if let hintIcon {
+                LucideImage(hintIcon, size: 20)
+                    .foregroundStyle(ProgramBoardStyle.secondaryText)
+                    .padding(.bottom, 4)
+            }
             Text(hintTitle)
                 .font(AppTypography.font(.sectionHeading))
                 .foregroundStyle(ProgramBoardStyle.secondaryText)
@@ -3686,18 +3774,18 @@ struct NoteChatPanel<Scope: Hashable>: View {
     private var thread: some View {
         ScrollViewReader { proxy in
             RelayFadingScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: NoteChatLayout.rowSpacing) {
                     ForEach(conversation.messages) { message in
-                        NoteChatMessageRow(message: message)
+                        AgentChatRow(message: message.chatRow, agentName: Self.answererName)
+                            .equatable()
                             .transition(.relayElement)
                     }
                     if conversation.isPending {
-                        Text("Thinking…")
-                            .font(AppTypography.font(.supporting))
-                            .foregroundStyle(ProgramBoardStyle.mutedText)
-                            .transition(.relayReplacing(.text))
+                        AgentChatWorkingRow(agentName: Self.answererName, text: workingText, stop: nil)
+                            .transition(.relayElement)
                     }
                     if let message = conversation.errorMessage {
+                        // Where the next answer would go.
                         HStack(alignment: .center, spacing: 8) {
                             ProgramDetailNotice(message: message)
                             ProgramDetailActionButton(
@@ -3713,12 +3801,12 @@ struct NoteChatPanel<Scope: Hashable>: View {
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
+                .padding(.top, 8)
                 .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.messages)
                 .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.isPending)
                 .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.errorMessage)
             }
-            // A short thread sits against the composer, as in any chat.
+            // A short thread sits against the text box, as in any chat.
             .defaultScrollAnchor(.bottom)
             .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: conversation.messages.count) { _, _ in scrollToNewest(proxy) }
@@ -3734,67 +3822,46 @@ struct NoteChatPanel<Scope: Hashable>: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .center, spacing: 8) {
-            TextField(
-                placeholder,
-                text: Binding(
-                    get: { conversation.draft },
-                    set: { chat.setDraft($0, for: scope) }
-                ),
-                prompt: Text(""),
-                axis: .vertical
-            )
-            .appPlaceholder(placeholder, when: conversation.draft.isEmpty)
-            .textFieldStyle(.plain)
-            .font(AppTypography.font(.field))
-            .foregroundStyle(ProgramBoardStyle.primaryText)
-            .lineLimit(1...6)
-            .padding(.horizontal, GraphicalTheme.spaceS)
-            .padding(.vertical, 8)
-            .frame(minHeight: ProgramTicketPanelStyle.compactFieldHeight)
-            .background(ProgramTicketFieldBackground(isFocused: composerFocused))
-            .focused($composerFocused)
-            .disabled(conversation.isPending)
-            .onKeyPress(.return, phases: .down) { press in
-                chat.handleReturn(shift: press.modifiers.contains(.shift), in: scope)
-                return .handled
-            }
-            .accessibilityLabel(placeholder)
-            ProgramIconButton(icon: .arrowRight, help: "Send", isEnabled: conversation.canSend) {
-                chat.send(in: scope)
-            }
-        }
+        let draft = Binding(get: { conversation.draft }, set: { chat.setDraft($0, for: scope) })
+        let micReason: String? = isDictating
+            ? nil : (dictation?.dictationAvailability.reason ?? (dictation == nil ? "Speech-to-text is not running." : nil))
+        return AgentChatTextBox(
+            draft: draft,
+            placeholder: placeholder,
+            accessibilityLabel: placeholder,
+            canSend: conversation.canSend,
+            isDictating: isDictating,
+            micUnavailableReason: micReason,
+            dictationModel: dictation,
+            focused: $composerFocused,
+            send: send,
+            toggleMic: { selection in
+                dictation?.toggleDictation(
+                    box: dictationBoxID,
+                    AgentChatDictationBox(read: { chat.conversation(for: scope).draft },
+                                          write: { chat.setDraft($0, for: scope) }),
+                    selection: selection
+                )
+            },
+            stopDictation: { dictation?.stopDictation() },
+            leading: { EmptyView() },
+            above: { EmptyView() },
+            accessory: { EmptyView() }
+        )
+    }
+
+    private func send() {
+        guard conversation.canSend else { return }
+        // What was dictated is in the text; nothing heard later is added.
+        if isDictating { dictation?.cancelDictation() }
+        chat.send(in: scope)
     }
 }
 
-private struct NoteChatMessageRow: View {
-    let message: NoteChatMessage
-
-    var body: some View {
-        switch message.role {
-        case .user:
-            HStack(spacing: 0) {
-                Spacer(minLength: 48)
-                text
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(ProgramCardBackground(cornerRadius: 12))
-            }
-            .accessibilityLabel("You: \(message.text)")
-        case .assistant:
-            text
-                .foregroundStyle(ProgramBoardStyle.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var text: some View {
-        Text(message.text)
-            .font(AppTypography.font(.label))
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-    }
+/// RR-639: the Notetaker chats' spacing (Figma 03 and 04).
+enum NoteChatLayout {
+    /// Between one message and the next.
+    static let rowSpacing: CGFloat = 20
 }
 
 struct ProgramDetailSection: View {
