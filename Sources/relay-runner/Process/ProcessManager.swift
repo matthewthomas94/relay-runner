@@ -2006,9 +2006,26 @@ final class ProcessManager {
     }
 
     /// Blocking update preflight; callers must run this off the main thread.
+    /// The last harness update, reused for a minute so agents started
+    /// together do not each wait for their own update check.
+    private static let recentHarnessUpdateLock = NSLock()
+    nonisolated(unsafe) private static var recentHarnessUpdate: (key: String, binary: String, at: Date)?
+
     static func updateHarness(config: AppConfig) throws -> String {
         let target = target(for: config.general.provider)
         let binary = resolveAgentBinary(config.general.command, target: target)
+        let key = "\(target.providerMetadataValue)\n\(binary)\n\(config.general.working_directory)"
+        let recent = recentHarnessUpdateLock.withLock { recentHarnessUpdate }
+        if let recent, recent.key == key, Date().timeIntervalSince(recent.at) < 60,
+           FileManager.default.isExecutableFile(atPath: recent.binary) {
+            return recent.binary
+        }
+        let updated = try runHarnessUpdate(config: config, target: target, binary: binary)
+        recentHarnessUpdateLock.withLock { recentHarnessUpdate = (key, updated, Date()) }
+        return updated
+    }
+
+    private static func runHarnessUpdate(config: AppConfig, target: AgentTarget, binary: String) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: relayRS) else {
             throw SessionLaunchPreparationError.providerUnavailable(missingBinaryMessage(relayRS))
         }

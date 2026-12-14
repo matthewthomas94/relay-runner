@@ -514,6 +514,11 @@ final class AppState {
     /// Grace period: don't let the watchdog revert a session before the bridge has time to start.
     private var sessionStartTime: Date = .distantPast
     @ObservationIgnored private var pendingSessionLaunchID: UUID?
+    /// Agents still to start at launch, one after another, and the agent to
+    /// focus once they have all started.
+    @ObservationIgnored private var queuedAgentStarts: [SessionAgent] = []
+    @ObservationIgnored private var queuedAgentStartsFocus: String?
+    @ObservationIgnored private var queuedAgentStartTask: Task<Void, Never>?
     /// Has the bridge for the current menu-started session been observed alive at least once?
     /// Used to distinguish "still starting up" from "came up and then died".
     private var sessionBridgeSeen = false {
@@ -1335,6 +1340,7 @@ final class AppState {
             }
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
+            if launchPlan.startsAwareness { self.startAllAgentsOnLaunch() }
             FourFingerTapMonitor.shared.onTap = { [weak self] in self?.toggleSessionWheel() }
             FourFingerTapMonitor.shared.start()
             if self.refreshBundledServicesOnLaunch {
@@ -1696,6 +1702,58 @@ final class AppState {
         guard allowsAppShellAccess, sessionRegistry.hasLiveSessions else { return false }
         return newSession(workingDirectory: activeContext.repositoryPath, showsWorkspaceOnLaunch: showsTerminal,
                           agent: agent)
+    }
+
+    /// Every agent starts with Relay Runner (user, 2026-12-14). The last
+    /// active agent starts first and keeps the focus; each other agent starts
+    /// as soon as the launch before it has handed its provider off, so all
+    /// four providers boot together.
+    private func startAllAgentsOnLaunch() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              allowsAppShellAccess, permissions.microphone == .granted,
+              !sessionRegistry.hasLiveSessions else { return }
+        let first = SessionAgent(context: activeContext)
+        guard newSession(workingDirectory: activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
+                         agent: first) else { return }
+        queuedAgentStartsFocus = activeContext.id
+        queuedAgentStarts = SessionAgent.allCases.filter { $0 != first }
+    }
+
+    private func startNextQueuedAgent() {
+        guard !queuedAgentStarts.isEmpty || queuedAgentStartsFocus != nil else { return }
+        guard sessionRegistry.hasLiveSessions else {
+            queuedAgentStarts = []
+            queuedAgentStartsFocus = nil
+            return
+        }
+        guard !queuedAgentStarts.isEmpty else {
+            if let focus = queuedAgentStartsFocus {
+                queuedAgentStartsFocus = nil
+                selectPMTab(focus, showsTerminal: false)
+            }
+            return
+        }
+        // The others join the voice bridge the first agent starts; starting
+        // one before that bridge is up would start a second bridge.
+        let processManager = processManager
+        queuedAgentStartTask?.cancel()
+        queuedAgentStartTask = Task { @MainActor [weak self] in
+            let deadline = Date().addingTimeInterval(30)
+            while Date() < deadline {
+                let alive = await Task.detached(priority: .userInitiated) { processManager.bridgeAlive() }.value
+                guard !Task.isCancelled else { return }
+                if alive { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard let self, !Task.isCancelled, !self.queuedAgentStarts.isEmpty else { return }
+            self.queuedAgentStartTask = nil
+            let agent = self.queuedAgentStarts.removeFirst()
+            // Only the first agent greets; four greetings at launch is noise.
+            let started = self.allowsAppShellAccess && self.sessionRegistry.hasLiveSessions
+                && self.newSession(workingDirectory: self.activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
+                                   suppressesStartupGreeting: true, agent: agent)
+            if !started { self.startNextQueuedAgent() }
+        }
     }
 
     /// RR-523: Command-T opens the "+" agent menu and starts nothing itself.
@@ -3329,7 +3387,10 @@ final class AppState {
         Task { @MainActor in
             guard pendingSessionLaunchID == launchID else { return }
             defer {
-                if pendingSessionLaunchID == launchID { pendingSessionLaunchID = nil }
+                if pendingSessionLaunchID == launchID {
+                    pendingSessionLaunchID = nil
+                    startNextQueuedAgent()
+                }
             }
             do {
                 for process in previousProcesses {
