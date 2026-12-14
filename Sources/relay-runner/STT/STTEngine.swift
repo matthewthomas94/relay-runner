@@ -80,6 +80,11 @@ final class STTEngine: @unchecked Sendable {
         var tutorialTranscriptSerial: Int = 0
         var captureOwnerRequestedSerial: Int = 0
         var tutorialActive: Bool = false
+        /// RR-633: tap to talk in the chat's text box.
+        var isDictating: Bool = false
+        var dictationTranscript: String = ""
+        var dictationStartRequested: Bool = false
+        var dictationStopRequested: Bool = false
     }
 
     @ObservationIgnored private let publishedLock = NSLock()
@@ -180,6 +185,18 @@ final class STTEngine: @unchecked Sendable {
     var tutorialActive: Bool {
         get { readPublished(\.tutorialActive, \.tutorialActive) }
         set { writePublished(\.tutorialActive, \.tutorialActive, newValue) }
+    }
+    /// RR-633: the microphone is filling the chat's text box. While it does,
+    /// nothing is written to the voice pipe: dictation never becomes a Relay
+    /// command, a control or a status line.
+    private(set) var isDictating: Bool {
+        get { readPublished(\.isDictating, \.isDictating) }
+        set { writePublished(\.isDictating, \.isDictating, newValue) }
+    }
+    /// The current dictation's words so far, kept after it ends.
+    private(set) var dictationTranscript: String {
+        get { readPublished(\.dictationTranscript, \.dictationTranscript) }
+        set { writePublished(\.dictationTranscript, \.dictationTranscript, newValue) }
     }
 
     /// RR-622: a gesture's flag and its timestamps change together, so the
@@ -330,7 +347,7 @@ final class STTEngine: @unchecked Sendable {
             },
             { [weak self] in
                 guard let self else { return false }
-                return self.isRecording || self.gesture.isRecording
+                return self.isRecording || self.gesture.isRecording || self.isDictating
             }
         )
     }
@@ -479,6 +496,7 @@ final class STTEngine: @unchecked Sendable {
             gesture.reset()
             isRecording = false
             partialTranscription = ""
+            abandonDictation()
         }
         do {
             try applyCaptureOwnershipLocked()
@@ -615,6 +633,7 @@ final class STTEngine: @unchecked Sendable {
         gesture.reset()
         isRecording = false
         partialTranscription = ""
+        abandonDictation()
         captureOwnershipLock.lock()
         audioCapture.stop()
         captureOwnershipLock.unlock()
@@ -650,7 +669,7 @@ final class STTEngine: @unchecked Sendable {
     /// preview playback never becomes provider input.
     func suspendForReferenceAudio() throws -> UUID {
         captureInterruptionLock.lock()
-        guard referenceAudioToken == nil, !isRecording, !gesture.isRecording else {
+        guard referenceAudioToken == nil, !isRecording, !gesture.isRecording, !isDictating else {
             captureInterruptionLock.unlock()
             throw VoicePreviewFailure.busy
         }
@@ -702,6 +721,109 @@ final class STTEngine: @unchecked Sendable {
         partialTranscription = ""
     }
 
+    // MARK: - Dictation (RR-633)
+
+    /// Why tap to talk cannot start now, said to the user; nil when it can.
+    var dictationUnavailableReason: String? {
+        if trueWhisper != nil { return "Tap to talk is off while True Whisper reads your lips." }
+        if inputMode != "caps_lock_toggle" { return "Tap to talk needs Caps Lock input. Always-on listening is on." }
+        if remoteDeviceSuspended { return "Your iPhone is using the microphone." }
+        if referenceAudioSuspended { return "A voice preview is playing." }
+        captureOwnershipLock.lock()
+        let modelReady = captureModelReady && !engineStopped
+        let allowed = captureAllowed
+        captureOwnershipLock.unlock()
+        if !modelReady { return "Speech-to-text is still loading." }
+        if !allowed { return "Speech-to-text is not listening right now." }
+        if !isCaptureReady() { return "The microphone is unavailable. Check the input device." }
+        if !isDictating, isRecording || gesture.isRecording { return "A voice command is recording." }
+        return nil
+    }
+
+    /// Starts filling the chat's text box from the microphone. False, and
+    /// nothing changes, while `dictationUnavailableReason` names a reason.
+    @discardableResult
+    func beginDictation() -> Bool {
+        guard !isDictating, dictationUnavailableReason == nil else { return false }
+        withMutation(keyPath: \.isDictating) {
+            publishedLock.lock()
+            published.isDictating = true
+            published.dictationTranscript = ""
+            published.dictationStartRequested = true
+            published.dictationStopRequested = false
+            publishedLock.unlock()
+        }
+        onPublishedChange?()
+        return true
+    }
+
+    /// Stops the dictation after one last pass over what was said. It stays
+    /// `isDictating` until that pass has published the final words.
+    func endDictation() {
+        guard isDictating else { return }
+        publishedLock.lock()
+        published.dictationStopRequested = true
+        publishedLock.unlock()
+        onPublishedChange?()
+    }
+
+    /// The microphone's level while dictating, 0 to 1, for the chat's wave.
+    var dictationLevel: Float {
+        guard isDictating else { return 0 }
+        return min(1, audioBuffer.recentRMS() * 20)
+    }
+
+    private enum DictationRequest { case start, stop }
+
+    /// A pending start, then a pending stop, each cleared as it is read.
+    private func takeDictationRequest() -> DictationRequest? {
+        publishedLock.lock()
+        defer { publishedLock.unlock() }
+        if published.dictationStartRequested {
+            published.dictationStartRequested = false
+            return .start
+        }
+        if published.dictationStopRequested {
+            published.dictationStopRequested = false
+            return .stop
+        }
+        return nil
+    }
+
+    /// Ends the dictation where it is: its words so far stay published.
+    private func abandonDictation() {
+        guard isDictating else { return }
+        withMutation(keyPath: \.isDictating) {
+            publishedLock.lock()
+            published.isDictating = false
+            published.dictationStartRequested = false
+            published.dictationStopRequested = false
+            publishedLock.unlock()
+        }
+        onPublishedChange?()
+    }
+
+    /// The loop's last pass over a dictation: publishes its final words
+    /// (unless the capture was interrupted meanwhile) and ends it.
+    private func completeDictation(_ dictation: inout TranscriptAccumulator?) async throws {
+        guard var active = dictation else {
+            abandonDictation()
+            return
+        }
+        dictation = nil
+        let captureEpoch = currentCaptureEpoch()
+        let audio = audioBuffer.get()
+        if audio.count >= minSamples, let text = try await transcribeMeaningfulText(audio, reportContinuity: false) {
+            active.refine(text)
+        }
+        resetRecordingBuffer()
+        if captureEpochIsCurrent(captureEpoch), isDictating, active.hasTranscript {
+            dictationTranscript = active.transcript
+        }
+        abandonDictation()
+        dependencies.log("[STTEngine] Dictation ended")
+    }
+
     func stop() {
         captureOwnershipLock.lock()
         engineStopped = true
@@ -723,6 +845,7 @@ final class STTEngine: @unchecked Sendable {
         asrManager = nil
         isRecording = false
         partialTranscription = ""
+        abandonDictation()
         statusMessage = ""
         resetRecordingBuffer()
         gesture.reset()
@@ -883,6 +1006,8 @@ final class STTEngine: @unchecked Sendable {
         var transcribeCounter = 0
         var mediaSettleDeadline: Date?
         var lipCapture: LipCapture?
+        /// RR-633: the chat dictation in progress, owned by this loop.
+        var dictation: TranscriptAccumulator?
         defer { if let lipCapture { _ = stopLipCapture(lipCapture) } }
 
         // Don't accumulate audio while idle — saves memory over long sessions.
@@ -898,6 +1023,13 @@ final class STTEngine: @unchecked Sendable {
             if let capture = lipCapture, !gesture.isActivationHeld || !captureEpochIsCurrent(capture.epoch) {
                 _ = stopLipCapture(capture)
                 lipCapture = nil
+            }
+
+            // A dictation ended from outside the loop (the session's end, a
+            // phone taking the microphone, stop) leaves its words as they were.
+            if dictation != nil, !isDictating {
+                dictation = nil
+                resetRecordingBuffer()
             }
 
             if referenceAudioSuspended {
@@ -925,6 +1057,10 @@ final class STTEngine: @unchecked Sendable {
                 isRecording = false
                 partialTranscription = ""
                 mediaSettleDeadline = nil
+                if dictation != nil {
+                    dictation = nil
+                    abandonDictation()
+                }
                 if cancelledRecording {
                     wasCancelled = true
                     let message = "Microphone changed — recording cancelled. Ready to retry."
@@ -939,8 +1075,38 @@ final class STTEngine: @unchecked Sendable {
                 continue
             }
 
+            // RR-633: tap to talk in the chat starts and stops here, so the
+            // audio buffer has one owner at a time.
+            switch takeDictationRequest() {
+            case .start:
+                if dictation == nil, !isRecording, !gesture.isRecording, isCaptureReady() {
+                    resetRecordingBuffer()
+                    audioBuffer.setMaxSamples(nil)
+                    audioBuffer.accepting = true
+                    dictation = TranscriptAccumulator()
+                    transcribeCounter = 0
+                    dependencies.log("[STTEngine] Dictation started")
+                } else if dictation == nil {
+                    abandonDictation()
+                }
+            case .stop:
+                try await completeDictation(&dictation)
+                if !isDictating { continue }
+            case nil:
+                break
+            }
+
             // Poll gesture detector
             if let event = gesture.poll(currentSegment: transcript.transcript) {
+                // A voice gesture takes the microphone: the dictation keeps
+                // what it heard and ends first. Play, the Workspace toggle and
+                // the agent switch leave it running.
+                if dictation != nil {
+                    switch event {
+                    case .play, .boardToggle, .cycleAgent: break
+                    default: try await completeDictation(&dictation)
+                    }
+                }
                 switch event {
                 case .startRecording:
                     // No session owns the mic: keep it closed, skip __TTS_STOP__,
@@ -1096,6 +1262,29 @@ final class STTEngine: @unchecked Sendable {
                 }
             }
 
+            // RR-633: the dictation's words, refined about twice a second.
+            if var active = dictation {
+                transcribeCounter += 1
+                if transcribeCounter < stepMs / pollMs { continue }
+                transcribeCounter = 0
+                let audio = audioBuffer.get()
+                guard audio.count >= minSamples else { continue }
+                let captureEpoch = currentCaptureEpoch()
+                let text = try await transcribeMeaningfulText(audio, reportContinuity: false)
+                guard captureEpochIsCurrent(captureEpoch), isDictating, dictation != nil else { continue }
+                if let text {
+                    active.refine(text)
+                    dictationTranscript = active.transcript
+                }
+                if audio.count >= recordingChunkSamples {
+                    active.commitLiveSegment()
+                    audioBuffer.discardPrefix(upTo: audio.count, keeping: recordingKeepSamples)
+                    dictationTranscript = active.transcript
+                }
+                dictation = active
+                continue
+            }
+
             // Media settle: wait for audio bleed-through to clear before recording
             if let deadline = mediaSettleDeadline {
                 if Date() >= deadline {
@@ -1243,16 +1432,17 @@ final class STTEngine: @unchecked Sendable {
         return transcript.hasTranscript ? transcript.transcript : nil
     }
 
-    private func transcribeMeaningfulText(_ audio: [Float]) async throws -> String? {
+    /// `reportContinuity` false keeps the pass off the voice pipe (dictation).
+    private func transcribeMeaningfulText(_ audio: [Float], reportContinuity: Bool = true) async throws -> String? {
         guard let manager = asrManager else { return nil }
         let rms = sqrt(audio.map { $0 * $0 }.reduce(0, +) / Float(audio.count))
-        if rms >= vadThreshold {
+        if rms >= vadThreshold, reportContinuity {
             writeVoiceOutput("__CONTINUITY__:transcription_started")
         }
         do {
             return TranscriptFilter.meaningfulText(try await dependencies.transcribe(manager, audio))
         } catch {
-            writeVoiceOutput("__CONTINUITY__:transcription_failed")
+            if reportContinuity { writeVoiceOutput("__CONTINUITY__:transcription_failed") }
             throw error
         }
     }

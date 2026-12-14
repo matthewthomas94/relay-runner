@@ -615,6 +615,81 @@ final class STTCaptureOwnershipTests: XCTestCase {
         XCTAssertFalse(engine.isRecording)
     }
 
+    // MARK: - RR-633: tap to talk in the chat's text box
+
+    func testDictationFillsTheChatAndWritesNothingToTheVoicePipe() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        XCTAssertNil(engine.dictationUnavailableReason)
+        let linesBefore = output.lines
+        recognizer.text = "Keep my draft."
+
+        XCTAssertTrue(engine.beginDictation())
+        XCTAssertTrue(engine.isDictating)
+        XCTAssertFalse(engine.beginDictation(), "One dictation at a time")
+        try await Task.sleep(for: .milliseconds(150))
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.dictationTranscript == "Keep my draft." }
+        XCTAssertGreaterThan(engine.dictationLevel, 0)
+
+        recognizer.text = "Keep my draft when I switch."
+        engine.endDictation()
+        try await waitUntil { !engine.isDictating }
+        XCTAssertEqual(engine.dictationTranscript, "Keep my draft when I switch.")
+        try await Task.sleep(for: .milliseconds(300))
+        // Not the words, not __TTS_STOP__, not a status or continuity line.
+        XCTAssertEqual(output.lines, linesBefore, "Dictation never reaches the voice pipe")
+        XCTAssertEqual(engine.deliveredTranscriptSerial, 0)
+        XCTAssertEqual(engine.recordingStartedSerial, 0)
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertEqual(engine.partialTranscription, "")
+    }
+
+    func testDictationIsRefusedWithoutAMicrophoneOwnerAndEndsWithTheSession() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        XCTAssertEqual(engine.dictationUnavailableReason, "Speech-to-text is not listening right now.")
+        XCTAssertFalse(engine.beginDictation())
+
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        recognizer.text = "Half a thought"
+        XCTAssertTrue(engine.beginDictation())
+        try await Task.sleep(for: .milliseconds(150))
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.dictationTranscript == "Half a thought" }
+        engine.setCaptureAllowed(false)
+        XCTAssertFalse(engine.isDictating)
+        XCTAssertEqual(engine.dictationTranscript, "Half a thought", "Its words so far are kept")
+        XCTAssertFalse(backend.isRunning)
+        XCTAssertFalse(output.lines.contains("Half a thought"))
+    }
+
+    func testAVoiceCommandEndsTheDictationFirstAndOnlyTheCommandIsSent() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        recognizer.text = "Dictated words"
+        XCTAssertTrue(engine.beginDictation())
+        try await Task.sleep(for: .milliseconds(150))
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.dictationTranscript == "Dictated words" }
+
+        try await startRecording(engine)
+        XCTAssertFalse(engine.isDictating)
+        XCTAssertEqual(engine.dictationTranscript, "Dictated words")
+        recognizer.text = "Open the board."
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        engine.toggleRecording()
+        try await waitUntil { engine.deliveredTranscriptSerial == 1 }
+        XCTAssertEqual(deliveries(of: "Open the board."), 1)
+        XCTAssertEqual(deliveries(of: "Dictated words"), 0)
+    }
+
     func testSilentChunkStillRollsOverSoSnapshotsStayBounded() async throws {
         let engine = makeEngine()
         try await engine.start()

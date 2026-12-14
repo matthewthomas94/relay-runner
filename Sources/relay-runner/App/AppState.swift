@@ -5564,6 +5564,7 @@ final class AppState {
 
     private func runSTTPollPass() {
         sttPollPass?()
+        agentChat.syncDictation()
         updateSTTPollTimer()
     }
 

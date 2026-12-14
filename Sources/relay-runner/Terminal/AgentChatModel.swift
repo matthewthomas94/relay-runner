@@ -124,6 +124,15 @@ final class AgentChatModel {
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
+    /// RR-633: tap to talk in the text box (`AgentChatDictation.swift`).
+    var dictation = AgentChatDictation()
+    var dictationAvailability: AgentChatDictationAvailability = .unavailable("Speech-to-text is not running.")
+    /// The microphone's level while dictating, 0 to 1.
+    var dictationLevel: Float = 0
+    /// The speech engine, or why there is none to dictate with.
+    @ObservationIgnored var dictationSource: () -> (source: AgentChatDictationSource?, reason: String?) = {
+        (nil, "Speech-to-text is not running.")
+    }
 
     @ObservationIgnored private let store: AgentChatStore
     @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
@@ -206,6 +215,8 @@ final class AgentChatModel {
         let text = (drafts[agent] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments[agent] ?? []
         guard !text.isEmpty || !files.isEmpty else { return false }
+        // What was dictated is in the text; nothing heard later is added.
+        if dictation.agent == agent { cancelDictation() }
         let payload = Self.messageText(text, files: files)
         let clientID = UUID().uuidString.lowercased()
         let frame = Frame.utterance(Utterance(
