@@ -84,9 +84,9 @@ enum SessionWheelShortcut: Int, CaseIterable {
     var symbol: LucideIcon {
         switch self {
         case .workspace: return .columns3
-        // Notetaker is a pencil; its record button is the start control in
-        // the submenu.
-        case .noteTaker: return .pencil
+        // Notetaker is a microphone; its record button is the start control
+        // in the submenu.
+        case .noteTaker: return .mic
         case .settings: return .settings
         }
     }
