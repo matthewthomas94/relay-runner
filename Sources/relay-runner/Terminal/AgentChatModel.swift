@@ -118,6 +118,10 @@ struct AgentChatSessionSnapshot: Equatable {
     /// Its provider is running a turn.
     var turnActive = false
     var signals: AgentTerminalNeed.Signals
+    /// RR-636: the provider whose screen this is, and the screen itself;
+    /// nil when it cannot be read now.
+    var promptStyle: RelayPromptLayout.Style?
+    var screen: AgentPromptScreen?
 }
 
 /// RR-556: the Workspace chat's state for the four agents: each agent's panel
@@ -140,6 +144,8 @@ final class AgentChatModel {
     /// RR-634: messages spoken to an agent on the Mac that its provider has
     /// not taken yet, shown after the chat as "Waiting to send". Not saved.
     private(set) var pending: [SessionAgent: [AgentChatMessage]] = [:]
+    /// RR-636: each agent's prompt waiting on an answer, shown as a card.
+    private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:]
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
@@ -175,6 +181,14 @@ final class AgentChatModel {
     /// Which agent each Relay command went to, for traces that name one.
     @ObservationIgnored private var commandAgents: [Int: SessionAgent] = [:]
     @ObservationIgnored private var timer: Timer?
+    /// RR-636: the terminal each agent's cards answer through.
+    @ObservationIgnored var promptTerminal: (SessionAgent) -> AgentPromptTerminal? = { _ in nil }
+    /// RR-636: makes the responder that sends one answer; tests pass their own clock.
+    @ObservationIgnored var makeResponder: (AgentPromptTerminal, String, AgentPromptAction) -> AgentPromptResponder = {
+        AgentPromptResponder(terminal: $0, fingerprint: $1, action: $2)
+    }
+    @ObservationIgnored private var promptTrackers: [SessionAgent: AgentPromptTracker] = [:]
+    @ObservationIgnored private var responders: [SessionAgent: AgentPromptResponder] = [:]
 
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
@@ -258,6 +272,28 @@ final class AgentChatModel {
         guard !text.isEmpty || !files.isEmpty else { return false }
         // What was dictated is in the text; nothing heard later is added.
         if dictation.agent == agent { cancelDictation() }
+        // RR-636: while a card waits, the text box answers it: "No, and tell
+        // it what to do differently" then the message, or the question's own
+        // free-text answer.
+        if let card = promptCards[agent], files.isEmpty {
+            guard !card.isSending else { return false }
+            drafts[agent] = ""
+            if card.prompt.permission != nil {
+                answerPrompt(.deny, for: agent, insteadMessage: text)
+            } else {
+                answerPrompt(.other(text), for: agent)
+            }
+            return true
+        }
+        guard deliver(text: text, files: files, to: agent) else { return false }
+        drafts[agent] = ""
+        attachments[agent] = []
+        return true
+    }
+
+    /// Sends a message through the path a Relay Remote typed message takes.
+    @discardableResult
+    private func deliver(text: String, files: [AgentChatAttachment], to agent: SessionAgent) -> Bool {
         let payload = Self.messageText(text, files: files)
         let clientID = UUID().uuidString.lowercased()
         let frame = Frame.utterance(Utterance(
@@ -273,8 +309,6 @@ final class AgentChatModel {
         commit(transcript, for: agent)
         unaccepted[clientID] = (agent, id)
         awaiting[agent] = now()
-        drafts[agent] = ""
-        attachments[agent] = []
         updateWorking()
         return true
     }
@@ -421,14 +455,22 @@ final class AgentChatModel {
             }
             journals[agent] = reader
 
+            if responders[agent] == nil {
+                trackPrompt(session, for: agent)
+            }
+            var signals = session.signals
+            signals.promptAnswerable = promptCards[agent] != nil || promptTrackers[agent]?.isTracking == true
             var need = needs[agent] ?? AgentTerminalNeed()
-            let reason = need.update(session.signals, now: now())
+            let reason = need.update(signals, now: now())
             needs[agent] = need
             if terminalNeeds[agent] != reason { terminalNeeds[agent] = reason }
         }
         for agent in SessionAgent.allCases where !live.contains(agent) {
             journals[agent] = nil
             needs[agent] = nil
+            promptTrackers[agent] = nil
+            responders[agent] = nil
+            if promptCards[agent] != nil { promptCards[agent] = nil }
             awaiting[agent] = nil
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
         }
@@ -444,6 +486,97 @@ final class AgentChatModel {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
         }
+    }
+
+    // MARK: Prompt cards (RR-636)
+
+    /// Files one read of the agent's screen: a prompt card opens, follows
+    /// the screen, or closes and records how the terminal answered it.
+    private func trackPrompt(_ session: AgentChatSessionSnapshot, for agent: SessionAgent) {
+        let prompt = session.promptStyle.flatMap { style in session.screen.flatMap { AgentPrompt.parse($0, style: style) } }
+        var tracker = promptTrackers[agent] ?? AgentPromptTracker()
+        // The provider's own input box on screen is a reading too: no prompt.
+        let inputBoxShown = session.signals.promptOnScreen == true
+        let changes = tracker.update(prompt, readable: session.screen != nil || inputBoxShown,
+                                     inputBoxShown: inputBoxShown)
+        promptTrackers[agent] = tracker
+        for change in changes {
+            switch change {
+            case .opened(let prompt):
+                promptCards[agent] = AgentPromptCard(prompt: prompt)
+            case .updated(let prompt):
+                promptCards[agent]?.prompt = prompt
+            case .closed(let prompt):
+                promptCards[agent] = nil
+                let record = AgentPromptRecord.terminalAnswer(prompt, screen: session.screen)
+                apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
+            }
+        }
+    }
+
+    /// Answers the agent's card through its terminal. `insteadMessage`
+    /// follows a denial as the person's next message.
+    func answerPrompt(_ action: AgentPromptAction, for agent: SessionAgent, insteadMessage: String? = nil) {
+        guard var card = promptCards[agent], !card.isSending else { return }
+        guard let terminal = promptTerminal(agent) else {
+            card.notice = "Couldn't reach \(agent.name)'s terminal. Answer it there."
+            promptCards[agent] = card
+            return
+        }
+        let prompt = card.prompt
+        let closes = AgentPromptPlan.steps(action, for: prompt)?.last?.expect == .closed
+        let otherText = card.otherDraft
+        card.isSending = true
+        card.notice = nil
+        promptCards[agent] = card
+        let responder = makeResponder(terminal, prompt.fingerprint, action)
+        responders[agent] = responder
+        responder.start { [weak self] outcome in
+            self?.answered(agent, prompt: prompt, action: action, closes: closes, outcome: outcome,
+                           otherText: otherText, insteadMessage: insteadMessage)
+        }
+    }
+
+    private func answered(_ agent: SessionAgent, prompt: AgentPrompt, action: AgentPromptAction, closes: Bool,
+                          outcome: AgentPromptResponder.Outcome, otherText: String, insteadMessage: String?) {
+        responders[agent] = nil
+        switch outcome {
+        case .done where closes:
+            promptCards[agent] = nil
+            promptTrackers[agent]?.reset()
+            if let record = AgentPromptRecord.chatAnswer(action, on: prompt) {
+                apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
+            }
+            if let insteadMessage, !deliver(text: insteadMessage, files: [], to: agent) {
+                drafts[agent] = insteadMessage
+            }
+        case .done:
+            promptCards[agent]?.isSending = false
+            if case .other = action { promptCards[agent]?.otherDraft = "" }
+            // Show the screen's new state at once rather than at the next refresh.
+            if let terminal = promptTerminal(agent), let style = terminal.promptStyle,
+               let screen = terminal.readPromptScreen(), let now = AgentPrompt.parse(screen, style: style),
+               now.fingerprint == prompt.fingerprint {
+                promptCards[agent]?.prompt = now
+            }
+        case .stale, .failed:
+            promptCards[agent]?.isSending = false
+            promptCards[agent]?.notice = outcome == .stale
+                ? "This changed in the terminal, so nothing was sent."
+                : "Couldn't answer from the chat. Answer it in the terminal."
+            if let insteadMessage { drafts[agent] = insteadMessage }
+            if case .other(let text) = action {
+                if promptCards[agent] != nil { promptCards[agent]?.otherDraft = otherText }
+                // Words typed in the text box rather than the card go back there.
+                if text != otherText { drafts[agent] = text }
+            }
+        }
+    }
+
+    /// The card's "Something else" field.
+    func setOtherDraft(_ text: String, for agent: SessionAgent) {
+        guard promptCards[agent] != nil, promptCards[agent]?.otherDraft != text else { return }
+        promptCards[agent]?.otherDraft = text
     }
 
     func apply(_ event: AgentChatEvent, to agent: SessionAgent) {

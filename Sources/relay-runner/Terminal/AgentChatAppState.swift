@@ -51,6 +51,7 @@ extension AppState {
         // RR-634: the agents' states and the Mac's voice, for the status
         // line, the tab glyphs and the playback control.
         agentChat.agentStateSource = { [weak self] in self?.agentChatAgentStates ?? AgentChatAgentStates() }
+        agentChat.promptTerminal = { [weak self] agent in self?.liveSession(of: agent) }
         agentChat.start { [weak self] in self?.agentChatSessions ?? [] }
         // RR-633: the text box's mic dictates through the session's own
         // speech engine, which writes nothing to the voice pipe meanwhile.
@@ -71,6 +72,13 @@ extension AppState {
         return (engine, nil)
     }
 
+    /// RR-636: the agent's live session, whose terminal its cards answer through.
+    func liveSession(of agent: SessionAgent) -> EmbeddedTerminalSession? {
+        sessionRegistry.sessions.first {
+            SessionAgent(contextID: $0.key) == agent && sessionRegistry.isLive($0.key)
+        }?.value
+    }
+
     /// One snapshot per agent with a tab or a live session. An agent has one
     /// session at a time; a live one wins over a finished one of another context.
     var agentChatSessions: [AgentChatSessionSnapshot] {
@@ -82,13 +90,22 @@ extension AppState {
                   !liveAgents.contains(agent) else { continue }
             if live { liveAgents.insert(agent) }
             let spool = live ? sessionRegistry.spool(for: contextID) : nil
+            let signals = AgentTerminalNeed.Signals(session: session)
+            // RR-636: the screen is read while something replaces the input
+            // box, and while a card waits, to see how the terminal answered.
+            let readsScreen = live && (signals.promptOnScreen != true || agentChat.promptCards[agent] != nil)
             snapshots[agent] = AgentChatSessionSnapshot(
                 agent: agent,
                 journalPath: spool?.chatJournal,
                 turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
-                signals: AgentTerminalNeed.Signals(session: session)
+                signals: signals,
+                promptStyle: live ? session.promptStyle : nil,
+                screen: readsScreen ? session.readPromptScreen() : nil
             )
         }
         return SessionAgent.allCases.compactMap { snapshots[$0] }
     }
 }
+
+/// RR-636: a session's terminal is where its prompt cards are answered.
+extension EmbeddedTerminalSession: AgentPromptTerminal {}

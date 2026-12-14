@@ -75,6 +75,11 @@ enum OverlayState: Equatable {
     case listening
     case recording
     case sent          // Brief confirmation after recording stops
+    /// RR-640: a dictation is recording. Its words are typed at the cursor
+    /// and never go to an agent.
+    case dictating
+    /// A finished dictation's brief outcome; no agent work follows it.
+    case dictated(DictationOutcome)
     case cancelled(CancelSource)  // User cancelled recording or TTS
 
     enum CancelSource: Equatable {
@@ -105,10 +110,10 @@ enum OverlayState: Equatable {
     var particleTheme: ParticleFieldRenderer.Theme? {
         switch self {
         case .idle, .paused, .sent, .cancelled(_), .acknowledgement, .replayWaiting,
-             .speechFailed,
+             .speechFailed, .dictated,
              .sessionPrompt, .actionGlow:
             return nil
-        case .listening, .recording:
+        case .listening, .recording, .dictating:
             return .stt
         case .processing, .messageWaiting, .preparing, .speaking, .sessionReady, .programStatus:
             return .tts
@@ -118,7 +123,7 @@ enum OverlayState: Equatable {
     /// Which pill color theme to use.
     var pillTheme: TranscriptionPill.Theme {
         switch self {
-        case .recording, .sent, .cancelled(.stt):
+        case .recording, .sent, .cancelled(.stt), .dictating, .dictated:
             return .stt
         case .cancelled(.tts):
             return .tts
@@ -181,12 +186,16 @@ final class StateMachine: @unchecked Sendable {
         self.storyboardDemoEnabled = storyboardDemoEnabled
     }
 
-    /// Called by AppState when STT engine state changes.
-    func updateSTT(isRecording: Bool, partial: String) {
+    /// Called by AppState when STT engine state changes. A dictation keeps
+    /// any retained reply replayable and ends without "Sent": its outcome
+    /// arrives through `showDictationOutcome`.
+    func updateSTT(isRecording: Bool, partial: String, dictating: Bool = false) {
         guard !storyboardRecording else { return }
         partialTranscription = partial
 
-        if isRecording {
+        if isRecording && dictating {
+            state = .dictating
+        } else if isRecording {
             clearReplayPresentation()
             state = .recording
         } else if case .recording = state {
@@ -194,7 +203,20 @@ final class StateMachine: @unchecked Sendable {
             state = .sent
             sentEnteredAt = now()
             partialTranscription = ""
+        } else if case .dictating = state {
+            stateBeforeIdle = state
+            lastIdleTransitionTime = now()
+            state = .idle
+            partialTranscription = ""
         }
+    }
+
+    /// A dictation's words were typed or copied: a brief confirmation with
+    /// no processing, waiting or playback after it.
+    func showDictationOutcome(_ outcome: DictationOutcome) {
+        guard !storyboardRecording else { return }
+        partialTranscription = ""
+        state = .dictated(outcome)
     }
 
     /// Called by StateEventBus when the voice services send state updates.
@@ -352,7 +374,7 @@ final class StateMachine: @unchecked Sendable {
 
         case ("bridge", "processing"):
             switch state {
-            case .recording, .cancelled(_):
+            case .recording, .dictating, .cancelled(_):
                 break  // don't override these transient states
             case .replayWaiting:
                 clearReplayPresentation()
@@ -411,6 +433,11 @@ final class StateMachine: @unchecked Sendable {
         case .sent:
             state = .idle
             sentEnteredAt = nil
+        case .dictated:
+            // A reply retained before the dictation is still replayable.
+            state = replayRetained && messagePreview != nil
+                ? .replayWaiting(preview: messagePreview)
+                : .idle
         case .cancelled(_):
             replayRetained = false
             state = .idle
@@ -578,7 +605,7 @@ final class StateMachine: @unchecked Sendable {
     func setActionGlow(awaitingConfirmation prompt: ConfirmationPrompt?) {
         if prompt == nil {
             switch state {
-            case .listening, .recording, .speaking:
+            case .listening, .recording, .dictating, .speaking:
                 return
             default:
                 break

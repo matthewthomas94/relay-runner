@@ -85,6 +85,9 @@ final class STTEngine: @unchecked Sendable {
         var dictationTranscript: String = ""
         var dictationStartRequested: Bool = false
         var dictationStopRequested: Bool = false
+        /// RR-640: dictation from the other record key, typed at the cursor.
+        var isFieldDictating: Bool = false
+        var fieldDictatedText: String? = nil
     }
 
     @ObservationIgnored private let publishedLock = NSLock()
@@ -197,6 +200,38 @@ final class STTEngine: @unchecked Sendable {
     private(set) var dictationTranscript: String {
         get { readPublished(\.dictationTranscript, \.dictationTranscript) }
         set { writePublished(\.dictationTranscript, \.dictationTranscript, newValue) }
+    }
+    /// RR-640: the recording in progress is dictation. Its words are typed at
+    /// the cursor by the app and never reach an agent or the voice FIFO.
+    var isFieldDictating: Bool {
+        get { readPublished(\.isFieldDictating, \.isFieldDictating) }
+        set { writePublished(\.isFieldDictating, \.isFieldDictating, newValue) }
+    }
+    /// A finished dictation's text, waiting for the app to type it.
+    var fieldDictatedText: String? {
+        get { readPublished(\.fieldDictatedText, \.fieldDictatedText) }
+        set { writePublished(\.fieldDictatedText, \.fieldDictatedText, newValue) }
+    }
+
+    /// Recording and dictation read together, so a recording is never seen
+    /// for an agent while a dictation starts or ends.
+    var recordingState: (isRecording: Bool, isFieldDictating: Bool) {
+        access(keyPath: \.isRecording)
+        access(keyPath: \.isFieldDictating)
+        publishedLock.lock()
+        defer { publishedLock.unlock() }
+        return (published.isRecording, published.isFieldDictating)
+    }
+
+    /// The finished dictation's text, cleared as it is read.
+    func takeFieldDictatedText() -> String? {
+        withMutation(keyPath: \.fieldDictatedText) {
+            publishedLock.lock()
+            defer { publishedLock.unlock() }
+            let text = published.fieldDictatedText
+            published.fieldDictatedText = nil
+            return text
+        }
     }
 
     /// RR-622: a gesture's flag and its timestamps change together, so the
@@ -316,6 +351,11 @@ final class STTEngine: @unchecked Sendable {
     /// `captureOwnershipLock` before `captureInterruptionLock`, never reversed.
     @ObservationIgnored private let captureOwnershipLock = NSLock()
     @ObservationIgnored private var captureAllowed = false
+    /// RR-640: a dictation holds the microphone open for its own recording,
+    /// even with no session owning capture.
+    @ObservationIgnored private var fieldDictationCaptureOpen = false
+    /// True Whisper skips the speech model; the first dictation loads it.
+    @ObservationIgnored private var fieldDictationModelTask: Task<AsrManager?, Never>?
     @ObservationIgnored private var captureModelReady = false
     @ObservationIgnored private var engineStopped = false
     @ObservationIgnored private let dependencies: STTEngineDependencies
@@ -495,6 +535,8 @@ final class STTEngine: @unchecked Sendable {
         defer { captureOwnershipLock.unlock() }
         guard captureAllowed != allowed else { return }
         captureAllowed = allowed
+        // A dictation keeps its microphone; its end applies the new owner.
+        guard !fieldDictationCaptureOpen else { return }
         if !allowed {
             // The owner is gone: drop any half-spoken command with the mic.
             gesture.reset()
@@ -554,7 +596,7 @@ final class STTEngine: @unchecked Sendable {
 
     /// Read-only UI meter; a different session must never show this capture.
     func recordingLevel(forSessionKey sessionKey: String) -> Float {
-        guard isRecording, recordingVoiceTargetSessionKey == sessionKey else { return 0 }
+        guard isRecording, !isFieldDictating, recordingVoiceTargetSessionKey == sessionKey else { return 0 }
         return min(1, audioBuffer.recentRMS() * 20)
     }
 
@@ -574,7 +616,8 @@ final class STTEngine: @unchecked Sendable {
 
     /// Opens or closes capture to match ownership. Caller holds `captureOwnershipLock`.
     private func applyCaptureOwnershipLocked() throws {
-        let shouldCapture = captureAllowed && captureModelReady && !engineStopped && !referenceAudioSuspended
+        let shouldCapture = (captureAllowed || fieldDictationCaptureOpen)
+            && captureModelReady && !engineStopped && !referenceAudioSuspended
         guard shouldCapture else {
             captureInterruptionLock.lock()
             captureInterruptionEpoch &+= 1
@@ -584,8 +627,10 @@ final class STTEngine: @unchecked Sendable {
             audioCapture.stop()
             return
         }
-        if trueWhisper != nil {
-            // The camera opens per hold in runCapsLockMode; the mic never does.
+        if trueWhisper != nil && !fieldDictationCaptureOpen {
+            // The camera opens per hold in runCapsLockMode; the mic opens
+            // only for a dictation.
+            audioCapture.stop()
             setCaptureReady(true)
             return
         }
@@ -723,6 +768,7 @@ final class STTEngine: @unchecked Sendable {
         resetRecordingBuffer()
         isRecording = false
         partialTranscription = ""
+        endFieldDictationCapture()
     }
 
     // MARK: - Dictation (RR-633)
@@ -740,6 +786,7 @@ final class STTEngine: @unchecked Sendable {
         if !modelReady { return "Speech-to-text is still loading." }
         if !allowed { return "Speech-to-text is not listening right now." }
         if !isCaptureReady() { return "The microphone is unavailable. Check the input device." }
+        if isFieldDictating { return "Dictation is typing at your cursor." }
         if !isDictating, isRecording || gesture.isRecording { return "A voice command is recording." }
         return nil
     }
@@ -832,7 +879,11 @@ final class STTEngine: @unchecked Sendable {
         captureOwnershipLock.lock()
         engineStopped = true
         captureModelReady = false
+        fieldDictationCaptureOpen = false
         captureOwnershipLock.unlock()
+        fieldDictationModelTask?.cancel()
+        fieldDictationModelTask = nil
+        isFieldDictating = false
         gesture.stopMonitoring()
         audioBuffer.accepting = false
         captureInterruptionLock.lock()
@@ -961,6 +1012,68 @@ final class STTEngine: @unchecked Sendable {
         )
     }
 
+    // MARK: - Dictation capture (RR-640)
+
+    /// Opens the microphone for a dictation, with or without a session, and
+    /// clears the agent target so no session shows or cancels it. Returns
+    /// false when the microphone cannot open.
+    private func beginFieldDictationCapture() -> Bool {
+        voiceTargetLock.lock()
+        recordingTargetKey = nil
+        requestedRecordingTargetKey = nil
+        voiceTargetLock.unlock()
+
+        captureOwnershipLock.lock()
+        defer { captureOwnershipLock.unlock() }
+        fieldDictationCaptureOpen = true
+        // A session's microphone is already open; anything else opens it now.
+        if !(captureAllowed && trueWhisper == nil) {
+            do {
+                try applyCaptureOwnershipLocked()
+            } catch {
+                dependencies.log("[STTEngine] Dictation could not open the microphone: \(error)")
+            }
+        }
+        guard isCaptureReady() else {
+            fieldDictationCaptureOpen = false
+            try? applyCaptureOwnershipLocked()
+            return false
+        }
+        if trueWhisper != nil, asrManager == nil, fieldDictationModelTask == nil {
+            let load = dependencies.loadModel
+            let modelName = modelName
+            fieldDictationModelTask = Task { try? await load(modelName) { _ in } }
+        }
+        return true
+    }
+
+    /// Hands the microphone back to the session owner, or closes it.
+    private func endFieldDictationCapture() {
+        captureOwnershipLock.lock()
+        if fieldDictationCaptureOpen {
+            fieldDictationCaptureOpen = false
+            if !(captureAllowed && trueWhisper == nil) {
+                do {
+                    try applyCaptureOwnershipLocked()
+                } catch {
+                    setCaptureReady(false)
+                }
+            }
+        }
+        captureOwnershipLock.unlock()
+        isFieldDictating = false
+    }
+
+    /// The speech model for a dictation under True Whisper, loaded on first use.
+    private func fieldDictationSpeechModel() async -> AsrManager? {
+        if let asrManager { return asrManager }
+        guard let task = fieldDictationModelTask else { return nil }
+        let manager = await task.value
+        if manager == nil { fieldDictationModelTask = nil }
+        asrManager = manager
+        return manager
+    }
+
     // MARK: - Always-on mode
 
     private func runAlwaysOnMode() async throws {
@@ -1039,6 +1152,7 @@ final class STTEngine: @unchecked Sendable {
             if referenceAudioSuspended {
                 transcript.reset()
                 mediaSettleDeadline = nil
+                if isFieldDictating { endFieldDictationCapture() }
                 checkRemoteTakeover()
                 // Double-Shift still opens the Workspace while the phone holds
                 // the microphone; only the recording gestures are suspended.
@@ -1065,7 +1179,12 @@ final class STTEngine: @unchecked Sendable {
                     dictation = nil
                     abandonDictation()
                 }
-                if cancelledRecording {
+                let wasFieldDictating = isFieldDictating
+                if wasFieldDictating { endFieldDictationCapture() }
+                if cancelledRecording && wasFieldDictating {
+                    wasCancelled = true
+                    NSLog("[STTEngine] Dictation cancelled for audio route recovery.")
+                } else if cancelledRecording {
                     wasCancelled = true
                     let message = "Microphone changed — recording cancelled. Ready to retry."
                     statusMessage = message
@@ -1102,6 +1221,13 @@ final class STTEngine: @unchecked Sendable {
 
             // Poll gesture detector
             if let event = gesture.poll(currentSegment: transcript.transcript) {
+                // RR-640: one dictation at a time. The dictation key does
+                // nothing while the chat's tap to talk is listening.
+                if dictation != nil, case .startRecording(.dictation) = event {
+                    dependencies.log("[STTEngine] Field dictation ignored: chat dictation is listening")
+                    gesture.reset()
+                    continue
+                }
                 // A voice gesture takes the microphone: the dictation keeps
                 // what it heard and ends first. Play, the Workspace toggle and
                 // the agent switch leave it running.
@@ -1112,7 +1238,37 @@ final class STTEngine: @unchecked Sendable {
                     }
                 }
                 switch event {
-                case .startRecording:
+                case .startRecording(.dictation):
+                    guard !tutorialActive else {
+                        // The onboarding tutorial teaches the agent key only.
+                        dependencies.log("[STTEngine] Dictation ignored during the tutorial")
+                        gesture.reset()
+                        continue
+                    }
+                    guard beginFieldDictationCapture() else {
+                        dependencies.log("[STTEngine] Dictation ignored: microphone capture not ready")
+                        gesture.reset()
+                        resetRecordingBuffer()
+                        continue
+                    }
+                    if let previous = lipCapture {
+                        _ = stopLipCapture(previous)
+                        lipCapture = nil
+                    }
+                    // Stop agent playback as the agent key does; the reply stays
+                    // replayable. Nothing else of a dictation reaches the FIFO.
+                    writeVoiceOutput("__TTS_STOP__")
+                    audioBuffer.setMaxSamples(nil)
+                    audioBuffer.accepting = true
+                    audioBuffer.clear()
+                    transcript.reset()
+                    mediaSettleDeadline = Date().addingTimeInterval(Double(mediaSettleMs) / 1000)
+                    isFieldDictating = true
+                    isRecording = true
+                    partialTranscription = "Preparing\u{2026}"
+                    NSLog("[STTEngine] Dictation settling (\(mediaSettleMs)ms for media pause)")
+
+                case .startRecording(.agent):
                     // No session owns the mic: keep it closed, skip __TTS_STOP__,
                     // and let AppState show the session affordance instead.
                     guard isCaptureAllowed else {
@@ -1165,6 +1321,25 @@ final class STTEngine: @unchecked Sendable {
                     partialTranscription = "Preparing\u{2026}"
                     NSLog("[STTEngine] Settling (\(mediaSettleMs)ms for media pause)")
                     writeVoiceOutput("__STATUS__:preparing...")
+
+                case .stopRecording(_) where isFieldDictating, .interrupt where isFieldDictating:
+                    try await finishFieldDictation(&transcript)
+                    mediaSettleDeadline = nil
+
+                case .cancel where isFieldDictating, .discard where isFieldDictating:
+                    // Nothing is typed, and the agent is not cancelled.
+                    NSLog("[STTEngine] Dictation \(event == .cancel ? "cancelled (2x Ctrl)" : "discarded (keyboard shortcut)")")
+                    if event == .cancel {
+                        // A Caps Lock left on starts nothing until pressed again.
+                        gesture.reset()
+                    }
+                    transcript.reset()
+                    resetRecordingBuffer()
+                    isRecording = false
+                    wasCancelled = true
+                    partialTranscription = ""
+                    mediaSettleDeadline = nil
+                    endFieldDictationCapture()
 
                 case .stopRecording(_):
                     if let classifier = trueWhisper {
@@ -1304,18 +1479,29 @@ final class STTEngine: @unchecked Sendable {
                     } else {
                         NSLog("[STTEngine] Settle expired (awaiting gesture)")
                     }
-                    writeVoiceOutput("__STATUS__:recording...")
+                    if !isFieldDictating { writeVoiceOutput("__STATUS__:recording...") }
                 }
                 continue  // Skip transcription during settle period
             }
 
             // Update published recording state
             let nowRecording = gesture.isRecording
+            if !nowRecording, isFieldDictating {
+                if !gesture.isActivationHeld {
+                    // Released before the recording threshold: nothing to type.
+                    transcript.reset()
+                    resetRecordingBuffer()
+                    isRecording = false
+                    partialTranscription = ""
+                    endFieldDictationCapture()
+                }
+                continue
+            }
             if nowRecording != isRecording {
                 isRecording = nowRecording
                 if nowRecording {
                     dependencies.log("[STTEngine] Recording...")
-                    writeVoiceOutput("__STATUS__:recording...")
+                    if !isFieldDictating { writeVoiceOutput("__STATUS__:recording...") }
                 }
             }
 
@@ -1331,7 +1517,8 @@ final class STTEngine: @unchecked Sendable {
             guard audio.count >= minSamples else { continue }
 
             let captureEpoch = currentCaptureEpoch()
-            let text = try await transcribeMeaningfulText(audio)
+            let dictating = isFieldDictating
+            let text = try await transcribeMeaningfulText(audio, reportContinuity: !dictating)
             guard captureEpochIsCurrent(captureEpoch) else { continue }
 
             if let text {
@@ -1339,8 +1526,10 @@ final class STTEngine: @unchecked Sendable {
                 speechDetectedSerial += 1
                 let renderedTranscript = transcript.transcript
                 partialTranscription = renderedTranscript
-                NSLog("[STTEngine] (refining) \(renderedTranscript)")
-                writeVoiceOutput("__STATUS__:(refining) \(renderedTranscript)")
+                if !dictating {
+                    NSLog("[STTEngine] (refining) \(renderedTranscript)")
+                    writeVoiceOutput("__STATUS__:(refining) \(renderedTranscript)")
+                }
             }
 
             // Roll over even when the chunk was silent, so a long pause cannot
@@ -1430,12 +1619,42 @@ final class STTEngine: @unchecked Sendable {
         writeVoiceOutput("__STATUS__:\(message)")
     }
 
-    private func finalizeRecordingTranscript(into transcript: inout TranscriptAccumulator) async throws -> String? {
+    private func finalizeRecordingTranscript(
+        into transcript: inout TranscriptAccumulator,
+        reportContinuity: Bool = true
+    ) async throws -> String? {
         let audio = audioBuffer.get()
-        if audio.count >= minSamples, let text = try await transcribeMeaningfulText(audio) {
+        if audio.count >= minSamples,
+           let text = try await transcribeMeaningfulText(audio, reportContinuity: reportContinuity) {
             transcript.refine(text)
         }
         return transcript.hasTranscript ? transcript.transcript : nil
+    }
+
+    /// Ends a dictation: the final text is published for the app to type,
+    /// and nothing is written to the voice FIFO. An empty or interrupted
+    /// dictation publishes nothing.
+    private func finishFieldDictation(_ transcript: inout TranscriptAccumulator) async throws {
+        let captureEpoch = currentCaptureEpoch()
+        _ = await fieldDictationSpeechModel()
+        let finalText: String?
+        do {
+            finalText = try await finalizeRecordingTranscript(into: &transcript, reportContinuity: false)
+        } catch {
+            endFieldDictationCapture()
+            throw error
+        }
+        if captureEpochIsCurrent(captureEpoch), let finalText {
+            fieldDictatedText = finalText
+            NSLog("[STTEngine] Dictation finished")
+        } else {
+            NSLog("[STTEngine] Dictation ended with nothing to type")
+        }
+        transcript.reset()
+        resetRecordingBuffer()
+        isRecording = false
+        partialTranscription = ""
+        endFieldDictationCapture()
     }
 
     /// `reportContinuity` false keeps the pass off the voice pipe (dictation).

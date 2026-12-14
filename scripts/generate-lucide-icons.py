@@ -93,6 +93,7 @@ ICONS = {
     "log-out": "identity/log-out",
     "map-pin": "tools/map-pin",
     "maximize-2": "arrows/move",
+    "message-circle": "messaging/message-circle",
     "mic": "playback/mic",
     "mic-off": "playback/mic-off",
     "minus": "indicators/minus",

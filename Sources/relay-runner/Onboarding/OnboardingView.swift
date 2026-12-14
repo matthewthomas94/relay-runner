@@ -1135,7 +1135,8 @@ struct OnboardingView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("Tap Caps Lock to start and stop recording in either mode.")
+                        // RR-640: the other record key dictates, so name the Talk key, not one key.
+                        Text("Use your Talk key, chosen in Settings > Interface, to start and stop recording in either mode.")
                             .font(AppTypography.font(.caption))
                             .foregroundStyle(.secondary)
                     }

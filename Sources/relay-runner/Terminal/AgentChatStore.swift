@@ -45,6 +45,12 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
         case worker
         /// Something the chat itself reports, such as a message it could not send.
         case notice
+        /// RR-636: a request the person allowed, in the chat or the terminal.
+        case allowed
+        /// RR-636: a request the person denied.
+        case denied
+        /// RR-636: a question the person answered.
+        case answered
     }
 
     var id = UUID()

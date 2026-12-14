@@ -189,7 +189,7 @@ final class OnboardingManagedMacTests: XCTestCase {
 
         XCTAssertNil(gesture.poll(currentSegment: ""))
         capsLockOn = true
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         capsLockOn = false
         XCTAssertNil(gesture.poll(currentSegment: ""))
     }
@@ -434,7 +434,7 @@ final class OnboardingManagedMacTests: XCTestCase {
 
         XCTAssertNil(gesture.poll(currentSegment: ""))
         _ = handler(capsLockEvent(on: true))
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         // Any later modifier event carries Caps Lock's state too.
         _ = handler(modifierEvent(flags: [.capsLock, .shift], keyCode: 56))
         XCTAssertNil(gesture.poll(currentSegment: ""))
@@ -460,7 +460,7 @@ final class OnboardingManagedMacTests: XCTestCase {
 
         capsLockRead = true
         _ = handler(capsLockEvent(on: true))
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         capsLockRead = false
         XCTAssertNil(gesture.poll(currentSegment: ""))
         XCTAssertFalse(gesture.isActivationHeld, "the missed off event doesn't leave recording on")
@@ -468,7 +468,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         // reset() doesn't suppress, so the next Caps Lock press records again.
         gesture.reset()
         _ = handler(capsLockEvent(on: true))
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
     }
 
     // MARK: - Existing installs with only Accessibility
@@ -664,7 +664,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         defer { gesture.stopMonitoring() }
         XCTAssertTrue(gesture.hasGlobalKeyMonitor)
         try XCTUnwrap(global)(capsLockEvent(on: true))
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
     }
 
     func testSetupCopyNoLongerSaysAccessibilityCoversHotkeys() {

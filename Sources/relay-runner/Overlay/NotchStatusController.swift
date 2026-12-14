@@ -75,11 +75,11 @@ enum NotchSessionStatus: String, Equatable {
         boardIsLoading: Bool = false
     ) -> NotchSessionStatus {
         switch state {
-        case .listening, .recording:
+        case .listening, .recording, .dictating:
             return .listening
         case .messageWaiting, .preparing, .speaking:
             return .playing
-        case .replayWaiting, .speechFailed, .cancelled:
+        case .replayWaiting, .speechFailed, .cancelled, .dictated:
             // Outcomes, not work: keep the glyph at rest and the label
             // visible for as long as the state lasts.
             return .notWorking
@@ -604,6 +604,10 @@ enum NotchVisualLabelAllowlist {
         switch state {
         case .listening, .recording:
             label = voiceTargetName.map { "Listening · \($0)" } ?? "Listening"
+        case .dictating:
+            label = "Dictating"
+        case .dictated(let outcome):
+            label = outcome.notchLabel
         case .sent:
             label = "Sending voice"
         case .cancelled(.stt):
@@ -738,6 +742,10 @@ enum NotchActivityLabelPlanner {
             return nil
         case .listening, .recording:
             return "Listening"
+        case .dictating:
+            return "Dictating"
+        case .dictated(let outcome):
+            return outcome.notchLabel
         case .sent:
             return "Sending voice"
         case .cancelled(.stt):

@@ -23,6 +23,13 @@ protocol EmbeddedTerminalProcess: AnyObject {
     var lastUserInputAt: Date? { get }
     /// RR-556: what the chat reads to tell when only the terminal can answer.
     var terminalSignals: EmbeddedTerminalSignals { get }
+    /// RR-636: the provider whose screens the terminal shows.
+    var promptStyle: RelayPromptLayout.Style? { get }
+    /// RR-636: the provider's screen, for the chat's prompt cards; nil when
+    /// it cannot be read now.
+    func readPromptScreen() -> AgentPromptScreen?
+    /// RR-636: keys that answer a prompt; false when they cannot be sent now.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool
     var onExit: ((Int32?) -> Void)? { get set }
     var onReady: (() -> Void)? { get set }
     /// The provider's interface has taken the terminal and may need the
@@ -50,6 +57,9 @@ extension EmbeddedTerminalProcess {
     var hasUnsubmittedInput: Bool { false }
     var lastUserInputAt: Date? { nil }
     var terminalSignals: EmbeddedTerminalSignals { EmbeddedTerminalSignals() }
+    var promptStyle: RelayPromptLayout.Style? { nil }
+    func readPromptScreen() -> AgentPromptScreen? { nil }
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool { false }
     var onAttention: (() -> Void)? { get { nil } set {} }
 }
 
@@ -137,6 +147,16 @@ final class EmbeddedTerminalSession {
     var hasUnsubmittedInput: Bool { process?.hasUnsubmittedInput == true }
     var lastUserInputAt: Date? { process?.lastUserInputAt }
     var terminalSignals: EmbeddedTerminalSignals { process?.terminalSignals ?? EmbeddedTerminalSignals() }
+    /// RR-636: the provider whose screens the terminal shows.
+    var promptStyle: RelayPromptLayout.Style? { process?.promptStyle }
+    /// RR-636: the provider's screen, read only while it runs.
+    func readPromptScreen() -> AgentPromptScreen? {
+        phase == .running ? process?.readPromptScreen() : nil
+    }
+    /// RR-636: keys that answer a prompt, only while the provider runs.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool {
+        phase == .running && process?.sendPromptKeys(keys) == true
+    }
     /// RR-473: surfaces a provider that never wrote its transcript.
     func observeTranscript(expectedPath: String?, activityObserved: Bool) {
         let exists = expectedPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -3672,6 +3692,20 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
             promptOnScreen: interactiveReady ? terminalView.providerPromptIsOnScreen : nil,
             lastOutputAt: lastOutputAt
         )
+    }
+
+    var promptStyle: RelayPromptLayout.Style? { terminalView.promptStyle }
+
+    func readPromptScreen() -> AgentPromptScreen? {
+        interactiveReady && localProcess.running ? terminalView.readPromptScreen() : nil
+    }
+
+    /// RR-636: never while voice delivery holds the person's input, when the
+    /// keys could land after a prompt it is writing.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool {
+        guard interactiveReady, localProcess.running, !keys.isEmpty, !terminalView.inputIsBuffered() else { return false }
+        terminalView.sendPromptAnswerKeys(keys)
+        return true
     }
 
     func skipUncertainMessage(_ blocker: InboxRecoveryBlocker) -> Bool {
