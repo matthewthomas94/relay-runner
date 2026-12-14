@@ -1478,6 +1478,15 @@ final class AppState {
         engine.onRemoteTakeover = { [weak self] in
             Task { @MainActor in self?.remoteDeviceSession.userTookOver() }
         }
+        // RR-634: a message spoken on the Mac shows in its agent's chat as
+        // waiting until the agent's provider takes it.
+        engine.onTranscriptDelivered = { [weak self] text, key in
+            DispatchQueue.main.async {
+                guard let self, let agent = self.liveAgent(spoolKey: key) ?? self.agentStatuses.first(where: \.isActive)?.agent
+                else { return }
+                self.agentChat.noteSpoken(text, to: agent)
+            }
+        }
         if remoteDeviceSession.activeDeviceID != nil { engine.suspendForRemoteDevice() }
         syncCommandCaptureOwnership()
         resetObservedTutorialSTTSerials()
@@ -6267,6 +6276,55 @@ final class AppState {
             activity.workingOn[card.agent] = card.work?.description
         }
         return activity
+    }
+
+    /// RR-634: what the Agents chat reads on each refresh: every agent's
+    /// state and agent-card line, exactly as the phone is told them, and the
+    /// Mac's recording and reply playback attributed to the agent they are for.
+    var agentChatAgentStates: AgentChatAgentStates {
+        var states = AgentChatAgentStates()
+        for status in RelayRemoteAgents.states(remoteSessionSnapshot, sessionReady: true, agents: config.agents) {
+            guard let agent = SessionAgent(rawValue: status.agent) else { continue }
+            states.activities[agent] = status.state
+            if let workingOn = status.workingOn { states.workingOn[agent] = workingOn }
+        }
+        let active = agentStatuses.first(where: \.isActive)?.agent
+        if let engine = sttEngine, engine.isRecording {
+            states.voice.talking = liveAgent(spoolKey: engine.recordingVoiceTargetSessionKey) ?? active
+        }
+        let presentation = stateMachine.speechPresentation
+        switch stateMachine.state {
+        case .speaking:
+            states.voice.playing = liveAgent(spoolKey: presentation?.sessionKey) ?? active
+            states.voice.playingCommandSeq = presentation?.commandSequence
+        case .preparing:
+            states.voice.preparing = liveAgent(spoolKey: presentation?.sessionKey) ?? active
+            states.voice.preparingCommandSeq = presentation?.commandSequence
+        default:
+            break
+        }
+        for (key, playback) in stateMachine.sessionPlayback {
+            if let agent = liveAgent(spoolKey: key) { states.voice.playback[agent] = playback }
+        }
+        return states
+    }
+
+    /// RR-634: the chat's Cancel drops the message the Mac is recording for `agent`.
+    func cancelChatRecording(for agent: SessionAgent) {
+        guard let contextID = sessionRegistry.liveContextIDs.first(where: { SessionAgent(contextID: $0) == agent })
+        else { return }
+        cancelRecording(targeting: contextID)
+    }
+
+    /// RR-634: the chat's Start button starts the selected agent the way its
+    /// tab does: a stopped tab starts again, resuming its conversation.
+    func startChatAgent() {
+        let agent = terminalPanelAgent
+        if pmTabIDs.contains(activeContext.id) {
+            _ = selectPMTab(activeContext.id)
+        } else if !openPMTab(agent: agent) {
+            _ = newSession(agent: agent)
+        }
     }
 
     /// RR-534: the bridge asks for an agent that a phone message is addressed

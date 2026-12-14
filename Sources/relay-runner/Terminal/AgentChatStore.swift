@@ -71,6 +71,14 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
     /// RR-635: an image, GIF, video or snippet the agent sent through Relay
     /// App. A snippet's text is `text`.
     var media: AgentChatMedia?
+    /// RR-634: a spoken message its agent has not taken yet; never saved.
+    var pending: Bool?
+
+    /// RR-634: the meta line under a message of the user's: where it came
+    /// from and when, or "Waiting to send" until its agent takes it.
+    func userMeta(time: String) -> String {
+        pending == true ? "You · Waiting to send" : "\((source ?? .chat).label) · \(time)"
+    }
 }
 
 /// RR-635: what the chat keeps of one thing an agent sent with

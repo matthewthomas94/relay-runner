@@ -343,6 +343,10 @@ final class STTEngine: @unchecked Sendable {
     /// Called from the capture loop when the Mac user presses the activation
     /// key while a remote device holds the microphone.
     @ObservationIgnored var onRemoteTakeover: (() -> Void)?
+    /// RR-634: called from the capture loop with each transcript written to
+    /// the voice pipe and the session key it was recorded for, so the Agents
+    /// chat can show it as waiting to send.
+    @ObservationIgnored var onTranscriptDelivered: ((String, String?) -> Void)?
     /// Serializes every decision to open or close the microphone. Lock order:
     /// `captureOwnershipLock` before `captureInterruptionLock`, never reversed.
     @ObservationIgnored private let captureOwnershipLock = NSLock()
@@ -1357,6 +1361,7 @@ final class STTEngine: @unchecked Sendable {
                         } else if writeVoiceOutput(finalText) {
                             deliveredTranscriptSerial += 1
                             NSLog("[STTEngine] >> \(finalText)")
+                            onTranscriptDelivered?(finalText, recordingVoiceTargetSessionKey)
                         }
                     }
                     transcript.reset()
@@ -1406,6 +1411,7 @@ final class STTEngine: @unchecked Sendable {
                         } else if writeVoiceOutput(finalText) {
                             deliveredTranscriptSerial += 1
                             NSLog("[STTEngine] >> \(finalText)")
+                            onTranscriptDelivered?(finalText, recordingVoiceTargetSessionKey)
                         }
                     } else {
                         // An empty hold sends nothing: talking over a reply

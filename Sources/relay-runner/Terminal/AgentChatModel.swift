@@ -101,6 +101,15 @@ struct AgentChatAttachment: Identifiable, Equatable {
     var path: String { url.path }
 }
 
+/// RR-634: what the chat reads of the agents and the Mac's voice on each
+/// refresh: each agent's state and agent-card line, as the phone is told
+/// them, and the Mac's recording and playback.
+struct AgentChatAgentStates: Equatable {
+    var activities: [SessionAgent: AgentActivity] = [:]
+    var workingOn: [SessionAgent: String] = [:]
+    var voice = AgentChatVoiceSnapshot()
+}
+
 /// What the chat reads of one agent's session on each refresh.
 struct AgentChatSessionSnapshot: Equatable {
     let agent: SessionAgent
@@ -125,6 +134,16 @@ final class AgentChatModel {
     /// Agents whose provider is running a turn, or was just sent a message.
     private(set) var working: Set<SessionAgent> = []
     private(set) var terminalNeeds: [SessionAgent: AgentTerminalNeed.Reason] = [:]
+    /// RR-634: when each working agent started its turn, for "· 1m 12s".
+    private(set) var workingSince: [SessionAgent: Date] = [:]
+    /// RR-634: the agents' states and the Mac's voice, as of the last refresh.
+    private(set) var agentStates = AgentChatAgentStates()
+    /// RR-634: replies the Mac has not played yet, oldest first. Only the
+    /// ones the speech queue still holds show as waiting (`AgentChatScreenState`).
+    private(set) var unheard: [SessionAgent: [AgentChatMessage.ID]] = [:]
+    /// RR-634: messages spoken to an agent on the Mac that its provider has
+    /// not taken yet, shown after the chat as "Waiting to send". Not saved.
+    private(set) var pending: [SessionAgent: [AgentChatMessage]] = [:]
     /// RR-636: each agent's prompt waiting on an answer, shown as a card.
     private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:]
     /// Each agent's text box, kept while another agent or the terminal shows.
@@ -147,6 +166,11 @@ final class AgentChatModel {
     @ObservationIgnored var now: () -> Date = Date.init
     /// The agent a frame or trace that names none belongs to.
     @ObservationIgnored var activeAgent: () -> SessionAgent? = { nil }
+    /// RR-634: the agents' states and the Mac's voice, read on each refresh.
+    @ObservationIgnored var agentStateSource: () -> AgentChatAgentStates = { AgentChatAgentStates() }
+    /// When each unheard reply was filed: one the speech queue has not
+    /// reported yet is kept for `unheardGrace`.
+    @ObservationIgnored private var unheardSince: [AgentChatMessage.ID: Date] = [:]
     @ObservationIgnored private var needs: [SessionAgent: AgentTerminalNeed] = [:]
     @ObservationIgnored private var journals: [SessionAgent: AgentChatJournalReader] = [:]
     /// Sent messages the bridge has not accepted yet, by `client_id`.
@@ -169,6 +193,13 @@ final class AgentChatModel {
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
     static let refreshInterval: TimeInterval = 0.5
+    /// How long a reply waits for the speech queue to report it before it no
+    /// longer counts as unheard (the queue's state is published about twice
+    /// a second).
+    static let unheardGrace: TimeInterval = 3
+    /// How long a spoken message shows as waiting before the chat gives up on
+    /// seeing its provider take it.
+    static let pendingLimit: TimeInterval = 600
 
     init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
          link: AgentChatLinking = AgentChatLink(), mediaLibrary: AgentChatMediaLibrary = .standard) {
@@ -210,6 +241,16 @@ final class AgentChatModel {
     // MARK: Chat
 
     func messages(_ agent: SessionAgent) -> [AgentChatMessage] { transcripts[agent]?.messages ?? [] }
+
+    /// RR-634: the chat with the spoken messages still waiting to be sent after it.
+    func feed(_ agent: SessionAgent) -> [AgentChatMessage] { messages(agent) + (pending[agent] ?? []) }
+
+    /// RR-634: everything the chat draws for `agent`, from the last refresh.
+    func screen(_ agent: SessionAgent) -> AgentChatScreenState {
+        AgentChatScreenState(agent: agent, messages: messages(agent), unheard: unheard,
+                             activities: agentStates.activities, workingOn: agentStates.workingOn,
+                             voice: agentStates.voice)
+    }
 
     func isWorking(_ agent: SessionAgent) -> Bool { working.contains(agent) }
 
@@ -283,6 +324,53 @@ final class AgentChatModel {
         }
     }
 
+    // MARK: Playback (RR-634)
+
+    /// Plays the agent's waiting reply on the Mac. As on the iPhone, the
+    /// agent's older waiting replies are skipped: they stop counting as
+    /// waiting, so the beam and Play never come back for them.
+    func play(_ agent: SessionAgent, skipping older: [AgentChatMessage.ID] = []) {
+        guard sendPlayback(.play, agent: agent, failure: "Couldn't reach \(agent.name)'s session to play the reply.")
+        else { return }
+        forgetUnheard(Set(older), of: agent)
+    }
+
+    /// Plays the agent's last reply again.
+    func replay(_ agent: SessionAgent) {
+        sendPlayback(.replay, agent: agent, failure: "Couldn't reach \(agent.name)'s session to replay the reply.")
+    }
+
+    /// Stops the reply playing, or preparing, for `agent`.
+    func stopPlayback(_ agent: SessionAgent) {
+        sendPlayback(.stop, agent: agent, failure: "Couldn't reach \(agent.name)'s session to stop the reply.")
+    }
+
+    @discardableResult
+    private func sendPlayback(_ action: ControlAction, agent: SessionAgent, failure: String) -> Bool {
+        let control = Control(clientId: UUID().uuidString.lowercased(), action: action, agent: agent.slug)
+        guard link.send(.control(control)) else {
+            report(failure, to: agent)
+            return false
+        }
+        return true
+    }
+
+    /// RR-634: a message the Mac's microphone just sent to `agent`. It shows
+    /// as waiting until the agent's provider takes it.
+    func noteSpoken(_ text: String, to agent: SessionAgent) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        pending[agent, default: []].append(AgentChatMessage(role: .user, text: text, date: now(), source: .voice,
+                                                            pending: true))
+    }
+
+    private func forgetUnheard(_ ids: Set<AgentChatMessage.ID>, of agent: SessionAgent) {
+        guard !ids.isEmpty, let list = unheard[agent] else { return }
+        let kept = list.filter { !ids.contains($0) }
+        if kept != list { unheard[agent] = kept.isEmpty ? nil : kept }
+        for id in ids { unheardSince[id] = nil }
+    }
+
     func attach(_ urls: [URL], to agent: SessionAgent) {
         var current = attachments[agent] ?? []
         for url in urls where url.isFileURL && !current.contains(where: { $0.url == url }) {
@@ -311,6 +399,11 @@ final class AgentChatModel {
             guard let agent = speech.agent.flatMap(SessionAgent.init(rawValue:)) ?? activeAgent(),
                   let event = AgentChatEvent.speech(speech, date: now()) else { return }
             apply(event, to: agent)
+            // RR-634: a spoken reply is unheard until the Mac plays it.
+            if case .spoken(_, let seq, _) = event,
+               let id = AgentChatScreenState.reply(for: seq, in: messages(agent)) {
+                noteUnheard(id, of: agent)
+            }
         case .error(let error):
             // A refusal names no message: it belongs to the newest one waiting.
             guard let agent = awaiting.max(by: { $0.value < $1.value })?.key else { return }
@@ -354,6 +447,10 @@ final class AgentChatModel {
                 if let known, event.date <= known { continue }
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
                 if case .userTurn = event { awaiting[agent] = nil }
+                // RR-634: the provider took a spoken message: its waiting row goes.
+                if case .userTurn(_, .voice, _, _) = event, pending[agent]?.isEmpty == false {
+                    pending[agent]?.removeFirst()
+                }
                 apply(event, to: agent)
             }
             journals[agent] = reader
@@ -384,6 +481,7 @@ final class AgentChatModel {
             awaiting[agent] = nil
         }
         updateWorking()
+        updateAgentStates(agentStateSource())
         if commandAgents.count > 400 {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
@@ -499,6 +597,54 @@ final class AgentChatModel {
     private func updateWorking() {
         let next = turnActive.union(awaiting.keys)
         if next != working { working = next }
+        var since = workingSince.filter { next.contains($0.key) }
+        for agent in next where since[agent] == nil { since[agent] = now() }
+        if since != workingSince { workingSince = since }
+    }
+
+    /// RR-634: takes the agents' states and the Mac's voice. A reply leaves
+    /// the unheard list once it plays, or once the speech queue no longer
+    /// holds a reply waiting for its agent; a spoken message that waited too
+    /// long stops showing as waiting.
+    func updateAgentStates(_ states: AgentChatAgentStates) {
+        if states != agentStates { agentStates = states }
+        let voice = states.voice
+        for (agent, ids) in unheard {
+            var heard: Set<AgentChatMessage.ID> = []
+            if voice.playing == agent, let id = AgentChatScreenState.reply(for: voice.playingCommandSeq, in: messages(agent)) {
+                heard.insert(id)
+            }
+            if voice.preparing == agent,
+               let id = AgentChatScreenState.reply(for: voice.preparingCommandSeq, in: messages(agent)) {
+                heard.insert(id)
+            }
+            if voice.playback[agent] != .play {
+                for id in ids where now().timeIntervalSince(unheardSince[id] ?? .distantPast) > Self.unheardGrace {
+                    heard.insert(id)
+                }
+            }
+            let present = Set(messages(agent).map(\.id))
+            heard.formUnion(ids.filter { !present.contains($0) })
+            forgetUnheard(heard, of: agent)
+        }
+        for (agent, rows) in pending {
+            let kept = rows.filter { now().timeIntervalSince($0.date) < Self.pendingLimit }
+            if kept.count != rows.count { pending[agent] = kept.isEmpty ? nil : kept }
+        }
+    }
+
+    private func noteUnheard(_ id: AgentChatMessage.ID, of agent: SessionAgent) {
+        guard unheard[agent]?.contains(id) != true else { return }
+        unheard[agent, default: []].append(id)
+        unheardSince[id] = now()
+    }
+
+    /// RR-634: "12s", "1m 12s", "1h 5m": how long a turn has run.
+    static func elapsed(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval))
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+        return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
     }
 }
 

@@ -48,6 +48,9 @@ extension AppState {
             guard let self, self.sessionRegistry.isLive(self.activeContext.id) else { return nil }
             return self.terminalPanelAgent
         }
+        // RR-634: the agents' states and the Mac's voice, for the status
+        // line, the tab glyphs and the playback control.
+        agentChat.agentStateSource = { [weak self] in self?.agentChatAgentStates ?? AgentChatAgentStates() }
         agentChat.promptTerminal = { [weak self] agent in self?.liveSession(of: agent) }
         agentChat.start { [weak self] in self?.agentChatSessions ?? [] }
         // RR-633: the text box's mic dictates through the session's own

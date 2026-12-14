@@ -27,6 +27,8 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var select: (String) -> Void = { _ in }
     var close: (String) -> Void = { _ in }
     var add: (SessionAgent) -> Void = { _ in }
+    /// RR-634: each agent's status glyph and status line, as on Relay Remote's tabs.
+    var tabStates: [SessionAgent: AgentChatScreenState.Tab] = [:]
     /// RR-556: the selected agent's panel mode, switched from the
     /// Chat | Terminal toggle on the strip's far right (RR-632).
     var mode: WorkspaceTerminalMode = .terminal
@@ -45,6 +47,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     ForEach(tabs) { tab in
                         WorkspaceSessionTab(
                             tab: tab,
+                            state: tabStates[tab.agent],
                             selected: tab.id == selectedID,
                             select: { select(tab.id) },
                             close: { close(tab.id) }
@@ -157,12 +160,19 @@ private struct WorkspaceModeSwitch: View {
 
 private struct WorkspaceSessionTab: View {
     let tab: AppState.PMTab
+    var state: AgentChatScreenState.Tab?
     let selected: Bool
     let select: () -> Void
     let close: () -> Void
     @State private var isHovered = false
     @State private var closeHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// RR-634: the hint is the agent's status line, as under its name on the iPhone.
+    private var hint: String {
+        if let status = state?.status { return "\(tab.name) · \(status)" }
+        return tab.isLive ? (selected ? "\(tab.name) active" : "Make \(tab.name) active") : "Start \(tab.name)"
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -172,6 +182,10 @@ private struct WorkspaceSessionTab: View {
                         .font(AppTypography.font(.menuTab))
                         .lineLimit(1)
                         .opacity(tab.isLive ? 1 : 0.5)
+                    // RR-634: the agent's status glyph, as on the iPhone's tabs.
+                    if let state {
+                        AgentChatStatusGlyph(glyph: state.glyph)
+                    }
                     // A tab whose agent wants attention carries a white dot
                     // after its name until it is opened (user, 2026-11-28).
                     if tab.needsAttention {
@@ -188,9 +202,10 @@ private struct WorkspaceSessionTab: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.graphicalPress)
-            .notchHint(tab.isLive ? (selected ? "\(tab.name) active" : "Make \(tab.name) active") : "Start \(tab.name)")
+            .notchHint(hint)
             .accessibilityLabel(tab.isLive ? (tab.needsAttention ? "\(tab.name), needs attention" : tab.name)
                                 : "\(tab.name), off")
+            .accessibilityValue(state?.status ?? "")
             .accessibilityHint(tab.isLive ? "Make \(tab.name) the active agent; voice and replies follow it."
                                : "Start \(tab.name) again, resuming its conversation, and make it active.")
             Button(action: close) {
