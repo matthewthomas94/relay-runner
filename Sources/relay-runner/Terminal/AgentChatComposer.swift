@@ -246,3 +246,24 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
         return editor.selectedRange()
     }
 }
+
+/// Command-Z and Shift-Command-Z in the chat's text box. The box keeps its
+/// own undo history, not the window's, so the Edit menu's Undo never reaches it.
+enum AgentChatUndo {
+    /// Undoes or redoes in `editor` when `event` is Command-Z or
+    /// Shift-Command-Z; false for any other key.
+    @discardableResult
+    static func perform(_ event: NSEvent, in editor: NSTextView) -> Bool {
+        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "z",
+              let undoManager = editor.undoManager else { return false }
+        switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+        case .command:
+            if undoManager.canUndo { undoManager.undo() }
+        case [.command, .shift]:
+            if undoManager.canRedo { undoManager.redo() }
+        default:
+            return false
+        }
+        return true
+    }
+}

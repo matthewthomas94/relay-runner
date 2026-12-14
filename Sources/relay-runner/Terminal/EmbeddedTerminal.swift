@@ -639,6 +639,12 @@ final class RelayTerminalView: TerminalView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // AppKit offers key equivalents to every view in the window. While
+        // another view has the keyboard (the chat's text box), its Command
+        // keys are its own, not the terminal's.
+        if let responder = window?.firstResponder, responder !== self {
+            return super.performKeyEquivalent(with: event)
+        }
         if handlePromptSelectionKey(event) || handleEditingKey(event) || handleKeyCommand(event) {
             return true
         }
@@ -804,6 +810,9 @@ final class RelayTerminalView: TerminalView {
             }
         case 117: // Forward Delete (Fn-Delete)
             return flags == .option ? .edit(kitty ? csi("100;3", 117) : [27, 100]) : nil // Alt-d / Esc-d.
+        case 6: // Z
+            // Command-Z is the CLI's own undo, Ctrl-_ (Ctrl-Shift-minus).
+            return flags == .command ? .edit(kitty ? csi("45;6", 117) : [31]) : nil
         default:
             return nil
         }

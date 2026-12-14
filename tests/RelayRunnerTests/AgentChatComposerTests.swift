@@ -1,5 +1,6 @@
 import AppKit
 import RelayRemoteProtocol
+import SwiftUI
 import XCTest
 @testable import relay_runner
 
@@ -228,5 +229,59 @@ final class AgentChatComposerTests: XCTestCase {
         source.isDictating = false
         model.syncDictation()
         XCTAssertEqual(model.drafts[.puck], "")
+    }
+
+    // MARK: Undo
+
+    func testCommandZUndoesAndShiftCommandZRedoesInTheTextBox() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let host = NSHostingView(rootView: UndoProbeField())
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let field = try XCTUnwrap(Self.textField(in: host))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("hello", replacementRange: editor.selectedRange())
+        // The box keeps its own history, so the Edit menu's Undo (the
+        // window's) never reaches it; the chat's key monitor does instead.
+        XCTAssertFalse(editor.undoManager === window.undoManager)
+
+        // Caps Lock (the Talk key) does not change the shortcut.
+        XCTAssertTrue(AgentChatUndo.perform(Self.key("z", [.command, .capsLock]), in: editor))
+        XCTAssertEqual(editor.string, "")
+        XCTAssertTrue(AgentChatUndo.perform(Self.key("Z", [.command, .shift]), in: editor))
+        XCTAssertEqual(editor.string, "hello")
+        XCTAssertFalse(AgentChatUndo.perform(Self.key("z", [.command, .option]), in: editor))
+        XCTAssertFalse(AgentChatUndo.perform(Self.key("x", .command), in: editor))
+        XCTAssertEqual(editor.string, "hello")
+    }
+
+    private static func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 6
+        )!
+    }
+
+    private static func textField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField { return field }
+        return view.subviews.lazy.compactMap { textField(in: $0) }.first
+    }
+}
+
+/// The chat's text box as SwiftUI draws it.
+private struct UndoProbeField: View {
+    @State private var text = ""
+
+    var body: some View {
+        TextField("", text: $text, prompt: Text(""), axis: .vertical)
+            .textFieldStyle(.plain)
     }
 }

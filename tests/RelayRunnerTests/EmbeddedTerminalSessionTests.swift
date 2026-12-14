@@ -1328,6 +1328,43 @@ final class RelayTerminalViewInputOriginTests: XCTestCase {
         XCTAssertEqual(delegate.terminalResponseFlags, [false, false, false, false])
     }
 
+    func testCommandKeysBelongToTheTextBoxWhileItHasTheKeyboard() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let box = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        let view = RelayTerminalView(frame: NSRect(x: 300, y: 0, width: 300, height: 400))
+        let delegate = TerminalInputOriginCapturingDelegate(view: view)
+        view.terminalDelegate = delegate
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        root.addSubview(box)
+        root.addSubview(view)
+        window.contentView = root
+        defer { window.orderOut(nil) }
+
+        // The chat's box has the keyboard: Command-Delete, Command-A and
+        // Command-Z are its own, and nothing reaches the terminal.
+        XCTAssertTrue(window.makeFirstResponder(box))
+        for (keyCode, character) in [(UInt16(51), "\u{7F}"), (0, "a"), (6, "z")] {
+            XCTAssertFalse(window.performKeyEquivalent(with: keyEvent(keyCode: keyCode, modifiers: .command, characters: character)))
+        }
+        XCTAssertEqual(delegate.payloads, [])
+
+        // The terminal has it: Command-Delete clears its line.
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(window.performKeyEquivalent(with: keyEvent(keyCode: 51, modifiers: .command, characters: "\u{7F}")))
+        XCTAssertEqual(delegate.payloads, [[21]])
+    }
+
+    func testCommandZIsTheCLIUndo() {
+        XCTAssertEqual(editingKey(6, .command), .edit([31]))
+        XCTAssertEqual(editingKey(6, .command, kitty: true), .edit(bytes("\u{1B}[45;6u")))
+        // No CLI has a redo key; Shift-Command-Z and plain Z are not edits.
+        XCTAssertNil(editingKey(6, [.command, .shift]))
+        XCTAssertNil(editingKey(6, []))
+    }
+
     func testEditingKeysEncodeEveryTableKeyWithoutKeyboardProtocol() {
         for option in [leftOption, rightOption] {
             XCTAssertEqual(editingKey(123, option), .navigation([27, 98]))
@@ -4152,7 +4189,8 @@ private func editingKey(
 
 private func keyEvent(
     keyCode: UInt16,
-    modifiers: NSEvent.ModifierFlags
+    modifiers: NSEvent.ModifierFlags,
+    characters: String = ""
 ) -> NSEvent {
     NSEvent.keyEvent(
         with: .keyDown,
@@ -4161,8 +4199,8 @@ private func keyEvent(
         timestamp: 0,
         windowNumber: 0,
         context: nil,
-        characters: "",
-        charactersIgnoringModifiers: "",
+        characters: characters,
+        charactersIgnoringModifiers: characters,
         isARepeat: false,
         keyCode: keyCode
     )!
