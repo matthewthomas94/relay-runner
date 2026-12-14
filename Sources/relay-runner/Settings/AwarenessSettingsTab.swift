@@ -18,12 +18,24 @@ struct AwarenessSettingsTab: View {
                     }
 
                     if stt.input_mode == "caps_lock_toggle" {
-                        SettingsControlRow(
-                            "Record With",
-                            description: Self.activationDescription(holdsToTalk: stt.holdsToTalk)
-                        ) {
-                            SettingsSegmentedPicker("Record With", selection: activationMode, options: Self.activationOptions)
-                                .notchHint("Choose record keys")
+                        // RR-640: one key talks to agents, the other dictates.
+                        // Changing either row flips both.
+                        Group {
+                            SettingsControlRow(
+                                "Talk",
+                                description: Self.talkDescription(holdsToTalk: stt.holdsToTalk)
+                            ) {
+                                SettingsSegmentedPicker("Talk", selection: activationMode, options: Self.activationOptions)
+                                    .notchHint("Choose talk keys")
+                            }
+                            SettingsDivider()
+                            SettingsControlRow(
+                                "Dictate",
+                                description: Self.dictateDescription(holdsToTalk: stt.holdsToTalk)
+                            ) {
+                                SettingsSegmentedPicker("Dictate", selection: dictationMode, options: Self.activationOptions)
+                                    .notchHint("Choose dictation keys")
+                            }
                         }
                         .transition(.relayReplacing(.element))
                     }
@@ -80,21 +92,59 @@ struct AwarenessSettingsTab: View {
         (label: "Caps Lock", value: SttConfig.ActivationMode.capsLock),
     ]
 
-    static func activationDescription(holdsToTalk: Bool) -> String {
-        holdsToTalk
-            ? "Hold Control and Option to record. Release to send."
-            : "Press Caps Lock to open the mic. Press it again to send."
+    /// The Talk row's description: how the key works, then where the words go.
+    static func talkDescription(holdsToTalk: Bool) -> String {
+        (holdsToTalk
+            ? "Hold Control and Option, then release to send."
+            : "Press Caps Lock to start, then again to send.")
+            + "\nYour words go to the active agent."
+    }
+
+    /// The Dictate row's description. Dictation uses the key Talk does not.
+    static func dictateDescription(holdsToTalk: Bool) -> String {
+        (holdsToTalk
+            ? "Press Caps Lock to start, then again to finish."
+            : "Hold Control and Option, then release to finish.")
+            + "\nYour words are typed at your cursor."
+    }
+
+    /// The dictation key is always the one Talk does not use.
+    static func dictationMode(forActivationMode mode: String) -> String {
+        mode == SttConfig.ActivationMode.hold ? SttConfig.ActivationMode.capsLock : SttConfig.ActivationMode.hold
+    }
+
+    static func talkMode(of stt: SttConfig) -> String {
+        stt.holdsToTalk ? SttConfig.ActivationMode.hold : SttConfig.ActivationMode.capsLock
+    }
+
+    static func dictateMode(of stt: SttConfig) -> String {
+        dictationMode(forActivationMode: talkMode(of: stt))
     }
 
     /// Choosing Caps Lock also clears a custom activation key saved by an
     /// earlier version, so the switch always means the key it names.
+    static func setTalkMode(_ mode: String, in stt: inout SttConfig) {
+        stt.activation_mode = mode
+        if mode == SttConfig.ActivationMode.capsLock { stt.activation_key = "Caps Lock" }
+    }
+
+    /// Choosing a dictation key gives Talk the other one. Dictation is not
+    /// stored: it is always derived from `activation_mode`.
+    static func setDictateMode(_ mode: String, in stt: inout SttConfig) {
+        setTalkMode(dictationMode(forActivationMode: mode), in: &stt)
+    }
+
     private var activationMode: Binding<String> {
         Binding(
-            get: { stt.holdsToTalk ? SttConfig.ActivationMode.hold : SttConfig.ActivationMode.capsLock },
-            set: { mode in
-                stt.activation_mode = mode
-                if mode == SttConfig.ActivationMode.capsLock { stt.activation_key = "Caps Lock" }
-            }
+            get: { Self.talkMode(of: stt) },
+            set: { Self.setTalkMode($0, in: &stt) }
+        )
+    }
+
+    private var dictationMode: Binding<String> {
+        Binding(
+            get: { Self.dictateMode(of: stt) },
+            set: { Self.setDictateMode($0, in: &stt) }
         )
     }
 

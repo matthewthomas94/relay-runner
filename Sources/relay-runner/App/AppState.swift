@@ -504,6 +504,8 @@ final class AppState {
         }
     }
     private var wasRecording = false
+    /// RR-640: types finished dictations at the cursor.
+    @ObservationIgnored private let dictationInserter = DictationInserter.live
     private var onboardingTutorialSpeechActive = false
     private var observedRecordingStartedSerial = 0
     private var observedSpeechDetectedSerial = 0
@@ -5335,8 +5337,22 @@ final class AppState {
             // Re-assert live ownership, never infer it from a retained tutorial screen.
             self.syncCommandCaptureOwnership()
 
-            let nowRecording = engine.isRecording
-            let justStartedRecording = nowRecording && !self.wasRecording
+            // RR-640: a finished dictation is typed at the cursor here, on the
+            // main thread. Its text is published before its recording ends,
+            // so a taken text means the dictation is over.
+            let dictatedText = engine.takeFieldDictatedText()
+            let recordingState = engine.recordingState
+            let nowRecording = recordingState.isRecording && dictatedText == nil
+            let dictating = recordingState.isFieldDictating && dictatedText == nil
+            if let dictatedText {
+                self.stateMachine.showDictationOutcome(self.dictationInserter.insert(dictatedText))
+            }
+            if dictating, case .sessionPrompt = self.stateMachine.state {
+                // Dictation needs no session: the prompt gives way to it.
+                self.stateMachine.dismissSessionPrompt()
+            }
+            // A dictation never reaches an agent, so it skips the bridge checks.
+            let justStartedRecording = nowRecording && !self.wasRecording && !dictating
             let captureOwnerRequested =
                 engine.captureOwnerRequestedSerial != self.observedCaptureOwnerRequestedSerial
             self.observedCaptureOwnerRequestedSerial = engine.captureOwnerRequestedSerial
@@ -5520,7 +5536,11 @@ final class AppState {
                 self.stateMachine.setCancelled()
                 self.onboarding.noteTutorialCancelRequested()
             } else {
-                self.stateMachine.updateSTT(isRecording: nowRecording, partial: engine.partialTranscription)
+                self.stateMachine.updateSTT(
+                    isRecording: nowRecording,
+                    partial: engine.partialTranscription,
+                    dictating: dictating
+                )
             }
             self.wasRecording = nowRecording
             self.syncNotchActivitySurface()
@@ -6222,6 +6242,8 @@ final class AppState {
         }
         switch NotchSessionStatus.resolve(for: stateMachine.state, hasActivityLabels: false) {
         case .listening:
+            // A dictation is for the cursor, not an agent.
+            guard stateMachine.state != .dictating else { break }
             let key = sttEngine.flatMap { $0.isRecording ? $0.recordingVoiceTargetSessionKey : $0.voiceTargetSessionKey }
             activity.listening = liveAgent(spoolKey: key) ?? active
         case .playing:

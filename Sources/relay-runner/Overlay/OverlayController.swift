@@ -245,7 +245,7 @@ final class OverlayController {
         autoDismissState = nil
 
         switch state {
-        case .sent, .cancelled(_):
+        case .sent, .cancelled(_), .dictated:
             sm.dismissSent()
         case .acknowledgement:
             sm.dismissAcknowledgement()
@@ -266,7 +266,7 @@ final class OverlayController {
         switch state {
         case .acknowledgement(_, let autoDismiss):
             return autoDismiss
-        case .sent, .cancelled(_):
+        case .sent, .cancelled(_), .dictated:
             return StateMachine.sentAutoDismissDuration
         case .processing:
             return 1.0
@@ -450,6 +450,18 @@ final class OverlayController {
             if state != lastAppliedState,
                let title = Self.compactPillTitle(for: state) {
                 pill.showCompact(title: title, theme: .stt)
+            }
+
+        case .dictating:
+            // The live words follow the orange Dictating tag on one line.
+            let words = config.live_transcription ? partial : ""
+            if state != lastAppliedState || words != lastPartial {
+                pill.showDictation(words: words)
+            }
+
+        case .dictated(let outcome):
+            if state != lastAppliedState {
+                pill.showCompact(title: outcome.pillTitle, theme: .stt)
             }
 
         case .cancelled:

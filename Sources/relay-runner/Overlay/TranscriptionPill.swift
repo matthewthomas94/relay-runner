@@ -251,6 +251,61 @@ final class TranscriptionPill: NSView {
         }
     }
 
+    /// RR-640: the orange tag that marks a dictation, so its words are not
+    /// mistaken for a message to an agent.
+    static let dictationTag = "Dictating"
+    static let dictationTagColor = NSColor(srgbRed: 255 / 255, green: 149 / 255, blue: 2 / 255, alpha: 1)
+
+    /// The dictation title: the tag, then the live words.
+    func dictationTitle(words: String) -> NSAttributedString {
+        let font = AppTypography.appKitFont(.pillTitle)
+        let title = NSMutableAttributedString(
+            string: Self.dictationTag,
+            attributes: [.font: font, .foregroundColor: Self.dictationTagColor]
+        )
+        if !words.isEmpty {
+            title.append(NSAttributedString(
+                string: "   " + words,
+                attributes: [.font: font, .foregroundColor: textColor]
+            ))
+        }
+        return title
+    }
+
+    /// One line, as wide as it needs up to the pill's maximum. Long words
+    /// keep their newest end in view.
+    func showDictation(words: String, animated: Bool = true) {
+        let animated = animated && !sharedReduceMotion && (sharedDeparture == nil || sharedDeparture == 0)
+        visibilityGeneration &+= 1
+        let wasVisible = alphaValue > 0.01
+        let wasCompact = isCompact
+        let returning = isFrontCardDismissed
+
+        applyTypography()
+        applyTheme(.stt)
+        titleLabel.attributedStringValue = dictationTitle(words: words)
+        titleLabel.alignment = .left
+        titleLabel.lineBreakMode = .byTruncatingHead
+        isCompact = true
+
+        titleLabel.sizeToFit()
+        let pillWidth = min(maxWidth, ceil(titleLabel.frame.width) + pillPadH * 2 + 8)
+        let pillHeight = ceil(titleLabel.frame.height) + pillPadV * 2
+
+        if wasVisible && returning {
+            applyLayout(width: pillWidth, height: pillHeight, animated: animated)
+            showFrontCard(animated: animated)
+        } else if wasVisible && animated && !wasCompact {
+            transitionContent(width: pillWidth, height: pillHeight)
+        } else if wasVisible {
+            applyLayout(width: pillWidth, height: pillHeight, animated: animated)
+        } else {
+            showFrontCard(animated: false)
+            applyLayout(width: pillWidth, height: pillHeight, animated: false)
+            animateEntrance(animated: animated)
+        }
+    }
+
     func showFull(title: String,
                   body: String,
                   theme: Theme,
@@ -540,6 +595,7 @@ final class TranscriptionPill: NSView {
     private func applyTypography() {
         titleLabel.font = AppTypography.appKitFont(.pillTitle)
         titleLabel.textColor = textColor
+        titleLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.font = AppTypography.appKitFont(.pillBody)
         bodyLabel.textColor = textColor
     }

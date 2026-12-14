@@ -761,3 +761,188 @@ final class STTCaptureOwnershipTests: XCTestCase {
                                                      noteOwnsForeground: false, sessionStartingUp: true))
     }
 }
+
+// MARK: - RR-640: dictation
+
+extension STTCaptureOwnershipTests {
+    /// The keys a dictation test presses, read from the processing task.
+    private final class Keys: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _flags: NSEvent.ModifierFlags = []
+        private var _capsLock = false
+        var local: ((NSEvent) -> NSEvent?)?
+        var flags: NSEvent.ModifierFlags {
+            get { lock.lock(); defer { lock.unlock() }; return _flags }
+            set { lock.lock(); _flags = newValue; lock.unlock() }
+        }
+        var capsLock: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return _capsLock }
+            set { lock.lock(); _capsLock = newValue; lock.unlock() }
+        }
+    }
+
+    /// An engine whose agent key is `activationMode` and whose other key
+    /// dictates; both keys are driven through `keys`.
+    private func makeDictationEngine(activationMode: String, keys: Keys) -> STTEngine {
+        let backend = backend!
+        let output = output!
+        let recognizer = recognizer!
+        var config = SttConfig()
+        config.activation_mode = activationMode
+        let engine = STTEngine(config: config, dependencies: STTEngineDependencies(
+            loadModel: { _, _ in AsrManager() },
+            transcribe: { _, audio in await recognizer.transcribe(audio) },
+            makeCapture: { [weak self] sampleHandler, isRecording in
+                self?.feed = sampleHandler
+                return AudioCaptureLifecycle(
+                    backend: backend,
+                    routeMonitor: Monitor(),
+                    recoveryDelay: 60,
+                    sampleHandler: sampleHandler,
+                    isRecording: isRecording
+                )
+            },
+            makeGesture: { key in
+                CapsLockGesture(
+                    activationKey: key,
+                    globalMonitorInstaller: { _, _ in nil },
+                    localMonitorInstaller: { _, handler in keys.local = handler; return NSObject() },
+                    monitorRemover: { _ in },
+                    diagnosticLogger: { _ in },
+                    capsLockState: { keys.capsLock },
+                    modifierState: { keys.flags }
+                )
+            },
+            prepareVoiceOutput: {},
+            writeVoiceOutput: { output.write($0) }
+        ))
+        engines.append(engine)
+        return engine
+    }
+
+    /// Starts a dictation, waits out the settle and speaks past the threshold.
+    private func dictate(_ engine: STTEngine, press: () -> Void) async throws {
+        press()
+        try await waitUntil { engine.isFieldDictating && engine.partialTranscription == "Preparing\u{2026}" }
+        try await waitUntil { engine.partialTranscription.isEmpty }
+        XCTAssertTrue(engine.isRecording)
+        feed?(speech(seconds: 1.2))
+    }
+
+    private func sendDoubleTapControl(_ keys: Keys) {
+        for flags: NSEvent.ModifierFlags in [[.control], [], [.control], []] {
+            _ = keys.local?(NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 59
+            )!)
+        }
+    }
+
+    func testDictationWithNoSessionTypesTextAndWritesNothingButPlaybackStop() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.capsLock, keys: keys)
+        try await engine.start()
+        engine.voiceTargetSessionKey = "session-a"
+        XCTAssertFalse(engine.isCaptureAllowed)
+        XCTAssertEqual(backend.starts, 0)
+        let linesBefore = output.lines.count
+        recognizer.text = "The build is ready."
+
+        try await dictate(engine) { keys.flags = [.control, .option] }
+        XCTAssertTrue(backend.isRunning, "dictation opens the microphone without a session")
+        XCTAssertEqual(engine.recordingLevel(forSessionKey: "session-a"), 0, "no agent shows a dictation")
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        XCTAssertEqual(engine.partialTranscription, "The build is ready.")
+        keys.flags = []
+        try await waitUntil { engine.fieldDictatedText != nil }
+        try await waitUntil { !engine.isFieldDictating }
+
+        XCTAssertEqual(engine.takeFieldDictatedText(), "The build is ready.")
+        XCTAssertNil(engine.takeFieldDictatedText())
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertFalse(backend.isRunning, "the microphone closes again with no session")
+        XCTAssertEqual(Array(output.lines.dropFirst(linesBefore)), ["__TTS_STOP__"])
+        XCTAssertEqual(engine.deliveredTranscriptSerial, 0)
+        XCTAssertEqual(engine.captureOwnerRequestedSerial, 0)
+        XCTAssertEqual(engine.recordingStartedSerial, 0)
+    }
+
+    func testDictationDuringASessionKeepsItsMicrophoneAndSendsNoCommand() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.hold, keys: keys)
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        engine.voiceTargetSessionKey = "session-a"
+        let linesBefore = output.lines.count
+        recognizer.text = "Hello there."
+
+        try await dictate(engine) { keys.capsLock = true }
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        // The session ending mid-dictation does not drop it.
+        engine.setCaptureAllowed(false)
+        XCTAssertTrue(engine.isFieldDictating)
+        engine.setCaptureAllowed(true)
+        keys.capsLock = false
+        try await waitUntil { engine.fieldDictatedText != nil }
+        try await waitUntil { !engine.isFieldDictating }
+
+        XCTAssertEqual(engine.takeFieldDictatedText(), "Hello there.")
+        XCTAssertTrue(backend.isRunning, "the session keeps its microphone")
+        XCTAssertEqual(Array(output.lines.dropFirst(linesBefore)), ["__TTS_STOP__"])
+        XCTAssertEqual(engine.deliveredTranscriptSerial, 0)
+        XCTAssertNil(engine.recordingVoiceTargetSessionKey)
+    }
+
+    func testCancelledDictationTypesNothingAndDoesNotCancelTheAgent() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.hold, keys: keys)
+        try await engine.start()
+        let linesBefore = output.lines.count
+        recognizer.text = "Never typed."
+
+        try await dictate(engine) { keys.capsLock = true }
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        sendDoubleTapControl(keys)
+        try await waitUntil { !engine.isFieldDictating }
+        XCTAssertTrue(engine.takeCancellation())
+        keys.capsLock = false
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertNil(engine.takeFieldDictatedText())
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertFalse(backend.isRunning)
+        XCTAssertEqual(Array(output.lines.dropFirst(linesBefore)), ["__TTS_STOP__"], "no __CANCEL__")
+    }
+
+    func testEmptyDictationTypesNothing() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.capsLock, keys: keys)
+        try await engine.start()
+        let linesBefore = output.lines.count
+        recognizer.text = ""
+
+        try await dictate(engine) { keys.flags = [.control, .option] }
+        try await Task.sleep(for: .milliseconds(700))
+        keys.flags = []
+        try await waitUntil { !engine.isFieldDictating }
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertNil(engine.takeFieldDictatedText())
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertFalse(backend.isRunning)
+        XCTAssertEqual(Array(output.lines.dropFirst(linesBefore)), ["__TTS_STOP__"])
+    }
+
+    func testDictationIsIgnoredDuringTheTutorial() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.capsLock, keys: keys)
+        try await engine.start()
+        engine.tutorialActive = true
+        keys.flags = [.control, .option]
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(engine.isFieldDictating)
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertEqual(backend.starts, 0)
+    }
+}
