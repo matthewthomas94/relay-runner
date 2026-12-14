@@ -137,4 +137,57 @@ final class DictationInserterTests: XCTestCase {
         machine.dismissSent()
         XCTAssertEqual(machine.state, .idle)
     }
+
+    // MARK: - Pill
+
+    @MainActor
+    func testDictationPillIsTheStandardListeningPillWithAPasteHint() throws {
+        XCTAssertEqual(OverlayController.dictationHint(holdsToTalk: true), "Press Caps Lock to paste")
+        XCTAssertEqual(OverlayController.dictationHint(holdsToTalk: false), "Release Control and Option to paste")
+        for holds in [true, false] {
+            XCTAssertEqual(
+                OverlayController.listeningActionHint(for: .dictating, holdsToTalk: holds),
+                OverlayController.dictationHint(holdsToTalk: holds)
+            )
+            XCTAssertEqual(
+                OverlayController.listeningActionHint(for: .recording, holdsToTalk: holds),
+                OverlayController.sendHint(holdsToTalk: holds)
+            )
+        }
+        // Same entry title, same full title rule, same theme as the agent pill.
+        XCTAssertEqual(
+            OverlayController.compactPillTitle(for: .dictating, suffix: "..."),
+            OverlayController.compactPillTitle(for: .recording, suffix: "...")
+        )
+        XCTAssertEqual(
+            OverlayController.fullPillTitle(for: .dictating, actionHint: "Press Caps Lock to paste"),
+            "Press Caps Lock to paste"
+        )
+        XCTAssertEqual(OverlayState.dictating.pillTheme, OverlayState.recording.pillTheme)
+
+        // Rendered, the two pills have the same full layout: hint on top,
+        // live words below, at the pill's full width.
+        let agentRoot = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        let agent = TranscriptionPill(frame: .zero)
+        agentRoot.addSubview(agent)
+        agent.showFull(title: OverlayController.sendHint(holdsToTalk: false), body: "hello there",
+                       theme: OverlayState.recording.pillTheme, animated: false)
+        let dictationRoot = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        let dictation = TranscriptionPill(frame: .zero)
+        dictationRoot.addSubview(dictation)
+        dictation.showFull(title: OverlayController.dictationHint(holdsToTalk: true), body: "hello there",
+                           theme: OverlayState.dictating.pillTheme, animated: false)
+        XCTAssertEqual(dictation.frame.size, agent.frame.size)
+        XCTAssertEqual(dictation.frame.width, 460)
+
+        // No dictation tag or styling of its own.
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let pillSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/relay-runner/Overlay/TranscriptionPill.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(pillSource.contains("dictationTag"))
+        XCTAssertFalse(pillSource.contains("showDictation"))
+    }
 }

@@ -945,4 +945,57 @@ extension STTCaptureOwnershipTests {
         XCTAssertFalse(engine.isRecording)
         XCTAssertEqual(backend.starts, 0)
     }
+
+    // MARK: Field dictation and the chat's tap to talk (RR-633)
+
+    func testDictationKeyDoesNothingWhileTheChatIsDictating() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.hold, keys: keys)
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        let linesBefore = output.lines.count
+        recognizer.text = "Chat words"
+        XCTAssertTrue(engine.beginDictation())
+        try await Task.sleep(for: .milliseconds(150))
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.dictationTranscript == "Chat words" }
+
+        keys.capsLock = true
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertFalse(engine.isFieldDictating, "the dictation key waits for the chat")
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertTrue(engine.isDictating, "the chat keeps listening")
+        keys.capsLock = false
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(engine.isFieldDictating)
+
+        engine.endDictation()
+        try await waitUntil { !engine.isDictating }
+        XCTAssertEqual(engine.dictationTranscript, "Chat words")
+        XCTAssertNil(engine.takeFieldDictatedText())
+        XCTAssertEqual(Array(output.lines.dropFirst(linesBefore)), [], "neither dictation writes to the voice pipe")
+    }
+
+    func testChatDictationIsRefusedWhileTheDictationKeyRecords() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.hold, keys: keys)
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        recognizer.text = "Typed words."
+
+        try await dictate(engine) { keys.capsLock = true }
+        XCTAssertEqual(engine.dictationUnavailableReason, "Dictation is typing at your cursor.")
+        XCTAssertFalse(engine.beginDictation())
+        XCTAssertFalse(engine.isDictating)
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        keys.capsLock = false
+        try await waitUntil { engine.fieldDictatedText != nil }
+        try await waitUntil { !engine.isFieldDictating }
+
+        XCTAssertEqual(engine.takeFieldDictatedText(), "Typed words.")
+        XCTAssertEqual(engine.dictationTranscript, "", "the chat box gets nothing")
+        XCTAssertNil(engine.dictationUnavailableReason, "the chat can dictate again")
+    }
 }
