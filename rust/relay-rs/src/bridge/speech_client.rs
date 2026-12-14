@@ -1214,7 +1214,7 @@ fn speak_params(request: SpeechText) -> Dict {
     let covered_facts = request
         .covered_facts
         .map(|facts| Value::List(facts.into_iter().map(Value::from).collect()));
-    let fields: [(&str, Option<Value>); 19] = [
+    let fields: [(&str, Option<Value>); 20] = [
         ("text", Some(request.text.into())),
         ("display_text", Some(request.display_text.into())),
         ("semantic_brief", request.semantic_brief.map(Value::from)),
@@ -1246,6 +1246,7 @@ fn speak_params(request: SpeechText) -> Dict {
             "waiting_playback_kind",
             request.waiting_playback_kind.map(Value::from),
         ),
+        ("text_only", request.text_only.then_some(Value::Bool(true))),
     ];
     let mut params = Dict::new();
     for (name, value) in fields {

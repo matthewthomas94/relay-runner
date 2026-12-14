@@ -32,6 +32,8 @@ pub struct SpeechText {
     pub suppression_reason: Option<String>,
     pub session_key: String,
     pub waiting_playback_kind: Option<String>,
+    /// The reply belongs to a typed turn: show its text, never speak it.
+    pub text_only: bool,
 }
 
 /// The speech service, as the bridge drives it in service mode

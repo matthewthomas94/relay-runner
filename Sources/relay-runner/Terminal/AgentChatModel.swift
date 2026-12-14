@@ -184,6 +184,9 @@ final class AgentChatModel {
     @ObservationIgnored private var turnActive: Set<SessionAgent> = []
     /// Which agent each Relay command went to, for traces that name one.
     @ObservationIgnored private var commandAgents: [Int: SessionAgent] = [:]
+    /// The commands typed here. Their replies are shown, never spoken, so
+    /// they are never waiting to be heard.
+    @ObservationIgnored private var typedCommands: Set<Int> = []
     @ObservationIgnored private var timer: Timer?
     /// RR-636: the terminal each agent's cards answer through.
     @ObservationIgnored var promptTerminal: (SessionAgent) -> AgentPromptTerminal? = { _ in nil }
@@ -397,6 +400,7 @@ final class AgentChatModel {
         case .accepted(let accepted):
             guard let sent = unaccepted.removeValue(forKey: accepted.clientId) else { return }
             commandAgents[accepted.relayCommandSeq] = sent.agent
+            typedCommands.insert(accepted.relayCommandSeq)
             var transcript = transcripts[sent.agent] ?? AgentChatTranscript()
             transcript.bind(sent.message, commandSeq: accepted.relayCommandSeq)
             commit(transcript, for: sent.agent)
@@ -404,8 +408,9 @@ final class AgentChatModel {
             guard let agent = speech.agent.flatMap(SessionAgent.init(rawValue:)) ?? activeAgent(),
                   let event = AgentChatEvent.speech(speech, date: now()) else { return }
             apply(event, to: agent)
-            // RR-634: a spoken reply is unheard until the Mac plays it.
-            if case .spoken(_, let seq, _) = event,
+            // RR-634: a spoken reply is unheard until the Mac plays it. A
+            // reply to a typed message is only shown.
+            if case .spoken(_, let seq, _) = event, !(seq.map(typedCommands.contains) ?? false),
                let id = AgentChatScreenState.reply(for: seq, in: messages(agent)) {
                 noteUnheard(id, of: agent)
             }
@@ -490,6 +495,9 @@ final class AgentChatModel {
         if commandAgents.count > 400 {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
+        }
+        if typedCommands.count > 400 {
+            typedCommands = Set(typedCommands.sorted().suffix(200))
         }
     }
 

@@ -554,6 +554,12 @@ impl SpeechService {
             "speak" => {
                 let spec = intent::spec_from_request(request)?;
                 let intent = Arc::new(intent::build(spec));
+                if request.get("text_only").and_then(Value::as_bool) == Some(true) {
+                    let accepted = coordinator.show_text(intent.clone());
+                    return result(
+                        json!({"accepted": accepted, "utterance_id": intent.utterance_id}),
+                    );
+                }
                 let kind = py_str_or_empty(request.get("waiting_playback_kind"));
                 let accepted = coordinator.submit(
                     intent.clone(),

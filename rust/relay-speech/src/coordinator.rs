@@ -765,6 +765,57 @@ impl SpeechCoordinator {
 
     // -- Proposals -------------------------------------------------------------
 
+    /// A reply to a typed turn (user, 2026-12-15: only a spoken message gets a
+    /// spoken reply): its text goes to the attached chats, as a played reply's
+    /// copy does, and nothing is played on the Mac or sent to a phone's voice.
+    pub fn show_text(&self, intent: Arc<SpeechIntent>) -> bool {
+        let started = Instant::now();
+        self.diagnostic("proposed", &intent, &[]);
+        if intent.spoken_text.is_empty() || !self.fresh(&self.lock(), &intent) {
+            self.diagnostic(
+                "expired",
+                &intent,
+                &[("latency_ms", number(elapsed_ms(started)))],
+            );
+            return false;
+        }
+        let mirrors: Vec<Arc<dyn RemoteDevice>> = {
+            let mut st = self.lock();
+            if st.accepted_keys.contains(&intent.dedup_key) || final_already_accepted(&st, &intent)
+            {
+                self.diagnostic(
+                    "deduplicated",
+                    &intent,
+                    &[("latency_ms", number(elapsed_ms(started)))],
+                );
+                return false;
+            }
+            accept_locked(&mut st, &intent);
+            st.remote_mirrors.values().cloned().collect()
+        };
+        self.diagnostic(
+            "text_only",
+            &intent,
+            &[
+                ("mirrors", mirrors.len().into()),
+                ("latency_ms", number(elapsed_ms(started))),
+            ],
+        );
+        for mirror in mirrors {
+            let _ = mirror.speech(remote_frame(
+                &intent,
+                [
+                    ("kind", intent.kind.clone().into()),
+                    ("source", intent.source.clone().into()),
+                    ("text", intent.spoken_text.clone().into()),
+                    ("relay_command_seq", opt_int(intent.command_seq)),
+                    ("spoken_by", "mac".into()),
+                ],
+            ));
+        }
+        true
+    }
+
     pub fn submit(&self, intent: Arc<SpeechIntent>, waiting_playback_kind: Option<&str>) -> bool {
         let started = Instant::now();
         self.diagnostic("proposed", &intent, &[]);

@@ -119,11 +119,14 @@ pub fn atomic_write_json(path: &str, payload: &Dict) -> io::Result<()> {
     Ok(())
 }
 
-const SESSION_COMMAND_FIELDS: [&str; 4] = [
+const SESSION_COMMAND_FIELDS: [&str; 6] = [
     "relay_command_seq",
     "relay_command_id",
     "intent_id",
     "work_disposition",
+    // Where the turn came from, so its replies know whether to be spoken.
+    "input_source",
+    "device_id",
 ];
 
 /// `_relay_command_key`: an integer sequence and a non-empty id.
