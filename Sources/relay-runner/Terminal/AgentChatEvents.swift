@@ -17,6 +17,9 @@ enum AgentChatEvent: Equatable {
     case question(text: String, date: Date)
     /// A quiet row: a public progress line, a ticket change or a worker update.
     case status(text: String, kind: AgentChatMessage.StatusKind, date: Date)
+    /// RR-635: an image, GIF, video or snippet the agent sent. `text` is a
+    /// snippet's text, exactly as sent.
+    case media(AgentChatMedia, text: String?, date: Date)
 }
 
 extension AgentChatEvent {

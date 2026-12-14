@@ -437,6 +437,10 @@ final class RelayRemoteMedia: @unchecked Sendable {
     var deliveryWait: TimeInterval
     /// Offers a new item to every phone connected now; returns how many.
     var offer: (Media) -> Int = { _ in 0 }
+    /// RR-635: called with each item's header and its prepared file the moment
+    /// it enters the outbox, before any phone can confirm and remove it, so
+    /// the Mac's own chat can keep a copy. Runs on the sending task's thread.
+    var stored: (Media, URL) -> Void = { _, _ in }
 
     private let lock = NSLock()
     private var waiters: [String: CheckedContinuation<Void, Never>] = [:]
@@ -472,6 +476,7 @@ final class RelayRemoteMedia: @unchecked Sendable {
             throw error
         }
         let header = try outbox.add(prepared, id: id, agent: agent, caption: caption?.isEmpty == false ? caption : nil)
+        stored(header, outbox.fileURL(id))
         return await deliver(header)
     }
 
@@ -489,6 +494,7 @@ final class RelayRemoteMedia: @unchecked Sendable {
             throw error
         }
         let header = try outbox.add(prepared, id: id, agent: agent, caption: snippet.title)
+        stored(header, outbox.fileURL(id))
         return await deliver(header)
     }
 

@@ -122,6 +122,7 @@ ICONS = {
     "square-pen": "tools/pencil",
     "square-terminal": "code/terminal",
     "terminal": "code/terminal",
+    "ticket": "money/tag",
     "trash": "tools/trash",
     "triangle-exclamation-point": "indicators/triangle-alert",
     "video": "playback/video",
