@@ -1,0 +1,227 @@
+import AppKit
+import RelayRemoteProtocol
+import SwiftTerm
+import SwiftUI
+import XCTest
+@testable import relay_runner
+
+/// RR-632: the Agents panel's chat beside the live terminal. The split shows
+/// the terminal as output only, so the CLI's prompt, input rules and status
+/// line are measured from the rendered grid and cut off; the Terminal view and
+/// narrow windows follow their own rules.
+final class AgentPanelSplitTests: XCTestCase {
+    // MARK: Arrangement
+
+    func testChatSplitsTheWidePanelAndShowsTheChatAloneBelowTheMinimumWidth() {
+        let minimum = AgentPanelLayout.splitMinWidth
+        XCTAssertEqual(minimum, 1100)
+        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum), .split)
+        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 2900), .split)
+        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum - 1), .chatOnly)
+        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 900), .chatOnly)
+        // The toggle still switches a narrow window to the terminal.
+        for width: CGFloat in [700, minimum - 1, minimum, 2900] {
+            XCTAssertEqual(AgentPanelLayout.arrangement(mode: .terminal, width: width), .terminalOnly)
+        }
+    }
+
+    func testOnlyTheSplitHidesTheTerminalsInput() {
+        XCTAssertTrue(AgentPanelLayout.Arrangement.split.hidesTerminalInput)
+        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.hidesTerminalInput)
+        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.hidesTerminalInput)
+        XCTAssertTrue(AgentPanelLayout.Arrangement.split.showsChat && AgentPanelLayout.Arrangement.split.showsTerminal)
+        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.showsTerminal)
+        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.showsChat)
+    }
+
+    func testTheSplitMatchesFrameB() {
+        // 940 of 1496 points for the chat, then a 1-point divider.
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1496), 940)
+        let padding = AgentPanelLayout.terminalPadding(.split, panelWidth: 1496)
+        let grid = EmbeddedTerminalHostNSView.terminalInset
+        // The terminal's text starts 24 points past the divider and under the
+        // header, and its pane ends level with the divider's bottom.
+        XCTAssertEqual(padding.leading + grid.left, 940 + 1 + 24)
+        XCTAssertEqual(padding.top + grid.top, 24 + 32)
+        XCTAssertEqual(padding.bottom + grid.bottom, 24)
+        XCTAssertEqual(padding.trailing + grid.right, 24)
+        // Terminal view: the terminal fills the panel as before.
+        XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, panelWidth: 1496), EdgeInsets())
+        // The chat box's bottom is level with the divider's.
+        XCTAssertEqual(AgentChatLayout.bottomInset, AgentPanelLayout.inset)
+    }
+
+    func testEachAgentKeepsItsOwnToggleAndDraft() {
+        let suite = "agent-panel-split-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AgentChatModel(store: AgentChatStore(directory: nil),
+                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
+        model.setMode(.terminal, for: .george)
+        model.drafts[.puck] = "Half a thought for Puck"
+        model.drafts[.george] = "And one for George"
+        // Switching agents reads each one's own state; nothing is shared.
+        XCTAssertEqual(model.mode(for: .puck), .chat)
+        XCTAssertEqual(model.mode(for: .george), .terminal)
+        XCTAssertEqual(model.drafts[.puck], "Half a thought for Puck")
+        XCTAssertEqual(model.drafts[.george], "And one for George")
+        XCTAssertNil(model.drafts[.sky])
+    }
+
+    // MARK: Hidden input rows
+
+    func testClaudesPromptRulesAndStatusLineAreHiddenAtTwoHeights() {
+        for height: CGFloat in [620, 300] {
+            let terminal = Self.terminal(height: height, style: .claude)
+            terminal.feed(text: Self.claudeScreen(cols: terminal.getTerminal().cols, outputLines: 18))
+            terminal.measureInputChrome()
+            let rows = terminal.getTerminal().rows
+            let hidden = terminal.hiddenInputRows
+            XCTAssertGreaterThan(hidden, 0, "height \(height)")
+            let shown = (0..<(rows - hidden)).map { Self.text(terminal, row: $0) }
+            let cut = ((rows - hidden)..<rows).map { Self.text(terminal, row: $0) }
+            XCTAssertTrue(shown.contains { $0.contains("Percolating") }, "The working line stays: \(shown)")
+            XCTAssertFalse(shown.contains { $0.hasPrefix("─") || $0.hasPrefix("❯") || $0.contains("bypass permissions") },
+                           "height \(height): \(shown)")
+            XCTAssertTrue(cut.first?.hasPrefix("─") == true, "The cut starts at the rule above the prompt")
+            XCTAssertTrue(cut.contains { $0.hasPrefix("❯") })
+            XCTAssertTrue(cut.contains { $0.contains("bypass permissions on") })
+            XCTAssertEqual(terminal.hiddenInputHeight,
+                           CGFloat(hidden) * terminal.getOptimalFrameSize().height / CGFloat(rows), accuracy: 0.01)
+        }
+    }
+
+    func testCodexsComposerAndFooterAreHiddenAtTwoHeights() {
+        for height: CGFloat in [620, 300] {
+            let terminal = Self.terminal(height: height, style: .codex)
+            terminal.feed(text: Self.codexScreen(rows: terminal.getTerminal().rows, outputLines: 18))
+            terminal.measureInputChrome()
+            let rows = terminal.getTerminal().rows
+            let hidden = terminal.hiddenInputRows
+            XCTAssertGreaterThan(hidden, 0, "height \(height)")
+            let shown = (0..<(rows - hidden)).map { Self.text(terminal, row: $0) }
+            let cut = ((rows - hidden)..<rows).map { Self.text(terminal, row: $0) }
+            XCTAssertTrue(shown.contains { $0.contains("Working") }, "height \(height): \(shown)")
+            if height > 400 {
+                XCTAssertTrue(shown.contains { $0.hasPrefix("› Start all four agents") },
+                              "A past turn's › is output, not the composer: \(shown)")
+            }
+            XCTAssertFalse(shown.contains { $0.contains("Ask Codex") || $0.contains("context left") }, "\(shown)")
+            XCTAssertTrue(cut.contains { $0.hasPrefix("›") && $0.contains("Ask Codex") })
+            XCTAssertTrue(cut.contains { $0.contains("context left") })
+        }
+    }
+
+    func testAnApprovalQuestionInThePromptsPlaceHidesNothing() {
+        let terminal = Self.terminal(height: 400, style: .claude)
+        let rule = String(repeating: "─", count: terminal.getTerminal().cols)
+        terminal.feed(text: "● Update(Sources/relay-runner/App/AppState.swift)\r\n\r\n\(rule)\r\n"
+            + " Do you want to make this edit to AppState.swift?\r\n ❯ 1. Yes\r\n   2. Yes, and don't ask again\r\n"
+            + "   3. No, and tell Claude what to do differently (esc)\r\n")
+        terminal.measureInputChrome()
+        XCTAssertEqual(terminal.hiddenInputRows, 0, "The question is the terminal's to show")
+    }
+
+    func testTheTerminalViewShowsItsInput() {
+        let terminal = Self.terminal(height: 400, style: .claude)
+        terminal.feed(text: Self.claudeScreen(cols: terminal.getTerminal().cols, outputLines: 4))
+        terminal.measureInputChrome()
+        XCTAssertGreaterThan(terminal.hiddenInputRows, 0)
+        terminal.hidesInputChrome = false
+        XCTAssertEqual(terminal.hiddenInputRows, 0)
+        terminal.hidesInputChrome = true
+        XCTAssertGreaterThan(terminal.hiddenInputRows, 0, "Back in the split it is measured again")
+    }
+
+    func testNewOutputIsMeasuredOnceTheScreenSettles() {
+        let terminal = Self.terminal(height: 400, style: .claude)
+        var changes = 0
+        terminal.onInputChromeChange = { changes += 1 }
+        terminal.feed(text: Self.claudeScreen(cols: terminal.getTerminal().cols, outputLines: 4))
+        terminal.providerOutputDidArrive()
+        terminal.providerOutputDidArrive()
+        XCTAssertEqual(changes, 0, "Not on every chunk of output")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(changes, 1)
+        XCTAssertGreaterThan(terminal.hiddenInputRows, 0)
+    }
+
+    func testTheHostCutsOffOnlyTheHiddenRows() throws {
+        let frame = CGRect(x: 12, y: 10, width: 400, height: 300)
+        XCTAssertEqual(EmbeddedTerminalHostNSView.clipFrame(terminalFrame: frame, hiddenHeight: 0), frame)
+        XCTAssertEqual(EmbeddedTerminalHostNSView.clipFrame(terminalFrame: frame, hiddenHeight: 60),
+                       CGRect(x: 12, y: 70, width: 400, height: 240), "Unflipped: the bottom rows go")
+        XCTAssertEqual(EmbeddedTerminalHostNSView.clipFrame(terminalFrame: frame, hiddenHeight: 900).height, 0)
+
+        // In a host, the terminal keeps its full frame (no PTY resize) and
+        // only the clip around it shrinks.
+        let terminal = Self.terminal(height: 400, style: .claude)
+        let host = EmbeddedTerminalHostNSView(frame: NSRect(x: 0, y: 0, width: 600, height: 420))
+        host.install(terminal)
+        host.layout()
+        let rows = terminal.getTerminal().rows
+        let fullHeight = terminal.frame.height
+        terminal.feed(text: Self.claudeScreen(cols: terminal.getTerminal().cols, outputLines: 4))
+        host.hidesInput = true
+        terminal.measureInputChrome()
+        host.layout()
+        let clip = try XCTUnwrap(terminal.superview)
+        XCTAssertEqual(terminal.getTerminal().rows, rows)
+        XCTAssertEqual(terminal.frame.height, fullHeight)
+        XCTAssertEqual(clip.frame.height, fullHeight - terminal.hiddenInputHeight, accuracy: 0.5)
+        host.hidesInput = false
+        host.layout()
+        XCTAssertEqual(clip.frame.height, fullHeight, accuracy: 0.5)
+    }
+
+    // MARK: Samples
+
+    static func terminal(height: CGFloat, style: RelayPromptLayout.Style) -> RelayTerminalView {
+        let terminal = RelayTerminalView(frame: NSRect(x: 0, y: 0, width: 520, height: height))
+        terminal.font = AppTypography.terminalGridFont(size: RelayTerminalView.baseFontSize, weight: .regular)
+        terminal.nativeBackgroundColor = .clear
+        terminal.nativeForegroundColor = NSColor(srgbRed: 218 / 255, green: 225 / 255, blue: 234 / 255, alpha: 1)
+        terminal.promptStyle = style
+        terminal.hidesInputChrome = true
+        return terminal
+    }
+
+    /// Claude Code's screen: output, the working line, then its input box
+    /// framed by rules and the status line under it.
+    static func claudeScreen(cols: Int, outputLines: Int) -> String {
+        let rule = String(repeating: "─", count: cols)
+        var text = "> Nice. Start all four agents when the app opens, too.\r\n\r\n"
+        for line in 0..<outputLines { text += "● Step \(line + 1): read the app's start-up path.\r\n" }
+        text += "\r\n\u{1B}[38;5;208m· Percolating… (1m 12s · ↓ 4.1k tokens)\u{1B}[0m\r\n\r\n"
+        text += "\(rule)\r\n❯ \r\n\(rule)\r\n"
+        text += "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
+        return text
+    }
+
+    /// Codex's screen: a past turn marked `›`, output, the working line, then
+    /// the composer (a padding row, the `›` prompt) and its footer, with the
+    /// cursor in the composer.
+    static func codexScreen(rows: Int, outputLines: Int) -> String {
+        var text = "› Start all four agents when the app opens, too.\r\n\r\n"
+        for line in 0..<outputLines { text += "• Ran step \(line + 1) of the start-up change\r\n" }
+        text += "\r\n• Working (12s • esc to interrupt)\r\n\r\n"
+        text += "\r\n› \u{1B}[2mAsk Codex to do anything\u{1B}[0m\r\n\r\n"
+        text += "  100% context left · ? for shortcuts"
+        // The composer's prompt is two rows above the footer.
+        return text + "\u{1B}[2A\r\u{1B}[2C"
+    }
+
+    static func text(_ terminal: RelayTerminalView, row: Int) -> String {
+        let cols = terminal.getTerminal().cols
+        return String((0..<cols).map { terminal.promptCell(col: $0, row: row)?.character ?? " " })
+            .replacingOccurrences(of: "\0", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+private final class SilentLink: AgentChatLinking {
+    var onFrame: ((Frame) -> Void)?
+    func send(_ frame: Frame) -> Bool { false }
+    func connectIfNeeded() {}
+    func close() {}
+}

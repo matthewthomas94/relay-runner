@@ -1,20 +1,22 @@
 import Foundation
 
-/// RR-556: what an agent's Workspace terminal panel shows. `gui` is the chat;
-/// `tui` is the embedded terminal, which stays mounted and running under the
-/// chat, so switching never restarts it or loses its scrollback.
+/// RR-556: what an agent's Workspace terminal panel shows. RR-632: `chat` is
+/// the chat beside the live terminal (layout B); `terminal` is the terminal
+/// alone, full width. The terminal stays mounted and running in both, so
+/// switching never restarts it or loses its scrollback. The raw values are
+/// the RR-556 GUI | TUI ones, so each agent's saved choice carries over.
 enum WorkspaceTerminalMode: String, CaseIterable, Equatable {
-    case gui
-    case tui
+    case chat = "gui"
+    case terminal = "tui"
 
     var title: String {
         switch self {
-        case .gui: return "GUI"
-        case .tui: return "TUI"
+        case .chat: return "Chat"
+        case .terminal: return "Terminal"
         }
     }
 
-    var toggled: WorkspaceTerminalMode { self == .gui ? .tui : .gui }
+    var toggled: WorkspaceTerminalMode { self == .chat ? .terminal : .chat }
 }
 
 /// Each agent's mode, remembered across relaunches. An agent that never chose
@@ -29,7 +31,7 @@ struct WorkspaceTerminalModeStore {
     }
 
     func mode(for agent: SessionAgent) -> WorkspaceTerminalMode {
-        defaults.string(forKey: Self.keyPrefix + agent.slug).flatMap(WorkspaceTerminalMode.init(rawValue:)) ?? .gui
+        defaults.string(forKey: Self.keyPrefix + agent.slug).flatMap(WorkspaceTerminalMode.init(rawValue:)) ?? .chat
     }
 
     func set(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {

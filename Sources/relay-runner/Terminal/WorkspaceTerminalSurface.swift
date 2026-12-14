@@ -27,9 +27,9 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var select: (String) -> Void = { _ in }
     var close: (String) -> Void = { _ in }
     var add: (SessionAgent) -> Void = { _ in }
-    /// RR-556: the selected agent's panel mode, switched from the raised
-    /// GUI | TUI tab on the strip's far right.
-    var mode: WorkspaceTerminalMode = .tui
+    /// RR-556: the selected agent's panel mode, switched from the
+    /// Chat | Terminal toggle on the strip's far right (RR-632).
+    var mode: WorkspaceTerminalMode = .terminal
     var setMode: (WorkspaceTerminalMode) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -136,9 +136,10 @@ struct WorkspaceTerminalOutline: Shape {
     }
 }
 
-/// RR-556: GUI | TUI on the strip's far right switches the selected agent's
+/// RR-556: the toggle on the strip's far right switches the selected agent's
 /// panel between the chat and the terminal. It is the app's standard segmented
-/// toggle, detached from the panel outline (user, 2026-11-29).
+/// toggle, detached from the panel outline (user, 2026-11-29). RR-632: it reads
+/// Chat | Terminal; Chat is the chat beside the live terminal.
 private struct WorkspaceModeSwitch: View {
     let mode: WorkspaceTerminalMode
     let setMode: (WorkspaceTerminalMode) -> Void
@@ -149,7 +150,7 @@ private struct WorkspaceModeSwitch: View {
             selection: Binding(get: { mode }, set: setMode),
             options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
         )
-        .frame(width: 140)
+        .frame(width: 144)
         .notchHint("Switch between chat and terminal (⌘J)")
     }
 }

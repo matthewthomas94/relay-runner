@@ -8,8 +8,9 @@ import XCTest
 /// RR-556: the chat and the mode tab laid out in a real window, off screen:
 /// the layout holds at the smallest and largest Workspace sizes, bubbles keep
 /// their maximum width, and the feed follows its newest row unless the user
-/// scrolled up. Set RELAY_CHAT_RENDER_DIR to export the GUI mode, TUI mode
-/// and banner as PNGs for visual QA.
+/// scrolled up. Set RELAY_CHAT_RENDER_DIR to export the chat beside the live
+/// terminal (RR-632), the Terminal view, a narrow window and the banner as
+/// PNGs for visual QA.
 final class AgentChatLayoutTests: XCTestCase {
     /// The Workspace panel on the narrowest and widest supported displays: a
     /// 1024-point screen and a 3008-point one, less the Workspace's side padding.
@@ -107,7 +108,7 @@ final class AgentChatLayoutTests: XCTestCase {
                                                     signals: .init(phase: .stopped))])
             model.attach([URL(fileURLWithPath: "/tmp/a-screenshot-with-a-very-long-file-name-that-keeps-going.png"),
                           URL(fileURLWithPath: "/tmp/notes.md")], to: .puck)
-            let view = surface(mode: .gui, width: width) { self.chat(model) }
+            let view = surface(mode: .chat, width: width) { self.chat(model) }
             let controller = NSHostingController(rootView: view)
             // Proposed the panel's own size, the content asks for no more: no
             // horizontal scroll and nothing pushed past the panel's edge.
@@ -148,7 +149,7 @@ final class AgentChatLayoutTests: XCTestCase {
         // In the real feed at the widest size the column stays centred and capped.
         let model = sampleModel(working: false)
         model.apply(.finalMessage(text: long, date: date), to: .puck)
-        let window = host(surface(mode: .gui, width: Self.largestWidth) { self.chat(model) },
+        let window = host(surface(mode: .chat, width: Self.largestWidth) { self.chat(model) },
                           size: NSSize(width: Self.largestWidth + 24, height: Self.panelHeight + 24))
         defer { window.close() }
         let bitmap = bitmap(of: window)
@@ -210,7 +211,7 @@ final class AgentChatLayoutTests: XCTestCase {
     func testTheFeedFollowsNewRowsUnlessTheUserScrolledUp() throws {
         let model = sampleModel(working: false)
         let follow = AgentChatFollowState()
-        let window = host(surface(mode: .gui, width: 1100) { self.chat(model, follow: follow) },
+        let window = host(surface(mode: .chat, width: 1100) { self.chat(model, follow: follow) },
                           size: NSSize(width: 1124, height: Self.panelHeight + 24))
         defer { window.close() }
         let scroll = try XCTUnwrap(scrollView(in: window))
@@ -252,15 +253,46 @@ final class AgentChatLayoutTests: XCTestCase {
 
     // MARK: Screenshots
 
-    func testRenderGUIModeTUIModeAndBanner() throws {
+    func testRenderSplitTerminalViewNarrowWindowAndBanner() throws {
         guard ProcessInfo.processInfo.environment["RELAY_CHAT_RENDER_DIR"] != nil else {
-            throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the GUI mode, TUI mode and banner")
+            throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the split, Terminal view, narrow window and banner")
         }
-        let size = NSSize(width: 1424, height: Self.panelHeight + 24)
+        let wide: CGFloat = 1456
+        for (name, style, height) in [("split-claude", RelayPromptLayout.Style.claude, Self.panelHeight),
+                                      ("split-claude-short", .claude, CGFloat(520)),
+                                      ("split-codex", .codex, Self.panelHeight)] {
+            let terminal = sampleTerminal(style)
+            let window = host(split(mode: .chat, width: wide, height: height, model: sampleModel(), terminal: terminal),
+                              size: NSSize(width: wide + 24, height: height + 24))
+            feedSample(terminal, style: style)
+            XCTAssertGreaterThan(terminal.hiddenInputRows, 0, name)
+            try export(window, as: name)
+            window.close()
+        }
 
-        let gui = host(surface(mode: .gui, width: 1400) { self.chat(self.sampleModel()) }, size: size)
-        try export(gui, as: "gui-mode")
-        gui.close()
+        let terminal = sampleTerminal(.claude)
+        let full = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: sampleModel(), terminal: terminal),
+                        size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
+        feedSample(terminal, style: .claude)
+        XCTAssertEqual(terminal.hiddenInputRows, 0, "The Terminal view shows its input")
+        try export(full, as: "terminal-view")
+        full.close()
+
+        let narrowTerminal = sampleTerminal(.claude)
+        let narrow = host(split(mode: .chat, width: 980, height: Self.panelHeight, model: sampleModel(), terminal: narrowTerminal),
+                          size: NSSize(width: 1004, height: Self.panelHeight + 24))
+        feedSample(narrowTerminal, style: .claude)
+        try export(narrow, as: "narrow-window")
+        narrow.close()
+
+        let empty = AgentChatModel(store: AgentChatStore(directory: nil),
+                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
+                                   link: SilentLink())
+        let emptyWindow = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: empty,
+                                     terminal: sampleTerminal(.claude)),
+                               size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
+        try export(emptyWindow, as: "empty-chat")
+        emptyWindow.close()
 
         let banner = sampleModel(working: false)
         var need = Date(timeIntervalSince1970: 0)
@@ -271,37 +303,74 @@ final class AgentChatLayoutTests: XCTestCase {
         need = need.addingTimeInterval(AgentTerminalNeed.promptHold)
         banner.refresh([waiting])
         XCTAssertEqual(banner.terminalNeeds[.puck], .prompt)
-        let bannerWindow = host(surface(mode: .gui, width: 1400) { self.chat(banner) }, size: size)
+        let question = sampleTerminal(.claude)
+        let bannerWindow = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: banner, terminal: question),
+                                size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
+        let rule = String(repeating: "─", count: question.getTerminal().cols)
+        question.feed(text: "● Update(Sources/relay-runner/App/AppState.swift)\r\n  ⎿ Updated with 63 additions\r\n\r\n"
+            + "\(rule)\r\n Do you want to make this edit to AppState.swift?\r\n ❯ 1. Yes\r\n"
+            + "   2. Yes, and don't ask again this session\r\n   3. No, and tell Claude what to do differently (esc)\r\n")
+        question.providerOutputDidArrive()
+        settle(0.3)
+        XCTAssertEqual(question.hiddenInputRows, 0, "The question in the prompt's place shows")
         try export(bannerWindow, as: "terminal-needed-banner")
         bannerWindow.close()
+    }
 
-        let terminal = RelayTerminalView(frame: NSRect(x: 0, y: 0, width: 1360, height: 580))
+    private func split(mode: WorkspaceTerminalMode, width: CGFloat, height: CGFloat, model: AgentChatModel,
+                       terminal: RelayTerminalView) -> some View {
+        WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
+                                 mode: mode) {
+            AgentPanelSplit(mode: mode, agentName: "Puck") {
+                self.chat(model)
+            } terminal: { hidesInput in
+                TerminalSample(view: terminal, hidesInput: hidesInput)
+            }
+        }
+        .frame(width: width, height: height)
+        .padding(12)
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func sampleTerminal(_ style: RelayPromptLayout.Style) -> RelayTerminalView {
+        let terminal = RelayTerminalView(frame: NSRect(x: 0, y: 0, width: 480, height: 400))
         terminal.font = AppTypography.terminalGridFont(size: RelayTerminalView.baseFontSize, weight: .regular)
         terminal.nativeBackgroundColor = .clear
         terminal.nativeForegroundColor = NSColor(srgbRed: 218 / 255, green: 225 / 255, blue: 234 / 255, alpha: 1)
-        let tui = host(surface(mode: .tui, width: 1400) { TerminalSample(view: terminal) }, size: size)
-        let rule = String(repeating: "─", count: terminal.getTerminal().cols)
-        terminal.feed(text: "\u{1B}[2m● \u{1B}[0mThe tab strip now ends in a raised GUI | TUI tab.\r\n\r\n"
-            + "  Build: swift build passed.\r\n  Tests: the terminal, Workspace and session suites passed.\r\n\r\n"
-            + "\(rule)\r\n❯ \r\n\(rule)\r\n  \u{1B}[2m? for shortcuts\u{1B}[0m")
+        terminal.promptStyle = style
+        return terminal
+    }
+
+    /// Fed once the window has sized the terminal, as a CLI redraws after a resize.
+    private func feedSample(_ terminal: RelayTerminalView, style: RelayPromptLayout.Style) {
+        let grid = terminal.getTerminal()
+        terminal.feed(text: style == .claude
+            ? AgentPanelSplitTests.claudeScreen(cols: grid.cols, outputLines: 10)
+            : AgentPanelSplitTests.codexScreen(rows: grid.rows, outputLines: 10))
+        terminal.providerOutputDidArrive()
         settle(0.3)
-        try export(tui, as: "tui-mode")
-        tui.close()
+        terminal.superview?.superview?.layoutSubtreeIfNeeded()
+        settle(0.1)
     }
 
     // MARK: Helpers
 
     private struct TerminalSample: NSViewRepresentable {
         let view: RelayTerminalView
+        var hidesInput = false
 
         func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
             let host = EmbeddedTerminalHostNSView()
             host.takesFocus = false
+            host.hidesInput = hidesInput
             host.install(view)
             return host
         }
 
-        func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {}
+        func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {
+            nsView.hidesInput = hidesInput
+        }
     }
 
     private func host<Content: View>(_ content: Content, size: NSSize) -> NSWindow {

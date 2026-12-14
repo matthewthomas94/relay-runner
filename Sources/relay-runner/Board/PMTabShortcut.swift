@@ -6,8 +6,9 @@ import AppKit
 /// RR-556: Command-J switches the selected agent's panel between the chat
 /// and the terminal. It is free in the terminal's own key commands and is
 /// not Command-T or an agent-switch shortcut (Shift-Option, Shift-Control).
+/// RR-632: Command-L puts keyboard focus in the chat box.
 enum PMTabShortcut: Equatable {
-    case open, close, toggleMode
+    case open, close, toggleMode, focusChat
 
     enum Action: Equatable {
         /// Not ours: the key behaves as it does today.
@@ -20,9 +21,11 @@ enum PMTabShortcut: Equatable {
         case confirmEndSession
         /// RR-556: show the chat instead of the terminal, or the reverse.
         case toggleMode
+        /// RR-632: keyboard focus to the chat box.
+        case focusChat
     }
 
-    /// Plain Command-T / Command-W / Command-J only.
+    /// Plain Command-T / Command-W / Command-J / Command-L only.
     init?(event: NSEvent) {
         guard event.type == .keyDown,
               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
@@ -31,6 +34,7 @@ enum PMTabShortcut: Equatable {
         case "t": self = .open
         case "w": self = .close
         case "j": self = .toggleMode
+        case "l": self = .focusChat
         default: return nil
         }
     }
@@ -46,6 +50,7 @@ enum PMTabShortcut: Equatable {
         case .open: return .openAgentMenu
         case .close: return liveTabCount <= 1 ? .confirmEndSession : .closeTab
         case .toggleMode: return .toggleMode
+        case .focusChat: return .focusChat
         }
     }
 }
@@ -69,6 +74,8 @@ extension AppState {
             stopPMTab(activeContext.id)
         case .toggleMode:
             toggleTerminalMode()
+        case .focusChat:
+            return focusChatBox()
         case .confirmEndSession:
             // Not inside the key monitor: a modal alert needs a clean event turn.
             DispatchQueue.main.async { [weak self] in
