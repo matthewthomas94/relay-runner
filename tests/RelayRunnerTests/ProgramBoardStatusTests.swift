@@ -275,22 +275,11 @@ final class ProgramBoardStatusTests: XCTestCase {
         )
         let card = String(contents[cardStart.lowerBound..<cardEnd.lowerBound])
 
-        // Exactly one Start/End control, in the Done column header; the top
-        // row keeps only the update button, and neither project rows nor the terminal
-        // have one.
-        XCTAssertEqual(contents.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
-        // The terminal's empty state repeats the same control under its copy.
+        // The Workspace has no Start/End control (user, 2026-12-14): only the
+        // Terminal page's empty state has one, under its copy.
+        XCTAssertEqual(contents.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 0)
         XCTAssertEqual(terminal.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
         XCTAssertFalse(contents.contains("workspaceTerminalSessionAction"))
-        let clock = try XCTUnwrap(contents.range(of: "WorkspaceMenuBarUpdateButton("))
-        let row = String(contents[clock.lowerBound...]).components(separatedBy: ".zIndex(2)")[0]
-        XCTAssertFalse(row.contains("ProgramSessionPrimaryButton("))
-        let control = try XCTUnwrap(contents.range(of: "ProgramSessionPrimaryButton("))
-        XCTAssertLessThan(cardEnd.lowerBound, control.lowerBound)
-        let header = String(contents[cardEnd.lowerBound..<control.lowerBound])
-        XCTAssertTrue(header.contains("if lane == .done, let sessionControl {"))
-        XCTAssertTrue(contents.contains("sessionControl: lane == .done ? sessionControl : nil"))
-        XCTAssertTrue(contents.contains("action: .resolve(hasActiveSession: model.hasActiveSession,"))
         XCTAssertFalse(card.contains("ProgramSessionToolbarPresentation"))
         XCTAssertFalse(card.contains("onStartSession"))
         XCTAssertFalse(contents.contains("onStartProjectSession"))

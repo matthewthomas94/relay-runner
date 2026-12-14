@@ -586,19 +586,6 @@ struct ProgramBoardOverlayView: View {
                             onCreateProject: onCreateProject,
                             onCreateStart: onCreateStart,
                             onNoteOpen: onNoteOpen,
-                            sessionControl: ProgramSessionControl(
-                                presentation: ProgramSessionToolbarPresentation.resolve(
-                                    hasActiveSession: model.hasActiveSession,
-                                    provider: model.sessionProvider
-                                ),
-                                isEnabled: ProgramSessionControlPolicy.canStart(
-                                    hasActiveSession: model.hasActiveSession,
-                                    selectedProjectPath: workspace.contextPath,
-                                    requiresConfirmedProject: ProjectRegistryV2Rollout.isEnabled()
-                                ),
-                                action: .resolve(hasActiveSession: model.hasActiveSession,
-                                                 end: onEndSession, start: onStartSession)
-                            ),
                             onDrop: onDrop,
                             onFinishSetup: onFinishSetup
                         )
@@ -1217,7 +1204,6 @@ private struct ProgramBoardContent: View {
     let onCreateProject: () -> Void
     let onCreateStart: (ProgramBoardLane) -> Void
     var onNoteOpen: (ProgramBoardNoteItem) -> Void = { _ in }
-    var sessionControl: ProgramSessionControl? = nil
     let onDrop: (_ item: ProgramStatusItem, _ sourceLane: ProgramBoardLane, _ targetLane: ProgramBoardLane) -> Void
     var onFinishSetup: (() -> Void)? = nil
 
@@ -1256,7 +1242,6 @@ private struct ProgramBoardContent: View {
                             canCreate: !model.projectTargets.isEmpty,
                             onCreate: { onCreateStart(lane) },
                             onNoteOpen: onNoteOpen,
-                            sessionControl: lane == .done ? sessionControl : nil,
                             onDrop: onDrop
                         )
                     }
@@ -1788,8 +1773,6 @@ struct ProgramWorkColumnPanel: View {
     let canCreate: Bool
     let onCreate: () -> Void
     var onNoteOpen: (ProgramBoardNoteItem) -> Void = { _ in }
-    /// The Workspace's one Start/End control, shown in the Done column header.
-    var sessionControl: ProgramSessionControl? = nil
     let onDrop: (_ item: ProgramStatusItem, _ sourceLane: ProgramBoardLane, _ targetLane: ProgramBoardLane) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1801,7 +1784,6 @@ struct ProgramWorkColumnPanel: View {
         canCreate: Bool,
         onCreate: @escaping () -> Void,
         onNoteOpen: @escaping (ProgramBoardNoteItem) -> Void = { _ in },
-        sessionControl: ProgramSessionControl? = nil,
         onDrop: @escaping (_ item: ProgramStatusItem, _ sourceLane: ProgramBoardLane, _ targetLane: ProgramBoardLane) -> Void
     ) {
         self.model = model
@@ -1811,7 +1793,6 @@ struct ProgramWorkColumnPanel: View {
         self.canCreate = canCreate
         self.onCreate = onCreate
         self.onNoteOpen = onNoteOpen
-        self.sessionControl = sessionControl
         self.onDrop = onDrop
     }
 
@@ -1849,13 +1830,6 @@ struct ProgramWorkColumnPanel: View {
                         action: onCreate
                     )
                     .transition(.relayElement)
-                }
-                if lane == .done, let sessionControl {
-                    ProgramSessionPrimaryButton(
-                        presentation: sessionControl.presentation,
-                        isEnabled: sessionControl.isEnabled,
-                        action: sessionControl.action
-                    )
                 }
             }
             .padding(.horizontal, ProgramBoardLayout.headerHorizontalInset)
