@@ -12,11 +12,11 @@ final class CapsLockGestureTests: XCTestCase {
             diagnosticLogger: { _ in }
         )
         gesture.toggleActivation()
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         gesture.reset()
         XCTAssertNil(gesture.poll(currentSegment: ""))
         gesture.toggleActivation()
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
     }
 
     func testGlobalModifierMonitorRetriesAfterInitialFailureWithoutDuplicates() {
@@ -183,7 +183,7 @@ final class CapsLockGestureTests: XCTestCase {
             XCTAssertNil(gesture.poll(currentSegment: ""), "\(other)")
         }
         flags = [.control, .option, .capsLock]
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         XCTAssertTrue(gesture.isActivationHeld)
         XCTAssertNil(gesture.poll(currentSegment: ""))
         Thread.sleep(forTimeInterval: 0.55)
@@ -199,7 +199,7 @@ final class CapsLockGestureTests: XCTestCase {
         var localHandler: ((NSEvent) -> NSEvent?)?
         let gesture = holdGesture(flags: { flags }, local: { localHandler = $0 })
         flags = [.control, .option]
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
         // Control-Option-Left is a shortcut, not a message.
         _ = localHandler?(keyDownEvent(flags: [.control, .option], keyCode: 123))
         XCTAssertEqual(gesture.poll(currentSegment: "spoken"), .discard)
@@ -208,7 +208,7 @@ final class CapsLockGestureTests: XCTestCase {
         flags = []
         XCTAssertNil(gesture.poll(currentSegment: "spoken"), "released: nothing is sent")
         flags = [.control, .option]
-        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
     }
 
     func testHoldingTheTwoKeysRepeatedlyIsNotADoubleTapOfEither() {
@@ -330,6 +330,176 @@ final class CapsLockGestureTests: XCTestCase {
         XCTAssertEqual(gesture.takeAgentCycle(), .forward)
         XCTAssertNil(gesture.takeAgentCycle())
         XCTAssertNil(gesture.poll(currentSegment: ""))
+    }
+
+    // MARK: - RR-640: the other key dictates
+
+    private func twoKeyGesture(
+        activationKey: String,
+        flags: @escaping () -> NSEvent.ModifierFlags,
+        capsLock: @escaping () -> Bool,
+        local: @escaping (@escaping (NSEvent) -> NSEvent?) -> Void = { _ in }
+    ) -> CapsLockGesture {
+        CapsLockGesture(
+            activationKey: activationKey,
+            globalMonitorInstaller: { _, _ in NSObject() },
+            localMonitorInstaller: { _, handler in local(handler); return NSObject() },
+            monitorRemover: { _ in },
+            diagnosticLogger: { _ in },
+            capsLockState: capsLock,
+            modifierState: flags
+        )
+    }
+
+    /// Presses a key past the recording threshold and releases it.
+    private func record(
+        _ gesture: CapsLockGesture,
+        press: () -> Void,
+        release: () -> Void,
+        expecting purpose: CapsLockGesture.Purpose,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        press()
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(purpose), file: file, line: line)
+        XCTAssertEqual(gesture.recordingPurpose, purpose, file: file, line: line)
+        XCTAssertNil(gesture.poll(currentSegment: ""), file: file, line: line)
+        Thread.sleep(forTimeInterval: 0.55)
+        XCTAssertNil(gesture.poll(currentSegment: ""), file: file, line: line)
+        XCTAssertTrue(gesture.isRecording, file: file, line: line)
+        release()
+        XCTAssertEqual(gesture.poll(currentSegment: "words"), .stopRecording(text: "words"), file: file, line: line)
+        XCTAssertNil(gesture.recordingPurpose, file: file, line: line)
+    }
+
+    func testWithTheCapsLockAgentKeyHoldingControlAndOptionDictates() {
+        var flags: NSEvent.ModifierFlags = []
+        var caps = false
+        let gesture = twoKeyGesture(activationKey: "Caps Lock", flags: { flags }, capsLock: { caps })
+        XCTAssertEqual(gesture.agentKey, .capsLock)
+        XCTAssertEqual(gesture.dictationKey, .hold)
+        record(gesture, press: { flags = [.control, .option] }, release: { flags = [] }, expecting: .dictation)
+        record(gesture, press: { caps = true }, release: { caps = false }, expecting: .agent)
+    }
+
+    func testWithTheHoldAgentKeyCapsLockDictates() {
+        var flags: NSEvent.ModifierFlags = []
+        var caps = false
+        let gesture = twoKeyGesture(activationKey: CapsLockGesture.holdActivationKey, flags: { flags }, capsLock: { caps })
+        XCTAssertEqual(gesture.agentKey, .hold)
+        XCTAssertEqual(gesture.dictationKey, .capsLock)
+        record(gesture, press: { caps = true }, release: { caps = false }, expecting: .dictation)
+        record(gesture, press: { flags = [.control, .option] }, release: { flags = [] }, expecting: .agent)
+    }
+
+    func testALegacyCustomKeyTalksAndControlAndOptionDictate() {
+        var flags: NSEvent.ModifierFlags = []
+        let gesture = twoKeyGesture(activationKey: "F13", flags: { flags }, capsLock: { false })
+        XCTAssertEqual(gesture.agentKey, .custom)
+        XCTAssertEqual(gesture.dictationKey, .hold)
+        record(gesture, press: { flags = [.control, .option] }, release: { flags = [] }, expecting: .dictation)
+        gesture.toggleActivation()
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
+    }
+
+    func testTheOtherKeyIsIgnoredWhileOneIsRecording() {
+        var flags: NSEvent.ModifierFlags = []
+        var caps = false
+        let gesture = twoKeyGesture(activationKey: "Caps Lock", flags: { flags }, capsLock: { caps })
+
+        // Dictating: Caps Lock on and off does nothing, and a Caps Lock left
+        // on afterwards does not start a recording by itself.
+        flags = [.control, .option]
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.dictation))
+        caps = true
+        XCTAssertNil(gesture.poll(currentSegment: ""))
+        XCTAssertEqual(gesture.recordingPurpose, .dictation)
+        flags = []
+        XCTAssertNil(gesture.poll(currentSegment: ""), "released before the threshold: a tap")
+        XCTAssertNil(gesture.poll(currentSegment: ""), "Caps Lock still on starts nothing")
+        caps = false
+        XCTAssertNil(gesture.poll(currentSegment: ""))
+        caps = true
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.agent))
+
+        // Talking: holding Control and Option does nothing.
+        flags = [.control, .option]
+        XCTAssertNil(gesture.poll(currentSegment: ""))
+        XCTAssertEqual(gesture.recordingPurpose, .agent)
+        flags = []
+        caps = false
+        XCTAssertNil(gesture.poll(currentSegment: ""))
+        XCTAssertNil(gesture.recordingPurpose)
+    }
+
+    func testAShortcutDuringADictationHoldDiscardsIt() {
+        var flags: NSEvent.ModifierFlags = []
+        var localHandler: ((NSEvent) -> NSEvent?)?
+        let gesture = twoKeyGesture(
+            activationKey: "Caps Lock", flags: { flags }, capsLock: { false }, local: { localHandler = $0 }
+        )
+        flags = [.control, .option]
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.dictation))
+        _ = localHandler?(keyDownEvent(flags: [.control, .option], keyCode: 123))
+        XCTAssertEqual(gesture.poll(currentSegment: "spoken"), .discard)
+        XCTAssertNil(gesture.poll(currentSegment: "spoken"), "still held: nothing restarts")
+        flags = []
+        XCTAssertNil(gesture.poll(currentSegment: "spoken"))
+        flags = [.control, .option]
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .startRecording(.dictation))
+    }
+
+    func testDoubleTapsStillWorkWithTheCapsLockAgentKey() {
+        var localHandler: ((NSEvent) -> NSEvent?)?
+        let gesture = twoKeyGesture(
+            activationKey: "Caps Lock", flags: { [] }, capsLock: { false }, local: { localHandler = $0 }
+        )
+        sendDoubleTap(.option, keyCode: 58, to: localHandler)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .play)
+        sendDoubleTap(.control, keyCode: 59, to: localHandler)
+        XCTAssertEqual(gesture.poll(currentSegment: ""), .cancel)
+        // Pressing the dictation pair is not a tap of either key.
+        for _ in 0..<2 {
+            _ = localHandler?(modifierEvent(flags: [.option], keyCode: 58))
+            _ = localHandler?(modifierEvent(flags: [.option, .control], keyCode: 59))
+            _ = localHandler?(modifierEvent(flags: [.option], keyCode: 59))
+            _ = localHandler?(modifierEvent(flags: [], keyCode: 58))
+        }
+        XCTAssertNil(gesture.poll(currentSegment: ""))
+    }
+
+    func testTalkAndDictateRowsAlwaysShowOppositeKeys() {
+        var stt = SttConfig()
+        XCTAssertEqual(AwarenessSettingsTab.talkMode(of: stt), SttConfig.ActivationMode.capsLock)
+        XCTAssertEqual(AwarenessSettingsTab.dictateMode(of: stt), SttConfig.ActivationMode.hold)
+
+        AwarenessSettingsTab.setDictateMode(SttConfig.ActivationMode.capsLock, in: &stt)
+        XCTAssertEqual(stt.activation_mode, SttConfig.ActivationMode.hold)
+        XCTAssertEqual(AwarenessSettingsTab.talkMode(of: stt), SttConfig.ActivationMode.hold)
+        XCTAssertEqual(AwarenessSettingsTab.dictateMode(of: stt), SttConfig.ActivationMode.capsLock)
+
+        AwarenessSettingsTab.setTalkMode(SttConfig.ActivationMode.capsLock, in: &stt)
+        XCTAssertEqual(AwarenessSettingsTab.talkMode(of: stt), SttConfig.ActivationMode.capsLock)
+        XCTAssertEqual(AwarenessSettingsTab.dictateMode(of: stt), SttConfig.ActivationMode.hold)
+        XCTAssertEqual(stt.activation_key, "Caps Lock")
+
+        XCTAssertEqual(AwarenessSettingsTab.activationOptions.map(\.label), ["Hold ⌃ + ⌥", "Caps Lock"])
+        XCTAssertEqual(
+            AwarenessSettingsTab.talkDescription(holdsToTalk: false),
+            "Press Caps Lock to start, then again to send.\nYour words go to the active agent."
+        )
+        XCTAssertEqual(
+            AwarenessSettingsTab.talkDescription(holdsToTalk: true),
+            "Hold Control and Option, then release to send.\nYour words go to the active agent."
+        )
+        XCTAssertEqual(
+            AwarenessSettingsTab.dictateDescription(holdsToTalk: false),
+            "Hold Control and Option, then release to finish.\nYour words are typed at your cursor."
+        )
+        XCTAssertEqual(
+            AwarenessSettingsTab.dictateDescription(holdsToTalk: true),
+            "Press Caps Lock to start, then again to finish.\nYour words are typed at your cursor."
+        )
     }
 
     private func sendDoubleTap(

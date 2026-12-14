@@ -5,8 +5,11 @@ import Foundation
 /// Activation key gesture detection state machine.
 ///
 /// Gesture vocabulary:
-///   - Hold Control and Option: record while held, send on release
-///   - or Caps Lock (or configured key): toggle recording
+///   - Hold Control and Option: record while held, finish on release
+///   - Caps Lock (or a configured key): toggle recording
+///   - Whichever of the two is not the agent key dictates (RR-640): its
+///     words are typed at the cursor instead of going to an agent. A legacy
+///     custom key talks to agents and Control and Option dictate.
 ///   - Double-tap Option: play queued TTS / replay last
 ///   - Double-tap Control: cancel recording / dismiss TTS
 ///   - Double-tap Shift: toggle the routed board surface
@@ -31,8 +34,22 @@ final class CapsLockGesture {
     /// the Caps Lock toggle polls its state, so it needs no key monitor.
     typealias ModifierStateReader = () -> NSEvent.ModifierFlags
 
+    /// Who a recording is for: the active agent, or dictation into the
+    /// focused text field.
+    enum Purpose: Equatable {
+        case agent
+        case dictation
+    }
+
+    /// The physical keys a recording can start from.
+    enum Key: Equatable {
+        case hold
+        case capsLock
+        case custom
+    }
+
     enum Event: Equatable {
-        case startRecording
+        case startRecording(Purpose)
         case stopRecording(text: String)
         case cancel
         /// The hold turned out to be a keyboard shortcut: drop the recording
@@ -49,7 +66,14 @@ final class CapsLockGesture {
     /// Maximum gap between taps in a multi-tap gesture
     private let tapWindowSec: Double = 0.6
 
-    private var prevKeyOn: Bool
+    /// Each key's state as of the last `poll`. A recording starts only on a
+    /// key's off-to-on transition while no other recording runs, so a key
+    /// that changes during the other key's recording is absorbed.
+    private var prevHoldOn = false
+    private var prevCapsLockOn = false
+    private var prevCustomOn = false
+    /// The key whose press is in progress; nil while idle.
+    private var activeKey: Key?
     private var recording = false
     private var transitions: [Date] = []
 
@@ -57,15 +81,15 @@ final class CapsLockGesture {
     static let holdActivationKey = "Ctrl+Alt"
     private static let holdModifiers: NSEvent.ModifierFlags = [.control, .option]
     private static let chordModifiers: NSEvent.ModifierFlags = [.control, .option, .command, .shift]
-    /// Recording runs while Control and Option, and no other modifier, are held.
-    private let holdToTalk: Bool
+    /// The key that talks to agents and the key that dictates.
+    let agentKey: Key
+    let dictationKey: Key
     private let modifierState: ModifierStateReader
     /// Another key was pressed during the hold, so it is a shortcut such as
     /// Control-Option-Arrow. Ignored until both keys are released.
     private var holdBroken = false
 
     // Custom key support
-    private let useCapsLock: Bool
     private let targetKeyCode: UInt16
     private let targetModifiers: NSEvent.ModifierFlags
     private let globalMonitorInstaller: GlobalMonitorInstaller
@@ -96,10 +120,6 @@ final class CapsLockGesture {
 
     // Menu-driven activation override (nil = use hardware state)
     private var manualKeyDown: Bool?
-
-    /// After an external `reset()` while the key is held, suppress all events
-    /// until the key is physically released and pressed again.
-    private var suppressed = false
 
     // Modifier double-tap tracking
     private var optionTaps: [Date] = []
@@ -138,21 +158,23 @@ final class CapsLockGesture {
         capsLockState: @escaping CapsLockStateReader = CapsLockGesture.isCapsLockOn,
         modifierState: @escaping ModifierStateReader = CapsLockGesture.modifiersDown
     ) {
-        holdToTalk = activationKey == Self.holdActivationKey
         self.modifierState = modifierState
         let isCapsLock = activationKey.isEmpty
             || activationKey.lowercased() == "caps lock"
             || activationKey.lowercased() == "capslock"
-        if holdToTalk {
-            useCapsLock = false
+        if activationKey == Self.holdActivationKey {
+            agentKey = .hold
+            dictationKey = .capsLock
             targetKeyCode = 0
             targetModifiers = []
         } else if isCapsLock {
-            useCapsLock = true
+            agentKey = .capsLock
+            dictationKey = .hold
             targetKeyCode = 0
             targetModifiers = []
         } else {
-            useCapsLock = false
+            agentKey = .custom
+            dictationKey = .hold
             let (code, mods) = Self.parseKeyString(activationKey)
             targetKeyCode = code ?? 0
             targetModifiers = mods
@@ -165,15 +187,16 @@ final class CapsLockGesture {
         self.capsLockState = capsLockState
         lastReadCapsLockOn = capsLockState()
         latestCapsLockOn = lastReadCapsLockOn
-        prevKeyOn = useCapsLock ? latestCapsLockOn : false
+        prevCapsLockOn = watchesCapsLock ? latestCapsLockOn : false
 
         startModifierMonitor()
         if usesCustomKey {
             startKeyMonitor()
         }
         diagnosticLogger(
-            "[CapsLockGesture] armed key=\(holdToTalk ? "hold" : useCapsLock ? "caps-lock" : "custom") " +
-            "monitors=\(keyMonitors.count) global=\(modifierGlobalMonitor != nil)"
+            "[CapsLockGesture] armed key=\(Self.name(agentKey)) " +
+            "monitors=\(keyMonitors.count) global=\(modifierGlobalMonitor != nil) " +
+            "dictation=\(Self.name(dictationKey))"
         )
     }
 
@@ -191,17 +214,48 @@ final class CapsLockGesture {
         flags.intersection(chordModifiers) == holdModifiers
     }
 
-    private var usesCustomKey: Bool { !useCapsLock && !holdToTalk }
-
-    private var isKeyOn: Bool {
-        if let manual = manualKeyDown { return manual }
-        return hardwareKeyOn
+    private static func name(_ key: Key) -> String {
+        switch key {
+        case .hold: return "hold"
+        case .capsLock: return "caps-lock"
+        case .custom: return "custom"
+        }
     }
 
-    /// The activation key's own state, ignoring the menu override.
-    private var hardwareKeyOn: Bool {
-        if holdToTalk { return !holdBroken && Self.isHoldChord(modifierState()) }
-        return useCapsLock ? capsLockOn : customKeyDown
+    private var usesCustomKey: Bool { agentKey == .custom }
+    private var watchesCapsLock: Bool { agentKey == .capsLock || dictationKey == .capsLock }
+
+    func purpose(of key: Key) -> Purpose { key == agentKey ? .agent : .dictation }
+
+    /// A key's state, with the menu override applied to the agent key.
+    private func isOn(_ key: Key) -> Bool {
+        if key == agentKey, let manual = manualKeyDown { return manual }
+        return hardwareOn(key)
+    }
+
+    /// A key's own state, ignoring the menu override.
+    private func hardwareOn(_ key: Key) -> Bool {
+        switch key {
+        case .hold: return !holdBroken && Self.isHoldChord(modifierState())
+        case .capsLock: return capsLockOn
+        case .custom: return customKeyDown
+        }
+    }
+
+    private func previous(_ key: Key) -> Bool {
+        switch key {
+        case .hold: return prevHoldOn
+        case .capsLock: return prevCapsLockOn
+        case .custom: return prevCustomOn
+        }
+    }
+
+    private func setPrevious(_ key: Key, _ on: Bool) {
+        switch key {
+        case .hold: prevHoldOn = on
+        case .capsLock: prevCapsLockOn = on
+        case .custom: prevCustomOn = on
+        }
     }
 
     /// Caps Lock's state by the most recent transition of the state read or
@@ -225,7 +279,7 @@ final class CapsLockGesture {
         if manualKeyDown != nil {
             manualKeyDown = nil
         } else {
-            manualKeyDown = !hardwareKeyOn
+            manualKeyDown = !hardwareOn(agentKey)
         }
     }
 
@@ -273,53 +327,57 @@ final class CapsLockGesture {
         }
 
         if holdBroken {
-            let wasOn = prevKeyOn && !suppressed && manualKeyDown == nil
+            let holdActive = activeKey == .hold && !(agentKey == .hold && manualKeyDown != nil)
             if !Self.isHoldChord(modifierState()) { holdBroken = false }
-            if wasOn {
+            if holdActive {
                 recording = false
                 transitions.removeAll()
-                prevKeyOn = false
+                activeKey = nil
+                prevHoldOn = false
                 return .discard
             }
         }
 
-        let keyOn = isKeyOn
+        let agentOn = isOn(agentKey)
+        let dictationOn = isOn(dictationKey)
 
-        // After an external reset while the key was held, wait for release
-        if suppressed {
-            if !keyOn {
-                suppressed = false
-                prevKeyOn = false
+        guard let active = activeKey else {
+            // Idle: the first key to go down starts a recording for its purpose.
+            defer {
+                setPrevious(agentKey, agentOn)
+                setPrevious(dictationKey, dictationOn)
+            }
+            if agentOn && !previous(agentKey) {
+                activeKey = agentKey
+                return .startRecording(.agent)
+            }
+            if dictationOn && !previous(dictationKey) {
+                activeKey = dictationKey
+                return .startRecording(.dictation)
             }
             return nil
         }
 
-        // Detect state transition
-        if keyOn != prevKeyOn {
-            // Key just activated — start recording
-            if keyOn {
-                prevKeyOn = keyOn
-                return .startRecording
-            }
+        // One recording at a time: the other key's changes are absorbed.
+        let other = active == agentKey ? dictationKey : agentKey
+        setPrevious(other, other == agentKey ? agentOn : dictationOn)
+        let keyOn = active == agentKey ? agentOn : dictationOn
+        setPrevious(active, keyOn)
 
-            // Key just deactivated while recording — send text
-            if !keyOn && recording {
+        if !keyOn {
+            activeKey = nil
+            // Key released while recording: finish it.
+            if recording {
                 recording = false
                 transitions.removeAll()
-                prevKeyOn = keyOn
                 if !currentSegment.isEmpty {
                     return .stopRecording(text: currentSegment)
                 } else {
                     return .interrupt
                 }
             }
-
-            prevKeyOn = keyOn
             return nil
         }
-
-        // If key is off, nothing to do
-        if !keyOn { return nil }
 
         // Enter recording mode once held past tap threshold
         if !recording {
@@ -337,20 +395,25 @@ final class CapsLockGesture {
 
     var isRecording: Bool { recording }
 
-    /// The activation key is down as of the last `poll`, before or after the
+    /// Who the press in progress is for; nil while idle.
+    var recordingPurpose: Purpose? { activeKey.map(purpose(of:)) }
+
+    /// A recording key is down as of the last `poll`, before or after the
     /// recording threshold. False once released or after an external reset.
-    var isActivationHeld: Bool { prevKeyOn && !suppressed }
+    var isActivationHeld: Bool { activeKey != nil }
 
-    /// The activation key was pressed and no `poll` has consumed it yet.
-    var activationPending: Bool { !suppressed && isKeyOn && !prevKeyOn }
+    /// The agent key was pressed and no `poll` has consumed it yet.
+    var activationPending: Bool { activeKey == nil && isOn(agentKey) && !previous(agentKey) }
 
+    /// Ends any press in progress. A key still held, or a Caps Lock left on,
+    /// starts nothing until it is released and pressed again.
     func reset() {
         recording = false
         transitions.removeAll()
         manualKeyDown = nil
-        prevKeyOn = isKeyOn
-        // If the key is still physically held, suppress until released
-        suppressed = isKeyOn
+        activeKey = nil
+        setPrevious(agentKey, isOn(agentKey))
+        setPrevious(dictationKey, isOn(dictationKey))
     }
 
     // MARK: - Modifier double-tap monitoring (Option = play, Control = cancel)
@@ -385,7 +448,7 @@ final class CapsLockGesture {
         guard !stoppingMonitors else { return }
         switch event.type {
         case .flagsChanged:
-            if useCapsLock {
+            if watchesCapsLock {
                 latestCapsLockOn = event.modifierFlags.contains(.capsLock)
                 // Read transitions count from here, so a later change the
                 // read sees still wins over this event.
@@ -408,7 +471,7 @@ final class CapsLockGesture {
                 controlTaps.removeAll()
                 pendingCancel = false
             }
-            if holdToTalk, Self.isHoldChord(flags) {
+            if Self.isHoldChord(flags) {
                 holdBroken = true
             }
             boardHotkeyGesture.handleKeyDown()
@@ -454,8 +517,8 @@ final class CapsLockGesture {
         }
         controlWasDown = controlDown
 
-        // Pressing the two keys to talk is not a tap of either one.
-        if holdToTalk, optionDown, controlDown {
+        // Pressing the two keys to talk or dictate is not a tap of either one.
+        if optionDown, controlDown {
             optionTaps.removeAll()
             controlTaps.removeAll()
             pendingPlay = false

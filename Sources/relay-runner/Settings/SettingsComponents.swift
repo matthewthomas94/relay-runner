@@ -16,16 +16,23 @@ struct SettingsStack<Content: View>: View {
 struct SettingsSection<Content: View>: View {
     let title: String?
     let badge: String?
+    let titleSpacing: CGFloat
     @ViewBuilder let content: Content
 
-    init(_ title: String? = nil, badge: String? = nil, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String? = nil,
+        badge: String? = nil,
+        titleSpacing: CGFloat = SettingsLayout.sectionTitleSpacing,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
         self.badge = badge
+        self.titleSpacing = titleSpacing
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsLayout.sectionTitleSpacing) {
+        VStack(alignment: .leading, spacing: titleSpacing) {
             if let title {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
@@ -90,6 +97,47 @@ struct SettingsControlRow<Control: View>: View {
                 .frame(maxWidth: SettingsLayout.controlMaxWidth, alignment: .trailing)
         }
     }
+}
+
+/// A row whose fixed-size control sits level with the label block's last
+/// line instead of its title: the Activation section's Talk and Dictate rows
+/// (RR-640, Figma "Section / Activation").
+struct SettingsBottomAlignedControlRow<Control: View>: View {
+    let title: String
+    let description: String?
+    @ViewBuilder let control: Control
+
+    init(
+        _ title: String,
+        description: String? = nil,
+        @ViewBuilder control: () -> Control
+    ) {
+        self.title = title
+        self.description = description
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: ActivationRowLayout.labelControlSpacing) {
+            SettingsRowLabel(title, description: description)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            control
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: ActivationRowLayout.controlWidth, height: ActivationRowLayout.controlHeight)
+        }
+        .padding(.vertical, ActivationRowLayout.verticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The Activation rows' geometry from Figma "Section / Activation".
+enum ActivationRowLayout {
+    static let headingSpacing: CGFloat = 8
+    static let verticalPadding: CGFloat = 11
+    static let labelControlSpacing: CGFloat = 12
+    static let controlWidth: CGFloat = 280
+    static let controlHeight: CGFloat = 36
 }
 
 struct SettingsStackedControlRow<Control: View>: View {
