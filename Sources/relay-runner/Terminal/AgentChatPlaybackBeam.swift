@@ -165,12 +165,12 @@ private struct AgentChatBeamLayers: View {
         context.clip(to: rounded(CGRect(origin: .zero, size: size), radius: cornerRadius))
         context.clipToLayer { mask in swellStrips(&mask, size: size) { Beam.window(swell: $0) } }
         context.clipToLayer { mask in
-            rings(&mask, size: size, depth: Beam.innerFade) { 1 - $0 / Beam.innerFade }
+            rings(&mask, size: size, depth: Beam.innerFade) { Double(1 - $0 / Beam.innerFade) }
         }
         blobs(&context, size: size, scale: Beam.innerScale, alpha: Beam.innerAlpha)
         // The inset white shadow, strongest at the border.
         rings(&context, size: size, depth: Beam.innerShadow.blur + 1) { inside in
-            let fall = max(0, 1 - inside / (Beam.innerShadow.blur + 1))
+            let fall = Double(max(0, 1 - inside / (Beam.innerShadow.blur + 1)))
             return Beam.innerShadow.alpha * fall * fall
         }
     }
