@@ -154,6 +154,8 @@ final class AgentChatModel {
     var dictationAvailability: AgentChatDictationAvailability = .unavailable("Speech-to-text is not running.")
     /// The microphone's level while dictating, 0 to 1.
     var dictationLevel: Float = 0
+    /// RR-639: text boxes outside the agents' chats that dictate with this mic, by id.
+    @ObservationIgnored var dictationBoxes: [String: AgentChatDictationBox] = [:]
     /// The speech engine, or why there is none to dictate with.
     @ObservationIgnored var dictationSource: () -> (source: AgentChatDictationSource?, reason: String?) = {
         (nil, "Speech-to-text is not running.")

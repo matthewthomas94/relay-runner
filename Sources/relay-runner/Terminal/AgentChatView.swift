@@ -324,17 +324,35 @@ struct AgentChatPanel: View {
     }
 
     private var messageBox: some View {
-        HStack(alignment: .bottom, spacing: AgentChatComposerLayout.textSpacing) {
-            Button {
-                chooseFiles { urls in model.attach(urls, to: agent) }
-            } label: {
-                LucideImage(.paperclip, size: SecondaryIconButtonStyle.iconSize)
-            }
-            .buttonStyle(.secondaryIcon)
-            .disabled(!canMessage)
-            .notchHint("Attach files")
-            .accessibilityLabel("Attach files")
-            VStack(alignment: .leading, spacing: 10) {
+        AgentChatTextBox(
+            draft: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
+            placeholder: placeholder,
+            accessibilityLabel: "Message \(agent.name)",
+            isEnabled: canMessage,
+            canSend: canSend,
+            isDictating: isDictating,
+            micUnavailableReason: AgentChatComposerLayout.micUnavailableReason(
+                canMessage: canMessage, agentName: agent.name,
+                dictating: isDictating, availability: model.dictationAvailability
+            ),
+            dictationModel: model,
+            focused: $composerFocused,
+            send: send,
+            toggleMic: { model.toggleDictation(for: agent, selection: $0) },
+            stopDictation: model.stopDictation,
+            keyPress: pickWithNumberKey,
+            leading: {
+                Button {
+                    chooseFiles { urls in model.attach(urls, to: agent) }
+                } label: {
+                    LucideImage(.paperclip, size: SecondaryIconButtonStyle.iconSize)
+                }
+                .buttonStyle(.secondaryIcon)
+                .disabled(!canMessage)
+                .notchHint("Attach files")
+                .accessibilityLabel("Attach files")
+            },
+            above: {
                 if !files.isEmpty {
                     // The chips wrap onto more rows instead of scrolling sideways.
                     AgentChatFlowLayout(spacing: 8) {
@@ -344,81 +362,15 @@ struct AgentChatPanel: View {
                         }
                     }
                 }
-                field
+            },
+            accessory: {
+                if let face = screen.face {
+                    AgentChatPlaybackButton(face: face, action: { playback(face) })
+                        .transition(.relayElement)
+                }
             }
-            .padding(.top, AgentChatComposerLayout.textTopInset)
-            .padding(.bottom, AgentChatComposerLayout.textBottomInset)
-            .frame(maxWidth: .infinity, minHeight: SecondaryIconButtonStyle.size, alignment: .leading)
-            actions
-        }
-        .padding(AgentChatComposerLayout.padding)
-        .background(
-            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
-                .fill(Color.black.opacity(0.5))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(composerFocused ? 0.16 : 0.08), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .animation(RelayMotion.hover, value: composerFocused)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: files.map(\.id))
-    }
-
-    private var field: some View {
-        TextField(
-            placeholder,
-            text: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
-            prompt: Text(""),
-            axis: .vertical
-        )
-        .appPlaceholder(placeholder, when: draft.isEmpty)
-        .textFieldStyle(.plain)
-        .font(AgentChatComposerLayout.font)
-        .foregroundStyle(ProgramBoardStyle.primaryText)
-        .lineLimit(1...AgentChatLayout.composerMaxLines)
-        .focused($composerFocused)
-        .disabled(!canMessage)
-        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-            pickWithNumberKey(press.characters) ? .handled : .ignored
-        }
-        .onKeyPress(.return, phases: .down) { press in
-            // Return sends; Shift-Return adds a new line.
-            switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
-            case .send: send()
-            case .insertNewline: model.drafts[agent] = draft + "\n"
-            }
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            // Esc while dictating stops it; the words stay in the box.
-            guard isDictating else { return .ignored }
-            model.stopDictation()
-            return .handled
-        }
-        .accessibilityLabel("Message \(agent.name)")
-    }
-
-    private var actions: some View {
-        HStack(spacing: AgentChatComposerLayout.actionSpacing) {
-            if isDictating {
-                AgentChatListeningIndicator(model: model)
-                    .transition(.relayElement)
-            }
-            if let face = screen.face {
-                AgentChatPlaybackButton(face: face, action: { playback(face) })
-                    .transition(.relayElement)
-            }
-            micButton
-            Button { send() } label: {
-                LucideImage(.arrowUp, size: SecondaryIconButtonStyle.iconSize)
-            }
-            .buttonStyle(.sendIcon)
-            .disabled(!canSend)
-            .notchHint("Send")
-            .accessibilityLabel("Send")
-        }
-        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isDictating)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: screen.face == nil)
     }
 
@@ -431,39 +383,6 @@ struct AgentChatPanel: View {
         case .play: model.play(agent, skipping: screen.waiting?.skipping ?? [])
         case .replay: model.replay(agent)
         }
-    }
-
-    /// Tap to talk: Relay's speech-to-text fills the box, never sends.
-    private var micButton: some View {
-        let reason = AgentChatComposerLayout.micUnavailableReason(
-            canMessage: canMessage, agentName: agent.name,
-            dictating: isDictating, availability: model.dictationAvailability
-        )
-        return Button {
-            model.toggleDictation(for: agent, selection: composerSelection())
-            composerFocused = true
-        } label: {
-            RelaySwap(isDictating) { dictating in
-                LucideImage(dictating ? .micOff : .mic, size: SecondaryIconButtonStyle.iconSize)
-            }
-        }
-        .buttonStyle(.secondaryIcon)
-        .disabled(reason != nil)
-        // A disabled button takes no hover, so its container says why.
-        .padding(0.5)
-        .contentShape(Rectangle())
-        .help(reason ?? "")
-        .notchHint(reason == nil ? (isDictating ? "Stop dictating" : "Tap to talk") : "")
-        .accessibilityLabel(isDictating ? "Stop dictating" : "Tap to talk")
-        .accessibilityHint(reason ?? "")
-    }
-
-    /// Where the cursor is in the text box, as a UTF-16 range of the draft;
-    /// nil (the end) when the box does not have the keyboard.
-    private func composerSelection() -> NSRange? {
-        guard composerFocused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
-              editor.string == draft else { return nil }
-        return editor.selectedRange()
     }
 
     /// Command-V in the text box attaches copied files or a copied image;
@@ -726,12 +645,15 @@ private struct AgentChatCopyable: ViewModifier {
 }
 
 /// The compact working indicator under the newest row: "Puck is working ·
-/// 1m 12s" (Figma B), and Stop, which interrupts the turn.
-private struct AgentChatWorkingRow: View {
+/// 1m 12s" (Figma B), and Stop, which interrupts the turn. RR-639: the
+/// Notetaker's chats show it with their own text ("Reading your notes…") and no Stop.
+struct AgentChatWorkingRow: View {
     let agentName: String
     /// RR-634: when the turn started.
     var since: Date?
-    var stop: () -> Void = {}
+    /// RR-639: what the row says instead of "… is working".
+    var text: String? = nil
+    var stop: (() -> Void)? = {}
     @State private var stopHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -754,20 +676,22 @@ private struct AgentChatWorkingRow: View {
                     .monospacedDigit()
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agentName) is working")
-            Button(action: stop) {
-                Text("Stop")
-                    .font(AppTypography.font(.caption))
-                    .foregroundStyle(stopHovered ? ProgramBoardStyle.primaryText : ProgramBoardStyle.secondaryText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
+            .accessibilityLabel(text ?? "\(agentName) is working")
+            if let stop {
+                Button(action: stop) {
+                    Text("Stop")
+                        .font(AppTypography.font(.caption))
+                        .foregroundStyle(stopHovered ? ProgramBoardStyle.primaryText : ProgramBoardStyle.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.graphicalPress)
+                .onHover { stopHovered = $0 }
+                .animation(RelayMotion.hover, value: stopHovered)
+                .notchHint("Stop \(agentName)'s turn")
+                .accessibilityLabel("Stop \(agentName)")
             }
-            .buttonStyle(.graphicalPress)
-            .onHover { stopHovered = $0 }
-            .animation(RelayMotion.hover, value: stopHovered)
-            .notchHint("Stop \(agentName)'s turn")
-            .accessibilityLabel("Stop \(agentName)")
         }
         .foregroundStyle(ProgramBoardStyle.mutedText)
         .padding(.leading, 4)
@@ -776,6 +700,7 @@ private struct AgentChatWorkingRow: View {
     }
 
     private func label(at date: Date) -> String {
+        if let text { return text }
         guard let since else { return "\(agentName) is working" }
         return "\(agentName) is working · \(AgentChatModel.elapsed(date.timeIntervalSince(since)))"
     }

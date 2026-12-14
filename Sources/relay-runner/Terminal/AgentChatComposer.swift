@@ -116,3 +116,133 @@ struct AgentChatListeningWave: View {
         return min(Self.height, max(rest * 0.5, voiced))
     }
 }
+
+/// RR-633's text box (Figma "Chat / B"), shared by the Agents chat and, since
+/// RR-639, the Notetaker's chats: anything `leading` puts on the left (the
+/// Agents chat's paperclip), `above` the text (its files), the text, then
+/// `accessory` (its playback control), the mic and Send on the box's bottom
+/// line as the text grows upward. Return sends; Shift-Return adds a line.
+struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
+    @Binding var draft: String
+    let placeholder: String
+    let accessibilityLabel: String
+    var isEnabled = true
+    let canSend: Bool
+    let isDictating: Bool
+    /// Why the mic is off, or nil when it can be tapped.
+    let micUnavailableReason: String?
+    /// The model whose level the listening wave follows.
+    let dictationModel: AgentChatModel?
+    let focused: FocusState<Bool>.Binding
+    let send: () -> Void
+    /// The mic: starts dictation at the cursor (nil for the end), or stops it.
+    let toggleMic: (NSRange?) -> Void
+    let stopDictation: () -> Void
+    /// A key typed in the box, before the box takes it; true when handled.
+    var keyPress: (String) -> Bool = { _ in false }
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var above: () -> Above
+    @ViewBuilder var accessory: () -> Accessory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: AgentChatComposerLayout.textSpacing) {
+            leading()
+            VStack(alignment: .leading, spacing: 10) {
+                above()
+                field
+            }
+            .padding(.top, AgentChatComposerLayout.textTopInset)
+            .padding(.bottom, AgentChatComposerLayout.textBottomInset)
+            .frame(maxWidth: .infinity, minHeight: SecondaryIconButtonStyle.size, alignment: .leading)
+            actions
+        }
+        .padding(AgentChatComposerLayout.padding)
+        .background(
+            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
+                .fill(Color.black.opacity(0.5))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AgentChatComposerLayout.cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(focused.wrappedValue ? 0.16 : 0.08), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .animation(RelayMotion.hover, value: focused.wrappedValue)
+    }
+
+    private var field: some View {
+        TextField(placeholder, text: $draft, prompt: Text(""), axis: .vertical)
+            .appPlaceholder(placeholder, when: draft.isEmpty)
+            .textFieldStyle(.plain)
+            .font(AgentChatComposerLayout.font)
+            .foregroundStyle(ProgramBoardStyle.primaryText)
+            .lineLimit(1...AgentChatLayout.composerMaxLines)
+            .focused(focused)
+            .disabled(!isEnabled)
+            .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+                keyPress(press.characters) ? .handled : .ignored
+            }
+            .onKeyPress(.return, phases: .down) { press in
+                switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
+                case .send: send()
+                case .insertNewline: draft += "\n"
+                }
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                // Esc while dictating stops it; the words stay in the box.
+                guard isDictating else { return .ignored }
+                stopDictation()
+                return .handled
+            }
+            .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var actions: some View {
+        HStack(spacing: AgentChatComposerLayout.actionSpacing) {
+            if isDictating, let dictationModel {
+                AgentChatListeningIndicator(model: dictationModel)
+                    .transition(.relayElement)
+            }
+            accessory()
+            micButton
+            Button { send() } label: {
+                LucideImage(.arrowUp, size: SecondaryIconButtonStyle.iconSize)
+            }
+            .buttonStyle(.sendIcon)
+            .disabled(!canSend)
+            .notchHint("Send")
+            .accessibilityLabel("Send")
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isDictating)
+    }
+
+    /// Tap to talk: Relay's speech-to-text fills the box, never sends.
+    private var micButton: some View {
+        Button {
+            toggleMic(selection())
+            focused.wrappedValue = true
+        } label: {
+            RelaySwap(isDictating) { dictating in
+                LucideImage(dictating ? .micOff : .mic, size: SecondaryIconButtonStyle.iconSize)
+            }
+        }
+        .buttonStyle(.secondaryIcon)
+        .disabled(micUnavailableReason != nil)
+        // A disabled button takes no hover, so its container says why.
+        .padding(0.5)
+        .contentShape(Rectangle())
+        .help(micUnavailableReason ?? "")
+        .notchHint(micUnavailableReason == nil ? (isDictating ? "Stop dictating" : "Tap to talk") : "")
+        .accessibilityLabel(isDictating ? "Stop dictating" : "Tap to talk")
+        .accessibilityHint(micUnavailableReason ?? "")
+    }
+
+    /// Where the cursor is in the text box, as a UTF-16 range of the draft;
+    /// nil (the end) when the box does not have the keyboard.
+    private func selection() -> NSRange? {
+        guard focused.wrappedValue, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+              editor.string == draft else { return nil }
+        return editor.selectedRange()
+    }
+}
