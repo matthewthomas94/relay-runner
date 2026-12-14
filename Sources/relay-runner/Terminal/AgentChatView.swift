@@ -50,20 +50,23 @@ struct AgentChatPanel: View {
     private var messages: [AgentChatMessage] { model.messages(agent) }
     private var isWorking: Bool { model.isWorking(agent) }
     private var need: AgentTerminalNeed.Reason? { model.terminalNeeds[agent] }
+    /// RR-636: the prompt the agent waits on, answerable here.
+    private var card: AgentPromptCard? { model.promptCards[agent] }
 
     var body: some View {
         VStack(spacing: 0) {
-            // The banner animates in its own stack, so the feed below is
-            // resized once and not on every frame of the transition.
+            feed
+            // RR-636 (10d): the banner sits on the text box. It animates in
+            // its own stack, so the feed above is resized once and not on
+            // every frame of the transition.
             VStack(spacing: 0) {
                 if let need {
                     AgentTerminalNeedBanner(reason: need, agentName: agent.name, switchToTerminal: switchToTerminal)
-                        .padding(.bottom, 10)
+                        .padding(.top, 10)
                         .transition(.relayElement)
                 }
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: need)
-            feed
             composer
                 .padding(.top, 10)
         }
@@ -112,14 +115,14 @@ struct AgentChatPanel: View {
     private var feed: some View {
         ScrollViewReader { proxy in
             ZStack {
-                if messages.isEmpty, !isWorking {
+                if messages.isEmpty, !isWorking, card == nil {
                     hint.transition(.relayReplacing(.text))
                 } else {
                     thread(proxy).transition(.relayReplacing(.surface))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.isEmpty && !isWorking)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.isEmpty && !isWorking && card == nil)
             .overlay(alignment: .bottom) {
                 ZStack {
                     if !follow.isFollowing, !messages.isEmpty {
@@ -158,7 +161,15 @@ struct AgentChatPanel: View {
                         .equatable()
                         .transition(.relayElement)
                 }
-                if isWorking {
+                if let card {
+                    // The agent waits on the person, so the card replaces "working".
+                    AgentPromptCardView(
+                        card: card, agentName: agent.name, workingDirectory: workingDirectory,
+                        act: { model.answerPrompt($0, for: agent) },
+                        setOther: { model.setOtherDraft($0, for: agent) }
+                    )
+                    .transition(.relayElement)
+                } else if isWorking {
                     AgentChatWorkingRow(agentName: agent.name)
                         .transition(.relayElement)
                 }
@@ -181,12 +192,14 @@ struct AgentChatPanel: View {
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.last?.id)
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: card?.prompt.fingerprint)
         }
         .defaultScrollAnchor(.bottom)
         .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         .onChange(of: messages.last?.id) { _, _ in arrived(proxy) }
         .onChange(of: messages.last?.text) { _, _ in arrived(proxy) }
         .onChange(of: isWorking) { _, _ in arrived(proxy) }
+        .onChange(of: card?.prompt.fingerprint) { _, _ in arrived(proxy) }
         .onChange(of: agent) { _, _ in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
     }
 
@@ -218,7 +231,34 @@ struct AgentChatPanel: View {
     }
 
     private var placeholder: String {
-        canMessage ? "Message \(agent.name)" : (unavailableReason ?? "\(agent.name) is not ready")
+        guard canMessage else { return unavailableReason ?? "\(agent.name) is not ready" }
+        return card.map { AgentPromptText.placeholder($0.prompt, agent: agent.name) } ?? "Message \(agent.name)"
+    }
+
+    /// RR-636: with the text box empty, the number keys pick a card's
+    /// choice: Allow, the session option and Deny in the card's order, or a
+    /// question's option by its number.
+    private func pickWithNumberKey(_ characters: String) -> Bool {
+        guard draft.isEmpty, let card, !card.isSending, let digit = Int(characters), (1...9).contains(digit) else {
+            return false
+        }
+        switch card.prompt.kind {
+        case .permission(let permission):
+            let actions: [AgentPromptAction] = permission.session == nil
+                ? [.allow, .deny] : [.allow, .allowForSession, .deny]
+            guard digit <= actions.count else { return false }
+            model.answerPrompt(actions[digit - 1], for: agent)
+        case .question(let question):
+            if question.isSubmitStep {
+                guard question.options.first(where: { $0.number == digit })?.label == "Submit answers" else { return false }
+                model.answerPrompt(.choose(digit), for: agent)
+            } else if question.options.contains(where: { $0.number == digit }) {
+                model.answerPrompt(question.multiSelect ? .toggle(digit) : .choose(digit), for: agent)
+            } else {
+                return false
+            }
+        }
+        return true
     }
 
     private var isDictating: Bool { model.dictation.isListening(for: agent) }
@@ -284,6 +324,9 @@ struct AgentChatPanel: View {
         .lineLimit(1...AgentChatLayout.composerMaxLines)
         .focused($composerFocused)
         .disabled(!canMessage)
+        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+            pickWithNumberKey(press.characters) ? .handled : .ignored
+        }
         .onKeyPress(.return, phases: .down) { press in
             // Return sends; Shift-Return adds a new line.
             switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
@@ -554,6 +597,9 @@ struct AgentChatRow: View, Equatable {
         case .ticket: return .ticket
         case .worker: return .gitBranch
         case .notice: return .info
+        case .allowed: return .circleCheck
+        case .denied: return .circleX
+        case .answered: return .messageCircle
         case .progress, nil: return .sparkles
         }
     }
@@ -712,7 +758,8 @@ private struct AgentChatFlowLayout: Layout {
 // MARK: - Banner
 
 /// "Puck needs you in the terminal": shown while only the terminal can
-/// answer. It never switches the panel itself; the button does.
+/// answer. It never switches the panel itself; the button does. RR-636:
+/// frame 10d, one row on the text box.
 struct AgentTerminalNeedBanner: View {
     let reason: AgentTerminalNeed.Reason
     let agentName: String
@@ -721,32 +768,24 @@ struct AgentTerminalNeedBanner: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             LucideImage(.squareTerminal, size: 18)
-                .foregroundStyle(ProgramBoardStyle.activeTrayOrange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(AgentTerminalNeed.title(reason, agent: agentName))
-                    .font(AppTypography.font(.status))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                Text(AgentTerminalNeed.detail(reason))
-                    .font(AppTypography.font(.supporting))
-                    .foregroundStyle(ProgramBoardStyle.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            ProgramWorkspaceActionButton(
-                title: "Switch to Terminal",
-                icon: .squareTerminal,
-                isEnabled: true,
-                accessibilityLabel: "Switch to Terminal",
-                help: "Show \(agentName)'s terminal (⌘J)",
-                action: switchToTerminal,
-                labelFont: .action
-            )
+                .foregroundStyle(ProgramBoardStyle.primaryText)
+            Text(AgentTerminalNeed.title(reason, agent: agentName))
+                .font(AppTypography.font(.body, size: 14))
+                .foregroundStyle(Color.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(AgentTerminalNeed.detail(reason))
+                .accessibilityHint(AgentTerminalNeed.detail(reason))
+            AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal (⌘J)", action: switchToTerminal)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
-                .fill(ProgramBoardStyle.activeTrayOrange.opacity(0.12))
+                .fill(AgentPromptCardStyle.buttonFill)
+                .overlay(RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
         )
         .frame(maxWidth: AgentChatLayout.columnMaxWidth)
         .frame(maxWidth: .infinity)
