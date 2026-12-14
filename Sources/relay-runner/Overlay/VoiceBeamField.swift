@@ -22,8 +22,19 @@ final class VoiceBeamField {
 
     /// Level smoothing time constants (s): rising, falling.
     static let micSmoothing = (rise: 0.05, fall: 0.22)
-    /// Dots dimmer than this are not drawn.
-    static let minimumValue = 0.08
+    /// The frayed top edge, as on the agent card's orb: every dot above
+    /// `solid` is drawn, none below `gone`, and in between each survives on a
+    /// fixed per-dot chance that falls toward the outside, so the field
+    /// breaks up into scattered dots instead of ending on a clean line.
+    static let fray = (gone: 0.05, solid: 0.5)
+
+    static func keepsDot(value: Double, column: Int, row: Int) -> Bool {
+        if value >= fray.solid { return true }
+        if value <= fray.gone { return false }
+        let t = (value - fray.gone) / (fray.solid - fray.gone)
+        let chance = t * t * (3 - 2 * t)
+        return DotMatrixStyle.hash(column, row, 11) < chance * chance
+    }
 
     /// The microphone level, 0...1. Tests replace it.
     var microphoneLevel: () -> Double = { InputLevelMeter.voice.level() }
@@ -88,14 +99,14 @@ final class VoiceBeamField {
             let crest = rise * bell * ripple * (0.2 + 0.8 * voiced) * maxRise
             let edge = rise * (0.3 + 0.45 * voiced) * pow(across, 0.7)
             // Above both the crest and the edge glow nothing is lit.
-            let glow = edge > Self.minimumValue ? 4.5 * log(edge / Self.minimumValue) : 0
+            let glow = edge > Self.fray.gone ? 4.5 * log(edge / Self.fray.gone) : 0
             let top = max(crest, glow)
             for row in 0..<rows {
                 let y = originY + Double(row) * pitch
                 if y > top { break }
                 let body = crest > 0 ? max(0, 1 - (y / crest) * (y / crest)) : 0
                 let value = max(body * (0.5 + 0.5 * voiced), edge * exp(-y / 4.5))
-                guard value >= Self.minimumValue else { continue }
+                guard Self.keepsDot(value: value, column: col, row: row) else { continue }
                 let step = DotMatrixStyle.step(level: 0.04 + 0.96 * value, column: col, row: row)
                 guard step > 0 else { continue }
                 visit(CGFloat(x), CGFloat(y), step)
