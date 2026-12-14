@@ -506,6 +506,15 @@ extension RelayTerminalView {
 
     private var isShowingLatestOutput: Bool { !canScroll || scrollPosition >= 1 }
 
+    /// RR-556: whether the hosted CLI's own prompt box is what the screen
+    /// shows at the cursor. False while something else has taken its place,
+    /// such as an approval prompt, a question or a picker; nil before the
+    /// provider is known.
+    var providerPromptIsOnScreen: Bool? {
+        guard promptStyle != nil else { return nil }
+        return readPromptLayout() != nil
+    }
+
     private func readPromptLayout() -> RelayPromptLayout? {
         guard let promptStyle else { return nil }
         let terminal = getTerminal()

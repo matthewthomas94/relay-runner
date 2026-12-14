@@ -1,0 +1,353 @@
+import Foundation
+import Observation
+import RelayRemoteProtocol
+
+/// RR-556: one agent's chat rows and the rules that file an event into them.
+/// Pure, so the mapping from session events to rows is tested without a
+/// session.
+struct AgentChatTranscript: Equatable {
+    private(set) var messages: [AgentChatMessage]
+
+    init(_ messages: [AgentChatMessage] = []) {
+        self.messages = AgentChatStore.capped(messages)
+    }
+
+    /// A message the user just sent from the chat, shown at once. Its Relay
+    /// command is bound when the bridge accepts it.
+    @discardableResult
+    mutating func appendSent(text: String, files: [String], date: Date) -> AgentChatMessage.ID {
+        let message = AgentChatMessage(role: .user, text: text, date: date, source: .chat,
+                                       files: files.isEmpty ? nil : files)
+        append(message)
+        return message.id
+    }
+
+    /// The bridge accepted a sent message as Relay command `seq`.
+    mutating func bind(_ id: AgentChatMessage.ID, commandSeq seq: Int) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].commandSeq = seq
+    }
+
+    /// Files one event. Returns false when it changed nothing.
+    @discardableResult
+    mutating func apply(_ event: AgentChatEvent) -> Bool {
+        switch event {
+        case .userTurn(let text, let source, let seq, let date):
+            // Already shown: sent from this chat, or the journal read twice.
+            if let seq, messages.contains(where: { $0.role == .user && $0.commandSeq == seq }) { return false }
+            append(AgentChatMessage(role: .user, text: text, date: date, source: source, commandSeq: seq))
+        case .finalMessage(let text, let date):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            let turn = currentTurn
+            if let index = turn.reply {
+                // The spoken text came first; the full message replaces it.
+                // A second Stop for the same turn repeats the same message.
+                guard messages[index].isFullMessage != true || messages[index].text != text else { return false }
+                if messages[index].isFullMessage == true {
+                    append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: turn.seq,
+                                            isFullMessage: true))
+                } else {
+                    messages[index].text = text
+                    messages[index].isFullMessage = true
+                }
+            } else {
+                append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: turn.seq,
+                                        isFullMessage: true))
+            }
+        case .spoken(let text, let seq, let date):
+            // The full final message is preferred over the spoken text, and
+            // a replay speaks a reply that is already shown.
+            if let seq, messages.contains(where: { $0.role == .agent && $0.commandSeq == seq }) { return false }
+            if currentTurn.reply != nil { return false }
+            append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq, isFullMessage: false))
+        case .question(let text, let date):
+            // Not a reply: it has no `isFullMessage`, so the turn's final
+            // message is filed after it and never over it.
+            guard messages.last?.text != text else { return false }
+            append(AgentChatMessage(role: .agent, text: text, date: date))
+        case .status(let text, let kind, let date):
+            // The same line twice in a row is one row.
+            if let last = messages.last, last.role == .status, last.text == text { return false }
+            append(AgentChatMessage(role: .status, text: text, date: date, status: kind))
+        }
+        return true
+    }
+
+    /// The newest turn: its command, and the reply already shown for it.
+    private var currentTurn: (seq: Int?, reply: Int?) {
+        let lastUser = messages.lastIndex { $0.role == .user }
+        let start = lastUser.map { $0 + 1 } ?? 0
+        let reply = messages[start...].lastIndex { $0.role == .agent && $0.isFullMessage != nil }
+        return (lastUser.flatMap { messages[$0].commandSeq }, reply)
+    }
+
+    private mutating func append(_ message: AgentChatMessage) {
+        messages.append(message)
+        messages = AgentChatStore.capped(messages)
+    }
+}
+
+/// A file picked to send with the next chat message. It is already on this
+/// Mac, so unlike the iPhone's it needs no upload: the message names its path.
+struct AgentChatAttachment: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+
+    var name: String { url.lastPathComponent }
+    var path: String { url.path }
+}
+
+/// What the chat reads of one agent's session on each refresh.
+struct AgentChatSessionSnapshot: Equatable {
+    let agent: SessionAgent
+    /// The session's chat journal, written by the completion hook.
+    var journalPath: String?
+    /// Its provider is running a turn.
+    var turnActive = false
+    var signals: AgentTerminalNeed.Signals
+}
+
+/// RR-556: the Workspace chat's state for the four agents: each agent's panel
+/// mode, its chat, whether it is working, and whether only its terminal can
+/// answer. It is used on the main thread, like the rest of the app's models.
+@Observable
+final class AgentChatModel {
+    private(set) var modes: [SessionAgent: WorkspaceTerminalMode]
+    private(set) var transcripts: [SessionAgent: AgentChatTranscript] = [:]
+    /// Agents whose provider is running a turn, or was just sent a message.
+    private(set) var working: Set<SessionAgent> = []
+    private(set) var terminalNeeds: [SessionAgent: AgentTerminalNeed.Reason] = [:]
+    /// Each agent's text box, kept while another agent or the terminal shows.
+    var drafts: [SessionAgent: String] = [:]
+    var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
+
+    @ObservationIgnored private let store: AgentChatStore
+    @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
+    @ObservationIgnored private let link: AgentChatLinking
+    @ObservationIgnored var now: () -> Date = Date.init
+    /// The agent a frame or trace that names none belongs to.
+    @ObservationIgnored var activeAgent: () -> SessionAgent? = { nil }
+    @ObservationIgnored private var needs: [SessionAgent: AgentTerminalNeed] = [:]
+    @ObservationIgnored private var journals: [SessionAgent: AgentChatJournalReader] = [:]
+    /// Sent messages the bridge has not accepted yet, by `client_id`.
+    @ObservationIgnored private var unaccepted: [String: (agent: SessionAgent, message: AgentChatMessage.ID)] = [:]
+    /// Sent messages the provider has not taken yet, and when each was sent.
+    @ObservationIgnored private var awaiting: [SessionAgent: Date] = [:]
+    @ObservationIgnored private var turnActive: Set<SessionAgent> = []
+    /// Which agent each Relay command went to, for traces that name one.
+    @ObservationIgnored private var commandAgents: [Int: SessionAgent] = [:]
+    @ObservationIgnored private var timer: Timer?
+
+    /// How long a sent message shows as working before its provider takes it.
+    static let awaitingLimit: TimeInterval = 120
+    static let refreshInterval: TimeInterval = 0.5
+
+    init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
+         link: AgentChatLinking = AgentChatLink()) {
+        self.store = store
+        self.modeStore = modeStore
+        self.link = link
+        modes = modeStore.all()
+        for agent in SessionAgent.allCases { transcripts[agent] = AgentChatTranscript(store.load(agent)) }
+        link.onFrame = { [weak self] frame in self?.receive(frame) }
+    }
+
+    deinit { timer?.invalidate() }
+
+    /// Follows the live sessions `sessions` returns until the model goes away.
+    func start(sessions: @escaping () -> [AgentChatSessionSnapshot]) {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
+            self?.refresh(sessions())
+        }
+    }
+
+    // MARK: Mode
+
+    func mode(for agent: SessionAgent) -> WorkspaceTerminalMode { modes[agent] ?? .gui }
+
+    func setMode(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {
+        guard modes[agent] != mode else { return }
+        modes[agent] = mode
+        modeStore.set(mode, for: agent)
+    }
+
+    func toggleMode(for agent: SessionAgent) {
+        setMode(mode(for: agent).toggled, for: agent)
+    }
+
+    // MARK: Chat
+
+    func messages(_ agent: SessionAgent) -> [AgentChatMessage] { transcripts[agent]?.messages ?? [] }
+
+    func isWorking(_ agent: SessionAgent) -> Bool { working.contains(agent) }
+
+    /// What the agent reads: the message, then where each attached file is.
+    /// The chat shows only the message and the file names.
+    static func messageText(_ text: String, files: [AgentChatAttachment]) -> String {
+        guard !files.isEmpty else { return text }
+        let intro = files.count == 1 ? "I attached a file. It is on this Mac at:" : "I attached files. They are on this Mac at:"
+        let list = files.map { "- \($0.path)" }.joined(separator: "\n")
+        return text.isEmpty ? "\(intro)\n\(list)" : "\(text)\n\n\(intro)\n\(list)"
+    }
+
+    /// Sends the agent's text box and attachments as one message, through the
+    /// path a Relay Remote typed message takes. False leaves them in place.
+    @discardableResult
+    func send(to agent: SessionAgent) -> Bool {
+        let text = (drafts[agent] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = attachments[agent] ?? []
+        guard !text.isEmpty || !files.isEmpty else { return false }
+        let payload = Self.messageText(text, files: files)
+        let clientID = UUID().uuidString.lowercased()
+        let frame = Frame.utterance(Utterance(
+            clientId: clientID, text: payload,
+            capturedAt: ISO8601DateFormatter().string(from: now()), agent: agent.slug
+        ))
+        guard link.send(frame) else {
+            report("Couldn't reach \(agent.name)'s session. The message was not sent.", to: agent)
+            return false
+        }
+        var transcript = transcripts[agent] ?? AgentChatTranscript()
+        let id = transcript.appendSent(text: text, files: files.map(\.name), date: now())
+        commit(transcript, for: agent)
+        unaccepted[clientID] = (agent, id)
+        awaiting[agent] = now()
+        drafts[agent] = ""
+        attachments[agent] = []
+        updateWorking()
+        return true
+    }
+
+    /// Stops the agent's turn through the bridge's interrupt control.
+    func stop(_ agent: SessionAgent) {
+        let control = Control(clientId: UUID().uuidString.lowercased(), action: .interrupt, agent: agent.slug)
+        if link.send(.control(control)) {
+            awaiting[agent] = nil
+            updateWorking()
+        } else {
+            report("Couldn't reach \(agent.name)'s session to stop it.", to: agent)
+        }
+    }
+
+    func attach(_ urls: [URL], to agent: SessionAgent) {
+        var current = attachments[agent] ?? []
+        for url in urls where url.isFileURL && !current.contains(where: { $0.url == url }) {
+            current.append(AgentChatAttachment(url: url))
+        }
+        attachments[agent] = current
+    }
+
+    func removeAttachment(_ id: AgentChatAttachment.ID, from agent: SessionAgent) {
+        attachments[agent]?.removeAll { $0.id == id }
+    }
+
+    // MARK: Session events
+
+    /// A frame from the bridge: the receipt for a sent message, a refusal, or
+    /// what Relay spoke for an agent.
+    func receive(_ frame: Frame) {
+        switch frame {
+        case .accepted(let accepted):
+            guard let sent = unaccepted.removeValue(forKey: accepted.clientId) else { return }
+            commandAgents[accepted.relayCommandSeq] = sent.agent
+            var transcript = transcripts[sent.agent] ?? AgentChatTranscript()
+            transcript.bind(sent.message, commandSeq: accepted.relayCommandSeq)
+            commit(transcript, for: sent.agent)
+        case .speech(let speech):
+            guard let agent = speech.agent.flatMap(SessionAgent.init(rawValue:)) ?? activeAgent(),
+                  let event = AgentChatEvent.speech(speech, date: now()) else { return }
+            apply(event, to: agent)
+        case .error(let error):
+            // A refusal names no message: it belongs to the newest one waiting.
+            guard let agent = awaiting.max(by: { $0.value < $1.value })?.key else { return }
+            awaiting[agent] = nil
+            report(error.message.isEmpty ? "The message was not delivered." : error.message, to: agent)
+            updateWorking()
+        default:
+            break
+        }
+    }
+
+    /// A public trace from the state socket, filed under the agent whose
+    /// command it names, or the active agent when it names none.
+    func receive(_ trace: AgentChatTrace) {
+        guard let agent = trace.commandSeq.flatMap({ commandAgents[$0] }) ?? activeAgent(),
+              let event = trace.event(date: now()) else { return }
+        apply(event, to: agent)
+    }
+
+    /// Takes the latest state of every live session: new journal lines,
+    /// whether each provider is working, and whether its terminal is needed.
+    func refresh(_ sessions: [AgentChatSessionSnapshot]) {
+        if !sessions.isEmpty { link.connectIfNeeded() }
+        let live = Set(sessions.map(\.agent))
+        for session in sessions {
+            let agent = session.agent
+            var reader = journals[agent] ?? AgentChatJournalReader()
+            // A journal seen for the first time may hold turns already filed
+            // before a relaunch: only what is newer than the chat is new.
+            let known = reader.path == session.journalPath ? nil : messages(agent).last?.date
+            for line in reader.read(session.journalPath) {
+                guard let event = AgentChatEvent.journalLine(line) else { continue }
+                if let known, event.date <= known { continue }
+                if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
+                if case .userTurn = event { awaiting[agent] = nil }
+                apply(event, to: agent)
+            }
+            journals[agent] = reader
+
+            var need = needs[agent] ?? AgentTerminalNeed()
+            let reason = need.update(session.signals, now: now())
+            needs[agent] = need
+            if terminalNeeds[agent] != reason { terminalNeeds[agent] = reason }
+        }
+        for agent in SessionAgent.allCases where !live.contains(agent) {
+            journals[agent] = nil
+            needs[agent] = nil
+            awaiting[agent] = nil
+            if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
+        }
+        // A provider that stopped mid-turn is not working, whatever its last turn says.
+        turnActive = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))
+        for (agent, since) in awaiting
+        where turnActive.contains(agent) || now().timeIntervalSince(since) > Self.awaitingLimit {
+            awaiting[agent] = nil
+        }
+        updateWorking()
+        if commandAgents.count > 400 {
+            let keep = Set(commandAgents.keys.sorted().suffix(200))
+            commandAgents = commandAgents.filter { keep.contains($0.key) }
+        }
+    }
+
+    func apply(_ event: AgentChatEvent, to agent: SessionAgent) {
+        var transcript = transcripts[agent] ?? AgentChatTranscript()
+        guard transcript.apply(event) else { return }
+        commit(transcript, for: agent)
+    }
+
+    private func report(_ text: String, to agent: SessionAgent) {
+        apply(.status(text: text, kind: .notice, date: now()), to: agent)
+    }
+
+    private func commit(_ transcript: AgentChatTranscript, for agent: SessionAgent) {
+        transcripts[agent] = transcript
+        store.save(transcript.messages, for: agent)
+    }
+
+    private func updateWorking() {
+        let next = turnActive.union(awaiting.keys)
+        if next != working { working = next }
+    }
+}
+
+extension AgentChatEvent {
+    var date: Date {
+        switch self {
+        case .userTurn(_, _, _, let date), .finalMessage(_, let date), .spoken(_, _, let date),
+             .question(_, let date), .status(_, _, let date):
+            return date
+        }
+    }
+}

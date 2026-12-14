@@ -1,0 +1,349 @@
+import AppKit
+import RelayRemoteProtocol
+import SwiftTerm
+import SwiftUI
+import XCTest
+@testable import relay_runner
+
+/// RR-556: the chat and the mode tab laid out in a real window, off screen:
+/// the layout holds at the smallest and largest Workspace sizes, bubbles keep
+/// their maximum width, and the feed follows its newest row unless the user
+/// scrolled up. Set RELAY_CHAT_RENDER_DIR to export the GUI mode, TUI mode
+/// and banner as PNGs for visual QA.
+final class AgentChatLayoutTests: XCTestCase {
+    /// The Workspace panel on the narrowest and widest supported displays: a
+    /// 1024-point screen and a 3008-point one, less the Workspace's side padding.
+    private static let smallestWidth: CGFloat = 1024 - 2 * BoardSurfaceLayout.horizontalPadding
+    private static let largestWidth: CGFloat = 3008 - 2 * BoardSurfaceLayout.horizontalPadding
+    private static let panelHeight = BoardSurfaceLayout.columnHeight
+
+    private final class SilentLink: AgentChatLinking {
+        var onFrame: ((Frame) -> Void)?
+        func send(_ frame: Frame) -> Bool { true }
+        func connectIfNeeded() {}
+        func close() {}
+    }
+
+    private func sampleModel(working: Bool = true) -> AgentChatModel {
+        let model = AgentChatModel(store: AgentChatStore(directory: nil),
+                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
+                                   link: SilentLink())
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+        let events: [AgentChatEvent] = [
+            .userTurn(text: "What changed in the terminal panel, and is the build still green?",
+                      source: .voice, commandSeq: 1, date: at(0)),
+            .status(text: "Reading the Workspace terminal surface", kind: .progress, date: at(0.2)),
+            .finalMessage(text: """
+            ## Terminal panel
+
+            The tab strip now ends in a raised **GUI | TUI** tab, and the panel outline flows into it the way it flows into the selected agent's tab.
+
+            - `WorkspaceTerminalOutline` draws both raised tabs; selecting an agent still morphs only the agent tab.
+            - The mode is remembered per agent in `UserDefaults`, and *GUI is the default*.
+            - Command-J switches modes. See https://example.com/relay/workspace-chat for the write-up.
+
+            1. Build: `swift build` passed.
+            2. Tests: the terminal, Workspace and session suites passed.
+
+            ```swift
+            enum WorkspaceTerminalMode: String, CaseIterable {
+                case gui, tui
+            }
+            ```
+
+            | Suite | Result |
+            | --- | --- |
+            | Terminal | passed |
+            | Workspace | passed |
+
+            > Nothing in the terminal itself changed.
+            """, date: at(1)),
+            .userTurn(text: "Great. Open a ticket for the follow-up and send it to a worker.",
+                      source: .chat, commandSeq: 2, date: at(2)),
+            .status(text: "Created RR-601: Workspace chat follow-up", kind: .ticket, date: at(2.3)),
+            .status(text: "Dispatched RR-601 to a worker", kind: .worker, date: at(2.4)),
+            .finalMessage(text: "RR-601 is on the board and a worker has started on it. I will tell you when it is ready for review.",
+                          date: at(2.5)),
+            .userTurn(text: "And check this from my phone later.", source: .phone, commandSeq: 3, date: at(4)),
+            .userTurn(text: "/model", source: .terminal, commandSeq: nil, date: at(5)),
+        ]
+        for event in events { model.apply(event, to: .puck) }
+        if working {
+            model.refresh([AgentChatSessionSnapshot(agent: .puck, turnActive: true,
+                                                    signals: .init(phase: .running, promptOnScreen: true))])
+        }
+        return model
+    }
+
+    private var tabs: [AppState.PMTab] {
+        [
+            AppState.PMTab(id: "project:built-in", agent: .puck, name: "Puck", isLive: true, isActive: true),
+            AppState.PMTab(id: "project:built-in#tab-george", agent: .george, name: "George", isLive: true,
+                           isActive: false, needsAttention: true),
+        ]
+    }
+
+    private func surface<Content: View>(mode: WorkspaceTerminalMode, width: CGFloat,
+                                        @ViewBuilder content: @escaping () -> Content) -> some View {
+        WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
+                                 mode: mode, content: content)
+            .frame(width: width, height: Self.panelHeight)
+            .padding(12)
+            .background(Color.black)
+            .environment(\.colorScheme, .dark)
+    }
+
+    private func chat(_ model: AgentChatModel, follow: AgentChatFollowState = AgentChatFollowState()) -> AgentChatPanel {
+        AgentChatPanel(model: model, agent: .puck, workingDirectory: "/tmp", follow: follow)
+    }
+
+    // MARK: Layout
+
+    func testLayoutHoldsAtTheSmallestAndLargestWorkspaceSizes() throws {
+        for width in [Self.smallestWidth, Self.largestWidth] {
+            let model = sampleModel()
+            model.refresh([AgentChatSessionSnapshot(agent: .puck, turnActive: true,
+                                                    signals: .init(phase: .stopped))])
+            model.attach([URL(fileURLWithPath: "/tmp/a-screenshot-with-a-very-long-file-name-that-keeps-going.png"),
+                          URL(fileURLWithPath: "/tmp/notes.md")], to: .puck)
+            let view = surface(mode: .gui, width: width) { self.chat(model) }
+            let controller = NSHostingController(rootView: view)
+            // Proposed the panel's own size, the content asks for no more: no
+            // horizontal scroll and nothing pushed past the panel's edge.
+            let fitted = controller.sizeThatFits(in: CGSize(width: width + 24, height: Self.panelHeight + 24))
+            XCTAssertLessThanOrEqual(fitted.width, width + 24 + 0.5, "width \(width)")
+            XCTAssertLessThanOrEqual(fitted.height, Self.panelHeight + 24 + 0.5, "width \(width)")
+
+            let window = host(view, size: NSSize(width: width + 24, height: Self.panelHeight + 24))
+            defer { window.close() }
+            let scroll = try XCTUnwrap(scrollView(in: window), "width \(width)")
+            // The feed scrolls down its column only.
+            XCTAssertLessThanOrEqual(scroll.documentView?.frame.width ?? 0, scroll.contentView.bounds.width + 0.5,
+                                     "No horizontal scroll at width \(width)")
+            XCTAssertGreaterThan(scroll.documentView?.frame.height ?? 0, scroll.contentView.bounds.height,
+                                 "The sample chat is long enough to scroll")
+            try export(window, as: width == Self.smallestWidth ? "layout-smallest" : "layout-largest")
+        }
+    }
+
+    func testBubblesKeepTheirMaximumWidthOnAWideWindow() {
+        let long = String(repeating: "A reply that would run from one edge of a very wide window to the other. ", count: 12)
+        let date = Date(timeIntervalSince1970: 0)
+        func idealWidth(_ message: AgentChatMessage) -> CGFloat {
+            NSHostingController(rootView: AgentChatRow(message: message, agentName: "Puck"))
+                .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width
+        }
+        // Given far more room than they need, the bubbles stop at their maximum.
+        let reply = AgentChatMessage(role: .agent, text: long, date: date, isFullMessage: true)
+        XCTAssertLessThanOrEqual(NSHostingController(rootView: AgentChatMarkdownView(text: long)
+            .padding(.horizontal, 14).frame(maxWidth: AgentChatLayout.replyMaxWidth))
+            .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width, AgentChatLayout.replyMaxWidth + 0.5)
+        XCTAssertGreaterThan(idealWidth(reply), 0)
+        XCTAssertLessThan(AgentChatLayout.replyMaxWidth, AgentChatLayout.columnMaxWidth)
+        XCTAssertLessThan(AgentChatLayout.userBubbleMaxWidth, AgentChatLayout.replyMaxWidth)
+        XCTAssertLessThan(AgentChatLayout.columnMaxWidth, Self.smallestWidth,
+                          "The column fits the smallest Workspace without shrinking")
+
+        // In the real feed at the widest size the column stays centred and capped.
+        let model = sampleModel(working: false)
+        model.apply(.finalMessage(text: long, date: date), to: .puck)
+        let window = host(surface(mode: .gui, width: Self.largestWidth) { self.chat(model) },
+                          size: NSSize(width: Self.largestWidth + 24, height: Self.panelHeight + 24))
+        defer { window.close() }
+        let bitmap = bitmap(of: window)
+        // Far left and far right of the feed are bare panel: no bubble reaches them.
+        let y = bitmap.pixelsHigh / 2
+        let scale = CGFloat(bitmap.pixelsWide) / (Self.largestWidth + 24)
+        let margin = (Self.largestWidth - AgentChatLayout.columnMaxWidth) / 2
+        var edgeColors: Set<String> = []
+        for x in stride(from: CGFloat(60), to: margin - 40, by: 37) {
+            for column in [x, Self.largestWidth + 24 - x] {
+                let color = bitmap.colorAt(x: Int(column * scale), y: y)?.usingColorSpace(.sRGB)
+                edgeColors.insert(color.map { "\(Int($0.redComponent * 255)),\(Int($0.greenComponent * 255)),\(Int($0.blueComponent * 255))" } ?? "none")
+            }
+        }
+        XCTAssertEqual(edgeColors.count, 1, "Only the panel's own fill shows outside the column: \(edgeColors)")
+    }
+
+    // MARK: Following the newest row
+
+    func testOnlyScrollingUpStopsTheFeedFollowing() {
+        let follow = AgentChatFollowState()
+        func extent(_ offset: CGFloat, content: CGFloat, viewport: CGFloat = 400) -> RelayScrollExtent {
+            RelayScrollExtent(offset: offset, content: content, viewport: viewport)
+        }
+        // At the bottom, and within a short scroll of it, the feed follows.
+        XCTAssertFalse(follow.scrolled(to: extent(600, content: 1000)))
+        XCTAssertFalse(follow.scrolled(to: extent(600 - AgentChatLayout.followDistance, content: 1000)))
+        XCTAssertTrue(follow.isFollowing)
+
+        // A reply that grows under it asks to be put back on the newest row,
+        // and the feed is still following on its way down.
+        XCTAssertTrue(follow.scrolled(to: extent(552, content: 1300)))
+        XCTAssertFalse(follow.scrolled(to: extent(700, content: 1300)))
+        XCTAssertTrue(follow.isFollowing)
+        // So does a panel that shrinks, as when the banner arrives.
+        XCTAssertTrue(follow.scrolled(to: extent(700, content: 1300, viewport: 300)))
+        XCTAssertFalse(follow.scrolled(to: extent(1000, content: 1300, viewport: 300)))
+        XCTAssertTrue(follow.isFollowing)
+
+        // Scrolling up to read stops it; new content then leaves the reader alone.
+        XCTAssertFalse(follow.scrolled(to: extent(700, content: 1300, viewport: 300)))
+        XCTAssertFalse(follow.isFollowing)
+        follow.hasUnseen = true
+        XCTAssertFalse(follow.scrolled(to: extent(700, content: 1500, viewport: 300)))
+        XCTAssertFalse(follow.scrolled(to: extent(900, content: 1500, viewport: 300)))
+        XCTAssertFalse(follow.isFollowing)
+        XCTAssertTrue(follow.hasUnseen)
+
+        // Back at the bottom it follows again and nothing is unseen.
+        XCTAssertFalse(follow.scrolled(to: extent(1200, content: 1500, viewport: 300)))
+        XCTAssertTrue(follow.isFollowing)
+        XCTAssertFalse(follow.hasUnseen)
+
+        // A feed that is not laid out says nothing.
+        XCTAssertFalse(follow.scrolled(to: extent(0, content: 900, viewport: 0)))
+        XCTAssertTrue(follow.isFollowing)
+    }
+
+    func testTheFeedFollowsNewRowsUnlessTheUserScrolledUp() throws {
+        let model = sampleModel(working: false)
+        let follow = AgentChatFollowState()
+        let window = host(surface(mode: .gui, width: 1100) { self.chat(model, follow: follow) },
+                          size: NSSize(width: 1124, height: Self.panelHeight + 24))
+        defer { window.close() }
+        let scroll = try XCTUnwrap(scrollView(in: window))
+        let document = try XCTUnwrap(scroll.documentView)
+        func offset() -> CGFloat { scroll.contentView.bounds.minY }
+        func bottom() -> CGFloat { document.frame.height - scroll.contentView.bounds.height }
+        func move(to y: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        XCTAssertGreaterThan(bottom(), 200, "The sample chat is long enough to scroll")
+        XCTAssertEqual(offset(), bottom(), accuracy: 2, "The chat opens on its newest row")
+        XCTAssertTrue(follow.isFollowing)
+
+        // New rows scroll into view while the user is at the bottom.
+        let before = bottom()
+        model.apply(.finalMessage(text: "A new reply.\n\nWith a second paragraph.", date: Date()), to: .puck)
+        XCTAssertTrue(wait { bottom() > before + 20 && abs(offset() - bottom()) <= 2 },
+                      "offset \(offset()), bottom \(bottom())")
+        XCTAssertTrue(follow.isFollowing)
+        XCTAssertFalse(follow.hasUnseen)
+
+        // Scrolled up to read: the feed stays put and "jump to latest" has news.
+        move(to: 0)
+        XCTAssertTrue(wait { !follow.isFollowing })
+        let reading = bottom()
+        model.apply(.userTurn(text: "Another turn.", source: .voice, commandSeq: 90, date: Date()), to: .puck)
+        model.apply(.finalMessage(text: "Its reply.", date: Date()), to: .puck)
+        XCTAssertTrue(wait { bottom() > reading + 20 && follow.hasUnseen })
+        settle(0.5)
+        XCTAssertEqual(offset(), 0, accuracy: 2, "A new row does not pull a reader away")
+        XCTAssertFalse(follow.isFollowing)
+
+        // Back at the bottom it follows again.
+        move(to: bottom())
+        XCTAssertTrue(wait { follow.isFollowing && !follow.hasUnseen },
+                      "offset \(offset()), bottom \(bottom()), following \(follow.isFollowing), unseen \(follow.hasUnseen)")
+    }
+
+    // MARK: Screenshots
+
+    func testRenderGUIModeTUIModeAndBanner() throws {
+        guard ProcessInfo.processInfo.environment["RELAY_CHAT_RENDER_DIR"] != nil else {
+            throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the GUI mode, TUI mode and banner")
+        }
+        let size = NSSize(width: 1424, height: Self.panelHeight + 24)
+
+        let gui = host(surface(mode: .gui, width: 1400) { self.chat(self.sampleModel()) }, size: size)
+        try export(gui, as: "gui-mode")
+        gui.close()
+
+        let banner = sampleModel(working: false)
+        var need = Date(timeIntervalSince1970: 0)
+        banner.now = { need }
+        let waiting = AgentChatSessionSnapshot(agent: .puck, turnActive: true,
+                                               signals: .init(phase: .running, promptOnScreen: false))
+        banner.refresh([waiting])
+        need = need.addingTimeInterval(AgentTerminalNeed.promptHold)
+        banner.refresh([waiting])
+        XCTAssertEqual(banner.terminalNeeds[.puck], .prompt)
+        let bannerWindow = host(surface(mode: .gui, width: 1400) { self.chat(banner) }, size: size)
+        try export(bannerWindow, as: "terminal-needed-banner")
+        bannerWindow.close()
+
+        let terminal = RelayTerminalView(frame: NSRect(x: 0, y: 0, width: 1360, height: 580))
+        terminal.font = AppTypography.terminalGridFont(size: RelayTerminalView.baseFontSize, weight: .regular)
+        terminal.nativeBackgroundColor = .clear
+        terminal.nativeForegroundColor = NSColor(srgbRed: 218 / 255, green: 225 / 255, blue: 234 / 255, alpha: 1)
+        let tui = host(surface(mode: .tui, width: 1400) { TerminalSample(view: terminal) }, size: size)
+        let rule = String(repeating: "─", count: terminal.getTerminal().cols)
+        terminal.feed(text: "\u{1B}[2m● \u{1B}[0mThe tab strip now ends in a raised GUI | TUI tab.\r\n\r\n"
+            + "  Build: swift build passed.\r\n  Tests: the terminal, Workspace and session suites passed.\r\n\r\n"
+            + "\(rule)\r\n❯ \r\n\(rule)\r\n  \u{1B}[2m? for shortcuts\u{1B}[0m")
+        settle(0.3)
+        try export(tui, as: "tui-mode")
+        tui.close()
+    }
+
+    // MARK: Helpers
+
+    private struct TerminalSample: NSViewRepresentable {
+        let view: RelayTerminalView
+
+        func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
+            let host = EmbeddedTerminalHostNSView()
+            host.takesFocus = false
+            host.install(view)
+            return host
+        }
+
+        func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {}
+    }
+
+    private func host<Content: View>(_ content: Content, size: NSSize) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -9000, y: -9000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: content.transaction { $0.disablesAnimations = true })
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        settle(0.4)
+        return window
+    }
+
+    private func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    /// Runs the main loop until `condition` holds, for at most three seconds.
+    private func wait(_ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition(), Date() < deadline { settle(0.05) }
+        return condition()
+    }
+
+    private func scrollView(in window: NSWindow) -> NSScrollView? {
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentView != nil { return scroll }
+            for subview in view.subviews { if let found = find(subview) { return found } }
+            return nil
+        }
+        return window.contentView.flatMap(find)
+    }
+
+    private func bitmap(of window: NSWindow) -> NSBitmapImageRep {
+        let view = window.contentView!
+        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    private func export(_ window: NSWindow, as name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["RELAY_CHAT_RENDER_DIR"] else { return }
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try XCTUnwrap(bitmap(of: window).representation(using: .png, properties: [:])).write(to: url)
+    }
+}
