@@ -16,11 +16,22 @@ struct NoteChatMessage: Identifiable, Equatable {
     let id: UUID
     let role: Role
     let text: String
+    /// RR-639: when it was asked or answered, for the meta line under it.
+    let date: Date
 
-    init(id: UUID = UUID(), role: Role, text: String) {
+    init(id: UUID = UUID(), role: Role, text: String, date: Date = Date()) {
         self.id = id
         self.role = role
         self.text = text
+        self.date = date
+    }
+
+    /// RR-639: the same message as an Agents chat row, so the Notetaker's
+    /// chats draw it with `AgentChatRow`: a question as the user's bubble, an
+    /// answer as the agent's.
+    var chatRow: AgentChatMessage {
+        AgentChatMessage(id: id, role: role == .user ? .user : .agent, text: text, date: date,
+                         source: role == .user ? .chat : nil)
     }
 }
 

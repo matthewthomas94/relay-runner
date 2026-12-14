@@ -119,6 +119,17 @@ final class OverlayController {
         holdsToTalk ? "Release Control and Option to send" : "Press Caps Lock to stop and send"
     }
 
+    /// RR-640: dictation uses the other key, and its words are pasted, not sent.
+    static func dictationHint(holdsToTalk: Bool) -> String {
+        holdsToTalk ? "Press Caps Lock to paste" : "Release Control and Option to paste"
+    }
+
+    /// The hint line of the listening pill: dictation names its own key.
+    static func listeningActionHint(for state: OverlayState, holdsToTalk: Bool) -> String {
+        if case .dictating = state { return dictationHint(holdsToTalk: holdsToTalk) }
+        return sendHint(holdsToTalk: holdsToTalk)
+    }
+
     static func sessionPromptBody(holdsToTalk: Bool) -> String {
         "Double tap Option to start a new session\n"
             + (holdsToTalk ? "Hold Control and Option to dismiss" : "Press Caps Lock to dismiss")
@@ -245,7 +256,7 @@ final class OverlayController {
         autoDismissState = nil
 
         switch state {
-        case .sent, .cancelled(_):
+        case .sent, .cancelled(_), .dictated:
             sm.dismissSent()
         case .acknowledgement:
             sm.dismissAcknowledgement()
@@ -266,7 +277,7 @@ final class OverlayController {
         switch state {
         case .acknowledgement(_, let autoDismiss):
             return autoDismiss
-        case .sent, .cancelled(_):
+        case .sent, .cancelled(_), .dictated:
             return StateMachine.sentAutoDismissDuration
         case .processing:
             return 1.0
@@ -311,7 +322,7 @@ final class OverlayController {
 
     static func compactPillTitle(for state: OverlayState, suffix: String = "") -> String? {
         switch state {
-        case .listening, .recording:
+        case .listening, .recording, .dictating:
             return "Start speaking"
         case .sessionReady:
             return "Hello, what would you like to work on?"
@@ -433,7 +444,9 @@ final class OverlayController {
                 pill.showCompact(title: title, theme: .stt)
             }
 
-        case .recording:
+        case .recording, .dictating:
+            // RR-640: a dictation shows the same listening pill; only its
+            // hint names the dictation key and says paste.
             if state != lastAppliedState {
                 // Always start with compact pill on recording entry
                 if let title = Self.compactPillTitle(for: state, suffix: "...") {
@@ -441,7 +454,9 @@ final class OverlayController {
                 }
             } else if !partial.isEmpty, config.live_transcription, partial != lastPartial {
                 // Only expand to full once transcription arrives
-                if let title = Self.fullPillTitle(for: state, actionHint: Self.sendHint(holdsToTalk: holdsToTalk)) {
+                if let title = Self.fullPillTitle(
+                    for: state, actionHint: Self.listeningActionHint(for: state, holdsToTalk: holdsToTalk)
+                ) {
                     pill.showFull(title: title, body: partial, theme: .stt)
                 }
             }
@@ -450,6 +465,11 @@ final class OverlayController {
             if state != lastAppliedState,
                let title = Self.compactPillTitle(for: state) {
                 pill.showCompact(title: title, theme: .stt)
+            }
+
+        case .dictated(let outcome):
+            if state != lastAppliedState {
+                pill.showCompact(title: outcome.pillTitle, theme: .stt)
             }
 
         case .cancelled:
@@ -582,7 +602,7 @@ final class OverlayController {
 
     private static func isVoiceActive(_ state: OverlayState) -> Bool {
         switch state {
-        case .recording, .speaking:
+        case .recording, .dictating, .speaking:
             return true
         default:
             return false

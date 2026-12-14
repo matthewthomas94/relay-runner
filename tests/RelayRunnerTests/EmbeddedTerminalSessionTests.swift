@@ -518,7 +518,7 @@ final class EmbeddedTerminalSessionTests: XCTestCase {
             ))
             let host = EmbeddedTerminalHostNSView()
             host.install(session.hostedView)
-            XCTAssertTrue(process.terminalView.superview === host, providerName)
+            XCTAssertTrue(host.hosts(process.terminalView), providerName)
 
             let bootstrapWindow = expectation(
                 description: "\(providerName) bootstrap retains queued command"
@@ -616,7 +616,7 @@ final class EmbeddedTerminalSessionTests: XCTestCase {
             ))
             let host = EmbeddedTerminalHostNSView()
             host.install(session.hostedView)
-            XCTAssertTrue(process.terminalView.superview === host, providerName)
+            XCTAssertTrue(host.hosts(process.terminalView), providerName)
 
             wait(for: [exited], timeout: 2)
             XCTAssertEqual(session.phase, .exited(0), providerName)
@@ -808,7 +808,7 @@ final class EmbeddedTerminalSessionTests: XCTestCase {
         secondHost.install(terminalView)
         firstHost.detach()
 
-        XCTAssertTrue(terminalView.superview === secondHost)
+        XCTAssertTrue(secondHost.hosts(terminalView))
     }
 
     private func makeRealPTYFixture() throws -> (directory: URL, events: URL) {

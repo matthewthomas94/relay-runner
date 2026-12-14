@@ -21,6 +21,15 @@ protocol EmbeddedTerminalProcess: AnyObject {
     var hasUnsubmittedInput: Bool { get }
     /// When the person last typed into the PTY (RR-473 idle clock).
     var lastUserInputAt: Date? { get }
+    /// RR-556: what the chat reads to tell when only the terminal can answer.
+    var terminalSignals: EmbeddedTerminalSignals { get }
+    /// RR-636: the provider whose screens the terminal shows.
+    var promptStyle: RelayPromptLayout.Style? { get }
+    /// RR-636: the provider's screen, for the chat's prompt cards; nil when
+    /// it cannot be read now.
+    func readPromptScreen() -> AgentPromptScreen?
+    /// RR-636: keys that answer a prompt; false when they cannot be sent now.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool
     var onExit: ((Int32?) -> Void)? { get set }
     var onReady: (() -> Void)? { get set }
     /// The provider's interface has taken the terminal and may need the
@@ -47,7 +56,21 @@ extension EmbeddedTerminalProcess {
     func cancelContextContinuation(id: String) {}
     var hasUnsubmittedInput: Bool { false }
     var lastUserInputAt: Date? { nil }
+    var terminalSignals: EmbeddedTerminalSignals { EmbeddedTerminalSignals() }
+    var promptStyle: RelayPromptLayout.Style? { nil }
+    func readPromptScreen() -> AgentPromptScreen? { nil }
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool { false }
     var onAttention: (() -> Void)? { get { nil } set {} }
+}
+
+/// RR-556: the terminal's own evidence of what its provider is showing, from
+/// the prompt reader that Shift-arrow selection uses and the PTY's output clock.
+struct EmbeddedTerminalSignals: Equatable {
+    /// Whether the provider's prompt box is on screen at the cursor; nil when
+    /// the terminal cannot tell.
+    var promptOnScreen: Bool?
+    /// When the provider last wrote to the terminal.
+    var lastOutputAt: Date?
 }
 
 enum EmbeddedTerminalProcessError: LocalizedError, Equatable {
@@ -123,6 +146,17 @@ final class EmbeddedTerminalSession {
     var hasLiveEmbeddedProcess: Bool { process?.isRunning == true }
     var hasUnsubmittedInput: Bool { process?.hasUnsubmittedInput == true }
     var lastUserInputAt: Date? { process?.lastUserInputAt }
+    var terminalSignals: EmbeddedTerminalSignals { process?.terminalSignals ?? EmbeddedTerminalSignals() }
+    /// RR-636: the provider whose screens the terminal shows.
+    var promptStyle: RelayPromptLayout.Style? { process?.promptStyle }
+    /// RR-636: the provider's screen, read only while it runs.
+    func readPromptScreen() -> AgentPromptScreen? {
+        phase == .running ? process?.readPromptScreen() : nil
+    }
+    /// RR-636: keys that answer a prompt, only while the provider runs.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool {
+        phase == .running && process?.sendPromptKeys(keys) == true
+    }
     /// RR-473: surfaces a provider that never wrote its transcript.
     func observeTranscript(expectedPath: String?, activityObserved: Bool) {
         let exists = expectedPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -528,6 +562,20 @@ final class RelayTerminalView: TerminalView {
     var promptSelectionCheckDate: Date?
     var promptSelectionFailed = false
     var promptSelectionLayers: [CALayer] = []
+    /// RR-632: true while the chat's split shows this terminal as output only,
+    /// hiding the CLI's own prompt, input rules and status line.
+    var hidesInputChrome = false {
+        didSet {
+            guard hidesInputChrome != oldValue else { return }
+            measureInputChrome()
+        }
+    }
+    /// The scrollback line the CLI's input starts on, from the last reading.
+    var inputChromeLine: Int?
+    var inputChromeMeasure: DispatchWorkItem?
+    var reportedHiddenInputRows = 0
+    /// Called when the hidden rows change, so the host clips again.
+    var onInputChromeChange: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -617,12 +665,14 @@ final class RelayTerminalView: TerminalView {
         clearPromptSelection()
         super.scrolled(source: terminal, yDisp: yDisp)
         updateEdgeFade()
+        if hidesInputChrome { measureInputChrome() }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         if promptSelection != nil { clearPromptSelection() }
         updateEdgeFade()
+        scheduleInputChromeMeasure()
     }
 
     /// Lines scrolled past either edge fade out instead of being cut off.
@@ -3636,6 +3686,28 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
         return userInputAt
     }
 
+    private var lastOutputAt: Date?
+    var terminalSignals: EmbeddedTerminalSignals {
+        EmbeddedTerminalSignals(
+            promptOnScreen: interactiveReady ? terminalView.providerPromptIsOnScreen : nil,
+            lastOutputAt: lastOutputAt
+        )
+    }
+
+    var promptStyle: RelayPromptLayout.Style? { terminalView.promptStyle }
+
+    func readPromptScreen() -> AgentPromptScreen? {
+        interactiveReady && localProcess.running ? terminalView.readPromptScreen() : nil
+    }
+
+    /// RR-636: never while voice delivery holds the person's input, when the
+    /// keys could land after a prompt it is writing.
+    func sendPromptKeys(_ keys: [UInt8]) -> Bool {
+        guard interactiveReady, localProcess.running, !keys.isEmpty, !terminalView.inputIsBuffered() else { return false }
+        terminalView.sendPromptAnswerKeys(keys)
+        return true
+    }
+
     func skipUncertainMessage(_ blocker: InboxRecoveryBlocker) -> Bool {
         localProcess.running && voiceDelivery?.skipUncertainMessage(blocker) == true
     }
@@ -3997,6 +4069,7 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
     func dataReceived(slice: ArraySlice<UInt8>) {
         if !slice.isEmpty {
             voiceDelivery?.noteProviderOutput()
+            lastOutputAt = Date()
         }
         terminalView.feed(byteArray: slice)
         terminalView.providerOutputDidArrive()
@@ -4128,30 +4201,90 @@ final class EmbeddedTerminalHostNSView: NSView {
         }
     }
 
+    /// RR-556: false while the chat covers the terminal, which then never
+    /// takes the keyboard for itself.
+    var takesFocus = true
+
+    /// RR-632: true in the chat's split, where the terminal shows output only.
+    var hidesInput = false {
+        didSet {
+            guard hidesInput != oldValue else { return }
+            (installedView as? RelayTerminalView)?.hidesInputChrome = hidesInput
+            needsLayout = true
+        }
+    }
+
+    /// RR-632: holds the terminal and cuts off the rows of the CLI's own
+    /// input while output only shows. The terminal keeps its full frame, so
+    /// hiding them never resizes the PTY or makes the CLI redraw.
+    private let clipView: NSView = {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        view.layer?.cornerRadius = EmbeddedTerminalHostNSView.terminalCornerRadius
+        view.layer?.cornerCurve = .continuous
+        return view
+    }()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipView.clipsToBounds = true
+        addSubview(clipView)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipView.clipsToBounds = true
+        addSubview(clipView)
+    }
+
     func install(_ terminalView: NSView?) {
         guard installedView !== terminalView else { return }
+        if let previous = installedView as? RelayTerminalView {
+            previous.onInputChromeChange = nil
+            previous.hidesInputChrome = false
+        }
         installedView?.removeFromSuperview()
         installedView = terminalView
         guard let terminalView else { return }
 
         terminalView.translatesAutoresizingMaskIntoConstraints = true
-        addSubview(terminalView)
+        clipView.addSubview(terminalView)
+        if let relayView = terminalView as? RelayTerminalView {
+            relayView.onInputChromeChange = { [weak self] in self?.needsLayout = true }
+            relayView.hidesInputChrome = hidesInput
+        }
         terminalView.wantsLayer = true
         terminalView.layer?.cornerRadius = Self.terminalCornerRadius
         terminalView.layer?.cornerCurve = .continuous
         terminalView.layer?.masksToBounds = true
         needsLayout = true
         DispatchQueue.main.async { [weak self, weak terminalView] in
-            guard let self, let terminalView, self.window?.isKeyWindow == true else { return }
+            guard let self, let terminalView, self.takesFocus, self.window?.isKeyWindow == true else { return }
             self.window?.makeFirstResponder(terminalView)
         }
     }
 
     override func layout() {
         super.layout()
-        guard let installedView else { return }
+        guard let installedView else {
+            clipView.frame = bounds
+            return
+        }
         let cell = (installedView as? TerminalView).flatMap(Self.cellSize(of:))
-        installedView.frame = Self.terminalFrame(in: bounds, cellSize: cell)
+        let frame = Self.terminalFrame(in: bounds, cellSize: cell)
+        let hidden = hidesInput ? min(frame.height, (installedView as? RelayTerminalView)?.hiddenInputHeight ?? 0) : 0
+        let clip = Self.clipFrame(terminalFrame: frame, hiddenHeight: hidden)
+        clipView.frame = clip
+        installedView.frame = frame.offsetBy(dx: -clip.minX, dy: -clip.minY)
+    }
+
+    /// RR-632: the part of the terminal's frame left showing once the bottom
+    /// `hiddenHeight` is cut off; the whole frame when nothing is hidden.
+    static func clipFrame(terminalFrame frame: CGRect, hiddenHeight: CGFloat) -> CGRect {
+        let hidden = max(0, min(frame.height, hiddenHeight))
+        // Unflipped: the bottom rows are the low y values.
+        return CGRect(x: frame.minX, y: frame.minY + hidden, width: frame.width, height: frame.height - hidden)
     }
 
     /// The grid inside the inset, trimmed to whole cells and centred across,
@@ -4184,8 +4317,15 @@ final class EmbeddedTerminalHostNSView: NSView {
         return CGSize(width: optimal.width / CGFloat(terminal.cols), height: optimal.height / CGFloat(terminal.rows))
     }
 
+    /// Whether `view` is the terminal this host shows.
+    func hosts(_ view: NSView) -> Bool { view.superview === clipView }
+
     func detach() {
-        if installedView?.superview === self {
+        if let relayView = installedView as? RelayTerminalView, relayView.superview === clipView {
+            relayView.onInputChromeChange = nil
+            relayView.hidesInputChrome = false
+        }
+        if installedView?.superview === clipView {
             installedView?.removeFromSuperview()
         }
         installedView = nil
@@ -4194,15 +4334,21 @@ final class EmbeddedTerminalHostNSView: NSView {
 
 private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     @Bindable var session: EmbeddedTerminalSession
+    var takesFocus = true
+    var hidesInput = false
 
     func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
         let host = EmbeddedTerminalHostNSView()
+        host.takesFocus = takesFocus
+        host.hidesInput = hidesInput
         host.install(session.hostedView)
         return host
     }
 
     func updateNSView(_ nsView: EmbeddedTerminalHostNSView, context: Context) {
         _ = session.presentationRevision
+        nsView.takesFocus = takesFocus
+        nsView.hidesInput = hidesInput
         nsView.install(session.hostedView)
     }
 
@@ -4216,6 +4362,10 @@ struct EmbeddedTerminalTab: View {
     let recoverDelivery: () -> Void
     /// The same Start/End control as the Done column, under the empty state.
     var sessionControl: ProgramSessionControl? = nil
+    /// RR-556: false while the chat covers the terminal.
+    var takesFocus = true
+    /// RR-632: true in the chat's split, which shows the terminal's output only.
+    var hidesInput = false
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4291,7 +4441,7 @@ struct EmbeddedTerminalTab: View {
                 // left; a restart (new presentation revision) swaps in place.
                 if session.presentsTerminal {
                     ZStack {
-                        EmbeddedTerminalRepresentable(session: session)
+                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput)
                             .id(session.presentationRevision)
                     }
                     // Stays mounted, sized, and hidden while the loader stands
@@ -4390,6 +4540,8 @@ struct WorkspaceTerminalPanel: View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
         // and the empty state's Start both open the agent menu.
         let running = appState.sessionRegistry.hasLiveSessions
+        let mode = appState.terminalPanelMode
+        let session = appState.embeddedTerminal
         WorkspaceTerminalSurface(
             tabs: running ? appState.pmTabs : [],
             selectedID: appState.activeContext.id,
@@ -4398,24 +4550,57 @@ struct WorkspaceTerminalPanel: View {
             addMenuRequested: $appState.agentAddMenuRequested,
             select: { appState.selectPMTab($0) },
             close: { appState.stopPMTab($0) },
-            add: { appState.openPMTab(agent: $0) }
+            add: { appState.openPMTab(agent: $0) },
+            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs,
+            mode: mode,
+            setMode: { appState.setTerminalPanelMode($0) }
         ) {
-            EmbeddedTerminalTab(
-                session: appState.embeddedTerminal,
-                recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
-                sessionControl: ProgramSessionControl(
-                    presentation: ProgramSessionToolbarPresentation.resolve(
-                        hasActiveSession: appState.hasActiveSession,
-                        provider: appState.config.general.provider
-                    ),
-                    isEnabled: true,
-                    action: .resolve(hasActiveSession: appState.hasActiveSession,
-                                     end: { appState.endSession() },
-                                     start: { _ = appState.newSession(agent: $0) })
+            // RR-556: the terminal stays mounted under the chat, so switching
+            // modes never restarts it or loses its scrollback. RR-632: Chat
+            // shows it beside the chat, output only; Terminal shows it whole.
+            AgentPanelSplit(mode: mode, agentName: appState.terminalPanelAgent.name) {
+                AgentChatPanel(
+                    model: appState.agentChat,
+                    agent: appState.terminalPanelAgent,
+                    canMessage: session.phase == .running,
+                    unavailableReason: Self.unavailableReason(session.phase, agent: appState.terminalPanelAgent),
+                    workingDirectory: session.workingDirectory,
+                    focusRequest: appState.agentChatFocusRequest,
+                    chooseFiles: { appState.chooseChatAttachments(completion: $0) },
+                    startAgent: { appState.startChatAgent() },
+                    cancelRecording: { appState.cancelChatRecording(for: appState.terminalPanelAgent) },
+                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) }
                 )
-            )
+            } terminal: { hidesInput in
+                EmbeddedTerminalTab(
+                    session: session,
+                    recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
+                    sessionControl: ProgramSessionControl(
+                        presentation: ProgramSessionToolbarPresentation.resolve(
+                            hasActiveSession: appState.hasActiveSession,
+                            provider: appState.config.general.provider
+                        ),
+                        isEnabled: true,
+                        action: .resolve(hasActiveSession: appState.hasActiveSession,
+                                         end: { appState.endSession() },
+                                         start: { _ = appState.newSession(agent: $0) })
+                    ),
+                    takesFocus: mode == .terminal,
+                    hidesInput: hidesInput
+                )
+            }
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
         .frame(height: columnHeight, alignment: .top)
+    }
+
+    /// Why the chat's text box is off; nil while the agent takes messages.
+    static func unavailableReason(_ phase: EmbeddedTerminalSession.Phase, agent: SessionAgent) -> String? {
+        switch phase {
+        case .running: return nil
+        // RR-634 (Figma 02): the box reads "Starting George…" until it is ready.
+        case .preparing, .starting: return "Starting \(agent.name)…"
+        default: return "\(agent.name) is not running"
+        }
     }
 }

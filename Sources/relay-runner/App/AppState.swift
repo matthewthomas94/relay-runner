@@ -257,6 +257,11 @@ final class AppState {
     let sessionRegistry = EmbeddedSessionRegistry()
     /// The focused context's session; a placeholder before any session starts.
     var embeddedTerminal: EmbeddedTerminalSession { sessionRegistry.focused }
+    /// RR-556: the Workspace chat: each agent's panel mode, chat and
+    /// terminal-needed state. See `AgentChatAppState.swift`.
+    let agentChat = AgentChatModel()
+    /// Bumped to move keyboard focus to the chat's text box.
+    var agentChatFocusRequest = 0
     let permissions = PermissionsManager()
     private(set) var activeContext = AssistantSessionContext.general
     /// RR-445: the project the board shows after navigation moved it off the
@@ -499,6 +504,8 @@ final class AppState {
         }
     }
     private var wasRecording = false
+    /// RR-640: types finished dictations at the cursor.
+    @ObservationIgnored private let dictationInserter = DictationInserter.live
     private var onboardingTutorialSpeechActive = false
     private var observedRecordingStartedSerial = 0
     private var observedSpeechDetectedSerial = 0
@@ -514,6 +521,11 @@ final class AppState {
     /// Grace period: don't let the watchdog revert a session before the bridge has time to start.
     private var sessionStartTime: Date = .distantPast
     @ObservationIgnored private var pendingSessionLaunchID: UUID?
+    /// Agents still to start at launch, one after another, and the agent to
+    /// focus once they have all started.
+    @ObservationIgnored private var queuedAgentStarts: [SessionAgent] = []
+    @ObservationIgnored private var queuedAgentStartsFocus: String?
+    @ObservationIgnored private var queuedAgentStartTask: Task<Void, Never>?
     /// Has the bridge for the current menu-started session been observed alive at least once?
     /// Used to distinguish "still starting up" from "came up and then died".
     private var sessionBridgeSeen = false {
@@ -1138,6 +1150,7 @@ final class AppState {
         programBoardOverlay.setSessionProvider { [weak self] in
             self?.config.general.provider ?? .codex
         }
+        programBoardOverlay.setChatDictation(agentChat)
         programBoardOverlay.setNoteCaptureSnapshotProvider { [weak self] in
             self?.meetingNoteSnapshot ?? MeetingNoteCoordinatorSnapshot(
                 phase: .idle,
@@ -1258,7 +1271,7 @@ final class AppState {
             return true
         }
         keepAwake.onStateChange = { [weak self] previous, next in self?.keepAwakeStateChanged(from: previous, to: next) }
-        // RR-521: the session slot only opens Workspace on the Terminal tab;
+        // RR-521: the session slot only opens Workspace on the Agents tab;
         // its submenu starts, switches to and stops the four agents.
         sessionWheel.openTerminal = { [weak self] in
             guard let self, self.allowsAppShellAccess else { return }
@@ -1335,6 +1348,7 @@ final class AppState {
             }
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
+            if launchPlan.startsAwareness { self.startAllAgentsOnLaunch() }
             FourFingerTapMonitor.shared.onTap = { [weak self] in self?.toggleSessionWheel() }
             FourFingerTapMonitor.shared.start()
             if self.refreshBundledServicesOnLaunch {
@@ -1464,6 +1478,15 @@ final class AppState {
         sttEngine = engine
         engine.onRemoteTakeover = { [weak self] in
             Task { @MainActor in self?.remoteDeviceSession.userTookOver() }
+        }
+        // RR-634: a message spoken on the Mac shows in its agent's chat as
+        // waiting until the agent's provider takes it.
+        engine.onTranscriptDelivered = { [weak self] text, key in
+            DispatchQueue.main.async {
+                guard let self, let agent = self.liveAgent(spoolKey: key) ?? self.agentStatuses.first(where: \.isActive)?.agent
+                else { return }
+                self.agentChat.noteSpoken(text, to: agent)
+            }
         }
         if remoteDeviceSession.activeDeviceID != nil { engine.suspendForRemoteDevice() }
         syncCommandCaptureOwnership()
@@ -1698,6 +1721,58 @@ final class AppState {
                           agent: agent)
     }
 
+    /// Every agent starts with Relay Runner (user, 2026-12-14). The last
+    /// active agent starts first and keeps the focus; each other agent starts
+    /// as soon as the launch before it has handed its provider off, so all
+    /// four providers boot together.
+    private func startAllAgentsOnLaunch() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              allowsAppShellAccess, permissions.microphone == .granted,
+              !sessionRegistry.hasLiveSessions else { return }
+        let first = SessionAgent(context: activeContext)
+        guard newSession(workingDirectory: activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
+                         agent: first) else { return }
+        queuedAgentStartsFocus = activeContext.id
+        queuedAgentStarts = SessionAgent.allCases.filter { $0 != first }
+    }
+
+    private func startNextQueuedAgent() {
+        guard !queuedAgentStarts.isEmpty || queuedAgentStartsFocus != nil else { return }
+        guard sessionRegistry.hasLiveSessions else {
+            queuedAgentStarts = []
+            queuedAgentStartsFocus = nil
+            return
+        }
+        guard !queuedAgentStarts.isEmpty else {
+            if let focus = queuedAgentStartsFocus {
+                queuedAgentStartsFocus = nil
+                selectPMTab(focus, showsTerminal: false)
+            }
+            return
+        }
+        // The others join the voice bridge the first agent starts; starting
+        // one before that bridge is up would start a second bridge.
+        let processManager = processManager
+        queuedAgentStartTask?.cancel()
+        queuedAgentStartTask = Task { @MainActor [weak self] in
+            let deadline = Date().addingTimeInterval(30)
+            while Date() < deadline {
+                let alive = await Task.detached(priority: .userInitiated) { processManager.bridgeAlive() }.value
+                guard !Task.isCancelled else { return }
+                if alive { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard let self, !Task.isCancelled, !self.queuedAgentStarts.isEmpty else { return }
+            self.queuedAgentStartTask = nil
+            let agent = self.queuedAgentStarts.removeFirst()
+            // Only the first agent greets; four greetings at launch is noise.
+            let started = self.allowsAppShellAccess && self.sessionRegistry.hasLiveSessions
+                && self.newSession(workingDirectory: self.activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
+                                   suppressesStartupGreeting: true, agent: agent)
+            if !started { self.startNextQueuedAgent() }
+        }
+    }
+
     /// RR-523: Command-T opens the "+" agent menu and starts nothing itself.
     /// With all four agents running it shows the limit message instead.
     func requestAgentAddMenu() {
@@ -1745,7 +1820,7 @@ final class AppState {
             return false
         }
         contextSwitchMessage = nil
-        embeddedTerminal.focus()
+        focusTerminalPanel()
         if showsTerminal { programBoardOverlay.showTerminal() }
         return true
     }
@@ -3329,7 +3404,10 @@ final class AppState {
         Task { @MainActor in
             guard pendingSessionLaunchID == launchID else { return }
             defer {
-                if pendingSessionLaunchID == launchID { pendingSessionLaunchID = nil }
+                if pendingSessionLaunchID == launchID {
+                    pendingSessionLaunchID = nil
+                    startNextQueuedAgent()
+                }
             }
             do {
                 for process in previousProcesses {
@@ -5107,15 +5185,21 @@ final class AppState {
                     ?? .failed("component_action_unavailable")
             },
             onRemoteDeviceEvent: { [weak self] event in
+                // RR-556: the Workspace chat is a bridge device, not a phone.
+                guard event.deviceID != AgentChatLink.deviceID else { return }
                 self?.remoteDeviceSession.apply(event)
                 self?.sendHeldRemoteGreeting(after: event)
             },
             onRemoteAgentStart: { [weak self] agent in
                 self?.startAgentForRemoteMessage(agent)
+            },
+            onTraceEvent: { [weak self] trace in
+                self?.agentChat.receive(trace)
             }
         )
         eventBus = bus
         Task { await bus.start() }
+        startAgentChat()
 
         // Relay Actions confirmation bus (request/reply socket between the
         // RelayActionsMCP helper and the menu-bar app — drives perimeter
@@ -5173,6 +5257,14 @@ final class AppState {
         let control = RelaySessionControl(host: controlHost)
         // RR-588: images, GIFs and videos agents send the phone wait here.
         let media = RelayRemoteMedia()
+        // RR-635: the Mac's Agents chat shows what the phone's does.
+        media.stored = { [weak self] header, file in
+            guard let library = self?.agentChat.mediaLibrary,
+                  let filed = library.record(header, from: file) else { return }
+            DispatchQueue.main.async {
+                self?.agentChat.receiveMedia(filed.media, text: filed.text, agentSlug: header.agent)
+            }
+        }
         let commands = MainActor.assumeIsolated {
             RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
                              media: media)
@@ -5239,7 +5331,7 @@ final class AppState {
         }
         programBoardOverlay.setTerminalFocusProvider(
             hasFocus: { [weak self] in self?.embeddedTerminal.hasTerminalFocus ?? false },
-            focus: { [weak self] in self?.embeddedTerminal.focus() }
+            focus: { [weak self] in self?.focusTerminalPanel() }
         )
         // Perimeter overlay (purple band on every screen while
         // .actionGlow is active; pulses while a confirmation is pending).
@@ -5255,8 +5347,22 @@ final class AppState {
             // Re-assert live ownership, never infer it from a retained tutorial screen.
             self.syncCommandCaptureOwnership()
 
-            let nowRecording = engine.isRecording
-            let justStartedRecording = nowRecording && !self.wasRecording
+            // RR-640: a finished dictation is typed at the cursor here, on the
+            // main thread. Its text is published before its recording ends,
+            // so a taken text means the dictation is over.
+            let dictatedText = engine.takeFieldDictatedText()
+            let recordingState = engine.recordingState
+            let nowRecording = recordingState.isRecording && dictatedText == nil
+            let dictating = recordingState.isFieldDictating && dictatedText == nil
+            if let dictatedText {
+                self.stateMachine.showDictationOutcome(self.dictationInserter.insert(dictatedText))
+            }
+            if dictating, case .sessionPrompt = self.stateMachine.state {
+                // Dictation needs no session: the prompt gives way to it.
+                self.stateMachine.dismissSessionPrompt()
+            }
+            // A dictation never reaches an agent, so it skips the bridge checks.
+            let justStartedRecording = nowRecording && !self.wasRecording && !dictating
             let captureOwnerRequested =
                 engine.captureOwnerRequestedSerial != self.observedCaptureOwnerRequestedSerial
             self.observedCaptureOwnerRequestedSerial = engine.captureOwnerRequestedSerial
@@ -5440,7 +5546,11 @@ final class AppState {
                 self.stateMachine.setCancelled()
                 self.onboarding.noteTutorialCancelRequested()
             } else {
-                self.stateMachine.updateSTT(isRecording: nowRecording, partial: engine.partialTranscription)
+                self.stateMachine.updateSTT(
+                    isRecording: nowRecording,
+                    partial: engine.partialTranscription,
+                    dictating: dictating
+                )
             }
             self.wasRecording = nowRecording
             self.syncNotchActivitySurface()
@@ -5484,6 +5594,7 @@ final class AppState {
 
     private func runSTTPollPass() {
         sttPollPass?()
+        agentChat.syncDictation()
         updateSTTPollTimer()
     }
 
@@ -5922,6 +6033,11 @@ final class AppState {
         programBoardOverlay.suspendForExternalWindow()
     }
 
+    /// RR-556: the chat's attach button opens the file panel.
+    func chooseChatAttachments(completion: @escaping ([URL]) -> Void) {
+        programBoardOverlay.chooseChatAttachments(completion: completion)
+    }
+
     /// RR-456: the phone starts a session exactly as the Workspace Start button
     /// does, without raising the Workspace on a Mac nobody may be looking at,
     /// and Stop ends every session as the menu's End Session does.
@@ -6136,6 +6252,8 @@ final class AppState {
         }
         switch NotchSessionStatus.resolve(for: stateMachine.state, hasActivityLabels: false) {
         case .listening:
+            // A dictation is for the cursor, not an agent.
+            guard stateMachine.state != .dictating else { break }
             let key = sttEngine.flatMap { $0.isRecording ? $0.recordingVoiceTargetSessionKey : $0.voiceTargetSessionKey }
             activity.listening = liveAgent(spoolKey: key) ?? active
         case .playing:
@@ -6159,6 +6277,55 @@ final class AppState {
             activity.workingOn[card.agent] = card.work?.description
         }
         return activity
+    }
+
+    /// RR-634: what the Agents chat reads on each refresh: every agent's
+    /// state and agent-card line, exactly as the phone is told them, and the
+    /// Mac's recording and reply playback attributed to the agent they are for.
+    var agentChatAgentStates: AgentChatAgentStates {
+        var states = AgentChatAgentStates()
+        for status in RelayRemoteAgents.states(remoteSessionSnapshot, sessionReady: true, agents: config.agents) {
+            guard let agent = SessionAgent(rawValue: status.agent) else { continue }
+            states.activities[agent] = status.state
+            if let workingOn = status.workingOn { states.workingOn[agent] = workingOn }
+        }
+        let active = agentStatuses.first(where: \.isActive)?.agent
+        if let engine = sttEngine, engine.isRecording {
+            states.voice.talking = liveAgent(spoolKey: engine.recordingVoiceTargetSessionKey) ?? active
+        }
+        let presentation = stateMachine.speechPresentation
+        switch stateMachine.state {
+        case .speaking:
+            states.voice.playing = liveAgent(spoolKey: presentation?.sessionKey) ?? active
+            states.voice.playingCommandSeq = presentation?.commandSequence
+        case .preparing:
+            states.voice.preparing = liveAgent(spoolKey: presentation?.sessionKey) ?? active
+            states.voice.preparingCommandSeq = presentation?.commandSequence
+        default:
+            break
+        }
+        for (key, playback) in stateMachine.sessionPlayback {
+            if let agent = liveAgent(spoolKey: key) { states.voice.playback[agent] = playback }
+        }
+        return states
+    }
+
+    /// RR-634: the chat's Cancel drops the message the Mac is recording for `agent`.
+    func cancelChatRecording(for agent: SessionAgent) {
+        guard let contextID = sessionRegistry.liveContextIDs.first(where: { SessionAgent(contextID: $0) == agent })
+        else { return }
+        cancelRecording(targeting: contextID)
+    }
+
+    /// RR-634: the chat's Start button starts the selected agent the way its
+    /// tab does: a stopped tab starts again, resuming its conversation.
+    func startChatAgent() {
+        let agent = terminalPanelAgent
+        if pmTabIDs.contains(activeContext.id) {
+            _ = selectPMTab(activeContext.id)
+        } else if !openPMTab(agent: agent) {
+            _ = newSession(agent: agent)
+        }
     }
 
     /// RR-534: the bridge asks for an agent that a phone message is addressed

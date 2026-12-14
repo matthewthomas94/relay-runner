@@ -275,22 +275,11 @@ final class ProgramBoardStatusTests: XCTestCase {
         )
         let card = String(contents[cardStart.lowerBound..<cardEnd.lowerBound])
 
-        // Exactly one Start/End control, in the Done column header; the top
-        // row keeps only the update button, and neither project rows nor the terminal
-        // have one.
-        XCTAssertEqual(contents.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
-        // The terminal's empty state repeats the same control under its copy.
+        // The Workspace has no Start/End control (user, 2026-12-14): only the
+        // Terminal page's empty state has one, under its copy.
+        XCTAssertEqual(contents.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 0)
         XCTAssertEqual(terminal.components(separatedBy: "ProgramSessionPrimaryButton(").count - 1, 1)
         XCTAssertFalse(contents.contains("workspaceTerminalSessionAction"))
-        let clock = try XCTUnwrap(contents.range(of: "WorkspaceMenuBarUpdateButton("))
-        let row = String(contents[clock.lowerBound...]).components(separatedBy: ".zIndex(2)")[0]
-        XCTAssertFalse(row.contains("ProgramSessionPrimaryButton("))
-        let control = try XCTUnwrap(contents.range(of: "ProgramSessionPrimaryButton("))
-        XCTAssertLessThan(cardEnd.lowerBound, control.lowerBound)
-        let header = String(contents[cardEnd.lowerBound..<control.lowerBound])
-        XCTAssertTrue(header.contains("if lane == .done, let sessionControl {"))
-        XCTAssertTrue(contents.contains("sessionControl: lane == .done ? sessionControl : nil"))
-        XCTAssertTrue(contents.contains("action: .resolve(hasActiveSession: model.hasActiveSession,"))
         XCTAssertFalse(card.contains("ProgramSessionToolbarPresentation"))
         XCTAssertFalse(card.contains("onStartSession"))
         XCTAssertFalse(contents.contains("onStartProjectSession"))
@@ -1791,7 +1780,10 @@ final class ProgramBoardStatusTests: XCTestCase {
         XCTAssertNil(model.noteBodyModal, "Reopening a note does not reopen View note")
     }
 
-    func testNoteDetailShowsTheSummaryUnderItsTitleAndOneScrollView() throws {
+    /// RR-639: the open note's card shows its summary in full under the
+    /// title, scrolling only inside the header, and has no View note, Reveal
+    /// or summary retry.
+    func testNoteCardShowsTheWholeSummaryUnderItsTitleAndOnlyThreeActions() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift")
@@ -1800,11 +1792,13 @@ final class ProgramBoardStatusTests: XCTestCase {
         let end = try XCTUnwrap(board.range(of: "/// Everything that inserts or removes a control", range: start.upperBound..<board.endIndex))
         let panel = String(board[start.upperBound..<end.lowerBound])
         XCTAssertFalse(panel.contains("\"Summary\""), "No separate Summary heading")
-        XCTAssertFalse(panel.contains("ScrollView"), "The chat is the pane's only scroll view")
-        XCTAssertTrue(panel.contains("title: \"View note\""))
+        XCTAssertFalse(panel.contains("lineLimit(Self."), "The summary has no line limit")
+        for removed in ["\"View note\"", "\"Reveal\"", "\"Retry summary\"", "activateFileViewerSelecting"] {
+            XCTAssertFalse(panel.contains(removed), "\(removed) is gone from the open note")
+        }
         let title = try XCTUnwrap(panel.range(of: "RelaySwap(detail.item.title"))
         let summary = try XCTUnwrap(panel.range(of: "metadata?.summary"))
-        let actions = try XCTUnwrap(panel.range(of: "ProgramDetailActionButton("))
+        let actions = try XCTUnwrap(panel.range(of: "ProgramNoteAction.actions("))
         XCTAssertTrue(title.lowerBound < summary.lowerBound && summary.lowerBound < actions.lowerBound,
                       "The summary sits directly under the title, above the actions")
     }

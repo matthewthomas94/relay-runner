@@ -13,7 +13,7 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Equatable {
         switch self {
         case .work: return "Workspace"
         case .notes: return "Notetaker"
-        case .terminal: return "Terminal"
+        case .terminal: return "Agents"
         case .systemSettings: return "Settings"
         }
     }

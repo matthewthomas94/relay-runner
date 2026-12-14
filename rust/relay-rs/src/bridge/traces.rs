@@ -127,7 +127,15 @@ pub fn emit_orchestration_trace(
         return false;
     };
     store::notify_state("working", payload.clone());
-    if let Some(messenger) = bridge.messenger()
+    // RR-637: progress for a command whose final is already waiting for the
+    // turn's end, or spoken, stays on the notch and is not spoken.
+    let final_pending = matches!(kind, "progress" | "reasoning-summary")
+        && relay_command.is_some_and(|command| {
+            replies::foreground_reply_held(Some(command))
+                || replies::foreground_reply_delivered(Some(command))
+        });
+    if !final_pending
+        && let Some(messenger) = bridge.messenger()
         && let Some(Value::Dict(trace_event)) = payload.get("trace_event")
     {
         messenger.submit_trace(trace_event.clone());

@@ -26,7 +26,7 @@ struct RelayAppWorkspaceWindow: Equatable {
     }
 
     var state: State = .closed
-    /// The selected tab while it is open: work, terminal, notes or settings.
+    /// The selected tab while it is open: work, agents, notes or settings.
     var tab: String?
 
     var json: [String: Any] {
@@ -404,7 +404,7 @@ final class RelayAppCommands {
         switch name {
         case "workspace": destination = .workspace
         case "notetaker": destination = .notetaker
-        case "terminal": destination = .terminal
+        case "agents", "terminal": destination = .terminal
         case "settings":
             destination = .settings(try page.map { page in
                 guard let category = Self.settingsPages[page] else {
@@ -413,13 +413,13 @@ final class RelayAppCommands {
                 return category
             })
         default:
-            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, terminal, settings.")
+            throw RelayAppCommandError("Unknown destination '\(name)'. Destinations: workspace, notetaker, agents, settings.")
         }
         if page != nil, name != "settings" {
             throw RelayAppCommandError("settings_page applies only to destination settings.")
         }
         if let reason = host.navigate(destination) { throw RelayAppCommandError(reason) }
-        var result: [String: Any] = ["opened": name]
+        var result: [String: Any] = ["opened": name == "terminal" ? "agents" : name]
         if let page { result["settings_page"] = page }
         return result
     }

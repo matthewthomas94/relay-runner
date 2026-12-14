@@ -334,6 +334,7 @@ extension RelayTerminalView {
 
     /// New output may be the CLI redrawing its prompt after a press.
     func providerOutputDidArrive() {
+        scheduleInputChromeMeasure()
         guard promptSelection != nil else { return }
         let soon = Date().addingTimeInterval(0.04)
         if let scheduled = promptSelectionCheckDate, scheduled <= soon { return }
@@ -504,7 +505,60 @@ extension RelayTerminalView {
         ))
     }
 
-    private var isShowingLatestOutput: Bool { !canScroll || scrollPosition >= 1 }
+    var isShowingLatestOutput: Bool { !canScroll || scrollPosition >= 1 }
+
+    /// RR-556: whether the hosted CLI's own prompt box is what the screen
+    /// shows at the cursor. False while something else has taken its place,
+    /// such as an approval prompt, a question or a picker; nil before the
+    /// provider is known.
+    var providerPromptIsOnScreen: Bool? {
+        guard promptStyle != nil else { return nil }
+        return readPromptLayout() != nil
+    }
+
+    /// RR-636: the screen as the provider drew it, for the chat's prompt
+    /// cards; nil while scrolled back, when the rows shown are history.
+    func readPromptScreen() -> AgentPromptScreen? {
+        guard isShowingLatestOutput else { return nil }
+        let terminal = getTerminal()
+        var rows: [String] = []
+        var inverse: [Int: [Range<Int>]] = [:]
+        rows.reserveCapacity(terminal.rows)
+        for row in 0..<terminal.rows {
+            var text = ""
+            var count = 0
+            var start: Int?
+            for col in 0..<terminal.cols {
+                guard let data = terminal.getCharData(col: col, row: row) else {
+                    text.append(" ")
+                    count += 1
+                    continue
+                }
+                if data.width == 0 { continue }
+                let character = terminal.getCharacter(for: data)
+                let reversed = data.attribute.style.contains(.inverse)
+                if reversed, start == nil { start = count }
+                if !reversed, let begin = start {
+                    inverse[row, default: []].append(begin..<count)
+                    start = nil
+                }
+                text.append(character == "\0" ? " " : character)
+                count += 1
+            }
+            if let begin = start { inverse[row, default: []].append(begin..<count) }
+            rows.append(text)
+        }
+        let cursor = terminal.getCursorLocation()
+        return AgentPromptScreen(rows: rows, cursor: .init(col: cursor.x, row: cursor.y), inverse: inverse)
+    }
+
+    /// RR-636: keys that answer a provider's prompt, written as the person's
+    /// own presses. They pick an option rather than type into the input box,
+    /// so voice delivery's draft tracking leaves them out, as it does the
+    /// navigation shortcuts.
+    func sendPromptAnswerKeys(_ keys: [UInt8]) {
+        sendNavigationShortcut(keys)
+    }
 
     private func readPromptLayout() -> RelayPromptLayout? {
         guard let promptStyle else { return nil }
@@ -527,7 +581,7 @@ extension RelayTerminalView {
             && layout.isShown(cols: terminal.cols, cell: promptCell)
     }
 
-    private func promptCell(col: Int, row: Int) -> RelayPromptLayout.Cell? {
+    func promptCell(col: Int, row: Int) -> RelayPromptLayout.Cell? {
         let terminal = getTerminal()
         guard let data = terminal.getCharData(col: col, row: row) else { return nil }
         return .init(

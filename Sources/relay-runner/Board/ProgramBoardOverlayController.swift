@@ -327,6 +327,12 @@ final class ProgramBoardOverlayController {
         noteCaptureSnapshotProvider = provider
     }
 
+    /// RR-639: the Notes chats' mics dictate through the Agents chat's model,
+    /// so there is one dictation at a time.
+    func setChatDictation(_ chat: AgentChatModel) {
+        model.chatDictation = chat
+    }
+
     func setRequiresConfirmedProjectProvider(_ provider: @escaping () -> Bool) {
         requiresConfirmedProjectProvider = provider
     }
@@ -1005,7 +1011,6 @@ final class ProgramBoardOverlayController {
                 onNoteOpen: { [weak self] note in self?.openNote(note) },
                 onNoteClose: { [weak self] in self?.closeNote() },
                 onNoteDelete: { [weak self] note in self?.deleteNote(note) },
-                onNoteMetadataRetry: { [weak self] note in self?.retryNoteMetadata(note) },
                 onNoteRecovery: { [weak self] resolution, transcriptionModel in
                     self?.resolveSelectedNoteRecovery(resolution, transcriptionModel: transcriptionModel)
                 },
@@ -1400,7 +1405,7 @@ final class ProgramBoardOverlayController {
     /// RR-609: where the window is and which tab it shows, for Relay App.
     var relayAppWindow: RelayAppWorkspaceWindow {
         guard isVisible, let panel else { return .init() }
-        let tab = lastSelectedTab == .systemSettings ? "settings" : lastSelectedTab.rawValue
+        let tab = lastSelectedTab == .systemSettings ? "settings" : (lastSelectedTab == .terminal ? "agents" : lastSelectedTab.rawValue)
         return .init(state: panel.presentation == .detached ? .detached : .docked, tab: tab)
     }
 
@@ -1674,24 +1679,6 @@ final class ProgramBoardOverlayController {
         model.noteCaptureSnapshot = noteCaptureSnapshotProvider()
     }
 
-    private func retryNoteMetadata(_ item: ProgramBoardNoteItem) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let response = try await OrchestratorClient.retryProjectNoteMetadata(
-                    item.card.noteID, repoPath: item.projectPath,
-                    projectScopeToken: GlobalNoteStore.requestPath(item.projectPath).isEmpty ? nil : self.projectScopeTokenProvider(item.projectPath)
-                )
-                self.model.finishNoteDetail(response, for: item)
-                await self.model.refreshNotes()
-            } catch {
-                if self.model.selectedNoteDetail?.item.id == item.id {
-                    self.model.selectedNoteDetail?.errorMessage = "Summary retry unavailable. Your transcript is saved."
-                }
-            }
-        }
-    }
-
     private func deleteNote(_ item: ProgramBoardNoteItem) {
         guard item.card.recordingState == .completed else { return }
         Task { @MainActor [weak self] in
@@ -1814,6 +1801,18 @@ final class ProgramBoardOverlayController {
             }
             completion(urls)
             _ = self.resumeAfterExternalWindow(initialTab: self.lastSelectedTab)
+        }
+    }
+
+    /// RR-556: the Workspace chat's attach button. The Workspace steps aside
+    /// for the file panel and comes back on the tab it was showing.
+    func chooseChatAttachments(completion: @escaping ([URL]) -> Void) {
+        suspendForExternalWindowAnimated { [weak self] in
+            let urls = WorkspaceDirectoryPicker.runAppKitFilePanel(
+                message: "Choose files to send with your message."
+            )
+            completion(urls)
+            if let self { _ = self.resumeAfterExternalWindow(initialTab: self.lastSelectedTab) }
         }
     }
 

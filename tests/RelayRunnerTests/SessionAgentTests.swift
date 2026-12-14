@@ -86,11 +86,8 @@ final class SessionAgentTests: XCTestCase {
         XCTAssertEqual(started, [.george])
     }
 
-    /// The Workspace Done column and the Terminal empty state build the same control.
-    func testBothStartButtonsUseTheAgentMenu() throws {
-        let board = try String(contentsOf: root.appendingPathComponent("Sources/relay-runner/Board/ProgramBoardOverlayView.swift"), encoding: .utf8)
-        XCTAssertTrue(board.contains("action: .resolve(hasActiveSession: model.hasActiveSession,\n                                                 end: onEndSession, start: onStartSession)"))
-        XCTAssertTrue(board.contains("let onStartSession: (SessionAgent) -> Void"))
+    /// The Terminal empty state's Start button uses the agent menu.
+    func testTerminalStartButtonUsesTheAgentMenu() throws {
         let terminal = try String(contentsOf: root.appendingPathComponent("Sources/relay-runner/Terminal/EmbeddedTerminal.swift"), encoding: .utf8)
         XCTAssertTrue(terminal.contains("action: .resolve(hasActiveSession: appState.hasActiveSession,"))
         XCTAssertTrue(terminal.contains("start: { _ = appState.newSession(agent: $0) })"))

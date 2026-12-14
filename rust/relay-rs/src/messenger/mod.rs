@@ -221,6 +221,36 @@ mod tests {
         }
     }
 
+    /// RR-637: a handoff names the subject and promises or guesses nothing,
+    /// with the over-promise and guessed-fact cases as worked examples.
+    #[test]
+    fn a_handoff_promises_nothing_and_guesses_nothing() {
+        let flat = MESSENGER_SYSTEM_PROMPT
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for rule in [
+            "A handoff names what is being looked at, in the user's words, and nothing else.",
+            "It never promises later steps or outcomes",
+            "never states a fact you cannot know, such as what a design, file, board, or screen currently shows",
+            // The over-promise (command 150): later steps the PM had not decided.
+            "Wrong: \"Dropping the white borders, then ticketing and dispatching all the chat work in parallel.\"",
+            "Right: \"Looking at the white option borders and the chat work.\"",
+            // The guessed fact (command 146): the opposite of the request.
+            "Wrong: \"Removing history and moving the workspace tabs out of the center.\"",
+            "Right: \"Looking at moving the workspace tabs to the side.\"",
+        ] {
+            assert!(flat.contains(rule), "missing: {rule}");
+        }
+        // Every right handoff is itself free of promises of later steps.
+        for right in flat.split("Right: \"").skip(1) {
+            let handoff = right.split('"').next().unwrap();
+            for promise in [" then ", "ticketing", "dispatching", "Removing"] {
+                assert!(!handoff.contains(promise), "{handoff}");
+            }
+        }
+    }
+
     #[test]
     fn the_prompt_names_the_session_agent_when_known() {
         assert_eq!(prompt_for_agent(None), MESSENGER_SYSTEM_PROMPT);
