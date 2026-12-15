@@ -328,6 +328,11 @@ final class AgentChatModel {
         // free-text answer.
         if let card = promptCards[agent], files.isEmpty {
             guard !card.isSending else { return false }
+            // A picker takes typing only as its search; a message waits until it closes.
+            if let picker = card.prompt.picker, !picker.searchable {
+                promptCards[agent]?.notice = "Pick from the list or close it first."
+                return false
+            }
             drafts[agent] = ""
             if card.prompt.permission != nil {
                 answerPrompt(.deny, for: agent, insteadMessage: text)
@@ -624,6 +629,8 @@ final class AgentChatModel {
                 promptCards[agent]?.prompt = prompt
             case .closed(let prompt):
                 promptCards[agent] = nil
+                // A list closed in the terminal, such as /model left with Escape, leaves no row.
+                guard prompt.picker == nil else { continue }
                 let record = AgentPromptRecord.terminalAnswer(prompt, screen: session.screen)
                 apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
             }

@@ -291,6 +291,9 @@ struct AgentChatPanel: View {
             } else {
                 return false
             }
+        case .picker(let picker):
+            guard picker.options.contains(where: { $0.position == digit }) else { return false }
+            model.answerPrompt(.choose(digit), for: agent)
         }
         return true
     }
