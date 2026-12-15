@@ -1,0 +1,96 @@
+import XCTest
+@testable import relay_runner
+
+/// The chat lists the agent's commands and skills as `/` is typed, as
+/// Claude Code's TUI does.
+final class AgentChatCommandsTests: XCTestCase {
+    private var home: URL!
+    private var project: URL!
+
+    override func setUpWithError() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        home = root.appendingPathComponent("home", isDirectory: true)
+        project = root.appendingPathComponent("project", isDirectory: true)
+        try write("---\nname: figma-use\ndescription: \"Use Figma's plugin API\"\n---\n# Body", to: "home/.claude/skills/figma-use/SKILL.md")
+        try write("# Status report\n\nStart the dev server and report.", to: "home/.claude/commands/status-report.md")
+        try write("---\ndescription: Deploy the site\n---\nSteps", to: "home/.claude/commands/ops/deploy.md")
+        try write("---\ndescription: The project's own release\n---\n", to: "project/.claude/commands/release.md")
+        try write("---\ndescription: The user's release\n---\n", to: "home/.claude/commands/release.md")
+        let plugin = root.appendingPathComponent("plugin", isDirectory: true)
+        try write("---\ndescription: Look up symbols\n---\n", to: "plugin/skills/lookup/SKILL.md")
+        let installed = #"{"version":2,"plugins":{"swift-lsp@claude-plugins-official":[{"installPath":"\#(plugin.path)"}]}}"#
+        try write(installed, to: "home/.claude/plugins/installed_plugins.json")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: home.deletingLastPathComponent())
+    }
+
+    private func write(_ text: String, to path: String) throws {
+        let url = home.deletingLastPathComponent().appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func claude() -> [AgentChatCommand] {
+        AgentChatCommandCatalog.commands(provider: .claude, workingDirectory: project.path, home: home)
+    }
+
+    func testClaudeListsItsOwnCommandsThenSkillsCommandsAndPlugins() throws {
+        let commands = claude()
+        let byName = Dictionary(commands.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        XCTAssertEqual(byName["compact"]?.kind, .builtIn)
+        XCTAssertEqual(byName["figma-use"], AgentChatCommand(trigger: "/", name: "figma-use",
+                                                             detail: "Use Figma's plugin API", kind: .skill))
+        XCTAssertEqual(byName["status-report"]?.detail, "Start the dev server and report.")
+        XCTAssertEqual(byName["ops:deploy"]?.detail, "Deploy the site")
+        XCTAssertEqual(byName["swift-lsp:lookup"]?.detail, "Look up symbols")
+        // The project's command of a name comes before the user's.
+        XCTAssertEqual(commands.filter { $0.name == "release" }.map(\.detail), ["The project's own release"])
+        XCTAssertTrue(commands.allSatisfy { $0.trigger == "/" })
+    }
+
+    func testSlashOnlyOpensTheListAsTheMessagesFirstWord() throws {
+        XCTAssertEqual(AgentChatCommandQuery(draft: "/", provider: .claude)?.prefix, "")
+        XCTAssertEqual(AgentChatCommandQuery(draft: "/fig", provider: .claude)?.prefix, "fig")
+        XCTAssertNil(AgentChatCommandQuery(draft: "/figma-use ", provider: .claude), "a space ends the name")
+        XCTAssertNil(AgentChatCommandQuery(draft: "see /tmp", provider: .claude), "a path mid-message")
+        XCTAssertNil(AgentChatCommandQuery(draft: "$skill", provider: .claude), "$ is Codex's")
+        XCTAssertNil(AgentChatCommandQuery(draft: "", provider: .claude))
+    }
+
+    func testMatchesStartWithTheTypedNameThenContainIt() throws {
+        let commands = claude()
+        let query = try XCTUnwrap(AgentChatCommandQuery(draft: "/re", provider: .claude))
+        let names = AgentChatCommandCatalog.matches(query, in: commands).map(\.name)
+        XCTAssertEqual(Array(names.prefix(4)), ["release-notes", "resume", "review", "rewind"])
+        XCTAssertTrue(names.contains("release"))
+        XCTAssertTrue(names.contains("status-report"), "contains 're'")
+        XCTAssertLessThan(names.firstIndex(of: "release")!, names.firstIndex(of: "status-report")!)
+        XCTAssertEqual(AgentChatCommandCatalog.matches(query, in: commands, limit: 3).count, 3)
+    }
+
+    func testCompletingReplacesTheTypedNameAndLeavesASpace() throws {
+        let query = try XCTUnwrap(AgentChatCommandQuery(draft: "/fig", provider: .claude))
+        let skill = AgentChatCommand(trigger: "/", name: "figma-use", detail: "", kind: .skill)
+        XCTAssertEqual(query.complete("/fig", with: skill), "/figma-use ")
+    }
+
+    func testFrontMatterAndFirstLine() {
+        XCTAssertEqual(AgentChatCommandCatalog.frontMatter("---\nname: a\ndescription: 'b: c'\n---\nx"),
+                       ["name": "a", "description": "b: c"])
+        XCTAssertEqual(AgentChatCommandCatalog.frontMatter("no front matter"), [:])
+        XCTAssertEqual(AgentChatCommandCatalog.firstLine("---\nname: a\n---\n\n# Title\nThe line."), "The line.")
+    }
+
+    func testTheListIsReadOnceThenKeptBriefly() throws {
+        var list = AgentChatCommandList()
+        let start = Date()
+        list.loadIfStale(provider: .claude, workingDirectory: nil, now: start)
+        let first = list.all.count
+        XCTAssertGreaterThan(first, 0)
+        list.dismiss("/x")
+        XCTAssertTrue(list.isDismissed("/x"))
+        XCTAssertFalse(list.isDismissed("/xy"), "typing on opens it again")
+    }
+}

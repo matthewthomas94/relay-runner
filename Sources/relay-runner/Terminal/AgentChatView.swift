@@ -41,12 +41,16 @@ struct AgentChatPanel: View {
     /// RR-634: drops the message the Mac is recording for this agent.
     var cancelRecording: () -> Void = {}
     var switchToTerminal: () -> Void = {}
+    /// The CLI the agent runs, whose commands and skills `/` and `$` list.
+    var provider: GeneralConfig.AgentProvider = .claude
 
     /// Whether the feed follows its newest row; a test passes its own to read it.
     @State var follow = AgentChatFollowState()
 
     @FocusState private var composerFocused: Bool
     @State private var pasteMonitor: Any?
+    /// The commands and skills `/` and `$` list, read when first typed.
+    @State private var commands = AgentChatCommandList()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let bottomID = "agent-chat-bottom"
@@ -74,6 +78,14 @@ struct AgentChatPanel: View {
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: need)
             composer
+                // The list rises over the feed from the box's top edge.
+                .overlay(alignment: .top) {
+                    ZStack(alignment: .bottom) { commandList }
+                        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+                        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: commandMatches.map(\.id))
+                }
+                .zIndex(1)
                 .padding(.top, 10)
         }
         .padding(.horizontal, AgentChatLayout.sideInset)
@@ -105,6 +117,7 @@ struct AgentChatPanel: View {
             model.stopDictation()
         }
         .onChange(of: focusRequest) { _, _ in composerFocused = true }
+        .onChange(of: draft) { _, _ in loadCommandsIfNeeded() }
         .onChange(of: canMessage) { _, _ in installPasteMonitor() }
         .onChange(of: agent) { _, _ in
             // The words heard so far stay in the previous agent's box.
@@ -341,6 +354,7 @@ struct AgentChatPanel: View {
             toggleMic: { model.toggleDictation(for: agent, selection: $0) },
             stopDictation: model.stopDictation,
             keyPress: pickWithNumberKey,
+            commandKey: commandKey,
             leading: {
                 Button {
                     chooseFiles { urls in model.attach(urls, to: agent) }
@@ -372,6 +386,70 @@ struct AgentChatPanel: View {
         )
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: files.map(\.id))
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: screen.face == nil)
+    }
+
+    // MARK: Commands
+
+    private var commandQuery: AgentChatCommandQuery? {
+        guard canMessage, !commands.isDismissed(draft) else { return nil }
+        return AgentChatCommandQuery(draft: draft, provider: provider)
+    }
+
+    private var commandMatches: [AgentChatCommand] {
+        guard let commandQuery else { return [] }
+        return AgentChatCommandCatalog.matches(commandQuery, in: commands.all)
+    }
+
+    /// The list over the box while a command is being typed.
+    @ViewBuilder
+    private var commandList: some View {
+        let matches = commandMatches
+        if !matches.isEmpty {
+            AgentChatCommandMenu(commands: matches, selected: min(commands.selected, matches.count - 1)) {
+                complete(with: $0)
+            }
+            .transition(.relayElement)
+        }
+    }
+
+    /// Up and Down move through the list, Tab and Return complete the
+    /// highlighted command, Escape closes the list. Return sends instead
+    /// once the whole name is typed.
+    private func commandKey(_ key: KeyEquivalent) -> Bool {
+        let matches = commandMatches
+        guard let commandQuery, !matches.isEmpty else { return false }
+        let selected = min(commands.selected, matches.count - 1)
+        switch key {
+        case .upArrow:
+            commands.selected = (selected - 1 + matches.count) % matches.count
+        case .downArrow:
+            commands.selected = (selected + 1) % matches.count
+        case .tab:
+            complete(with: matches[selected])
+        case .return:
+            guard matches[selected].name != commandQuery.prefix else { return false }
+            complete(with: matches[selected])
+        case .escape:
+            commands.dismiss(draft)
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func complete(with command: AgentChatCommand) {
+        guard let commandQuery else { return }
+        model.drafts[agent] = commandQuery.complete(draft, with: command)
+        commands.selected = 0
+        composerFocused = true
+    }
+
+    private func loadCommandsIfNeeded() {
+        guard AgentChatCommandQuery(draft: draft, provider: provider) != nil else {
+            commands.selected = 0
+            return
+        }
+        commands.loadIfStale(provider: provider, workingDirectory: workingDirectory)
     }
 
     /// RR-634: the playback control's action for its face.
@@ -760,6 +838,67 @@ private struct AgentChatPreparingSpinner: View {
                 .rotationEffect(.degrees(turn * 360))
         }
         .frame(width: SecondaryIconButtonStyle.iconSize - 4, height: SecondaryIconButtonStyle.iconSize - 4)
+    }
+}
+
+/// The commands and skills matching what is typed after `/` or `$`, over
+/// the text box, as the TUI lists them (user, 2026-12-15). The highlighted
+/// row is the one Tab and Return complete; a click completes any row.
+struct AgentChatCommandMenu: View {
+    let commands: [AgentChatCommand]
+    let selected: Int
+    let choose: (AgentChatCommand) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
+                AgentChatCommandRow(command: command, isSelected: index == selected) { choose(command) }
+            }
+        }
+        .padding(6)
+        .background(BoardDarkSurfaceBackground(cornerRadius: 12, fill: BoardDarkSurfaceStyle.cardFill, floating: true))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Commands")
+    }
+}
+
+private struct AgentChatCommandRow: View {
+    let command: AgentChatCommand
+    let isSelected: Bool
+    let choose: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 12) {
+                Text(command.invocation)
+                    .font(AppTypography.font(.label, size: 13))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(command.detail)
+                    .font(AppTypography.font(.supporting))
+                    .foregroundStyle(ProgramBoardStyle.mutedText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
+                    .opacity(isSelected ? 1 : (isHovered ? 0.6 : 0))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .animation(RelayMotion.hover, value: isSelected)
+        .accessibilityLabel(command.invocation)
+        .accessibilityValue(command.detail)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

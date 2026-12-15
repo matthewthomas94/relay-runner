@@ -1,0 +1,269 @@
+import Foundation
+
+/// A command or skill the agent's CLI takes, as the chat previews it while
+/// the user types `/` (both CLIs) or `$` (Codex skills), the way the TUI's
+/// own menus do (user, 2026-12-15).
+struct AgentChatCommand: Equatable, Identifiable {
+    enum Kind: Equatable { case builtIn, command, skill }
+
+    /// `/` or `$`.
+    let trigger: Character
+    /// The name after the trigger, such as `compact` or `figma:figma-use`.
+    let name: String
+    let detail: String
+    let kind: Kind
+
+    var id: String { "\(trigger)\(name)" }
+    var invocation: String { "\(trigger)\(name)" }
+}
+
+/// The word being typed that names a command: `/` only as the message's
+/// first word, as both CLIs read it; `$` as any word, for a Codex skill.
+struct AgentChatCommandQuery: Equatable {
+    let trigger: Character
+    let prefix: String
+    /// Where the word starts in the draft.
+    let start: String.Index
+
+    init?(draft: String, provider: GeneralConfig.AgentProvider) {
+        let wordStart = draft.lastIndex(where: { $0.isWhitespace }).map { draft.index(after: $0) } ?? draft.startIndex
+        guard wordStart < draft.endIndex else { return nil }
+        let trigger = draft[wordStart]
+        switch trigger {
+        case "/":
+            guard wordStart == draft.startIndex else { return nil }
+        case "$":
+            guard provider == .codex else { return nil }
+        default:
+            return nil
+        }
+        self.trigger = trigger
+        prefix = String(draft[draft.index(after: wordStart)...])
+        start = wordStart
+    }
+
+    /// The draft with the word replaced by `command` and a space after it.
+    func complete(_ draft: String, with command: AgentChatCommand) -> String {
+        String(draft[..<start]) + command.invocation + " "
+    }
+}
+
+enum AgentChatCommandCatalog {
+    /// The commands `provider` takes in `workingDirectory`: its own, then the
+    /// user's and the project's commands and skills, then installed plugins'.
+    static func commands(provider: GeneralConfig.AgentProvider, workingDirectory: String?,
+                         home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [AgentChatCommand] {
+        let project = workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        var found: [AgentChatCommand]
+        switch provider {
+        case .claude:
+            found = claudeBuiltIns
+            for root in [project?.appendingPathComponent(".claude"), home.appendingPathComponent(".claude")] {
+                guard let root else { continue }
+                found += commandFiles(in: root.appendingPathComponent("commands"), trigger: "/")
+                found += skills(in: root.appendingPathComponent("skills"), trigger: "/")
+            }
+            for plugin in claudePlugins(home: home) {
+                found += commandFiles(in: plugin.path.appendingPathComponent("commands"), trigger: "/", namespace: plugin.name)
+                found += skills(in: plugin.path.appendingPathComponent("skills"), trigger: "/", namespace: plugin.name)
+            }
+        case .codex:
+            found = codexBuiltIns
+            found += commandFiles(in: home.appendingPathComponent(".codex/prompts"), trigger: "/", namespace: "prompts")
+            for root in [project?.appendingPathComponent(".agents/skills"), project?.appendingPathComponent(".codex/skills"),
+                         home.appendingPathComponent(".agents/skills"), home.appendingPathComponent(".codex/skills")] {
+                guard let root else { continue }
+                found += skills(in: root, trigger: "$")
+            }
+        }
+        // The first of a name wins: built in, then the project's, then the user's.
+        var seen = Set<String>()
+        return found.filter { seen.insert($0.id).inserted }
+    }
+
+    /// Those whose name starts with the prefix, then those containing it.
+    static func matches(_ query: AgentChatCommandQuery, in commands: [AgentChatCommand],
+                        limit: Int = 8) -> [AgentChatCommand] {
+        let prefix = query.prefix.lowercased()
+        let candidates = commands.filter { $0.trigger == query.trigger }
+        guard !prefix.isEmpty else { return Array(candidates.prefix(limit)) }
+        let starting = candidates.filter { $0.name.lowercased().hasPrefix(prefix) }
+        let containing = candidates.filter {
+            !$0.name.lowercased().hasPrefix(prefix) && $0.name.lowercased().contains(prefix)
+        }
+        return Array((starting + containing).prefix(limit))
+    }
+
+    // MARK: Reading
+
+    /// `<name>.md` files, and one folder down as `<folder>:<name>`.
+    static func commandFiles(in directory: URL, trigger: Character, namespace: String? = nil) -> [AgentChatCommand] {
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var found: [AgentChatCommand] = []
+        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            if entry.pathExtension == "md" {
+                let name = entry.deletingPathExtension().lastPathComponent
+                found.append(command(at: entry, name: qualified(name, namespace), trigger: trigger, kind: .command))
+            } else if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      let inner = try? manager.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil) {
+                for file in inner.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where file.pathExtension == "md" {
+                    let name = "\(entry.lastPathComponent):\(file.deletingPathExtension().lastPathComponent)"
+                    found.append(command(at: file, name: qualified(name, namespace), trigger: trigger, kind: .command))
+                }
+            }
+        }
+        return found
+    }
+
+    /// Each `<skill>/SKILL.md`, named by its folder unless its front matter names it.
+    static func skills(in directory: URL, trigger: Character, namespace: String? = nil) -> [AgentChatCommand] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).compactMap { folder in
+            let file = folder.appendingPathComponent("SKILL.md")
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            let front = frontMatter(text)
+            let name = front["name"].flatMap { $0.isEmpty ? nil : $0 } ?? folder.lastPathComponent
+            return AgentChatCommand(trigger: trigger, name: qualified(name, namespace),
+                                    detail: front["description"] ?? firstLine(text), kind: .skill)
+        }
+    }
+
+    private static func command(at file: URL, name: String, trigger: Character,
+                                kind: AgentChatCommand.Kind) -> AgentChatCommand {
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        return AgentChatCommand(trigger: trigger, name: name,
+                                detail: frontMatter(text)["description"] ?? firstLine(text), kind: kind)
+    }
+
+    private static func qualified(_ name: String, _ namespace: String?) -> String {
+        namespace.map { "\($0):\(name)" } ?? name
+    }
+
+    /// The `key: value` lines between a leading pair of `---` lines.
+    static func frontMatter(_ text: String) -> [String: String] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return [:] }
+        var values: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if line.trimmingCharacters(in: .whitespaces) == "---" { break }
+            guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" ") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            var value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if value.count >= 2, let first = value.first, first == "\"" || first == "'", value.last == first {
+                value = String(value.dropFirst().dropLast())
+            }
+            values[key] = value
+        }
+        return values
+    }
+
+    /// The first line of prose after any front matter, without a heading mark.
+    static func firstLine(_ text: String) -> String {
+        var lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") {
+            lines = Array(lines[(end + 1)...])
+        }
+        return lines.first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? ""
+    }
+
+    /// Installed Claude Code plugins: their names and folders.
+    static func claudePlugins(home: URL) -> [(name: String, path: URL)] {
+        let file = home.appendingPathComponent(".claude/plugins/installed_plugins.json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let plugins = json["plugins"] as? [String: Any] else { return [] }
+        return plugins.keys.sorted().compactMap { key in
+            guard let installs = plugins[key] as? [[String: Any]],
+                  let path = installs.first?["installPath"] as? String else { return nil }
+            let name = key.split(separator: "@").first.map(String.init) ?? key
+            return (name, URL(fileURLWithPath: path, isDirectory: true))
+        }
+    }
+
+    // MARK: Built in
+
+    private static func builtIn(_ trigger: Character, _ pairs: [(String, String)]) -> [AgentChatCommand] {
+        pairs.map { AgentChatCommand(trigger: trigger, name: $0.0, detail: $0.1, kind: .builtIn) }
+    }
+
+    /// Claude Code's own commands.
+    static let claudeBuiltIns = builtIn("/", [
+        ("add-dir", "Add a working directory"),
+        ("agents", "Manage subagents"),
+        ("bug", "Report a bug"),
+        ("clear", "Clear the conversation"),
+        ("compact", "Compact the conversation, with optional focus instructions"),
+        ("config", "Open settings"),
+        ("context", "Show what is using the context window"),
+        ("cost", "Show token usage"),
+        ("doctor", "Check the Claude Code installation"),
+        ("export", "Export the conversation"),
+        ("help", "Show help"),
+        ("hooks", "Manage hooks"),
+        ("init", "Write a CLAUDE.md for the project"),
+        ("login", "Sign in"),
+        ("logout", "Sign out"),
+        ("mcp", "Manage MCP servers"),
+        ("memory", "Edit CLAUDE.md memory files"),
+        ("model", "Choose the model"),
+        ("permissions", "View or change permissions"),
+        ("plugin", "Manage plugins"),
+        ("pr-comments", "Show a pull request's comments"),
+        ("release-notes", "Show release notes"),
+        ("resume", "Resume a conversation"),
+        ("review", "Review a pull request"),
+        ("rewind", "Rewind the conversation or code"),
+        ("security-review", "Review the pending changes for security"),
+        ("status", "Show version, model, account and connectivity"),
+        ("todos", "List the current to-dos"),
+        ("usage", "Show plan usage limits"),
+    ])
+
+    /// Codex's own commands.
+    static let codexBuiltIns = builtIn("/", [
+        ("approvals", "Choose what Codex can do without asking"),
+        ("compact", "Summarise the conversation to free context"),
+        ("diff", "Show the git diff, including untracked files"),
+        ("init", "Write an AGENTS.md for the project"),
+        ("logout", "Sign out"),
+        ("mcp", "List the configured MCP tools"),
+        ("mention", "Mention a file"),
+        ("model", "Choose the model and reasoning effort"),
+        ("new", "Start a new conversation"),
+        ("review", "Review the current changes"),
+        ("status", "Show the session's configuration and token usage"),
+        ("undo", "Undo the last turn's changes"),
+    ])
+}
+
+/// The chat's read of the agent's commands, kept briefly so typing does not
+/// read the folders on every key, and the list's highlighted row.
+struct AgentChatCommandList {
+    private(set) var all: [AgentChatCommand] = []
+    var selected = 0
+    private var loaded: (key: String, at: Date)?
+    /// The draft Escape closed the list on; it stays closed until the draft changes.
+    private var dismissedDraft: String?
+
+    /// How long a read stands before a newly typed `/` or `$` reads again.
+    static let freshFor: TimeInterval = 30
+
+    mutating func loadIfStale(provider: GeneralConfig.AgentProvider, workingDirectory: String?, now: Date = Date()) {
+        let key = "\(provider.rawValue)|\(workingDirectory ?? "")"
+        if let loaded, loaded.key == key, now.timeIntervalSince(loaded.at) < Self.freshFor { return }
+        all = AgentChatCommandCatalog.commands(provider: provider, workingDirectory: workingDirectory)
+        loaded = (key, now)
+    }
+
+    func isDismissed(_ draft: String) -> Bool { dismissedDraft == draft }
+
+    mutating func dismiss(_ draft: String) {
+        dismissedDraft = draft
+        selected = 0
+    }
+}
