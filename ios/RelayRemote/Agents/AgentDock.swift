@@ -24,8 +24,9 @@ struct DockAttachment: Identifiable, Equatable {
     var isUploading: Bool { path == nil && failure == nil }
 }
 
-/// Where the attach button picks from.
-enum AttachSource { case photos, files }
+/// Where the attach button picks from. `paste` takes what was copied:
+/// images attach, text goes into the box.
+enum AttachSource { case paste, photos, files }
 
 /// The dock from screens 21–25 (Figma Final, user 2026-11-27): one glass
 /// message panel holding the agent tabs, a text box whose Send button is the
@@ -276,6 +277,7 @@ struct AgentDock: View {
             ZStack {
                 if showsAttach {
                     Menu {
+                        Button { onAttach(.paste) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
                         Button { onAttach(.photos) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
                         Button { onAttach(.files) } label: { Label("Choose File", systemImage: "folder") }
                     } label: {
@@ -285,7 +287,7 @@ struct AgentDock: View {
                         // to match the arrow (user, 2026-11-28).
                         sendFace(.paperclip, lit: true, iconColor: RelayColor.neutral10, strokeWidth: 1.25)
                     }
-                    .accessibilityLabel("Attach a photo or file")
+                    .accessibilityLabel("Paste, or attach a photo or file")
                     .transition(.relayDockSwap)
                 } else {
                     Button(action: sendIfPossible) {

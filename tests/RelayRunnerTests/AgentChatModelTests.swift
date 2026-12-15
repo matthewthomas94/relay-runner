@@ -66,6 +66,7 @@ final class AgentChatModelTests: XCTestCase {
         XCTAssertEqual(event(##"{"at":1000,"kind":"final","text":"# Done\n\nAll of it."}"##),
                        .finalMessage(text: "# Done\n\nAll of it.", date: date))
         XCTAssertNil(event(#"{"at":1000,"kind":"user","origin":"manual","text":"  "}"#))
+        XCTAssertNil(event(#"{"at":1000,"kind":"user","origin":"manual","text":"<task-notification>\n<task-id>b5kovb11q</task-id>\n</task-notification>"}"#))
         XCTAssertNil(event(#"{"kind":"other"}"#))
         XCTAssertNil(event("not json"))
     }

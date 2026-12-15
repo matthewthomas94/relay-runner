@@ -386,12 +386,17 @@ struct AgentChatPanel: View {
     }
 
     /// Command-V in the text box attaches copied files or a copied image;
-    /// plain text still pastes into the box.
+    /// plain text still pastes into the box. Command-Z and Shift-Command-Z
+    /// undo and redo in the box.
     private func installPasteMonitor() {
         // Reinstalled when the agent or its availability changes, so the
         // monitor never acts on a previous agent.
         if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
         pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if composerFocused, let editor = event.window?.firstResponder as? NSTextView,
+               AgentChatUndo.perform(event, in: editor) {
+                return nil
+            }
             guard composerFocused, canMessage, AgentChatPaste.isPaste(event),
                   let urls = AgentChatPaste.attachments(from: .general, imageDirectory: AgentChatPaste.standardDirectory)
             else { return event }

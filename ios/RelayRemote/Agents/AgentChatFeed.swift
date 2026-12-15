@@ -22,6 +22,10 @@ struct AgentChatFeed: View {
     /// Where the chat is scrolled to, to put it back when rows join above.
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var paging = Paging()
+    /// Scrolled up from the newest message, so "Jump to latest" shows.
+    @State private var isAway = false
+    /// A message arrived while scrolled up: the button says "New messages".
+    @State private var hasUnseen = false
     @Environment(\.scenePhase) private var scenePhase
 
     /// Kept out of view state: a change here must not redraw the chat.
@@ -55,6 +59,15 @@ struct AgentChatFeed: View {
     /// 2026-11-28).
     static let headerFade: CGFloat = 170
     static let bottomFade: CGFloat = 24
+    /// How far up from the newest message the chat counts as scrolled away,
+    /// as on the Mac's chat.
+    static let awayDistance: CGFloat = 48
+
+    /// Whether a chat scrolled `fromBottom` points up from its newest
+    /// message shows "Jump to latest".
+    static func isAway(fromBottom: CGFloat) -> Bool {
+        fromBottom > awayDistance
+    }
 
     var body: some View {
         ScrollView {
@@ -105,9 +118,15 @@ struct AgentChatFeed: View {
                        - geometry.containerSize.height - geometry.contentOffset.y)
         } action: { old, new in
             paging.fromBottom = new.fromBottom
+            let away = Self.isAway(fromBottom: new.fromBottom)
+            if away != isAway { isAway = away }
+            if !away, hasUnseen { hasUnseen = false }
             guard paging.pending, new.height > old.height else { return }
             paging.pending = false
             position.scrollTo(y: new.offset + new.height - old.height)
+        }
+        .onChange(of: messages.last?.id) { _, _ in
+            if isAway { hasUnseen = true }
         }
         // Dragging the chat down pulls the keyboard away with it.
         .scrollDismissesKeyboard(.interactively)
@@ -131,6 +150,23 @@ struct AgentChatFeed: View {
             // their glass instead of stopping at their edge.
             .ignoresSafeArea(edges: .bottom)
         }
+        // As on the Mac's chat: scrolled up, a button above the dock goes
+        // back to the newest message, and says so when one has arrived.
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if isAway, !messages.isEmpty {
+                    JumpToLatestButton(hasUnseen: hasUnseen) { jumpToLatest() }
+                        .padding(.bottom, 8)
+                        .transition(.relayRise)
+                }
+            }
+            .animation(RelayMotion.enter, value: isAway)
+        }
+    }
+
+    private func jumpToLatest() {
+        hasUnseen = false
+        withAnimation(RelayMotion.move) { position.scrollTo(edge: .bottom) }
     }
 
     /// The rows laid out: all but the `held` oldest. A chat that got shorter
@@ -287,5 +323,38 @@ struct FeedGlass: ViewModifier {
         content
             .glassEffect(glass.liquid, in: shape)
             .environment(\.colorScheme, .dark)
+    }
+}
+
+/// "Jump to latest", or "New messages" when one arrived while scrolled up:
+/// the Mac chat's button on the phone's glass.
+private struct JumpToLatestButton: View {
+    let hasUnseen: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                LucideImage(.arrowUp, size: 14)
+                    .rotationEffect(.degrees(180))
+                ZStack {
+                    Text(hasUnseen ? "New messages" : "Jump to latest")
+                        .relayTextStyle(.caption)
+                        .id(hasUnseen)
+                        .transition(.relayControlSwap)
+                }
+                .animation(RelayMotion.enter, value: hasUnseen)
+            }
+            .foregroundStyle(RelayColor.neutral10)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .glassEffect(RelayGlass.panel.liquid, in: Capsule())
+            .environment(\.colorScheme, .dark)
+            // A finger-sized target round the small pill.
+            .padding(4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.relayPlain)
+        .accessibilityLabel(hasUnseen ? "New messages, jump to latest" : "Jump to latest")
     }
 }

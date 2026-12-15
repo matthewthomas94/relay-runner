@@ -566,6 +566,47 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(starts(), 2)
     }
 
+    // MARK: - Paste
+
+    /// The attach menu's Paste: a copied image attaches as a JPEG, and
+    /// copied text or a link goes into the box.
+    func testPasteAttachesCopiedImagesAndTakesCopiedText() throws {
+        let board = try XCTUnwrap(UIPasteboard(name: UIPasteboard.Name("AgentsTests-\(UUID().uuidString)"), create: true))
+        defer { UIPasteboard.remove(withName: board.name) }
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        board.images = [image, image]
+        let pastedImages = AgentsScreen.pasted(from: board)
+        XCTAssertEqual(pastedImages.images.count, 2)
+        XCTAssertNotNil(UIImage(data: pastedImages.images[0]))
+        XCTAssertNil(pastedImages.text)
+
+        board.string = "ship it"
+        XCTAssertEqual(AgentsScreen.pasted(from: board).images, [])
+        XCTAssertEqual(AgentsScreen.pasted(from: board).text, "ship it")
+
+        board.url = URL(string: "https://example.com/a")
+        XCTAssertEqual(AgentsScreen.pasted(from: board).text, "https://example.com/a")
+
+        board.items = []
+        XCTAssertNil(AgentsScreen.pasted(from: board).text)
+    }
+
+    // MARK: - Jump to latest
+
+    /// Scrolled more than 48 pt up from the newest message, as on the Mac,
+    /// the chat shows "Jump to latest"; resting at the bottom it does not.
+    func testJumpToLatestShowsOnceScrolledUpFromTheNewestMessage() {
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: 0))
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: -20), "the bottom's bounce")
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: 48))
+        XCTAssertTrue(AgentChatFeed.isAway(fromBottom: 49))
+        XCTAssertTrue(AgentChatFeed.isAway(fromBottom: 2_000))
+    }
+
     // MARK: - Entrances (RR-589)
 
     /// The rows that rise in between two feeds. The feed animates on
