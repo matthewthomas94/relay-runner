@@ -166,6 +166,7 @@ struct AgentsScreen: View {
                   attachments: attachments,
                   onAttach: { source in
                       switch source {
+                      case .paste: paste()
                       case .photos: pickingPhotos = true
                       case .files: pickingFiles = true
                       }
@@ -293,6 +294,29 @@ struct AgentsScreen: View {
         }
         guard let data = try? Data(contentsOf: url) else { return .failure(ReadFailure(message: "Could not be read")) }
         return .success(data)
+    }
+
+    /// What was copied: images, each as a JPEG, or else its text.
+    nonisolated static func pasted(from board: UIPasteboard) -> (images: [Data], text: String?) {
+        if board.hasImages {
+            let images = (board.images ?? []).compactMap { $0.jpegData(compressionQuality: 0.85) }
+            if !images.isEmpty { return (images, nil) }
+        }
+        let text = board.string ?? board.url?.absoluteString
+        return ([], text?.isEmpty == false ? text : nil)
+    }
+
+    /// The attach menu's Paste: copied images attach as picked photos do,
+    /// and copied text goes into the box.
+    private func paste() {
+        let (images, text) = Self.pasted(from: .general)
+        if let text { draft += text }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: .now)
+        for (offset, image) in images.enumerated() {
+            add(image, name: "pasted-\(stamp)-\(offset + 1).jpg")
+        }
     }
 
     private func importPhotos(_ items: [PhotosPickerItem]) {
