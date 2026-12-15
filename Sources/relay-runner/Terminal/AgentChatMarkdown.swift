@@ -243,8 +243,7 @@ enum AgentChatMarkdown {
         for run in result.runs {
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
-                result[run.range].font = style.code
-                result[run.range].backgroundColor = BoardDarkSurfaceStyle.cardActiveFill
+                styleCode(&result, run.range, style: style)
             } else if intent.contains(.stronglyEmphasized) {
                 result[run.range].font = intent.contains(.emphasized) ? style.strongEmphasis : style.strong
             } else if intent.contains(.emphasized) {
@@ -266,6 +265,37 @@ enum AgentChatMarkdown {
             result[lower..<upper].link = match.url
             result[lower..<upper].underlineStyle = .single
         }
+        return result
+    }
+
+    /// Text in backticks: monospaced, lavender, on a lighter fill, so it
+    /// stands apart from the words around it.
+    static let codeForeground = GraphicalTheme.accent3
+    static let codeBackground = GraphicalTheme.neutral5.opacity(0.7)
+
+    private static func styleCode(_ text: inout AttributedString, _ range: Range<AttributedString.Index>,
+                                  style: InlineStyle) {
+        text[range].font = style.code
+        text[range].foregroundColor = codeForeground
+        text[range].backgroundColor = codeBackground
+    }
+
+    /// The person's own message: only spans in backticks are styled, and
+    /// everything else, asterisks and underscores included, stays as typed.
+    static func codeSpans(_ text: String, style: InlineStyle = .body) -> AttributedString {
+        var result = AttributedString()
+        var rest = Substring(text)
+        while let open = rest.firstIndex(of: "`"),
+              let close = rest[rest.index(after: open)...].firstIndex(of: "`"),
+              close > rest.index(after: open),
+              !rest[rest.index(after: open)..<close].contains("\n") {
+            result += AttributedString(String(rest[..<open]))
+            var code = AttributedString(String(rest[rest.index(after: open)..<close]))
+            styleCode(&code, code.startIndex..<code.endIndex, style: style)
+            result += code
+            rest = rest[rest.index(after: close)...]
+        }
+        result += AttributedString(String(rest))
         return result
     }
 

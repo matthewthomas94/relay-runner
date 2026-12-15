@@ -4,6 +4,22 @@ import XCTest
 /// The chat shows the agent's tool calls, diffs, to-do list and context use
 /// from Claude Code's own transcript, as the TUI does (user, 2026-12-15).
 final class AgentChatWorkTests: XCTestCase {
+    /// The working row says what the running call is doing, not just "working".
+    func testARunningStepNamesWhatTheAgentIsDoing() {
+        func step(_ verb: String) -> AgentChatToolStep {
+            AgentChatToolStep(id: verb, tool: verb, verb: verb, target: "x")
+        }
+        XCTAssertEqual(step("Ran").activity, "running a command")
+        XCTAssertEqual(step("Read").activity, "reading files")
+        XCTAssertEqual(step("Edited").activity, "editing files")
+        XCTAssertEqual(step("Wrote").activity, "editing files")
+        XCTAssertEqual(step("Searched").activity, "searching the code")
+        XCTAssertEqual(step("Searched the web").activity, "searching the web")
+        XCTAssertEqual(step("Fetched").activity, "reading a web page")
+        XCTAssertEqual(step("Asked").activity, "working with an agent")
+        XCTAssertEqual(step("Used").activity, "using a tool")
+    }
+
     private func line(_ json: [String: Any]) -> Data {
         try! JSONSerialization.data(withJSONObject: json)
     }

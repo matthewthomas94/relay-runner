@@ -328,6 +328,12 @@ final class AgentChatModel {
 
     func messages(_ agent: SessionAgent) -> [AgentChatMessage] { transcripts[agent]?.messages ?? [] }
 
+    /// What a working agent is doing now: its newest running tool call's
+    /// activity, or "thinking" between calls.
+    func activity(_ agent: SessionAgent) -> String {
+        messages(agent).last?.tools?.last { $0.state == .running }?.activity ?? "thinking"
+    }
+
     /// RR-634: the chat with the spoken messages still waiting to be sent after it.
     func feed(_ agent: SessionAgent) -> [AgentChatMessage] { messages(agent) + (pending[agent] ?? []) }
 

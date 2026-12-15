@@ -475,6 +475,36 @@ final class SettingsAgentCardTests: XCTestCase {
         }
     }
 
+    /// The chat's working row shows the same orb in miniature: half-size dots
+    /// filling its small frame, centred, greyscale while the agent thinks.
+    func testThePreviewOrbIsTheCardOrbInMiniature() throws {
+        let size = AgentChatWorkingRow.orbSize
+        let host = NSView(frame: CGRect(origin: .zero, size: size))
+        host.wantsLayer = true
+        let renderer = ParticleFieldRenderer(coverage: .agentOrb, orbFit: .preview)
+        renderer.attach(to: host)
+        renderer.layoutInBounds(host.bounds, backingScale: 2)
+        renderer.setOrbActivity(.thinking)
+        renderer.transition(to: .idle, reduceMotion: true)
+        defer { renderer.transition(to: nil) }
+        let image = try XCTUnwrap(renderer.renderedParticleImage)
+        if let out = ProcessInfo.processInfo.environment["RELAY_ORB_PREVIEW_PNG"],
+           let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, nil)
+            CGImageDestinationFinalize(destination)
+        }
+        let pixels = try pixelSamples(image)
+        XCTAssertGreaterThan(pixels.count, 60)
+        let width = Double(image.width), height = Double(image.height)
+        let minX = try XCTUnwrap(pixels.map(\.x).min()), maxX = try XCTUnwrap(pixels.map(\.x).max())
+        let minY = try XCTUnwrap(pixels.map(\.y).min()), maxY = try XCTUnwrap(pixels.map(\.y).max())
+        XCTAssertEqual(Double(minX + maxX) / 2, width / 2, accuracy: 4)
+        XCTAssertEqual(Double(minY + maxY) / 2, height / 2, accuracy: 4)
+        XCTAssertGreaterThan(Double(maxX - minX), width * 0.7, "it fills the row's frame")
+        XCTAssertTrue(pixels.allSatisfy { max($0.r, $0.g, $0.b) - min($0.r, $0.g, $0.b) <= 3 })
+        XCTAssertEqual(ParticleFieldRenderer.OrbFit.preview.dotRadius, DotMatrixStyle.dotRadius / 2)
+    }
+
     /// Only a listening or speaking agent is in colour: warm while listening,
     /// blue while speaking, each brightest at a small core near the middle.
     /// Dots are one size: brightness only picks the colour.

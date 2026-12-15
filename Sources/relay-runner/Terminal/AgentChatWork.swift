@@ -20,6 +20,21 @@ struct AgentChatToolStep: Codable, Equatable, Identifiable {
     var added: Int?
     var removed: Int?
 
+    /// What the agent is doing while this call runs, as the working row
+    /// says it: "Sky is reading files".
+    var activity: String {
+        switch verb {
+        case "Ran": return "running a command"
+        case "Read": return "reading files"
+        case "Edited", "Wrote": return "editing files"
+        case "Searched": return "searching the code"
+        case "Searched the web": return "searching the web"
+        case "Fetched": return "reading a web page"
+        case "Asked": return "working with an agent"
+        default: return "using a tool"
+        }
+    }
+
     var icon: LucideIcon {
         switch verb {
         case "Ran": return .squareTerminal

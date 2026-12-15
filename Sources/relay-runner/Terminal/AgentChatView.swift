@@ -203,7 +203,9 @@ struct AgentChatPanel: View {
                     )
                     .transition(.relayElement)
                 } else if isWorking {
-                    AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent]) { model.stop(agent) }
+                    AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
+                                        activity: model.activity(agent),
+                                        orbPhase: Double(agent.order) * 2.3) { model.stop(agent) }
                         .transition(.relayElement)
                 }
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
@@ -686,7 +688,7 @@ struct AgentChatRow: View, Equatable {
             if !message.text.isEmpty || !otherFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.text.isEmpty {
-                        Text(message.text)
+                        Text(AgentChatMarkdown.codeSpans(message.text))
                             .font(AppTypography.font(.body))
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -861,39 +863,38 @@ private struct AgentChatCopyable: ViewModifier {
     }
 }
 
-/// The compact working indicator under the newest row: "Puck is working ·
-/// 1m 12s" (Figma B), and Stop, which interrupts the turn. RR-639: the
-/// Notetaker's chats show it with their own text ("Reading your notes…") and no Stop.
+/// The compact working indicator under the newest row: the agent's orb in
+/// miniature, "Puck is reading files · 1m 12s" (Figma B), and Stop, which
+/// interrupts the turn. RR-639: the Notetaker's chats show it with their own
+/// text ("Reading your notes…") and no Stop.
 struct AgentChatWorkingRow: View {
     let agentName: String
     /// RR-634: when the turn started.
     var since: Date?
+    /// What the agent is doing: "thinking", "reading files", "running a command".
+    var activity: String = "working"
+    /// Where this agent's orb starts in its cycle, as on its card.
+    var orbPhase: Double = 0
     /// RR-639: what the row says instead of "… is working".
     var text: String? = nil
     var stop: (() -> Void)? = {}
     @State private var stopHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let orbSize = CGSize(width: 22, height: 18)
+
     var body: some View {
         HStack(spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 0.35)) { timeline in
-                let step = reduceMotion ? -1 : Int(timeline.date.timeIntervalSinceReferenceDate / 0.35) % 3
-                HStack(spacing: 4) {
-                    ForEach(0..<3, id: \.self) { index in
-                        Circle()
-                            .frame(width: 5, height: 5)
-                            .opacity(step == index ? 1 : 0.35)
-                            .animation(reduceMotion ? nil : RelayMotion.hover, value: step)
-                    }
-                }
-            }
+            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion)
+                .frame(width: Self.orbSize.width, height: Self.orbSize.height)
+                .accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
                 Text(label(at: timeline.date))
                     .font(AppTypography.font(.caption))
                     .monospacedDigit()
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(text ?? "\(agentName) is working")
+            .accessibilityLabel(text ?? "\(agentName) is \(activity)")
             if let stop {
                 Button(action: stop) {
                     Text("Stop")
@@ -918,8 +919,26 @@ struct AgentChatWorkingRow: View {
 
     private func label(at date: Date) -> String {
         if let text { return text }
-        guard let since else { return "\(agentName) is working" }
-        return "\(agentName) is working · \(AgentChatModel.elapsed(date.timeIntervalSince(since)))"
+        guard let since else { return "\(agentName) is \(activity)" }
+        return "\(agentName) is \(activity) · \(AgentChatModel.elapsed(date.timeIntervalSince(since)))"
+    }
+}
+
+/// The agent's card orb in miniature, thinking, for the working row.
+struct AgentChatWorkingOrb: NSViewRepresentable {
+    let phase: Double
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> SettingsAgentParticleHostView {
+        SettingsAgentParticleHostView(phase: phase, fit: .preview)
+    }
+
+    func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
+        nsView.update(theme: .idle, activity: .thinking, reduceMotion: reduceMotion)
+    }
+
+    static func dismantleNSView(_ nsView: SettingsAgentParticleHostView, coordinator: ()) {
+        nsView.stop()
     }
 }
 

@@ -194,9 +194,28 @@ final class ParticleFieldRenderer {
     static let themeCrossfadeDuration: TimeInterval = 0.45 * RelayMotion.durationScale
 
     private let coverage: Coverage
+    private let orbFit: OrbFit
 
-    init(coverage: Coverage = .lowerScreen) {
+    /// How an agent orb sits in its view: its dots against the shared grid,
+    /// and the room it leaves free across and down.
+    struct OrbFit: Equatable {
+        var dotScale: CGFloat
+        var horizontalReserve: CGFloat
+        var verticalReserve: CGFloat
+
+        /// An agent's card: full-size dots, clear of the name and picker.
+        static let card = OrbFit(dotScale: 1, horizontalReserve: 28,
+                                 verticalReserve: ParticleFieldRenderer.orbVerticalReserve)
+        /// The chat's working row: the same orb in miniature, filling its frame.
+        static let preview = OrbFit(dotScale: 0.5, horizontalReserve: 0, verticalReserve: 0)
+
+        var pitch: CGFloat { DotMatrixStyle.pitch * dotScale }
+        var dotRadius: CGFloat { DotMatrixStyle.dotRadius * dotScale }
+    }
+
+    init(coverage: Coverage = .lowerScreen, orbFit: OrbFit = .card) {
         self.coverage = coverage
+        self.orbFit = orbFit
         // Dark gradient behind particles: transparent at top, dark at bottom
         gradientLayer.colors = [
             NSColor(white: 0, alpha: 0).cgColor,
@@ -603,9 +622,9 @@ final class ParticleFieldRenderer {
         let right = lobes.map { $0.x + $0.rx * Self.orbReach }.max()!
         let bottom = lobes.map { $0.y - $0.ry * Self.orbReach }.min()!
         let top = lobes.map { $0.y + $0.ry * Self.orbReach }.max()!
-        let scale = min(max(1, size.width - 28) / (right - left),
-                        max(1, size.height - Self.orbVerticalReserve) / (top - bottom))
-        let step = DotMatrixStyle.pitch
+        let scale = min(max(1, size.width - orbFit.horizontalReserve) / (right - left),
+                        max(1, size.height - orbFit.verticalReserve) / (top - bottom))
+        let step = orbFit.pitch
         let cols = Int(size.width / step)
         let rows = Int(size.height / step)
         var result: [Dot] = []
@@ -632,7 +651,7 @@ final class ParticleFieldRenderer {
                 let rgb = colors[index]
                 result.append(Dot(
                     x: x, y: y,
-                    baseRadius: DotMatrixStyle.dotRadius,
+                    baseRadius: orbFit.dotRadius,
                     baseAlpha: 1,
                     r: rgb.x, g: rgb.y, b: rgb.z
                 ))
