@@ -1165,8 +1165,12 @@ struct AgentChatLimitRing: View {
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = Self.dotRadius
             for index in 0..<Self.dots {
-                let angle = Double(index) / Double(Self.dots) * 2 * .pi - .pi / 2
-                let point = CGPoint(x: center.x + Self.radius * cos(angle), y: center.y + Self.radius * sin(angle))
+                // Typed steps: Xcode 16's compiler times out on the one-line form.
+                let turn: CGFloat = CGFloat(index) / CGFloat(Self.dots)
+                let angle: CGFloat = turn * 2 * CGFloat.pi - CGFloat.pi / 2
+                let x: CGFloat = center.x + Self.radius * cos(angle)
+                let y: CGFloat = center.y + Self.radius * sin(angle)
+                let point = CGPoint(x: x, y: y)
                 let dot = Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
                 context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
             }
