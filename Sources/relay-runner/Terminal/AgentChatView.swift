@@ -1139,7 +1139,7 @@ struct AgentTerminalNeedBanner: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHint(AgentTerminalNeed.detail(reason))
-            AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal (⌘J)", action: switchToTerminal)
+            AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal", action: switchToTerminal)
         }
         .padding(.leading, 16)
         .padding(.trailing, 6)

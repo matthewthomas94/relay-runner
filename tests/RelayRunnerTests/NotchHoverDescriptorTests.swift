@@ -61,7 +61,8 @@ final class NotchHoverDescriptorTests: XCTestCase {
         )
     }
 
-    /// Every authored hover descriptor in the app is one to three words. Only
+    /// Every authored hover descriptor in the app is one to three words, with no
+    /// keyboard shortcut. Only
     /// data such as a project name may be longer, and that is then not shown.
     func testEveryAuthoredHoverDescriptorIsOneToThreeWords() throws {
         let sourcesRoot = URL(fileURLWithPath: #filePath)
@@ -77,6 +78,7 @@ final class NotchHoverDescriptorTests: XCTestCase {
         let regex = try NSRegularExpression(pattern: pattern)
         var checked = 0
         var violations: [String] = []
+        var shortcuts: [String] = []
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             let range = NSRange(text.startIndex..., in: text)
@@ -84,6 +86,11 @@ final class NotchHoverDescriptorTests: XCTestCase {
                 for group in 1...2 {
                     guard let groupRange = Range(match.range(at: group), in: text) else { continue }
                     let literal = String(text[groupRange])
+                    // Hover copy names the control, never its keyboard shortcut,
+                    // interpolated copy included.
+                    if literal.contains(where: { "⌘⌥⇧⌃⎋".contains($0) }) {
+                        shortcuts.append("\(file.lastPathComponent): \"\(literal)\"")
+                    }
                     // Interpolations and empty fallbacks (`?? ""`) carry data, not authored copy.
                     guard !literal.isEmpty, !literal.contains("\\(") else { continue }
                     checked += 1
@@ -95,6 +102,7 @@ final class NotchHoverDescriptorTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 30)
         XCTAssertEqual(violations, [], violations.joined(separator: "\n"))
+        XCTAssertEqual(shortcuts, [], "No keyboard shortcuts in hover copy:\n" + shortcuts.joined(separator: "\n"))
         XCTAssertTrue(files.allSatisfy { !((try? String(contentsOf: $0, encoding: .utf8))?.contains("graphicalTooltip") ?? false) },
                       "The kit tooltip is gone; hover copy lives in the notch")
     }

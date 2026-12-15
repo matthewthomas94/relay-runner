@@ -154,7 +154,7 @@ private struct WorkspaceModeSwitch: View {
             options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
         )
         .frame(width: 144)
-        .notchHint("Switch view (⌘J)")
+        .notchHint("Switch view")
     }
 }
 
