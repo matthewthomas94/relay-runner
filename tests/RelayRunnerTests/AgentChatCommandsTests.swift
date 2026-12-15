@@ -62,8 +62,8 @@ final class AgentChatCommandsTests: XCTestCase {
     func testMatchesStartWithTheTypedNameThenContainIt() throws {
         let commands = claude()
         let query = try XCTUnwrap(AgentChatCommandQuery(draft: "/re", provider: .claude))
-        let names = AgentChatCommandCatalog.matches(query, in: commands).map(\.name)
-        XCTAssertEqual(Array(names.prefix(4)), ["release-notes", "resume", "review", "rewind"])
+        let names = AgentChatCommandCatalog.matches(query, in: commands, limit: 100).map(\.name)
+        XCTAssertEqual(Array(names.prefix(4)), ["recap", "reload-plugins", "reload-skills", "remote-env"])
         XCTAssertTrue(names.contains("release"))
         XCTAssertTrue(names.contains("status-report"), "contains 're'")
         XCTAssertLessThan(names.firstIndex(of: "release")!, names.firstIndex(of: "status-report")!)

@@ -1479,6 +1479,7 @@ final class RelayVoiceCommandDelivery {
     private let onInboxRecoveryBlocked: (InboxRecoveryBlocker?) -> Void
     private let onProviderTurnFinished: () -> Void
     private let onTerminalCommandSubmitted: (String, Data?) -> Void
+    private let onTerminalCommandWillSubmit: () -> Void
     private var inboxRecoveryBlocker: InboxRecoveryBlocker?
     private let clearedDraftSafetyDelay: TimeInterval
     private let deferralDiagnosticInterval: TimeInterval
@@ -1539,6 +1540,7 @@ final class RelayVoiceCommandDelivery {
         onInboxRecoveryBlocked: @escaping (InboxRecoveryBlocker?) -> Void = { _ in },
         onProviderTurnFinished: @escaping () -> Void = {},
         onTerminalCommandSubmitted: @escaping (String, Data?) -> Void = { _, _ in },
+        onTerminalCommandWillSubmit: @escaping () -> Void = {},
         clearedDraftSafetyDelay: TimeInterval = 0.25,
         deferralDiagnosticInterval: TimeInterval = 5.0,
         commandStateSyncGrace: TimeInterval = 2.0,
@@ -1576,6 +1578,7 @@ final class RelayVoiceCommandDelivery {
         self.onInboxRecoveryBlocked = onInboxRecoveryBlocked
         self.onProviderTurnFinished = onProviderTurnFinished
         self.onTerminalCommandSubmitted = onTerminalCommandSubmitted
+        self.onTerminalCommandWillSubmit = onTerminalCommandWillSubmit
         self.clearedDraftSafetyDelay = max(0, clearedDraftSafetyDelay)
         self.deferralDiagnosticInterval = max(0.25, deferralDiagnosticInterval)
         self.commandStateSyncGrace = max(0, commandStateSyncGrace)
@@ -2071,6 +2074,7 @@ final class RelayVoiceCommandDelivery {
             terminalCommand: terminalCommand ? (command.text, command.metadata) : nil
         )
         deliveryState = .promptWritten(pending)
+        if terminalCommand { onTerminalCommandWillSubmit() }
         promptSend(ArraySlice(first)) { [weak self] in
             guard let self else { return }
             self.performOnDeliveryQueue {
@@ -3764,22 +3768,51 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
     }
     private var voiceDelivery: RelayVoiceCommandDelivery?
 
-    /// A command the chat or the phone sent can open Claude Code's settings
-    /// panel (`/usage`, `/status`), which waits for Esc the chat cannot
-    /// press. Once its text stops changing it goes to the chat's journal and
-    /// the panel closes. Commands typed in the terminal never come here.
-    private func closeSettingsPanel(opened command: String, journal: String?, previous: String? = nil, polls: Int = 0) {
-        guard polls < 20 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+    /// The screen just before a command from the chat or the phone was typed.
+    private var commandScreenBefore: [String] = []
+
+    /// Follows a command the chat or the phone sent, since the person cannot
+    /// see the terminal it answers in (user, 2026-12-16: "make sure the fix
+    /// applies to all"). A picker the chat reads as a card stays open for the
+    /// card. Any other panel (`/usage`, `/help`, `/mcp`, `/effort`…) waits for
+    /// keys the chat cannot press: once its text stops changing it goes to
+    /// the chat's journal, and Esc closes it. Codex prints some answers
+    /// (`/status`, `/diff`) only to the screen, so those are copied too.
+    /// Claude Code's printed answers come from its session file instead.
+    /// Commands typed in the terminal never come here.
+    private func followTerminalCommand(_ command: String, journal: String?, previous: String? = nil,
+                                       polls: Int = 0, escapes: Int = 0) {
+        guard polls < 25, escapes <= 3 else { return }
+        // After an Esc, wait long enough that a second one never reaches an
+        // empty prompt, where two open Claude Code's rewind menu.
+        let delay: TimeInterval = escapes > 0 ? 1.0 : 0.4
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.localProcess.running else { return }
-            let panel = self.readPromptScreen().flatMap { AgentChatCommandOutput.settingsPanel($0.rows) }
-            guard let panel, panel == previous else {
-                // No panel yet, or it is still loading: look again.
-                self.closeSettingsPanel(opened: command, journal: journal, previous: panel, polls: polls + 1)
+            func again(_ seen: String?) {
+                self.followTerminalCommand(command, journal: journal, previous: seen, polls: polls + 1, escapes: escapes)
+            }
+            guard let style = self.promptStyle, let screen = self.readPromptScreen() else { return again(previous) }
+            if self.terminalView.providerPromptIsOnScreen == true {
+                // The prompt is back: the command answered, or its panel closed.
+                guard escapes == 0, style == .codex,
+                      AgentChatCommandOutput.codexScreenCommands.contains(AgentChatCommandOutput.name(command))
+                else { return }
+                let printed = AgentChatCommandOutput.addedRows(screen.rows, before: self.commandScreenBefore)
+                guard let printed, printed == previous else { return again(printed) }
+                if let journal { Self.appendCommandOutput(printed, command: command, to: journal) }
                 return
             }
+            if AgentPrompt.parse(screen, style: style) != nil { return }
+            let panel = style == .claude
+                ? AgentChatCommandOutput.claudePanel(screen.rows)
+                : AgentChatCommandOutput.addedRows(screen.rows, before: self.commandScreenBefore)
+            guard let panel else { return again(previous) }
+            if escapes == 0 {
+                guard panel == previous else { return again(panel) }
+                if let journal { Self.appendCommandOutput(panel, command: command, to: journal) }
+            }
             self.terminalView.sendPromptAnswerKeys([27])
-            if let journal { Self.appendCommandOutput(panel, command: command, to: journal) }
+            self.followTerminalCommand(command, journal: journal, previous: panel, polls: polls + 1, escapes: escapes + 1)
         }
     }
 
@@ -3994,7 +4027,13 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
                     // the chat files it here, as the hook files a turn.
                     if let journal { Self.appendCommandTurn(command, metadata: metadata, to: journal) }
                     DispatchQueue.main.async { [weak self] in
-                        self?.closeSettingsPanel(opened: command, journal: journal)
+                        self?.followTerminalCommand(command, journal: journal)
+                    }
+                },
+                onTerminalCommandWillSubmit: { [weak self] in
+                    // Queued ahead of the command's own write to the terminal.
+                    DispatchQueue.main.async { [weak self] in
+                        self?.commandScreenBefore = self?.readPromptScreen()?.rows ?? []
                     }
                 },
                 isRunning: { [weak self] in
