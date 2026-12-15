@@ -388,11 +388,16 @@ private struct SettingsSegmentButton: View {
                 )
                 .frame(maxWidth: .infinity, minHeight: SharedActionButtonMetrics.controlHeight)
                 .background {
-                    // The picker draws the selection so it can glide; hovering
-                    // it lifts that highlight to the hover fill.
+                    // The picker draws the selection so it can glide. Hover
+                    // lifts a segment a step lighter than where it sits: the
+                    // dark selection to neutral-2, so it stays dark rather than
+                    // vanishing into the list, and an unselected segment to
+                    // neutral-4 over the list's neutral-3.
                     RoundedRectangle(cornerRadius: GraphicalTheme.radiusS, style: .continuous)
-                        .fill(BoardDarkSurfaceStyle.hoverFill)
-                        .opacity(isSelected && isHovered ? 1 : 0)
+                        .fill(isSelected
+                              ? GraphicalTheme.neutral2.opacity(GraphicalTheme.fillThroughDotsOpacity)
+                              : BoardDarkSurfaceStyle.cardActiveFill)
+                        .opacity(isHovered ? 1 : 0)
                         .padding(selectionInset)
                 }
                 .contentShape(shape)

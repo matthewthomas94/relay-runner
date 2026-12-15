@@ -27,7 +27,7 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         for agent in SessionAgent.allCases {
             XCTAssertEqual(store.mode(for: agent), .chat, agent.name)
         }
-        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["Chat", "Terminal"])
+        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["GUI", "TUI"])
         XCTAssertEqual(WorkspaceTerminalMode.chat.toggled, .terminal)
         XCTAssertEqual(WorkspaceTerminalMode.terminal.toggled, .chat)
     }
