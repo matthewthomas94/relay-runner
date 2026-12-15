@@ -489,6 +489,63 @@ pub fn write_bridge_pid_file() {
     write_through_temporary(&settings().bridge_pid_file, &std::process::id().to_string());
 }
 
+/// Held while a starting bridge stops the previous one and records itself,
+/// so two bridges starting at once take turns. Released when dropped.
+pub fn lock_bridge_start() -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    let path = format!("{}.lock", settings().bridge_pid_file);
+    let file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path).ok()?;
+    // SAFETY: flock on a descriptor this function owns.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+}
+
+/// One voice bridge per user: a starting bridge stops the one the pid file
+/// names before it takes the voice fifo, sockets and pid file. The app's
+/// watchdog and a session start once each launched a bridge at the same
+/// moment; both read one voice fifo, and voice turns went to whichever read
+/// first, including a stopped agent's (user, 2026-12-15).
+pub fn stop_previous_bridge() {
+    stop_bridge_named_in(&settings().bridge_pid_file);
+}
+
+fn stop_bridge_named_in(pid_file: &str) {
+    let Ok(text) = fs::read_to_string(pid_file) else {
+        return;
+    };
+    let Ok(pid) = json::py_strip(&text).parse::<libc::pid_t>() else {
+        return;
+    };
+    if pid <= 1 || pid as u32 == std::process::id() || !is_voice_bridge(pid) {
+        return;
+    }
+    eprintln!("[voice_bridge] Stopping the previous voice bridge pid={pid}");
+    // A stopped bridge its parent has not reaped yet no longer reads as one.
+    let gone = || unsafe { libc::kill(pid, 0) } != 0 || !is_voice_bridge(pid);
+    // SAFETY: signals a process the pid file names and `ps` shows is a bridge.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    for attempt in 0..60 {
+        if gone() {
+            return;
+        }
+        if attempt == 40 {
+            // SAFETY: as above; it ignored SIGTERM for two seconds.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn is_voice_bridge(pid: libc::pid_t) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .map(|output| {
+            let command = String::from_utf8_lossy(&output.stdout);
+            command.contains("relay-rs bridge") || command.contains("voice_bridge.py")
+        })
+        .unwrap_or(false)
+}
+
 /// `_remove_bridge_pid_file`: only while it still names this process.
 pub fn remove_bridge_pid_file() {
     let path = &settings().bridge_pid_file;
@@ -589,5 +646,71 @@ mod tests {
             Some(Value::List(list)) if list.is_empty()
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use std::process::{Command, Stdio};
+
+    fn spawn(argv0: &str) -> std::process::Child {
+        Command::new("/bin/bash")
+            .args(["-c", &format!("exec -a '{argv0}' sleep 30")])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn")
+    }
+
+    fn pid_file(pid: u32) -> (tempfile_dir::Dir, String) {
+        let dir = tempfile_dir::Dir::new();
+        let path = format!("{}/voice_bridge.pid", dir.path);
+        std::fs::write(&path, format!("{pid}\n")).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_starting_bridge_stops_the_one_the_pid_file_names() {
+        let mut bridge = spawn("relay-rs bridge --config test --relay");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_dir, path) = pid_file(bridge.id());
+        super::stop_bridge_named_in(&path);
+        let status = bridge.wait().expect("wait");
+        assert!(!status.success(), "the previous bridge was stopped");
+    }
+
+    #[test]
+    fn a_starting_bridge_leaves_other_processes_alone() {
+        let mut other = spawn("sleep-not-a-bridge");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_dir, path) = pid_file(other.id());
+        super::stop_bridge_named_in(&path);
+        assert!(other.try_wait().expect("try_wait").is_none(), "still running");
+        let _ = other.kill();
+        let _ = other.wait();
+    }
+
+    mod tempfile_dir {
+        pub struct Dir {
+            pub path: String,
+        }
+        impl Dir {
+            pub fn new() -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "relay-bridge-start-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Dir { path: path.to_string_lossy().into_owned() }
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
     }
 }

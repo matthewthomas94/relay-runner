@@ -815,13 +815,16 @@ struct AgentChatRow: View, Equatable {
             }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
                 .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
                                                        fill: AgentChatLayout.replyFill))
                 // RR-634 (Figma 07): the purple beam runs round the reply Play
                 // will play, on the bubble only, never on the buttons.
                 .agentChatPlaybackBeam(active: playback.waiting, cornerRadius: AgentChatLayout.bubbleCornerRadius)
                 .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+                // The width limit goes outside the background, as on the
+                // user's bubble, so a short reply's bubble fits its text
+                // (user, 2026-12-15: it filled the column).
+                .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
             AgentChatLinkCards(text: message.text)
             meta(Self.replyMeta(agentName: agentName, time: Self.time(message.date), playback: playback))
         }

@@ -543,9 +543,14 @@ final class AgentChatModel {
             for event in events {
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
                 if case .userTurn = event { awaiting[agent] = nil }
-                // RR-634: the provider took a spoken message: its waiting row goes.
-                if case .userTurn(_, .voice, _, _) = event, pending[agent]?.isEmpty == false {
-                    pending[agent]?.removeFirst()
+                // RR-634: the provider took a spoken message: its waiting row
+                // goes, with every one spoken before it. Taking only the
+                // oldest left the newest rows waiting after their turns had
+                // arrived (user, 2026-12-15: each voice message showed twice).
+                if case .userTurn(let text, .voice, _, let date) = event, let rows = pending[agent] {
+                    let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let kept = rows.filter { $0.date > date.addingTimeInterval(1) && $0.text != spoken }
+                    if kept.count != rows.count { pending[agent] = kept.isEmpty ? nil : kept }
                 }
                 apply(event, to: agent)
             }

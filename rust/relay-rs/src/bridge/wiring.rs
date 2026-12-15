@@ -246,10 +246,13 @@ pub fn run(arguments: &[String]) -> u8 {
         }
     };
     let settings = settings();
+    let start_lock = store::lock_bridge_start();
+    store::stop_previous_bridge();
     if !relay::ensure_fifo(&settings.voice_fifo) {
         return 1;
     }
     store::write_bridge_pid_file();
+    drop(start_lock);
     let status = run_relay_mode(&cli, cfg);
     store::remove_bridge_pid_file();
     status

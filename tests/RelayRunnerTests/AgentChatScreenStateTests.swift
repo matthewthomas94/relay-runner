@@ -289,6 +289,36 @@ final class AgentChatScreenStateTests: XCTestCase {
         XCTAssertTrue(model.feed(.sky).isEmpty)
     }
 
+    /// The user, 2026-12-15: a voice turn that went straight through also
+    /// stayed below as "Waiting to send". A turn the agent takes clears every
+    /// row spoken before it, not only the oldest.
+    func testATakenVoiceTurnClearsEveryRowSpokenBeforeIt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rr634b-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl").path
+        var clock = Date(timeIntervalSince1970: 5_000)
+        let model = model { clock }
+        let session = AgentChatSessionSnapshot(agent: .sky, journalPath: journal, signals: .init(phase: .running))
+        model.refresh([session])
+
+        model.noteSpoken("One that went elsewhere", to: .sky)
+        clock = clock.addingTimeInterval(3)
+        model.noteSpoken("Why did I get Puck?", to: .sky)
+        clock = clock.addingTimeInterval(1)
+        let line = #"{"at":5003.4,"kind":"user","origin":"relay","relay_command_seq":281,"text":"Why did I get Puck?"}"#
+        try Data((line + "\n").utf8).write(to: URL(fileURLWithPath: journal))
+        model.refresh([session])
+
+        XCTAssertEqual(model.feed(.sky).map(\.text), ["Why did I get Puck?"])
+        XCTAssertEqual(model.feed(.sky).map(\.pending), [nil], "Nothing left waiting")
+
+        // A row spoken after the turn the agent took still waits.
+        clock = clock.addingTimeInterval(5)
+        model.noteSpoken("Still on its way", to: .sky)
+        XCTAssertEqual(model.feed(.sky).last?.pending, true)
+    }
+
     // MARK: Beam
 
     func testTheBeamHoldsStillUnderReduceMotionAndSwellsWithinItsFloor() {

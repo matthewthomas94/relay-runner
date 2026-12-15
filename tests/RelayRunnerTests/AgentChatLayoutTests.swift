@@ -269,7 +269,9 @@ final class AgentChatLayoutTests: XCTestCase {
             let window = host(split(mode: .terminal, width: wide, height: height, model: sampleModel(), terminal: terminal),
                               size: NSSize(width: wide + 24, height: height + 24))
             feedSample(terminal, style: style)
-            XCTAssertGreaterThan(terminal.hiddenInputRows, 0, name)
+            // The terminal comes to the right only while the agent waits on
+            // it, so its own text box shows (user, 2026-12-15).
+            XCTAssertEqual(terminal.hiddenInputRows, 0, name)
             try export(window, as: name)
             window.close()
         }
