@@ -18,10 +18,19 @@ struct ChatMessage: Codable, Equatable, Identifiable {
 
     var id = UUID()
     let role: Role
-    let text: String
+    var text: String
     let date: Date
     /// The Mac's seq for an agent reply or status, which maps playback to its chat.
     var seq: Int?
+    /// RR-638: the Relay command a reply answers, which groups a voice turn's
+    /// acknowledgement and final reply into one message.
+    var commandSeq: Int?
+    /// RR-638: `text` is still only the quick acknowledgement of a voice
+    /// turn; the turn's reply takes its place in this same message.
+    var isAcknowledgement: Bool?
+    /// RR-638: the acknowledgement a correcting reply replaced, kept as a
+    /// muted line above it.
+    var acknowledgement: String?
     /// The names of the files sent with a message of the user's.
     var files: [String]?
     /// RR-557: a spoken message still waiting for the Mac or its agent; never stored.

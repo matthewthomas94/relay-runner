@@ -37,8 +37,18 @@ struct AgentChatTranscript: Equatable {
         case .userTurn(let text, let source, let seq, let date):
             // Already shown: sent from this chat, or the journal read twice.
             if let seq, messages.contains(where: { $0.role == .user && $0.commandSeq == seq }) { return false }
-            append(AgentChatMessage(role: .user, text: text, date: date, source: source, commandSeq: seq))
-        case .finalMessage(let text, let date):
+            let user = AgentChatMessage(role: .user, text: text, date: date, source: source, commandSeq: seq)
+            // The acknowledgement can be spoken before the provider takes the
+            // turn: the turn's message goes above it.
+            if let seq, let ack = messages.firstIndex(where: {
+                $0.role == .agent && $0.commandSeq == seq && $0.isAcknowledgement == true
+            }) {
+                messages.insert(user, at: ack)
+                messages = AgentChatStore.capped(messages)
+            } else {
+                append(user)
+            }
+        case .finalMessage(let text, let date, let correcting):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             let turn = currentTurn
             if let index = turn.reply {
@@ -49,7 +59,7 @@ struct AgentChatTranscript: Equatable {
                     append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: turn.seq,
                                             isFullMessage: true))
                 } else {
-                    messages[index].text = text
+                    take(text, at: index, correcting: correcting)
                     messages[index].isFullMessage = true
                 }
             } else {
@@ -59,9 +69,23 @@ struct AgentChatTranscript: Equatable {
         case .spoken(let text, let seq, let date):
             // The full final message is preferred over the spoken text, and
             // a replay speaks a reply that is already shown.
-            if let seq, messages.contains(where: { $0.role == .agent && $0.commandSeq == seq }) { return false }
+            if let seq, let index = messages.lastIndex(where: { $0.role == .agent && $0.commandSeq == seq }) {
+                // The acknowledgement is the reply in progress: the spoken
+                // reply takes its place.
+                guard messages[index].isAcknowledgement == true else { return false }
+                take(text, at: index, correcting: false)
+                return true
+            }
             if currentTurn.reply != nil { return false }
             append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq, isFullMessage: false))
+        case .acknowledgement(let text, let seq, let date):
+            // One bubble per voice turn: a replay of the acknowledgement, or
+            // one that comes after the reply, is not a second message.
+            if let seq, messages.contains(where: { $0.role == .agent && $0.commandSeq == seq }) { return false }
+            var message = AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq,
+                                           isFullMessage: false)
+            message.isAcknowledgement = true
+            append(message)
         case .question(let text, let date):
             // Not a reply: it has no `isFullMessage`, so the turn's final
             // message is filed after it and never over it.
@@ -94,6 +118,17 @@ struct AgentChatTranscript: Equatable {
             messages[index].tools?[step].state = failed ? .failed : .done
         }
         return true
+    }
+
+    /// RR-638: a reply takes the place of the row's acknowledgement. The
+    /// acknowledgement stays above it as a muted line only when the reply
+    /// corrects it.
+    private mutating func take(_ text: String, at index: Int, correcting: Bool) {
+        if messages[index].isAcknowledgement == true {
+            messages[index].acknowledgement = correcting ? messages[index].text : nil
+            messages[index].isAcknowledgement = nil
+        }
+        messages[index].text = text
     }
 
     static let toolsPerRow = 200
@@ -774,7 +809,8 @@ final class AgentChatModel {
 extension AgentChatEvent {
     var date: Date {
         switch self {
-        case .userTurn(_, _, _, let date), .finalMessage(_, let date), .spoken(_, _, let date),
+        case .userTurn(_, _, _, let date), .finalMessage(_, let date, _), .spoken(_, _, let date),
+             .acknowledgement(_, _, let date),
              .question(_, let date), .status(_, _, let date), .media(_, _, let date),
              .toolStarted(_, let date), .toolFinished(_, _, let date):
             return date

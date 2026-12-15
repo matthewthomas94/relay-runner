@@ -106,7 +106,7 @@ final class AgentsModel {
                 seqOwners[speech.seq] = agent
                 return
             }
-            file(ChatMessage(role: .agent, text: speech.text, date: now(), seq: speech.seq), to: owner(of: speech.agent))
+            file(reply(speech), to: owner(of: speech.agent), correcting: speech.correctsAcknowledgement == true)
         case .status(let status):
             file(ChatMessage(role: .status, text: status.text, date: now(), seq: status.seq), to: owner(of: status.agent))
         case .media(let header):
@@ -142,12 +142,52 @@ final class AgentsModel {
         seq.flatMap { seqOwners[$0] }
     }
 
-    private func file(_ message: ChatMessage, to agent: String) {
+    /// RR-638: the messenger's acknowledgement, and an answer of its own
+    /// that no final has followed, are the reply in progress. The turn's
+    /// final takes the place of either in the same message.
+    private func reply(_ speech: Speech) -> ChatMessage {
+        var message = ChatMessage(role: .agent, text: speech.text, date: now(), seq: speech.seq,
+                                  commandSeq: speech.relayCommandSeq)
+        if speech.relayCommandSeq != nil, speech.source == .messenger,
+           speech.kind == .handoff || speech.kind == .final || speech.kind == .fallback {
+            message.isAcknowledgement = true
+        }
+        return message
+    }
+
+    /// RR-638: a voice turn is one reply. The final replaces the
+    /// acknowledgement in its message and keeps it as a muted line only when
+    /// it corrects it. True when `message` joined one already shown.
+    private func merge(_ message: ChatMessage, correcting: Bool, into chat: inout [ChatMessage]) -> Bool {
+        guard message.role == .agent, message.media == nil, let command = message.commandSeq,
+              let index = chat.indices.suffix(20).last(where: {
+                  chat[$0].role == .agent && chat[$0].commandSeq == command
+              })
+        else { return false }
+        // An acknowledgement that is replayed, or comes after the reply, is
+        // not a second message.
+        if message.isAcknowledgement == true { return true }
+        guard chat[index].isAcknowledgement == true else { return false }
+        chat[index].acknowledgement = correcting ? chat[index].text : nil
+        chat[index].text = message.text
+        chat[index].isAcknowledgement = nil
+        chat[index].seq = message.seq
+        return true
+    }
+
+    private func file(_ message: ChatMessage, to agent: String, correcting: Bool = false) {
         var chat = chats[agent] ?? []
         // A reconnect after a relaunch can replay a reply already filed.
         if let seq = message.seq,
            chat.suffix(20).contains(where: { $0.seq == seq && $0.role == message.role && $0.text == message.text }) {
             seqOwners[seq] = agent
+            return
+        }
+        if merge(message, correcting: correcting, into: &chat) {
+            chats[agent] = chat
+            store.save(chat, for: agent)
+            if let seq = message.seq { seqOwners[seq] = agent }
+            if agent != selected, message.isAcknowledgement != true { marked.insert(agent) }
             return
         }
         RelayPerf.untilFrame("ChatAppend")

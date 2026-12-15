@@ -10,9 +10,13 @@ enum AgentChatEvent: Equatable {
     /// A turn of the user's that the provider took.
     case userTurn(text: String, source: AgentChatMessage.Source, commandSeq: Int?, date: Date)
     /// The provider's whole final message at turn Stop. Empty text only ends the turn.
-    case finalMessage(text: String, date: Date)
+    /// `correcting`: it corrects the quick acknowledgement already shown for the turn.
+    case finalMessage(text: String, date: Date, correcting: Bool = false)
     /// What Relay spoke for a turn: shown only when no full message exists.
     case spoken(text: String, commandSeq: Int?, date: Date)
+    /// RR-638: the messenger's quick acknowledgement of a voice turn, the
+    /// reply in progress until the turn's reply replaces it.
+    case acknowledgement(text: String, commandSeq: Int?, date: Date)
     /// A question the agent asked through Relay's voice.
     case question(text: String, date: Date)
     /// A quiet row: a public progress line, a ticket change or a worker update.
@@ -51,15 +55,16 @@ extension AgentChatEvent {
             }
             return .userTurn(text: text, source: source, commandSeq: json["relay_command_seq"] as? Int, date: date)
         case "final":
-            return .finalMessage(text: text, date: date)
+            return .finalMessage(text: text, date: date, correcting: json["corrects_acknowledgement"] as? Bool ?? false)
         default:
             return nil
         }
     }
 
     /// A `speech` frame from the bridge. The final and the fallback are a
-    /// reply's spoken text and a clarification is a question; hand-offs and
-    /// progress repeat the traces in the messenger's words and are left out.
+    /// reply's spoken text, a hand-off is the acknowledgement and a clarification
+    /// is a question; progress repeats the traces in the messenger's words and
+    /// is left out.
     static func speech(_ speech: Speech, date: Date) -> AgentChatEvent? {
         let text = speech.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -68,7 +73,9 @@ extension AgentChatEvent {
             return .spoken(text: text, commandSeq: speech.relayCommandSeq, date: date)
         case .clarification:
             return .question(text: text, date: date)
-        case .handoff, .progress, .control:
+        case .handoff:
+            return .acknowledgement(text: text, commandSeq: speech.relayCommandSeq, date: date)
+        case .progress, .control:
             return nil
         }
     }

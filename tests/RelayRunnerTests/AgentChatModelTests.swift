@@ -142,6 +142,80 @@ final class AgentChatModelTests: XCTestCase {
         XCTAssertEqual(chat.messages[3].commandSeq, nil)
     }
 
+    // MARK: RR-638: a voice turn is one reply
+
+    private func handoff(_ text: String, seq: Int) -> AgentChatEvent {
+        AgentChatEvent.speech(Speech(seq: 1, kind: .handoff, source: .messenger, text: text, relayCommandSeq: seq),
+                              date: date)!
+    }
+
+    func testAcknowledgementThenFinalIsOneBubbleWithTheFinal() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "fix it", source: .voice, commandSeq: 4, date: date))
+        chat.apply(handoff("On it.", seq: 4))
+        XCTAssertEqual(chat.messages.map(\.text), ["fix it", "On it."])
+        // A tool call lands between the turn and its reply.
+        chat.apply(.toolStarted(AgentChatToolStep(id: "t1", tool: "Read", verb: "Read", target: "a.swift"), date: date))
+        chat.apply(.finalMessage(text: "Fixed.", date: date))
+        let agentRows = chat.messages.filter { $0.role == .agent }
+        XCTAssertEqual(agentRows.map(\.text), ["Fixed."])
+        XCTAssertNil(agentRows[0].acknowledgement)
+        XCTAssertNil(agentRows[0].isAcknowledgement)
+        XCTAssertEqual(agentRows[0].commandSeq, 4)
+    }
+
+    func testACorrectingFinalKeepsTheAcknowledgementAsAMutedLine() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "where", source: .voice, commandSeq: 4, date: date))
+        chat.apply(handoff("Checking the History tab.", seq: 4))
+        chat.apply(.finalMessage(text: "It was the Notes tab.", date: date, correcting: true))
+        let reply = chat.messages.last!
+        XCTAssertEqual(chat.messages.count, 2)
+        XCTAssertEqual(reply.text, "It was the Notes tab.")
+        XCTAssertEqual(reply.acknowledgement, "Checking the History tab.")
+    }
+
+    func testASpokenFinalReplacesTheAcknowledgementToo() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "go", source: .voice, commandSeq: 4, date: date))
+        chat.apply(handoff("On it.", seq: 4))
+        chat.apply(.spoken(text: "All done.", commandSeq: 4, date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["go", "All done."])
+        chat.apply(.finalMessage(text: "All done, in full.", date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["go", "All done, in full."])
+    }
+
+    func testAnAcknowledgementAloneStaysAndASpokenFirstOneGoesBelowItsTurn() {
+        var chat = AgentChatTranscript()
+        chat.apply(handoff("Looking at it.", seq: 5))
+        chat.apply(.userTurn(text: "look", source: .voice, commandSeq: 5, date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["look", "Looking at it."])
+        XCTAssertFalse(chat.apply(handoff("Looking at it.", seq: 5)), "A replay is not a second bubble")
+        XCTAssertEqual(chat.messages.count, 2)
+    }
+
+    func testRepliesForDifferentCommandsNeverMerge() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "one", source: .voice, commandSeq: 1, date: date))
+        chat.apply(handoff("First ack.", seq: 1))
+        chat.apply(.finalMessage(text: "First done.", date: date))
+        chat.apply(.userTurn(text: "two", source: .voice, commandSeq: 2, date: date))
+        chat.apply(handoff("Second ack.", seq: 2))
+        XCTAssertEqual(chat.messages.map(\.text), ["one", "First done.", "two", "Second ack."])
+        chat.apply(.finalMessage(text: "Second done.", date: date))
+        XCTAssertEqual(chat.messages.map(\.text), ["one", "First done.", "two", "Second done."])
+    }
+
+    func testTheJournalMarksACorrectingFinal() throws {
+        let line = try JSONSerialization.data(withJSONObject: ["kind": "final", "text": "Nope.",
+                                                               "corrects_acknowledgement": true])
+        guard case .finalMessage(let text, _, let correcting)? = AgentChatEvent.journalLine(line) else {
+            return XCTFail("a final")
+        }
+        XCTAssertEqual(text, "Nope.")
+        XCTAssertTrue(correcting)
+    }
+
     func testAQuestionIsNeverReplacedByTheFinalMessage() {
         var chat = AgentChatTranscript()
         chat.apply(.userTurn(text: "deploy", source: .voice, commandSeq: 3, date: date))
@@ -190,7 +264,9 @@ final class AgentChatModelTests: XCTestCase {
         XCTAssertEqual(AgentChatEvent.speech(speech(.fallback), date: date),
                        .spoken(text: "said", commandSeq: 5, date: date))
         XCTAssertEqual(AgentChatEvent.speech(speech(.clarification), date: date), .question(text: "said", date: date))
-        for kind in [SpeechKind.handoff, .progress, .control] {
+        XCTAssertEqual(AgentChatEvent.speech(speech(.handoff), date: date),
+                       .acknowledgement(text: "said", commandSeq: 5, date: date))
+        for kind in [SpeechKind.progress, .control] {
             XCTAssertNil(AgentChatEvent.speech(speech(kind), date: date), "\(kind)")
         }
     }

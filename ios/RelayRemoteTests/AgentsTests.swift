@@ -62,6 +62,70 @@ final class AgentsTests: XCTestCase {
         AgentsModel(store: ChatStore(directory: directory), defaults: defaults)
     }
 
+    // MARK: - RR-638: a voice turn is one reply
+
+    private func speech(_ seq: Int, _ kind: SpeechKind, _ source: SpeechSource, _ text: String, command: Int?,
+                        corrects: Bool? = nil) -> Frame {
+        .speech(Speech(seq: seq, kind: kind, source: source, text: text, relayCommandSeq: command,
+                       agent: "sky", correctsAcknowledgement: corrects))
+    }
+
+    func testAcknowledgementThenFinalIsOneMessageWithTheFinal() {
+        let agents = model()
+        agents.receive(speech(1, .handoff, .messenger, "On it.", command: 7))
+        XCTAssertEqual(agents.chat("sky").map(\.text), ["On it."])
+        agents.receive(speech(2, .final, .orchestrator, "Done, the build is green.", command: 7))
+        let chat = agents.chat("sky")
+        XCTAssertEqual(chat.map(\.text), ["Done, the build is green."])
+        XCTAssertNil(chat[0].acknowledgement)
+        XCTAssertEqual(chat[0].seq, 2, "Play follows the final")
+        XCTAssertEqual(agents.agent(ofSeq: 1), "sky")
+        XCTAssertEqual(agents.agent(ofSeq: 2), "sky")
+    }
+
+    func testCorrectingFinalKeepsTheAcknowledgementAsAMutedLine() {
+        let agents = model()
+        agents.receive(speech(1, .handoff, .messenger, "Checking the History tab.", command: 7))
+        agents.receive(speech(2, .final, .orchestrator, "It was the Notes tab.", command: 7, corrects: true))
+        let chat = agents.chat("sky")
+        XCTAssertEqual(chat.count, 1)
+        XCTAssertEqual(chat[0].text, "It was the Notes tab.")
+        XCTAssertEqual(chat[0].acknowledgement, "Checking the History tab.")
+    }
+
+    func testAnswerWithNoFinalStaysAsTheReply() {
+        let agents = model()
+        agents.receive(speech(1, .final, .messenger, "It is the Agents tab.", command: 9))
+        XCTAssertEqual(agents.chat("sky").map(\.text), ["It is the Agents tab."])
+        agents.receive(speech(1, .final, .messenger, "It is the Agents tab.", command: 9))
+        XCTAssertEqual(agents.chat("sky").count, 1, "A replay is not a second message")
+    }
+
+    func testRepliesForDifferentCommandsNeverMerge() {
+        let agents = model()
+        agents.receive(speech(1, .handoff, .messenger, "On it.", command: 7))
+        agents.receive(speech(2, .handoff, .messenger, "Looking.", command: 8))
+        agents.receive(speech(3, .final, .orchestrator, "First done.", command: 7))
+        agents.receive(speech(4, .final, .orchestrator, "Second done.", command: 8))
+        XCTAssertEqual(agents.chat("sky").map(\.text), ["First done.", "Second done."])
+    }
+
+    func testAnAcknowledgementAfterTheFinalOrAReplayIsNotShown() {
+        let agents = model()
+        agents.receive(speech(2, .final, .orchestrator, "Done.", command: 7))
+        agents.receive(speech(1, .handoff, .messenger, "On it.", command: 7))
+        XCTAssertEqual(agents.chat("sky").map(\.text), ["Done."])
+    }
+
+    func testGroupedReplySurvivesARelaunch() {
+        let first = model()
+        first.receive(speech(1, .handoff, .messenger, "Checking.", command: 7))
+        first.receive(speech(2, .final, .orchestrator, "Different.", command: 7, corrects: true))
+        let second = model()
+        XCTAssertEqual(second.chat("sky").count, 1)
+        XCTAssertEqual(second.chat("sky")[0].acknowledgement, "Checking.")
+    }
+
     /// A session welcomed by the scripted Mac, feeding `agents` as the app does.
     private func connect(_ agents: AgentsModel) async throws -> (RemoteSession, ScriptedConnection) {
         let key = try DeviceKeyStore.loadOrCreate(in: keychain)

@@ -90,6 +90,11 @@ struct AgentChatPanel: View {
                 }
                 .zIndex(1)
                 .padding(.top, 10)
+            // The mode and context use sit under the box, as the TUI draws them.
+            modeRow
+                .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+                .padding(.top, hasModeRow ? 6 : 0)
+                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.permissionModes[agent])
         }
         .padding(.horizontal, AgentChatLayout.sideInset)
         .padding(.top, 14)
@@ -400,31 +405,29 @@ struct AgentChatPanel: View {
 
     // MARK: Mode
 
-    /// The agent's to-do list while something on it is left, then Claude
-    /// Code's permission mode when it is not the default, as the TUI shows it
-    /// under its box (a click, or Shift-Tab in the box, steps it), and how
-    /// much context the conversation fills.
+    /// The agent's to-do list over the box while something on it is left.
     private var modeLine: some View {
         VStack(spacing: 8) {
             if let list = model.todos[agent], list.isOpen {
                 AgentChatTodoCard(items: list.items)
                     .transition(.relayElement)
             }
-            modeRow
         }
         .frame(maxWidth: AgentChatLayout.columnMaxWidth)
-        .padding(.top, hasModeLine ? 10 : 0)
-        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.permissionModes[agent])
+        .padding(.top, model.todos[agent]?.isOpen == true ? 10 : 0)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.todos[agent])
     }
 
-    private var hasModeLine: Bool {
-        model.permissionModes[agent] != nil || model.contextUse[agent] != nil || model.todos[agent]?.isOpen == true
+    private var hasModeRow: Bool {
+        model.permissionModes[agent] != nil || model.contextUse[agent] != nil
     }
 
+    /// Claude Code's permission mode when it is not the default (a click, or
+    /// Shift-Tab in the box, steps it), and how much context the conversation
+    /// fills, under the box.
     @ViewBuilder
     private var modeRow: some View {
-        if model.permissionModes[agent] != nil || model.contextUse[agent] != nil {
+        if hasModeRow {
             modeButtons
         }
     }
@@ -444,7 +447,7 @@ struct AgentChatPanel: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.graphicalPress)
-                .notchHint("Change mode (⇧⇥)")
+                .notchHint("Change mode")
                 .accessibilityLabel("\(mode). Change mode")
                 .transition(.relayElement)
             }
@@ -765,8 +768,18 @@ struct AgentChatRow: View, Equatable {
 
     private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
-            AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
-                .equatable()
+            VStack(alignment: .leading, spacing: 6) {
+                // RR-638: the acknowledgement a correcting reply replaced.
+                if let acknowledgement = message.acknowledgement {
+                    Text(acknowledgement)
+                        .font(AppTypography.font(.caption))
+                        .foregroundStyle(ProgramBoardStyle.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
+                    .equatable()
+            }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
