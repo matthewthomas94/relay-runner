@@ -267,3 +267,46 @@ struct AgentChatCommandList {
         selected = 0
     }
 }
+
+/// Up and Down in an empty text box step through the messages the user
+/// typed to the agent, newest first, as the TUI's prompt history does.
+struct AgentChatHistory: Equatable {
+    /// Typed messages, oldest first.
+    let entries: [String]
+    /// Which entry is in the box, counted back from the newest; nil for none.
+    private(set) var position: Int?
+
+    init(_ messages: [AgentChatMessage]) {
+        entries = messages.compactMap { message in
+            guard message.role == .user, message.source == .chat || message.source == .terminal else { return nil }
+            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : message.text
+        }
+    }
+
+    /// Whether Up or Down belongs to the history: the box is empty or still
+    /// holds the entry it last showed, unedited.
+    func owns(_ draft: String) -> Bool {
+        if let position { return draft == entries[entries.count - 1 - position] }
+        return draft.isEmpty
+    }
+
+    /// The older entry, or nil at the oldest.
+    mutating func older() -> String? {
+        let next = (position ?? -1) + 1
+        guard next < entries.count else { return nil }
+        position = next
+        return entries[entries.count - 1 - next]
+    }
+
+    /// The newer entry, or the empty box after the newest.
+    mutating func newer() -> String? {
+        guard let position else { return nil }
+        if position == 0 {
+            self.position = nil
+            return ""
+        }
+        self.position = position - 1
+        return entries[entries.count - position]
+    }
+}

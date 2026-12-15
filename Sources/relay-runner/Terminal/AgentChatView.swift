@@ -51,6 +51,8 @@ struct AgentChatPanel: View {
     @State private var pasteMonitor: Any?
     /// The commands and skills `/` and `$` list, read when first typed.
     @State private var commands = AgentChatCommandList()
+    /// Up and Down through the typed messages; rebuilt when the box is edited.
+    @State private var history: AgentChatHistory?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let bottomID = "agent-chat-bottom"
@@ -117,7 +119,11 @@ struct AgentChatPanel: View {
             model.stopDictation()
         }
         .onChange(of: focusRequest) { _, _ in composerFocused = true }
-        .onChange(of: draft) { _, _ in loadCommandsIfNeeded() }
+        .onChange(of: draft) { _, new in
+            loadCommandsIfNeeded()
+            // An edit, or a message sent, starts the history over.
+            if let history, !history.owns(new) { self.history = nil }
+        }
         .onChange(of: canMessage) { _, _ in installPasteMonitor() }
         .onChange(of: agent) { _, _ in
             // The words heard so far stay in the previous agent's box.
@@ -414,10 +420,12 @@ struct AgentChatPanel: View {
 
     /// Up and Down move through the list, Tab and Return complete the
     /// highlighted command, Escape closes the list. Return sends instead
-    /// once the whole name is typed.
+    /// once the whole name is typed. With no list, as in the TUI, Up and
+    /// Down in an empty box go back through the typed messages, and Escape
+    /// interrupts the agent's turn.
     private func commandKey(_ key: KeyEquivalent) -> Bool {
         let matches = commandMatches
-        guard let commandQuery, !matches.isEmpty else { return false }
+        guard let commandQuery, !matches.isEmpty else { return boxKey(key) }
         let selected = min(commands.selected, matches.count - 1)
         switch key {
         case .upArrow:
@@ -435,6 +443,25 @@ struct AgentChatPanel: View {
             return false
         }
         return true
+    }
+
+    private func boxKey(_ key: KeyEquivalent) -> Bool {
+        switch key {
+        case .upArrow, .downArrow:
+            var steps = history ?? AgentChatHistory(messages)
+            guard steps.owns(draft),
+                  let text = key == .upArrow ? steps.older() : steps.newer() else { return false }
+            history = steps
+            model.drafts[agent] = text
+            return true
+        case .escape:
+            // Esc while dictating stops the dictation, in the box itself.
+            guard isWorking, !isDictating, card == nil else { return false }
+            model.stop(agent)
+            return true
+        default:
+            return false
+        }
     }
 
     private func complete(with command: AgentChatCommand) {

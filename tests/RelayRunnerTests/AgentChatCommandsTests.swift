@@ -93,4 +93,30 @@ final class AgentChatCommandsTests: XCTestCase {
         XCTAssertTrue(list.isDismissed("/x"))
         XCTAssertFalse(list.isDismissed("/xy"), "typing on opens it again")
     }
+
+    // MARK: History
+
+    func testUpAndDownStepThroughTypedMessagesInAnEmptyBox() {
+        let date = Date(timeIntervalSince1970: 0)
+        var history = AgentChatHistory([
+            AgentChatMessage(role: .user, text: "first", date: date, source: .chat),
+            AgentChatMessage(role: .agent, text: "a reply", date: date),
+            AgentChatMessage(role: .user, text: "spoken", date: date, source: .voice),
+            AgentChatMessage(role: .user, text: "in the terminal", date: date, source: .terminal),
+            AgentChatMessage(role: .user, text: "newest", date: date, source: .chat),
+        ])
+        XCTAssertEqual(history.entries, ["first", "in the terminal", "newest"], "only typed messages")
+        XCTAssertTrue(history.owns(""))
+        XCTAssertFalse(history.owns("a draft"), "Up in a draft moves the cursor instead")
+        XCTAssertEqual(history.older(), "newest")
+        XCTAssertTrue(history.owns("newest"))
+        XCTAssertFalse(history.owns("newest, edited"))
+        XCTAssertEqual(history.older(), "in the terminal")
+        XCTAssertEqual(history.older(), "first")
+        XCTAssertNil(history.older(), "the oldest stays")
+        XCTAssertEqual(history.newer(), "in the terminal")
+        XCTAssertEqual(history.newer(), "newest")
+        XCTAssertEqual(history.newer(), "", "past the newest, the empty box")
+        XCTAssertNil(history.newer())
+    }
 }
