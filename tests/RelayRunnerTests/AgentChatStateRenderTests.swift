@@ -19,7 +19,6 @@ final class AgentChatStateRenderTests: XCTestCase {
 
     private func sample(_ clock: Date = Date(timeIntervalSince1970: 1_800_000_000)) -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "rr634-render")!),
                                    link: SilentLink())
         model.now = { clock }
         let start = clock.addingTimeInterval(-600)
@@ -117,7 +116,7 @@ final class AgentChatStateRenderTests: XCTestCase {
                            isActive: $0 == .george)
         }
         let view = WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in#tab-george",
-                                            tabStates: model.screen(.george).tabs, mode: .terminal) {
+                                            tabStates: model.screen(.george).tabs) {
             AgentChatPanel(model: model, agent: .george, canMessage: canMessage, unavailableReason: reason,
                            workingDirectory: "/tmp")
         }

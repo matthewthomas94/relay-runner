@@ -204,12 +204,10 @@ struct AgentChatSessionSnapshot: Equatable {
     var bindingPath: String?
 }
 
-/// RR-556: the Workspace chat's state for the four agents: each agent's panel
-/// mode, its chat, whether it is working, and whether only its terminal can
+/// RR-556: the Workspace chat's state for the four agents: each agent's chat, whether it is working, and whether only its terminal can
 /// answer. It is used on the main thread, like the rest of the app's models.
 @Observable
 final class AgentChatModel {
-    private(set) var modes: [SessionAgent: WorkspaceTerminalMode]
     private(set) var transcripts: [SessionAgent: AgentChatTranscript] = [:]
     /// Agents whose provider is running a turn, or was just sent a message.
     private(set) var working: Set<SessionAgent> = []
@@ -248,7 +246,6 @@ final class AgentChatModel {
     }
 
     @ObservationIgnored private let store: AgentChatStore
-    @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
     @ObservationIgnored private let link: AgentChatLinking
     @ObservationIgnored let mediaLibrary: AgentChatMediaLibrary
     @ObservationIgnored var now: () -> Date = Date.init
@@ -293,13 +290,11 @@ final class AgentChatModel {
     /// seeing its provider take it.
     static let pendingLimit: TimeInterval = 600
 
-    init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
+    init(store: AgentChatStore = .standard,
          link: AgentChatLinking = AgentChatLink(), mediaLibrary: AgentChatMediaLibrary = .standard) {
         self.store = store
         self.mediaLibrary = mediaLibrary
-        self.modeStore = modeStore
         self.link = link
-        modes = modeStore.all()
         for agent in SessionAgent.allCases { transcripts[agent] = AgentChatTranscript(store.load(agent)) }
         link.onFrame = { [weak self] frame in self?.receive(frame) }
         // Media the chats no longer show (older than the last 200 rows) goes.
@@ -314,20 +309,6 @@ final class AgentChatModel {
         timer = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
             self?.refresh(sessions())
         }
-    }
-
-    // MARK: Mode
-
-    func mode(for agent: SessionAgent) -> WorkspaceTerminalMode { modes[agent] ?? .terminal }
-
-    func setMode(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {
-        guard modes[agent] != mode else { return }
-        modes[agent] = mode
-        modeStore.set(mode, for: agent)
-    }
-
-    func toggleMode(for agent: SessionAgent) {
-        setMode(mode(for: agent).toggled, for: agent)
     }
 
     // MARK: Chat

@@ -2,23 +2,38 @@ import AppKit
 import SwiftUI
 
 /// How an agent's panel is arranged. RR-632 put the chat beside the live
-/// terminal; since 2026-12-15 (user) the chat is always on the left and the
-/// right holds the terminal or the browser, behind a divider the person drags.
+/// terminal. Since 2026-12-15 (user) the browser is on the right, behind a
+/// divider the person drags, and the left is the chat, or the terminal when
+/// Settings > Interface asks for it. The terminal comes to the right only
+/// while the agent waits on something only it can answer.
 enum AgentPanelLayout {
     enum Arrangement: Equatable {
-        /// The chat on the left, the terminal or the browser on the right.
+        /// The chat on the left; on the right the browser, or the terminal
+        /// while the agent waits on it.
         case split(WorkspaceTerminalMode)
-        /// The chat across the panel; the right pane waits, mounted, behind it.
+        /// The terminal on the left, the browser on the right.
+        case terminalBeside
+        /// The chat across the panel, too narrow for a second pane.
         case chatOnly
-        /// No session: the terminal's empty state, with its Start control.
+        /// The terminal across the panel: with no session its empty state and
+        /// Start control, or the terminal setting in a narrow panel.
         case terminalOnly
 
-        var showsChat: Bool { self != .terminalOnly }
-        var showsTerminal: Bool { self == .terminalOnly || self == .split(.terminal) }
-        var showsBrowser: Bool { self == .split(.browser) }
+        var showsChat: Bool {
+            switch self {
+            case .split, .chatOnly: return true
+            case .terminalBeside, .terminalOnly: return false
+            }
+        }
+        var showsTerminal: Bool {
+            self == .terminalOnly || self == .terminalBeside || self == .split(.terminal)
+        }
+        var showsBrowser: Bool { self == .split(.browser) || self == .terminalBeside }
         var isSplit: Bool {
-            if case .split = self { return true }
-            return false
+            switch self {
+            case .split, .terminalBeside: return true
+            case .chatOnly, .terminalOnly: return false
+            }
         }
     }
 
@@ -41,9 +56,13 @@ enum AgentPanelLayout {
     /// How wide the divider takes the pointer.
     static let dividerHitWidth: CGFloat = 9
 
-    static func arrangement(mode: WorkspaceTerminalMode, live: Bool, width: CGFloat) -> Arrangement {
+    static func arrangement(live: Bool, terminalInsteadOfChat: Bool, terminalNeeded: Bool,
+                            width: CGFloat) -> Arrangement {
         guard live else { return .terminalOnly }
-        return width >= splitMinWidth ? .split(mode) : .chatOnly
+        let room = width >= splitMinWidth
+        if terminalInsteadOfChat { return room ? .terminalBeside : .terminalOnly }
+        guard room else { return .chatOnly }
+        return .split(terminalNeeded ? .terminal : .browser)
     }
 
     /// The chat's width for a share of the panel, kept clear of both minimums.
@@ -55,9 +74,19 @@ enum AgentPanelLayout {
     /// Where the terminal's host sits in the panel. The host pads its grid by
     /// `EmbeddedTerminalHostNSView.terminalInset`, so the padding here puts the
     /// grid's text `inset` from the divider and under the header.
-    static func terminalPadding(_ arrangement: Arrangement, chatWidth: CGFloat) -> EdgeInsets {
+    static func terminalPadding(_ arrangement: Arrangement, chatWidth: CGFloat,
+                                panelWidth: CGFloat = 0) -> EdgeInsets {
         guard arrangement.isSplit else { return EdgeInsets() }
         let grid = EmbeddedTerminalHostNSView.terminalInset
+        if arrangement == .terminalBeside {
+            // In the chat's column, clear of the divider.
+            return EdgeInsets(
+                top: inset - grid.top,
+                leading: inset - grid.left,
+                bottom: inset - grid.bottom,
+                trailing: max(0, panelWidth - chatWidth) + inset - grid.right
+            )
+        }
         return EdgeInsets(
             top: inset + headerHeight - grid.top,
             leading: chatWidth + 1 + inset - grid.left,
@@ -73,8 +102,9 @@ enum AgentPanelLayout {
 /// animated frame would resize the PTY. The browser's page lives in
 /// `AgentBrowser.shared`, so the pane mounts only while it shows.
 struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
-    let mode: WorkspaceTerminalMode
     let live: Bool
+    /// Settings > Interface: the terminal takes the chat's place.
+    var terminalInsteadOfChat = false
     let agentName: String
     /// The agent waits on something only its terminal shows: the terminal
     /// pane shows its own input until that is answered.
@@ -95,28 +125,38 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let arrangement = AgentPanelLayout.arrangement(mode: mode, live: live, width: width)
+            let arrangement = AgentPanelLayout.arrangement(live: live, terminalInsteadOfChat: terminalInsteadOfChat,
+                                                           terminalNeeded: terminalNeeded, width: width)
             let chatWidth = AgentPanelLayout.chatWidth(panelWidth: width, fraction: CGFloat(fraction))
             ZStack(alignment: .topLeading) {
-                terminal(arrangement.isSplit && !terminalNeeded)
+                // The terminal shows only where it is answered or used, so
+                // always with its own input.
+                terminal(false)
                     .environment(\.agentTerminalShown, arrangement.showsTerminal)
-                    .padding(AgentPanelLayout.terminalPadding(arrangement, chatWidth: chatWidth))
+                    .padding(AgentPanelLayout.terminalPadding(arrangement, chatWidth: chatWidth, panelWidth: width))
                     .frame(width: width, height: proxy.size.height)
                     .transaction { $0.animation = nil }
                     // An AppKit view takes opacity but not blur or scale.
                     .opacity(arrangement.showsTerminal ? 1 : 0)
                     .allowsHitTesting(arrangement.showsTerminal)
                     .accessibilityHidden(!arrangement.showsTerminal)
-                if arrangement.showsChat {
+                if arrangement.showsChat || arrangement == .terminalBeside {
                     HStack(spacing: 0) {
-                        chat()
-                            .frame(width: arrangement.isSplit ? chatWidth : width)
+                        if arrangement == .terminalBeside {
+                            // The terminal, under this column, takes the clicks.
+                            Color.clear
+                                .frame(width: chatWidth)
+                                .allowsHitTesting(false)
+                        } else {
+                            chat()
+                                .frame(width: arrangement.isSplit ? chatWidth : width)
+                        }
                         if arrangement.isSplit {
                             divider(panelWidth: width)
                             ZStack(alignment: .topLeading) {
                                 header
                                     .padding(.top, AgentPanelLayout.inset)
-                                    .opacity(arrangement.showsTerminal ? 1 : 0)
+                                    .opacity(arrangement == .split(.terminal) ? 1 : 0)
                                     .allowsHitTesting(false)
                                 if arrangement.showsBrowser {
                                     browser()
@@ -125,7 +165,7 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                             }
                             .padding(.leading, 4)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: mode)
+                            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: arrangement)
                         }
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)

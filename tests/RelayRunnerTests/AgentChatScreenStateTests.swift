@@ -24,7 +24,6 @@ final class AgentChatScreenStateTests: XCTestCase {
     private func model(_ link: FakeLink = FakeLink(), at clock: @escaping () -> Date = { Date(timeIntervalSince1970: 2_000) })
         -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "rr634-\(UUID())")!),
                                    link: link)
         model.now = clock
         return model

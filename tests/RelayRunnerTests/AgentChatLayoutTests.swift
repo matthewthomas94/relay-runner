@@ -27,7 +27,6 @@ final class AgentChatLayoutTests: XCTestCase {
 
     private func sampleModel(working: Bool = true) -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
                                    link: SilentLink())
         // RR-635: the sample's link gets its card at once, so no preview fetch
         // changes the feed's height while a layout test measures it.
@@ -93,7 +92,7 @@ final class AgentChatLayoutTests: XCTestCase {
     private func surface<Content: View>(mode: WorkspaceTerminalMode, width: CGFloat,
                                         @ViewBuilder content: @escaping () -> Content) -> some View {
         WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
-                                 mode: mode, content: content)
+                                 content: content)
             .frame(width: width, height: Self.panelHeight)
             .padding(12)
             .background(Color.black)
@@ -290,7 +289,6 @@ final class AgentChatLayoutTests: XCTestCase {
         narrow.close()
 
         let empty = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
                                    link: SilentLink())
         let emptyWindow = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: empty,
                                      terminal: sampleTerminal(.claude)),
@@ -401,9 +399,9 @@ final class AgentChatLayoutTests: XCTestCase {
 
     private func split(mode: WorkspaceTerminalMode, width: CGFloat, height: CGFloat, model: AgentChatModel,
                        terminal: RelayTerminalView) -> some View {
-        WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
-                                 mode: mode) {
-            AgentPanelSplit(mode: mode, live: true, agentName: "Puck") {
+        WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky]) {
+            // The terminal comes to the right while the agent waits on it.
+            AgentPanelSplit(live: true, agentName: "Puck", terminalNeeded: mode == .terminal) {
                 self.chat(model)
             } terminal: { hidesInput in
                 TerminalSample(view: terminal, hidesInput: hidesInput)

@@ -84,8 +84,7 @@ final class NotetakerCardTests: XCTestCase {
 
     func testDictationFillsANoteChatsBoxAndOnlyOneDictatesAtATime() {
         let engine = FakeEngine()
-        let agents = AgentChatModel(store: AgentChatStore(directory: nil),
-                                    modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "rr639-dictation")!))
+        let agents = AgentChatModel(store: AgentChatStore(directory: nil))
         agents.dictationSource = { (engine, nil) }
         agents.syncDictation()
         let chat = NoteChatModel()

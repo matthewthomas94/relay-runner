@@ -39,7 +39,7 @@ final class AgentChatModelTests: XCTestCase {
 
     private func model(_ link: FakeLink = FakeLink()) -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: directory.appendingPathComponent("chats")),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: link)
+                                   link: link)
         model.now = { Date(timeIntervalSince1970: 2_000) }
         return model
     }

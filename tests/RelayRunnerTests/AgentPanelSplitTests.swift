@@ -12,19 +12,26 @@ import XCTest
 final class AgentPanelSplitTests: XCTestCase {
     // MARK: Arrangement
 
-    /// The chat is always on the left; the right shows the terminal or the
-    /// browser (user, 2026-12-15). A panel without room for both shows the
-    /// chat alone, and with no session the terminal's empty state fills it.
-    func testTheChatSplitsWithTheTerminalOrTheBrowserAndStandsAloneBelowTheMinimumWidth() {
+    /// The browser is on the right; the left is the chat, or the terminal
+    /// when Settings asks (user, 2026-12-15). The terminal comes to the right
+    /// only while the agent waits on it. A panel without room for both shows
+    /// the left alone, and with no session the terminal's empty state fills it.
+    func testTheBrowserIsOnTheRightAndTheSettingPutsTheTerminalInTheChatsPlace() {
         let minimum = AgentPanelLayout.splitMinWidth
         XCTAssertEqual(minimum, 380 + 1 + 320)
-        for mode in WorkspaceTerminalMode.allCases {
-            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: minimum), .split(mode))
-            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: 2900), .split(mode))
-            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: minimum - 1), .chatOnly)
-            for width: CGFloat in [500, minimum, 2900] {
-                XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: false, width: width), .terminalOnly)
-            }
+        func arrangement(live: Bool = true, terminal: Bool = false, needed: Bool = false, width: CGFloat) -> AgentPanelLayout.Arrangement {
+            AgentPanelLayout.arrangement(live: live, terminalInsteadOfChat: terminal, terminalNeeded: needed, width: width)
+        }
+        XCTAssertEqual(arrangement(width: minimum), .split(.browser))
+        XCTAssertEqual(arrangement(width: 2900), .split(.browser))
+        XCTAssertEqual(arrangement(needed: true, width: 2900), .split(.terminal), "The terminal comes in to be answered")
+        XCTAssertEqual(arrangement(width: minimum - 1), .chatOnly)
+        XCTAssertEqual(arrangement(terminal: true, width: 2900), .terminalBeside)
+        XCTAssertEqual(arrangement(terminal: true, needed: true, width: 2900), .terminalBeside)
+        XCTAssertEqual(arrangement(terminal: true, width: minimum - 1), .terminalOnly)
+        for width: CGFloat in [500, minimum, 2900] {
+            XCTAssertEqual(arrangement(live: false, width: width), .terminalOnly)
+            XCTAssertEqual(arrangement(live: false, terminal: true, width: width), .terminalOnly)
         }
     }
 
@@ -37,6 +44,8 @@ final class AgentPanelSplitTests: XCTestCase {
         XCTAssertFalse(A.chatOnly.showsTerminal || A.chatOnly.showsBrowser)
         XCTAssertTrue(A.terminalOnly.showsTerminal)
         XCTAssertFalse(A.terminalOnly.showsChat)
+        XCTAssertTrue(A.terminalBeside.showsTerminal && A.terminalBeside.showsBrowser && A.terminalBeside.isSplit)
+        XCTAssertFalse(A.terminalBeside.showsChat)
     }
 
     func testTheSplitStartsAtFrameBAndTheDividerKeepsBothPanesUsable() {
@@ -50,6 +59,10 @@ final class AgentPanelSplitTests: XCTestCase {
         XCTAssertEqual(padding.top + grid.top, 24 + 32)
         XCTAssertEqual(padding.bottom + grid.bottom, 24)
         XCTAssertEqual(padding.trailing + grid.right, 24)
+        // In the chat's place, the terminal keeps to the left column.
+        let beside = AgentPanelLayout.terminalPadding(.terminalBeside, chatWidth: 940, panelWidth: 1496)
+        XCTAssertEqual(beside.leading + grid.left, 24)
+        XCTAssertEqual(beside.trailing + grid.right, 1496 - 940 + 24)
         // With no session the terminal fills the panel.
         XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, chatWidth: 940), EdgeInsets())
         // Dragged, the chat follows the share but never leaves either pane too narrow.
@@ -60,18 +73,12 @@ final class AgentPanelSplitTests: XCTestCase {
         XCTAssertEqual(AgentChatLayout.bottomInset, AgentPanelLayout.inset)
     }
 
-    func testEachAgentKeepsItsOwnToggleAndDraft() {
-        let suite = "agent-panel-split-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testEachAgentKeepsItsOwnDraft() {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
-        model.setMode(.browser, for: .george)
+                                   link: SilentLink())
         model.drafts[.puck] = "Half a thought for Puck"
         model.drafts[.george] = "And one for George"
         // Switching agents reads each one's own state; nothing is shared.
-        XCTAssertEqual(model.mode(for: .puck), .terminal)
-        XCTAssertEqual(model.mode(for: .george), .browser)
         XCTAssertEqual(model.drafts[.puck], "Half a thought for Puck")
         XCTAssertEqual(model.drafts[.george], "And one for George")
         XCTAssertNil(model.drafts[.sky])

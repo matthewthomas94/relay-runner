@@ -1278,7 +1278,8 @@ struct AgentChatMarkdownView: View, Equatable {
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // No full-width frame: a short reply's bubble fits its text
+            // (user, 2026-12-15: it stretched far past it).
     }
 }
 

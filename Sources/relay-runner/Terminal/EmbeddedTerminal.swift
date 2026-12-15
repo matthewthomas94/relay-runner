@@ -4558,7 +4558,7 @@ struct WorkspaceTerminalPanel: View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
         // and the empty state's Start both open the agent menu.
         let running = appState.sessionRegistry.hasLiveSessions
-        let mode = appState.terminalPanelMode
+        let terminalInsteadOfChat = appState.terminalInsteadOfChat
         let session = appState.embeddedTerminal
         WorkspaceTerminalSurface(
             tabs: running ? appState.pmTabs : [],
@@ -4569,14 +4569,14 @@ struct WorkspaceTerminalPanel: View {
             select: { appState.selectPMTab($0) },
             close: { appState.stopPMTab($0) },
             add: { appState.openPMTab(agent: $0) },
-            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs,
-            mode: mode,
-            setMode: { appState.setTerminalPanelMode($0) }
+            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs
         ) {
-            // RR-556: the terminal stays mounted under the chat, so switching
-            // never restarts it or loses its scrollback. It shows beside the
-            // chat, output only, or the browser does (user, 2026-12-15).
-            AgentPanelSplit(mode: mode, live: running, agentName: appState.terminalPanelAgent.name,
+            // RR-556: the terminal stays mounted under the chat, so it never
+            // restarts or loses its scrollback. The browser is on the right;
+            // the terminal shows in the chat's place when Settings asks, or on
+            // the right while the agent waits on it (user, 2026-12-15).
+            AgentPanelSplit(live: running, terminalInsteadOfChat: terminalInsteadOfChat,
+                            agentName: appState.terminalPanelAgent.name,
                             terminalNeeded: appState.agentChat.terminalNeeds[appState.terminalPanelAgent] != nil) {
                 AgentChatPanel(
                     model: appState.agentChat,
@@ -4606,7 +4606,7 @@ struct WorkspaceTerminalPanel: View {
                                          end: { appState.endSession() },
                                          start: { _ = appState.newSession(agent: $0) })
                     ),
-                    takesFocus: !running,
+                    takesFocus: !running || terminalInsteadOfChat,
                     hidesInput: hidesInput
                 )
             } browser: {
