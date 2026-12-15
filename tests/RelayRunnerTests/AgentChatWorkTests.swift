@@ -60,7 +60,7 @@ final class AgentChatWorkTests: XCTestCase {
                        "the lines both strings share are left out")
         XCTAssertEqual(edit.added, 1)
         XCTAssertEqual(use, AgentChatContextUse(tokens: 82_510))
-        XCTAssertEqual(use.label, "83k tokens")
+        XCTAssertEqual(use.label, "83k context")
 
         XCTAssertEqual(log.events(result("t1", error: true)).first,
                        .toolFinished(id: "t1", failed: true, date: AgentChatProviderLog.date("2026-12-15T12:00:01.000Z")!))
@@ -171,10 +171,10 @@ final class AgentChatWorkTests: XCTestCase {
     // MARK: Context window and 5-hour limit
 
     func testTokensShowAgainstTheWindow() {
-        XCTAssertEqual(AgentChatContextUse(tokens: 337_400, window: 500_000).label, "337k / 500k tokens")
-        XCTAssertEqual(AgentChatContextUse(tokens: 82_510, window: 1_000_000).label, "83k / 1M tokens")
+        XCTAssertEqual(AgentChatContextUse(tokens: 337_400, window: 500_000).label, "337k / 500k context")
+        XCTAssertEqual(AgentChatContextUse(tokens: 82_510, window: 1_000_000).label, "83k / 1M context")
         XCTAssertEqual(AgentChatContextUse.short(1_500_000), "1.5M")
-        XCTAssertEqual(AgentChatContextUse(tokens: 82_510).label, "83k tokens")
+        XCTAssertEqual(AgentChatContextUse(tokens: 82_510).label, "83k context")
     }
 
     /// The shape Claude Code 2.1.347 gives its status line, as the status
@@ -206,11 +206,18 @@ final class AgentChatWorkTests: XCTestCase {
         XCTAssertNil(reader.read(nil))
     }
 
-    func testLimitRingFillsClockwiseFromPurpleToOrange() {
+    func testLimitRingFillsClockwiseFromWhiteToDarkRed() {
+        XCTAssertEqual(AgentChatLimitRing.step(0), 7, "white first")
+        XCTAssertEqual(AgentChatLimitRing.step(AgentChatLimitRing.dots - 1), 2, "dark red last")
+        let steps = (0..<AgentChatLimitRing.dots).map(AgentChatLimitRing.step)
+        XCTAssertEqual(steps, steps.sorted(by: >), "it only darkens")
         XCTAssertEqual(AgentChatLimitRing.lit(0), 0)
         XCTAssertEqual(AgentChatLimitRing.lit(1), 1, "any use shows")
         XCTAssertEqual(AgentChatLimitRing.lit(50), 6)
         XCTAssertEqual(AgentChatLimitRing.lit(100), AgentChatLimitRing.dots)
         XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 20, "small enough for the footer")
+        // The user: the same dots as the notch glyph and the working orb.
+        XCTAssertEqual(AgentChatLimitRing.dotRadius * 2, SkeletonLoaderView.dotDiameter)
+        XCTAssertEqual(AgentChatLimitRing.dotRadius, ParticleFieldRenderer.OrbFit.preview.dotRadius)
     }
 }

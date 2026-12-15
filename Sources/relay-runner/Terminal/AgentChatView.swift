@@ -1106,8 +1106,8 @@ private struct AgentChatModePill: View {
 }
 
 /// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
-/// with the share of the 5-hour usage limit used; its dots run from Relay's
-/// purple to the warm palette's red and orange.
+/// with the share of the 5-hour usage limit used; its dots run down the
+/// listening beam's warm palette, white through peach and orange to dark red.
 struct AgentChatFiveHourLimit: View {
     let used: Double
     let resetsAt: Date?
@@ -1136,7 +1136,9 @@ struct AgentChatLimitRing: View {
 
     static let dots = 12
     static let radius: CGFloat = 7.5
-    static let size = (radius + DotMatrixStyle.dotRadius) * 2
+    /// The notch glyph's and the working orb's dot: 3 pt.
+    static let dotRadius = DotMatrixStyle.dotRadius
+    static let size = (radius + dotRadius) * 2
 
     /// Dots lit for a share used: any use lights the first.
     static func lit(_ used: Double) -> Int {
@@ -1144,28 +1146,24 @@ struct AgentChatLimitRing: View {
         return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
     }
 
-    /// The colour of dot `index`, from purple through red to orange.
-    static func color(_ index: Int) -> Color {
-        let stops = Self.stops
-        let t = Double(index) / Double(dots - 1) * Double(stops.count - 1)
-        let low = min(stops.count - 2, Int(t))
-        let f = t - Double(low)
-        let a = stops[low], b = stops[low + 1]
-        let c = a + (b - a) * f
-        return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
+    /// The warm palette step of dot `index`: white for the first, dark red
+    /// for the last, solid steps only, as every dot-matrix dot is.
+    static func step(_ index: Int) -> Int {
+        let brightest = 7, darkest = 2
+        let t = Double(index) / Double(dots - 1)
+        return brightest - Int((t * Double(brightest - darkest)).rounded())
     }
 
-    private static let stops: [SIMD3<Double>] = [
-        DotMatrixStyle.Palette.blue.steps[5],
-        DotMatrixStyle.Palette.warm.steps[3],
-        DotMatrixStyle.Palette.warm.steps[4]
-    ]
+    static func color(_ index: Int) -> Color {
+        let c = DotMatrixStyle.Palette.warm.steps[step(index)]
+        return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
+    }
 
     var body: some View {
         let lit = Self.lit(used)
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let r = DotMatrixStyle.dotRadius
+            let r = Self.dotRadius
             for index in 0..<Self.dots {
                 let angle = Double(index) / Double(Self.dots) * 2 * .pi - .pi / 2
                 let point = CGPoint(x: center.x + Self.radius * cos(angle), y: center.y + Self.radius * sin(angle))

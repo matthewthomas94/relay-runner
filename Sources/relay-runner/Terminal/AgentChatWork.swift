@@ -82,13 +82,13 @@ struct AgentChatContextUse: Equatable {
     let tokens: Int
     var window: Int?
 
-    /// "337k / 500k tokens" against the window the provider compacts in, so
+    /// "337k / 500k context" against the window the provider compacts in, so
     /// the person can see how close the compaction is.
     var label: String {
         if let window, window > 0 {
-            return "\(Self.short(tokens)) / \(Self.short(window)) tokens"
+            return "\(Self.short(tokens)) / \(Self.short(window)) context"
         }
-        return "\(Self.short(tokens)) tokens"
+        return "\(Self.short(tokens)) context"
     }
 
     static func short(_ count: Int) -> String {

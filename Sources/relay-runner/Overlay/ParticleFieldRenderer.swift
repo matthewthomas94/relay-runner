@@ -114,6 +114,22 @@ final class ParticleFieldRenderer {
     private var departure: CGFloat = 0
 
     private var animationTimer: Timer?
+    /// The screen field steps on its display's refresh, not a timer: a 30 Hz
+    /// timer on a 120 Hz screen landed frames 3 to 5 refreshes apart, and
+    /// the rise from the bottom edge stuttered (user, 2026-12-15).
+    private var displayLink: CADisplayLink?
+    private let frameTarget = FrameTarget()
+    static let screenFrameRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    /// The overlay's travel, read at each frame's own time, so the rise moves
+    /// on every frame instead of with the overlay's 30 Hz tick.
+    var departureClock: ((CFTimeInterval) -> CGFloat)?
+
+    private final class FrameTarget: NSObject {
+        weak var renderer: ParticleFieldRenderer?
+        @objc func step(_ link: CADisplayLink) {
+            renderer?.renderFrame(at: link.targetTimestamp)
+        }
+    }
     private var startTime: CFTimeInterval = 0
 
     /// Two bitmaps drawn in turn. The layer holds the image of the last
@@ -252,6 +268,7 @@ final class ParticleFieldRenderer {
 
     deinit {
         animationTimer?.invalidate()
+        displayLink?.invalidate()
     }
 
     // MARK: - Public
@@ -294,6 +311,12 @@ final class ParticleFieldRenderer {
     /// How far the field has left: 0 shown, 1 gone. The dots sink into the
     /// bottom edge as they fade and rise out of it as they return.
     func setDeparture(_ value: CGFloat) {
+        // While frames run on the clock, each frame sets its own.
+        if departureClock != nil, displayLink != nil { return }
+        applyDeparture(value)
+    }
+
+    private func applyDeparture(_ value: CGFloat) {
         departure = max(0, min(1, value))
         applyPresentation()
     }
@@ -396,11 +419,19 @@ final class ParticleFieldRenderer {
     // MARK: - Animation loop
 
     private func startAnimation(now: CFTimeInterval) {
-        guard animationTimer == nil else { return }
+        guard animationTimer == nil, displayLink == nil else { return }
         startTime = now
         orbMotionFrom = orbActivity.motion
         orbMotionChangedAt = now
         renderFrame(at: now)
+        if coverage != .agentOrb, let hostView, hostView.window != nil {
+            frameTarget.renderer = self
+            let link = hostView.displayLink(target: frameTarget, selector: #selector(FrameTarget.step(_:)))
+            link.preferredFrameRateRange = Self.screenFrameRate
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+            return
+        }
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             self?.renderFrame()
         }
@@ -411,6 +442,8 @@ final class ParticleFieldRenderer {
     private func stopAnimation() {
         animationTimer?.invalidate()
         animationTimer = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
     func renderFrame(at time: CFTimeInterval = CACurrentMediaTime()) {
@@ -448,6 +481,7 @@ final class ParticleFieldRenderer {
             frameIndex &+= 1
             return
         }
+        if let departureClock, displayLink != nil { applyDeparture(departureClock(time)) }
         beam.advance(to: time, reduceMotion: reduceMotion)
 
         var passes: [(theme: Theme, alpha: CGFloat)] = []
@@ -768,8 +802,11 @@ final class ParticleFieldRenderer {
     }
 
     var isAnimationRunning: Bool {
-        animationTimer != nil
+        animationTimer != nil || displayLink != nil
     }
+
+    var isOnDisplayClock: Bool { displayLink != nil }
+    var currentDeparture: CGFloat { departure }
 
     var renderedParticleFrame: CGRect {
         particleLayer.frame

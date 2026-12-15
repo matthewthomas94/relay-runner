@@ -51,6 +51,7 @@ final class OverlayController {
         // Attach particle field behind the solid pill surfaces.
         particleField.attach(to: contentView)
         particleField.setIntensity(config.glow_intensity)
+        particleField.departureClock = { [weak voiceMotion] in voiceMotion?.overlayDeparture(at: $0) ?? 1 }
 
         // Attach pill
         contentView.addSubview(pill)

@@ -88,4 +88,48 @@ final class ParticleFieldRenderCostTests: XCTestCase {
         let data = try XCTUnwrap(image.dataProvider?.data) as Data
         return [UInt8](data)
     }
+
+    /// The user, 2026-12-15: the beam stuttered as it rose at the start of a
+    /// recording. In a window it steps on the display's refresh, and each
+    /// frame reads the rise at its own time.
+    func testScreenFieldRunsOnTheDisplayClockAndReadsTheRisePerFrame() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSView(frame: window.contentLayoutRect)
+        host.wantsLayer = true
+        window.contentView = host
+        let renderer = ParticleFieldRenderer()
+        renderer.attach(to: host)
+        renderer.layoutInBounds(host.bounds, backingScale: 2)
+        renderer.departureClock = { time in CGFloat(max(0, 1 - time)) }
+        renderer.transition(to: .stt)
+        defer { renderer.transition(to: nil) }
+        XCTAssertTrue(renderer.isOnDisplayClock)
+
+        renderer.renderFrame(at: 0.25)
+        XCTAssertEqual(renderer.currentDeparture, 0.75, accuracy: 0.0001)
+        renderer.setDeparture(0.9)
+        XCTAssertEqual(renderer.currentDeparture, 0.75, accuracy: 0.0001, "the overlay tick does not step it back")
+        renderer.renderFrame(at: 0.6)
+        XCTAssertEqual(renderer.currentDeparture, 0.4, accuracy: 0.0001)
+
+        renderer.transition(to: nil)
+        XCTAssertFalse(renderer.isAnimationRunning)
+        // An orb, and a field outside a window, keep the timer.
+        let bare = ParticleFieldRenderer()
+        bare.transition(to: .stt)
+        XCTAssertTrue(bare.isAnimationRunning)
+        XCTAssertFalse(bare.isOnDisplayClock)
+        bare.transition(to: nil)
+    }
+
+    func testOverlayTravelReadsBetweenTicks() {
+        let motion = VoiceOverlayMotion()
+        _ = motion.update(theme: .stt, reduceMotion: false, now: 10)
+        XCTAssertEqual(motion.overlayDeparture(at: 10), 1)
+        let half = motion.overlayDeparture(at: 10 + VoiceOverlayMotion.fieldTravelDuration / 2)
+        XCTAssertEqual(half, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(motion.overlayDeparture(at: 10 + VoiceOverlayMotion.fieldTravelDuration), 0)
+        XCTAssertEqual(motion.overlayDeparture, 1, "reading changes nothing")
+    }
 }
