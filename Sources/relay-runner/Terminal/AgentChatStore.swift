@@ -68,6 +68,13 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
     /// True once `text` is the provider's full final message, which a later
     /// spoken version never replaces.
     var isFullMessage: Bool?
+    /// RR-638: `text` is still only the quick acknowledgement of a voice
+    /// turn, the reply in progress. The turn's reply takes its place in this
+    /// same row, so a turn is one bubble.
+    var isAcknowledgement: Bool?
+    /// RR-638: the acknowledgement a correcting reply replaced, kept as a
+    /// muted line above it. Nil when the reply did not correct it.
+    var acknowledgement: String?
     var status: StatusKind?
     /// RR-635: an image, GIF, video or snippet the agent sent through Relay
     /// App. A snippet's text is `text`.
