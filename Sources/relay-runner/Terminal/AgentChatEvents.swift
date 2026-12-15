@@ -33,7 +33,10 @@ extension AgentChatEvent {
         let date = (json["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
         switch kind {
         case "user":
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A background task's completion, which Claude Code submits as a
+            // prompt: older journals filed it as a turn typed in the terminal.
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("<task-notification>") else { return nil }
             let source: AgentChatMessage.Source
             if json["origin"] as? String == "manual" {
                 source = .terminal

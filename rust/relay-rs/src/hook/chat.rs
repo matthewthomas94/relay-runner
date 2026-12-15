@@ -90,6 +90,9 @@ pub fn record_prompt(event: &Event) {
     {
         return;
     }
+    if is_provider_notification(prompt) {
+        return;
+    }
     let claim = read_json_file(&event.settings.claim_path);
     if !claim.is_empty() && prompt_matches_claim(prompt, &claim) {
         let spoken = claim.text("source_text");
@@ -122,6 +125,13 @@ pub fn record_prompt(event: &Event) {
     append(event, user);
 }
 
+/// Claude Code submits a background task's completion to the agent as a
+/// prompt of its own. It is not the user's turn, and the chat showed its XML
+/// as a message the user typed.
+fn is_provider_notification(prompt: &str) -> bool {
+    prompt.trim_start().starts_with("<task-notification>")
+}
+
 /// `Stop` and `StopFailure`: the provider's whole final message, or an entry
 /// without text that only ends the turn.
 pub fn record_final(event: &Event, name: &str) {
@@ -151,6 +161,18 @@ mod tests {
             journal_path("/tmp/relay-sessions/abc/"),
             "/tmp/relay-sessions/abc/relay_chat_events.jsonl"
         );
+    }
+
+    #[test]
+    fn a_background_task_notice_is_not_the_users_turn() {
+        assert!(is_provider_notification(
+            "<task-notification>\n<task-id>b5kovb11q</task-id>\n<status>completed</status>\n</task-notification>"
+        ));
+        assert!(is_provider_notification("\n<task-notification>"));
+        assert!(!is_provider_notification(
+            "Why does the build show <task-notification>?"
+        ));
+        assert!(!is_provider_notification("testing"));
     }
 
     #[test]
