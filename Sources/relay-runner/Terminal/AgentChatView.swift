@@ -79,6 +79,7 @@ struct AgentChatPanel: View {
                 }
             }
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: need)
+            modeLine
             composer
                 // The list rises over the feed from the box's top edge.
                 .overlay(alignment: .top) {
@@ -394,6 +395,36 @@ struct AgentChatPanel: View {
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: screen.face == nil)
     }
 
+    // MARK: Mode
+
+    /// Claude Code's permission mode when it is not the default, as the TUI
+    /// shows it under its box; a click, or Shift-Tab in the box, steps it.
+    private var modeLine: some View {
+        HStack {
+            if let mode = model.permissionModes[agent], provider == .claude {
+                Button { model.cycleMode(agent) } label: {
+                    RelaySwap(mode, style: .text, alignment: .leading) { mode in
+                        Text(mode)
+                            .font(AppTypography.font(.label, size: 12))
+                            .foregroundStyle(ProgramBoardStyle.primaryText)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(Capsule().fill(BoardDarkSurfaceStyle.cardActiveFill))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.graphicalPress)
+                .notchHint("Change mode (⇧⇥)")
+                .accessibilityLabel("\(mode). Change mode")
+                .transition(.relayElement)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+        .padding(.top, model.permissionModes[agent] == nil ? 0 : 10)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.permissionModes[agent])
+    }
+
     // MARK: Commands
 
     private var commandQuery: AgentChatCommandQuery? {
@@ -423,7 +454,13 @@ struct AgentChatPanel: View {
     /// once the whole name is typed. With no list, as in the TUI, Up and
     /// Down in an empty box go back through the typed messages, and Escape
     /// interrupts the agent's turn.
-    private func commandKey(_ key: KeyEquivalent) -> Bool {
+    private func commandKey(_ key: KeyEquivalent, _ modifiers: EventModifiers) -> Bool {
+        // Shift-Tab steps Claude Code's permission mode, as in the TUI.
+        if key == .tab, modifiers.contains(.shift) {
+            guard provider == .claude, canMessage else { return false }
+            model.cycleMode(agent)
+            return true
+        }
         let matches = commandMatches
         guard let commandQuery, !matches.isEmpty else { return boxKey(key) }
         let selected = min(commands.selected, matches.count - 1)

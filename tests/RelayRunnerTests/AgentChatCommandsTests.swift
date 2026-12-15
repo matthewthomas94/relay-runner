@@ -119,4 +119,28 @@ final class AgentChatCommandsTests: XCTestCase {
         XCTAssertEqual(history.newer(), "", "past the newest, the empty box")
         XCTAssertNil(history.newer())
     }
+
+    // MARK: Permission mode
+
+    private func screen(_ status: String) -> AgentPromptScreen {
+        AgentPromptScreen(text: """
+        ⏺ The plan mode on the left was discussed.
+
+        ────────────────────────────────────────
+        ❯ \u{00A0}
+        ────────────────────────────────────────
+          \(status)
+        """)
+    }
+
+    func testTheModeIsReadFromUnderClaudeCodesPromptBox() {
+        XCTAssertEqual(AgentChatPermissionMode.parse(screen("⏸ plan mode on (shift+tab to cycle)")), "Plan mode")
+        XCTAssertEqual(AgentChatPermissionMode.parse(screen("⏵⏵ accept edits on (shift+tab to cycle)")), "Accept edits")
+        XCTAssertEqual(AgentChatPermissionMode.parse(
+            screen("⏵⏵ bypass permissions on (shift+tab to cycle) · 2 background tasks")), "Bypass permissions")
+        XCTAssertNil(AgentChatPermissionMode.parse(screen("? for shortcuts")), "the default mode draws no mode")
+        XCTAssertNil(AgentChatPermissionMode.parse(AgentPromptScreen(text: "⏸ plan mode on\nno box")),
+                     "output above no box is not the status line")
+        XCTAssertEqual(AgentChatPermissionMode.cycleKeys, [27, 91, 90], "Shift-Tab")
+    }
 }

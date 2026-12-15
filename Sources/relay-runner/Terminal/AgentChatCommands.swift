@@ -310,3 +310,29 @@ struct AgentChatHistory: Equatable {
         return entries[entries.count - position]
     }
 }
+
+/// Claude Code's permission mode, from the line it draws under its prompt
+/// box ("⏸ plan mode on (shift+tab to cycle)"); nil in the default mode,
+/// where it draws none. Shift-Tab steps through the modes, in the chat as
+/// in the TUI.
+enum AgentChatPermissionMode {
+    /// Shift-Tab, as the terminal sends it.
+    static let cycleKeys: [UInt8] = [27, 91, 90]
+
+    static func parse(_ screen: AgentPromptScreen) -> String? {
+        // Only below the prompt box's closing rule: the output above may quote anything.
+        guard let rule = screen.rows.lastIndex(where: { $0.hasPrefix("─") }) else { return nil }
+        for row in screen.rows[(rule + 1)...] {
+            let text = row.trimmingCharacters(in: .whitespaces)
+            guard let range = text.range(of: " on", options: []),
+                  text[range.upperBound...].first.map({ $0 == " " || $0 == "(" }) ?? true else { continue }
+            let label = text[..<range.lowerBound]
+                .drop(while: { !$0.isLetter })
+                .trimmingCharacters(in: .whitespaces)
+            guard !label.isEmpty, label.count <= 30,
+                  label.allSatisfy({ $0.isLetter || $0 == " " || $0 == "-" }) else { continue }
+            return label.prefix(1).uppercased() + label.dropFirst()
+        }
+        return nil
+    }
+}

@@ -94,13 +94,18 @@ extension AppState {
             // RR-636: the screen is read while something replaces the input
             // box, and while a card waits, to see how the terminal answered.
             let readsScreen = live && (signals.promptOnScreen != true || agentChat.promptCards[agent] != nil)
+            // Claude Code's mode line is under its input box, so its screen
+            // is read while the box shows too.
+            let readsMode = live && session.promptStyle == .claude
+            let screen = readsScreen || readsMode ? session.readPromptScreen() : nil
             snapshots[agent] = AgentChatSessionSnapshot(
                 agent: agent,
                 journalPath: spool?.chatJournal,
                 turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
                 signals: signals,
                 promptStyle: live ? session.promptStyle : nil,
-                screen: readsScreen ? session.readPromptScreen() : nil
+                screen: readsScreen ? screen : nil,
+                permissionMode: readsMode ? screen.flatMap(AgentChatPermissionMode.parse) : nil
             )
         }
         return SessionAgent.allCases.compactMap { snapshots[$0] }

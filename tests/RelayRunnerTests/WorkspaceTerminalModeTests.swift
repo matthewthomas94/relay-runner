@@ -223,7 +223,7 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertEqual(callers.sorted(), [
             "setMode: { appState.setTerminalPanelMode($0) }",
             "setTerminalPanelMode(terminalPanelMode.toggled)",
-            "switchToTerminal: { appState.setTerminalPanelMode(.terminal) }",
+            "switchToTerminal: { appState.setTerminalPanelMode(.terminal) },",
         ])
     }
 }

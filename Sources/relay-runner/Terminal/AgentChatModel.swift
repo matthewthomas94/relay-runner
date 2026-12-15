@@ -124,6 +124,8 @@ struct AgentChatSessionSnapshot: Equatable {
     /// nil when it cannot be read now.
     var promptStyle: RelayPromptLayout.Style?
     var screen: AgentPromptScreen?
+    /// Claude Code's permission mode, such as "Plan mode"; nil in the default.
+    var permissionMode: String?
 }
 
 /// RR-556: the Workspace chat's state for the four agents: each agent's panel
@@ -136,6 +138,8 @@ final class AgentChatModel {
     /// Agents whose provider is running a turn, or was just sent a message.
     private(set) var working: Set<SessionAgent> = []
     private(set) var terminalNeeds: [SessionAgent: AgentTerminalNeed.Reason] = [:]
+    /// Each Claude Code agent's permission mode while it is not the default.
+    private(set) var permissionModes: [SessionAgent: String] = [:]
     /// RR-634: when each working agent started its turn, for "· 1m 12s".
     private(set) var workingSince: [SessionAgent: Date] = [:]
     /// RR-634: the agents' states and the Mac's voice, as of the last refresh.
@@ -332,6 +336,14 @@ final class AgentChatModel {
         }
     }
 
+    /// Shift-Tab to the agent's terminal: Claude Code's next permission mode.
+    func cycleMode(_ agent: SessionAgent) {
+        guard let terminal = promptTerminal(agent), terminal.sendPromptKeys(AgentChatPermissionMode.cycleKeys) else {
+            report("Couldn't reach \(agent.name)'s terminal to change its mode.", to: agent)
+            return
+        }
+    }
+
     // MARK: Playback (RR-634)
 
     /// Plays the agent's waiting reply on the Mac. As on the iPhone, the
@@ -468,6 +480,7 @@ final class AgentChatModel {
             if responders[agent] == nil {
                 trackPrompt(session, for: agent)
             }
+            if permissionModes[agent] != session.permissionMode { permissionModes[agent] = session.permissionMode }
             var signals = session.signals
             signals.promptAnswerable = promptCards[agent] != nil || promptTrackers[agent]?.isTracking == true
             var need = needs[agent] ?? AgentTerminalNeed()
@@ -483,6 +496,7 @@ final class AgentChatModel {
             if promptCards[agent] != nil { promptCards[agent] = nil }
             awaiting[agent] = nil
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
+            if permissionModes[agent] != nil { permissionModes[agent] = nil }
         }
         // A provider that stopped mid-turn is not working, whatever its last turn says.
         turnActive = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))

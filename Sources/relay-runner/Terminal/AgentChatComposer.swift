@@ -140,9 +140,9 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
     let stopDictation: () -> Void
     /// A key typed in the box, before the box takes it; true when handled.
     var keyPress: (String) -> Bool = { _ in false }
-    /// Up, Down, Tab, Return or Escape while a command list shows over the
-    /// box; true when the list took it.
-    var commandKey: (KeyEquivalent) -> Bool = { _ in false }
+    /// Up, Down, Tab (with or without Shift), Return or Escape, before the
+    /// box takes it; true when handled.
+    var commandKey: (KeyEquivalent, EventModifiers) -> Bool = { _, _ in false }
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var above: () -> Above
     @ViewBuilder var accessory: () -> Accessory
@@ -173,6 +173,8 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
         .animation(RelayMotion.hover, value: focused.wrappedValue)
     }
 
+    private static var backTab: KeyEquivalent { KeyEquivalent("\u{19}") }
+
     private var field: some View {
         TextField(placeholder, text: $draft, prompt: Text(""), axis: .vertical)
             .appPlaceholder(placeholder, when: draft.isEmpty)
@@ -185,11 +187,14 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
             .onKeyPress(characters: .decimalDigits, phases: .down) { press in
                 keyPress(press.characters) ? .handled : .ignored
             }
-            .onKeyPress(keys: [.upArrow, .downArrow, .tab], phases: .down) { press in
-                commandKey(press.key) ? .handled : .ignored
+            .onKeyPress(keys: [.upArrow, .downArrow, .tab, Self.backTab], phases: .down) { press in
+                // Shift-Tab arrives as the back-tab character.
+                let key = press.key == Self.backTab ? KeyEquivalent.tab : press.key
+                let modifiers = press.key == Self.backTab ? press.modifiers.union(.shift) : press.modifiers
+                return commandKey(key, modifiers) ? .handled : .ignored
             }
             .onKeyPress(.return, phases: .down) { press in
-                if !press.modifiers.contains(.shift), commandKey(.return) { return .handled }
+                if !press.modifiers.contains(.shift), commandKey(.return, press.modifiers) { return .handled }
                 switch NoteChatReturnKeyAction.action(shift: press.modifiers.contains(.shift)) {
                 case .send: send()
                 case .insertNewline: draft += "\n"
@@ -197,7 +202,7 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
                 return .handled
             }
             .onKeyPress(.escape) {
-                if commandKey(.escape) { return .handled }
+                if commandKey(.escape, []) { return .handled }
                 // Esc while dictating stops it; the words stay in the box.
                 guard isDictating else { return .ignored }
                 stopDictation()
