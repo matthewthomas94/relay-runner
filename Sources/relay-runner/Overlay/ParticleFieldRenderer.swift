@@ -122,7 +122,8 @@ final class ParticleFieldRenderer {
     private var bitmapContexts: [CGContext] = []
     private var frameIndex = 0
     private var bitmapContext: CGContext? {
-        bitmapContexts.isEmpty ? nil : bitmapContexts[frameIndex % bitmapContexts.count]
+        if bitmapContexts.isEmpty { buildBitmapContexts() }
+        return bitmapContexts.isEmpty ? nil : bitmapContexts[frameIndex % bitmapContexts.count]
     }
     private var bitmapColorSpace = CGColorSpaceCreateDeviceRGB()
     private weak var hostView: NSView?
@@ -141,15 +142,19 @@ final class ParticleFieldRenderer {
     }
     private var appliedPresentation: PresentationInputs?
 
-    /// Antialiased dot coverage rendered once by CoreGraphics, keyed by the
-    /// dot radius in 1/256 device pixels.
-    private struct CoverageStamp {
-        let size: Int
-        let alpha: [UInt8]
-    }
-    private var coverageStamps: [Int: CoverageStamp] = [:]
-    private static let stampSteps: CGFloat = 256
-    /// Tests render the CoreGraphics reference the stamps must match.
+    /// The screen field draws one pixel per dot cell, and Core Animation
+    /// scales the cells up behind a fixed mask of round dots. Drawing every
+    /// dot into a full-width bitmap sent about 300 MB a second to the window
+    /// server, and the beam stuttered beside the Agents browser (user,
+    /// 2026-12-15).
+    private let cellLayer = CALayer()
+    private let dotMaskLayer = CALayer()
+    private var cellContexts: [CGContext] = []
+    private var cellGrid: VoiceBeamField.Grid?
+    /// The mask's dot coverage, one byte per device pixel, top row first.
+    private var maskCoverage: (width: Int, height: Int, bytes: [UInt8])?
+    private var latestCellImage: CGImage?
+    /// Tests render the CoreGraphics reference the cells must match.
     var drawsDotsWithCoreGraphics = false
 
     // Pre-computed dot grid (position + base radius + color components)
@@ -237,6 +242,12 @@ final class ParticleFieldRenderer {
 
         particleLayer.opacity = 0
         particleLayer.actions = ["opacity": NSNull()]
+        if coverage != .agentOrb {
+            cellLayer.magnificationFilter = .nearest
+            cellLayer.minificationFilter = .nearest
+            cellLayer.mask = dotMaskLayer
+            particleLayer.addSublayer(cellLayer)
+        }
     }
 
     deinit {
@@ -403,7 +414,7 @@ final class ParticleFieldRenderer {
     }
 
     func renderFrame(at time: CFTimeInterval = CACurrentMediaTime()) {
-        guard let theme = currentTheme, let ctx = bitmapContext else { return }
+        guard let theme = currentTheme else { return }
         let size = fieldSize
         guard size.width > 0, size.height > 0 else { return }
 
@@ -411,6 +422,7 @@ final class ParticleFieldRenderer {
         let scale = screenScale
 
         if coverage == .agentOrb {
+            guard let ctx = bitmapContext else { return }
             ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
             ctx.saveGState()
             ctx.scaleBy(x: scale, y: scale)
@@ -438,31 +450,74 @@ final class ParticleFieldRenderer {
         }
         beam.advance(to: time, reduceMotion: reduceMotion)
 
-        // Clear
-        ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
-        ctx.saveGState()
-        ctx.scaleBy(x: scale, y: scale)
-
+        var passes: [(theme: Theme, alpha: CGFloat)] = []
         var arrival: CGFloat = 1
         if let previousTheme {
             arrival = RelayMotion.changeCurve.progress(
                 CGFloat((time - themeChangedAt) / Self.themeCrossfadeDuration)
             )
             if arrival < 1 {
-                drawDots(beamDots(theme: previousTheme, size: size, time: time),
-                         theme: previousTheme, elapsed: elapsed, alphaScale: 1 - arrival, in: ctx)
+                passes.append((previousTheme, 1 - arrival))
             } else {
                 self.previousTheme = nil
                 arrival = 1
             }
         }
-        drawDots(beamDots(theme: theme, size: size, time: time),
-                 theme: theme, elapsed: elapsed, alphaScale: arrival, in: ctx)
+        passes.append((theme, arrival))
 
+        if !drawsDotsWithCoreGraphics, let grid = cellGrid, !cellContexts.isEmpty {
+            drawCells(passes.map { (beamDots(theme: $0.theme, size: size, time: time), $0.alpha) }, grid: grid)
+            return
+        }
+        guard let ctx = bitmapContext else { return }
+        ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
+        ctx.saveGState()
+        ctx.scaleBy(x: scale, y: scale)
+        for pass in passes {
+            drawDots(beamDots(theme: pass.theme, size: size, time: time),
+                     theme: pass.theme, elapsed: elapsed, alphaScale: pass.alpha, in: ctx)
+        }
         ctx.restoreGState()
         let image = ctx.makeImage()
         latestParticleImage = image
+        latestCellImage = nil
         particleLayer.contents = image
+        cellLayer.contents = nil
+        frameIndex &+= 1
+    }
+
+    /// Source-over composites each dot's colour into its cell, one pixel per
+    /// dot, and shows the cells behind the dot mask.
+    private func drawCells(_ passes: [(dots: [Dot], alpha: CGFloat)], grid: VoiceBeamField.Grid) {
+        let ctx = cellContexts[frameIndex % cellContexts.count]
+        guard let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return }
+        let bytesPerRow = ctx.bytesPerRow
+        pixels.update(repeating: 0, count: bytesPerRow * ctx.height)
+        let pitch = Double(DotMatrixStyle.pitch)
+        for pass in passes where pass.alpha > 0.001 {
+            for dot in pass.dots {
+                let opacity = Float(max(0, min(1, dot.baseAlpha * pass.alpha)))
+                guard opacity > 0.002 else { continue }
+                let column = Int(((Double(dot.x) - grid.originX) / pitch).rounded())
+                let row = Int(((Double(dot.y) - grid.originY) / pitch).rounded())
+                guard column >= 0, column < grid.cols, row >= 0, row < grid.rows else { continue }
+                // Bitmap memory runs top-down; rows count up from the bottom.
+                let pixel = pixels + (grid.rows - 1 - row) * bytesPerRow + column * 4
+                let keep = 1 - opacity
+                pixel[0] = UInt8(min(255, (Float(max(0, min(1, dot.r))) * opacity * 255 + Float(pixel[0]) * keep).rounded()))
+                pixel[1] = UInt8(min(255, (Float(max(0, min(1, dot.g))) * opacity * 255 + Float(pixel[1]) * keep).rounded()))
+                pixel[2] = UInt8(min(255, (Float(max(0, min(1, dot.b))) * opacity * 255 + Float(pixel[2]) * keep).rounded()))
+                pixel[3] = UInt8(min(255, (opacity * 255 + Float(pixel[3]) * keep).rounded()))
+            }
+        }
+        let image = ctx.makeImage()
+        latestCellImage = image
+        latestParticleImage = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cellLayer.contents = image
+        particleLayer.contents = nil
+        CATransaction.commit()
         frameIndex &+= 1
     }
 
@@ -495,14 +550,6 @@ final class ParticleFieldRenderer {
         return result
     }
 
-    /// Screen-field dot centres sit on device-pixel corners at the usual 1x
-    /// and 2x scales, so each dot's coverage depends only on its radius.
-    private var dotsAlignToPixels: Bool {
-        guard coverage != .agentOrb else { return false }
-        let step = DotMatrixStyle.pitch * screenScale
-        return screenScale == screenScale.rounded() && step == step.rounded()
-    }
-
     private func drawDots(
         _ grid: [Dot],
         theme: Theme,
@@ -511,95 +558,16 @@ final class ParticleFieldRenderer {
         in ctx: CGContext
     ) {
         guard alphaScale > 0.001 else { return }
-        // Filling ~10k CoreGraphics ellipse paths per frame kept the main
-        // thread busy whenever the overlay animated (RR-440). Aligned fields
-        // composite cached CoreGraphics coverage instead; the result matches
-        // within a few 8-bit levels at antialiased edges.
-        let pixels = dotsAlignToPixels && !drawsDotsWithCoreGraphics
-            ? ctx.data?.assumingMemoryBound(to: UInt8.self) : nil
         for dot in grid {
             // Dot centres and sizes stay fixed so the grid stays crisp.
             let radius = dot.baseRadius
             let alpha = dot.baseAlpha * alphaScale
             guard alpha > 0.002 else { continue }
-
-            if let pixels {
-                stampDot(dot, radius: radius, alpha: alpha, into: pixels, context: ctx)
-                continue
-            }
             ctx.setFillColor(red: dot.r, green: dot.g, blue: dot.b, alpha: alpha)
             ctx.fillEllipse(in: CGRect(
                 x: dot.x - radius, y: dot.y - radius,
                 width: radius * 2, height: radius * 2))
         }
-    }
-
-    /// Source-over composites one dot into the premultiplied RGBA bitmap.
-    private func stampDot(
-        _ dot: Dot,
-        radius: CGFloat,
-        alpha: CGFloat,
-        into pixels: UnsafeMutablePointer<UInt8>,
-        context ctx: CGContext
-    ) {
-        let stamp = coverageStamp(radiusPixels: radius * screenScale)
-        let half = stamp.size / 2
-        let centerX = Int((dot.x * screenScale).rounded())
-        let centerY = Int((dot.y * screenScale).rounded())
-        let width = ctx.width
-        let height = ctx.height
-        let bytesPerRow = ctx.bytesPerRow
-        let opacity = Float(max(0, min(1, alpha)))
-        let red = Float(max(0, min(1, dot.r))) * opacity * 255
-        let green = Float(max(0, min(1, dot.g))) * opacity * 255
-        let blue = Float(max(0, min(1, dot.b))) * opacity * 255
-        let cover = opacity * 255
-        stamp.alpha.withUnsafeBufferPointer { mask in
-            for row in 0..<stamp.size {
-                // Bitmap memory runs top-down; device y runs bottom-up.
-                let y = height - centerY - half + row
-                guard y >= 0, y < height else { continue }
-                let line = pixels + y * bytesPerRow
-                for column in 0..<stamp.size {
-                    let coverage = mask[row * stamp.size + column]
-                    guard coverage > 0 else { continue }
-                    let x = centerX - half + column
-                    guard x >= 0, x < width else { continue }
-                    let weight = Float(coverage) / 255
-                    let pixel = line + x * 4
-                    let sourceAlpha = cover * weight
-                    let keep = 1 - sourceAlpha / 255
-                    pixel[0] = UInt8(min(255, (red * weight + Float(pixel[0]) * keep).rounded()))
-                    pixel[1] = UInt8(min(255, (green * weight + Float(pixel[1]) * keep).rounded()))
-                    pixel[2] = UInt8(min(255, (blue * weight + Float(pixel[2]) * keep).rounded()))
-                    pixel[3] = UInt8(min(255, (sourceAlpha + Float(pixel[3]) * keep).rounded()))
-                }
-            }
-        }
-    }
-
-    private func coverageStamp(radiusPixels: CGFloat) -> CoverageStamp {
-        let key = Int((radiusPixels * Self.stampSteps).rounded())
-        if let stamp = coverageStamps[key] { return stamp }
-        let radius = CGFloat(key) / Self.stampSteps
-        let half = Int(radius.rounded(.up)) + 1
-        let size = half * 2
-        var alpha = [UInt8](repeating: 0, count: size * size)
-        alpha.withUnsafeMutableBytes { buffer in
-            guard let mask = CGContext(
-                data: buffer.baseAddress, width: size, height: size,
-                bitsPerComponent: 8, bytesPerRow: size,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
-            ) else { return }
-            mask.setFillColor(gray: 0, alpha: 1)
-            mask.fillEllipse(in: CGRect(
-                x: CGFloat(half) - radius, y: CGFloat(half) - radius,
-                width: radius * 2, height: radius * 2))
-        }
-        let stamp = CoverageStamp(size: size, alpha: alpha)
-        coverageStamps[key] = stamp
-        return stamp
     }
 
     // MARK: - Dot grid generation
@@ -674,6 +642,18 @@ final class ParticleFieldRenderer {
 
     private func rebuildContext() {
         latestParticleImage = nil
+        latestCellImage = nil
+        bitmapContexts = []
+        if coverage == .agentOrb {
+            buildBitmapContexts()
+        } else {
+            rebuildCells()
+        }
+    }
+
+    /// The full-size bitmaps: the card orb's frames, and the screen field's
+    /// CoreGraphics reference. Made when first needed.
+    private func buildBitmapContexts() {
         let w = Int(fieldSize.width * screenScale)
         let h = Int(fieldSize.height * screenScale)
         guard w > 0, h > 0 else {
@@ -691,8 +671,87 @@ final class ParticleFieldRenderer {
         if bitmapContexts.count < 2 { bitmapContexts = [] }
         if bitmapContexts.isEmpty, bitmapColorSpace != CGColorSpaceCreateDeviceRGB() {
             bitmapColorSpace = CGColorSpaceCreateDeviceRGB()
-            rebuildContext()
+            buildBitmapContexts()
         }
+    }
+
+    /// The screen field's cells, one pixel per dot, and the dot mask over
+    /// them, drawn once per size: each dot sits inside its own cell.
+    private func rebuildCells() {
+        cellContexts = []
+        cellGrid = nil
+        maskCoverage = nil
+        let grid = VoiceBeamField.grid(size: fieldSize)
+        guard grid.cols > 0, grid.rows > 0 else { return }
+        let pitch = DotMatrixStyle.pitch
+        let radius = DotMatrixStyle.dotRadius
+        // Cells start on a whole point, so they land on device pixels.
+        let inset = (pitch / 2).rounded(.down)
+        let maskWidth = Int((CGFloat(grid.cols) * pitch * screenScale).rounded())
+        let maskHeight = Int((CGFloat(grid.rows) * pitch * screenScale).rounded())
+        guard maskWidth > 0, maskHeight > 0 else { return }
+        var bytes = [UInt8](repeating: 0, count: maskWidth * maskHeight)
+        bytes.withUnsafeMutableBytes { buffer in
+            guard let mask = CGContext(
+                data: buffer.baseAddress, width: maskWidth, height: maskHeight,
+                bitsPerComponent: 8, bytesPerRow: maskWidth,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return }
+            mask.scaleBy(x: screenScale, y: screenScale)
+            mask.setFillColor(gray: 1, alpha: 1)
+            for column in 0..<grid.cols {
+                for row in 0..<grid.rows {
+                    let x = inset + CGFloat(column) * pitch
+                    let y = inset + CGFloat(row) * pitch
+                    mask.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+                }
+            }
+        }
+        // Core Animation masks by alpha: white, premultiplied by coverage.
+        var rgba = [UInt8](repeating: 0, count: bytes.count * 4)
+        for index in bytes.indices where bytes[index] > 0 {
+            let value = bytes[index]
+            rgba[index * 4] = value
+            rgba[index * 4 + 1] = value
+            rgba[index * 4 + 2] = value
+            rgba[index * 4 + 3] = value
+        }
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let maskImage = CGImage(
+                width: maskWidth, height: maskHeight, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: maskWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return }
+
+        func cells(_ space: CGColorSpace) -> [CGContext] {
+            (0..<2).compactMap { _ in
+                CGContext(data: nil, width: grid.cols, height: grid.rows, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            }
+        }
+        var made = cells(bitmapColorSpace)
+        if made.count < 2, bitmapColorSpace != CGColorSpaceCreateDeviceRGB() {
+            bitmapColorSpace = CGColorSpaceCreateDeviceRGB()
+            made = cells(bitmapColorSpace)
+        }
+        guard made.count == 2 else { return }
+        cellContexts = made
+        cellGrid = grid
+        maskCoverage = (maskWidth, maskHeight, bytes)
+
+        let frame = CGRect(x: CGFloat(grid.originX) - inset, y: CGFloat(grid.originY) - inset,
+                           width: CGFloat(grid.cols) * pitch, height: CGFloat(grid.rows) * pitch)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cellLayer.frame = frame
+        cellLayer.contents = nil
+        cellLayer.contentsScale = 1
+        dotMaskLayer.frame = CGRect(origin: .zero, size: frame.size)
+        dotMaskLayer.contentsScale = screenScale
+        dotMaskLayer.contents = maskImage
+        CATransaction.commit()
     }
 
     /// Screen fields render in their window's colour space. A device-RGB
@@ -720,7 +779,37 @@ final class ParticleFieldRenderer {
         gradientLayer.frame
     }
 
+    /// The last frame as one image. For the cells, composited here the way
+    /// Core Animation shows them; only tests read it.
     var renderedParticleImage: CGImage? {
-        latestParticleImage
+        if let latestParticleImage { return latestParticleImage }
+        guard let cells = latestCellImage, let grid = cellGrid, let mask = maskCoverage else { return nil }
+        let width = Int(fieldSize.width * screenScale)
+        let height = Int(fieldSize.height * screenScale)
+        guard width > 0, height > 0, let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: bitmapColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let inset = (DotMatrixStyle.pitch / 2).rounded(.down)
+        let left = Int(((CGFloat(grid.originX) - inset) * screenScale).rounded())
+        let bottom = Int(((CGFloat(grid.originY) - inset) * screenScale).rounded())
+        ctx.interpolationQuality = .none
+        ctx.draw(cells, in: CGRect(x: left, y: bottom, width: mask.width, height: mask.height))
+        let top = height - bottom - mask.height
+        for maskRow in 0..<mask.height {
+            let y = top + maskRow
+            guard y >= 0, y < height else { continue }
+            let line = pixels + y * ctx.bytesPerRow
+            for maskColumn in 0..<mask.width {
+                let x = left + maskColumn
+                guard x >= 0, x < width else { continue }
+                let cover = UInt16(mask.bytes[maskRow * mask.width + maskColumn])
+                let pixel = line + x * 4
+                for channel in 0..<4 {
+                    pixel[channel] = UInt8((UInt16(pixel[channel]) * cover + 127) / 255)
+                }
+            }
+        }
+        return ctx.makeImage()
     }
 }

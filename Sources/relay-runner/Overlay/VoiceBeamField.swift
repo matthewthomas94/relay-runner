@@ -75,6 +75,24 @@ final class VoiceBeamField {
         return min(1, max(0, 0.16 + 0.84 * level + breathe))
     }
 
+    /// The field's dot grid over `size` (points): dot centres sit at
+    /// `originX + column * pitch`, `originY + row * pitch`, on whole points.
+    struct Grid: Equatable {
+        let cols: Int
+        let rows: Int
+        let originX: Double
+        let originY: Double
+    }
+
+    static func grid(size: CGSize) -> Grid {
+        let width = Double(size.width)
+        let pitch = Double(DotMatrixStyle.pitch)
+        let cols = max(0, Int(width / pitch))
+        let rows = max(0, Int(Double(size.height) / pitch))
+        let originX = ((width - Double(max(cols, 1) - 1) * pitch) / 2).rounded()
+        return Grid(cols: cols, rows: rows, originX: originX, originY: (pitch / 2).rounded())
+    }
+
     /// Visits each lit dot of the field over `size` (points, y up from the
     /// bottom edge), rising at most `maxRise` points: its centre and palette
     /// step. Centres sit on whole points so they land on device pixels.
@@ -84,11 +102,11 @@ final class VoiceBeamField {
         let voiced = voiced(at: now - (startedAt ?? now), reduceMotion: reduceMotion)
         let width = Double(size.width)
         let pitch = Double(DotMatrixStyle.pitch)
-        let cols = Int(width / pitch)
-        let rows = Int(Double(size.height) / pitch)
+        let grid = Self.grid(size: size)
+        let cols = grid.cols, rows = grid.rows
         guard cols > 0, rows > 0 else { return }
-        let originX = ((width - Double(cols - 1) * pitch) / 2).rounded()
-        let originY = (pitch / 2).rounded()
+        let originX = grid.originX
+        let originY = grid.originY
 
         for col in 0..<cols {
             let x = originX + Double(col) * pitch
