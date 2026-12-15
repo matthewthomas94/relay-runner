@@ -1349,6 +1349,10 @@ final class RelayTerminalViewInputOriginTests: XCTestCase {
         for (keyCode, character) in [(UInt16(51), "\u{7F}"), (0, "a"), (6, "z")] {
             XCTAssertFalse(window.performKeyEquivalent(with: keyEvent(keyCode: keyCode, modifiers: .command, characters: character)))
         }
+        // So are Shift-arrows, alone and with Option or Command.
+        for modifiers: NSEvent.ModifierFlags in [.shift, [.shift, .option], [.shift, .command]] {
+            XCTAssertFalse(window.performKeyEquivalent(with: keyEvent(keyCode: 123, modifiers: modifiers, characters: "\u{F702}")))
+        }
         XCTAssertEqual(delegate.payloads, [])
 
         // The terminal has it: Command-Delete clears its line.

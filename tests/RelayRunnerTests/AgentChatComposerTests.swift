@@ -260,6 +260,36 @@ final class AgentChatComposerTests: XCTestCase {
         XCTAssertFalse(AgentChatUndo.perform(Self.key("z", [.command, .option]), in: editor))
         XCTAssertFalse(AgentChatUndo.perform(Self.key("x", .command), in: editor))
         XCTAssertEqual(editor.string, "hello")
+
+        // Command-Delete deletes to the start of the line in the box.
+        editor.insertText(" there", replacementRange: editor.selectedRange())
+        let commandDelete = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{7F}",
+            charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51
+        )!
+        XCTAssertFalse(window.performKeyEquivalent(with: commandDelete))
+        editor.keyDown(with: commandDelete)
+        XCTAssertEqual(editor.string, "")
+
+        // Shift-arrows select in the box: by letter, with Option by word,
+        // with Command to the start of the line.
+        editor.insertText("one two three", replacementRange: editor.selectedRange())
+        for (modifiers, selected) in [
+            (NSEvent.ModifierFlags.shift, "e"),
+            ([.shift, .option], "three"),
+            ([.shift, .command], "one two three"),
+        ] {
+            editor.setSelectedRange(NSRange(location: 13, length: 0))
+            let arrow = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers.union([.numericPad, .function]),
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{F702}",
+                charactersIgnoringModifiers: "\u{F702}", isARepeat: false, keyCode: 123
+            )!
+            XCTAssertFalse(window.performKeyEquivalent(with: arrow))
+            editor.keyDown(with: arrow)
+            XCTAssertEqual((editor.string as NSString).substring(with: editor.selectedRange()), selected)
+        }
     }
 
     private static func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
