@@ -688,11 +688,12 @@ struct AgentChatRow: View, Equatable {
             if !message.text.isEmpty || !otherFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.text.isEmpty {
-                        Text(AgentChatMarkdown.codeSpans(message.text))
+                        AgentChatMarkdown.text(AgentChatMarkdown.codeSpans(message.text))
                             .font(AppTypography.font(.body))
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
+                            .agentChatCodeSpans()
                     }
                     // The other files sent with it, by name.
                     ForEach(Array(otherFiles.enumerated()), id: \.offset) { _, name in
@@ -771,7 +772,7 @@ struct AgentChatRow: View, Equatable {
     private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
             VStack(alignment: .leading, spacing: 6) {
-                // RR-638: the acknowledgement a correcting reply replaced.
+                // RR-638: the messenger's acknowledgement, above the reply it led to.
                 if let acknowledgement = message.acknowledgement {
                     Text(acknowledgement)
                         .font(AppTypography.font(.caption))
@@ -1191,6 +1192,7 @@ struct AgentChatMarkdownView: View, Equatable {
         }
         .foregroundStyle(ProgramBoardStyle.primaryText)
         .tint(ProgramBoardStyle.primaryText)
+        .agentChatCodeSpans()
     }
 
     @ViewBuilder
@@ -1198,7 +1200,7 @@ struct AgentChatMarkdownView: View, Equatable {
         switch block {
         case .heading(let level, let text):
             let size: CGFloat = level <= 1 ? GraphicalTheme.textM : (level == 2 ? 18 : GraphicalTheme.textS)
-            Text(AgentChatMarkdown.inline(text, context: context, style: .init(size: size)))
+            AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context, style: .init(size: size)))
                 .font(AppTypography.font(.sectionHeading, size: size))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -1241,7 +1243,7 @@ struct AgentChatMarkdownView: View, Equatable {
     }
 
     private func body(_ text: String, context: AgentChatMarkdown.LinkContext) -> some View {
-        Text(AgentChatMarkdown.inline(text, context: context))
+        AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context))
             .font(AppTypography.font(.body))
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
@@ -1320,7 +1322,7 @@ private struct AgentChatTable: View {
     }
 
     private func cell(_ text: String, style: AgentChatMarkdown.InlineStyle) -> some View {
-        Text(AgentChatMarkdown.inline(text, context: context, style: style))
+        AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context, style: style))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)

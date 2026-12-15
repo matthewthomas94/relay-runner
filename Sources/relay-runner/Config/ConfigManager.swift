@@ -79,6 +79,7 @@ final class ConfigManager {
             if let v = tomlBool(tts, "auto_play") { config.tts.auto_play = v }
             if let v = tomlString(tts, "chime") { config.tts.chime = v }
             if let v = tomlBool(tts, "show_notification") { config.tts.show_notification = v }
+            if let v = tomlBool(tts, "startup_greeting") { config.tts.startup_greeting = v }
         }
 
         var generalProviderWasExplicit = false
@@ -184,6 +185,7 @@ final class ConfigManager {
         lines.append("auto_play = \(c.tts.auto_play)")
         lines.append("chime = \"\(c.tts.chime)\"")
         lines.append("show_notification = \(c.tts.show_notification)")
+        lines.append("startup_greeting = \(c.tts.startup_greeting)")
         lines.append("")
 
         lines.append("[general]")

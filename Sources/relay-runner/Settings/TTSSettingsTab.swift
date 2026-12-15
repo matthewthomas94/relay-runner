@@ -14,6 +14,13 @@ struct TTSSettingsTab: View {
                         .accessibilityLabel("Speech speed")
                         .accessibilityValue(Self.speechSpeedAccessibilityValue(config.rate))
                 }
+
+                SettingsDivider()
+
+                SettingsControlRow("Greet when an agent starts",
+                                   description: "The agent says hello in its own voice as its session starts.") {
+                    Toggle("Greet when an agent starts", isOn: $config.startup_greeting)
+                }
             }
 
             SettingsSection("Notifications") {

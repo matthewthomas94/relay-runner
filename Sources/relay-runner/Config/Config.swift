@@ -146,6 +146,8 @@ struct TtsConfig: Codable, Equatable {
     var auto_play: Bool = false
     var chime: String = "Tink"
     var show_notification: Bool = true
+    /// An agent says hello in its voice when its session starts.
+    var startup_greeting: Bool = true
 }
 
 struct GeneralConfig: Codable, Equatable {

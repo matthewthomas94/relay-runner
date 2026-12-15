@@ -32,6 +32,20 @@ final class ConfigManagerTests: XCTestCase {
         XCTAssertTrue(manager.load().general.wheel_haptics)
     }
 
+    /// The startup greeting is on unless turned off, and the choice is saved.
+    func testStartupGreetingDefaultsOnAndPersistsOptOut() throws {
+        let configDir = temporaryConfigDir()
+        let manager = ConfigManager(configDir: configDir)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try "[tts]\nrate = 1.3\n".write(to: manager.configPath, atomically: true, encoding: .utf8)
+        var config = manager.load()
+        XCTAssertTrue(config.tts.startup_greeting)
+        config.tts.startup_greeting = false
+        try manager.save(config)
+        XCTAssertFalse(manager.load().tts.startup_greeting)
+        XCTAssertTrue(RelayAppSettings.fields["tts"]?.contains("startup_greeting") == true)
+    }
+
     func testMissingTTSRateFallsBackToDefaultWithoutRewritingExplicitValues() throws {
         let configDir = temporaryConfigDir()
         let manager = ConfigManager(configDir: configDir)

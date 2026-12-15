@@ -48,7 +48,7 @@ struct AgentChatTranscript: Equatable {
             } else {
                 append(user)
             }
-        case .finalMessage(let text, let date, let correcting):
+        case .finalMessage(let text, let date, _):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             let turn = currentTurn
             if let index = turn.reply {
@@ -59,7 +59,7 @@ struct AgentChatTranscript: Equatable {
                     append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: turn.seq,
                                             isFullMessage: true))
                 } else {
-                    take(text, at: index, correcting: correcting)
+                    take(text, at: index)
                     messages[index].isFullMessage = true
                 }
             } else {
@@ -73,15 +73,21 @@ struct AgentChatTranscript: Equatable {
                 // The acknowledgement is the reply in progress: the spoken
                 // reply takes its place.
                 guard messages[index].isAcknowledgement == true else { return false }
-                take(text, at: index, correcting: false)
+                take(text, at: index)
                 return true
             }
             if currentTurn.reply != nil { return false }
             append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq, isFullMessage: false))
         case .acknowledgement(let text, let seq, let date):
-            // One bubble per voice turn: a replay of the acknowledgement, or
-            // one that comes after the reply, is not a second message.
-            if let seq, messages.contains(where: { $0.role == .agent && $0.commandSeq == seq }) { return false }
+            // One bubble per voice turn: a replay of the acknowledgement is
+            // not a second message, and one that comes after the reply joins
+            // it above the reply.
+            if let seq, let index = messages.lastIndex(where: { $0.role == .agent && $0.commandSeq == seq }) {
+                guard messages[index].isAcknowledgement != true, messages[index].acknowledgement == nil,
+                      messages[index].text != text else { return false }
+                messages[index].acknowledgement = text
+                return true
+            }
             var message = AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq,
                                            isFullMessage: false)
             message.isAcknowledgement = true
@@ -120,12 +126,12 @@ struct AgentChatTranscript: Equatable {
         return true
     }
 
-    /// RR-638: a reply takes the place of the row's acknowledgement. The
-    /// acknowledgement stays above it as a muted line only when the reply
-    /// corrects it.
-    private mutating func take(_ text: String, at index: Int, correcting: Bool) {
+    /// RR-638: a reply takes the place of the row's acknowledgement, which
+    /// stays above it in the same bubble: the messenger's answer, then the
+    /// agent's.
+    private mutating func take(_ text: String, at index: Int) {
         if messages[index].isAcknowledgement == true {
-            messages[index].acknowledgement = correcting ? messages[index].text : nil
+            messages[index].acknowledgement = messages[index].text
             messages[index].isAcknowledgement = nil
         }
         messages[index].text = text

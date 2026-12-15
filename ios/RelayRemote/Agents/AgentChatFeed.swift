@@ -251,7 +251,7 @@ struct AgentChatFeed: View {
                 // Web and mail addresses open when tapped, and a long press
                 // copies the reply (user, 2026-11-28).
                 VStack(alignment: .leading, spacing: 6) {
-                    // RR-638: the acknowledgement a correcting reply replaced.
+                    // RR-638: the messenger's acknowledgement, above the reply it led to.
                     if let acknowledgement = message.acknowledgement {
                         Text(acknowledgement)
                             .relayTextStyle(.caption)
