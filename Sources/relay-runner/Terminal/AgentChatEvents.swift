@@ -28,6 +28,8 @@ enum AgentChatEvent: Equatable {
     case toolStarted(AgentChatToolStep, date: Date)
     /// The result of one, which ends it.
     case toolFinished(id: String, failed: Bool, date: Date)
+    /// What a command for the CLI itself printed, such as `/context`.
+    case commandOutput(text: String, date: Date)
 }
 
 extension AgentChatEvent {
@@ -59,6 +61,8 @@ extension AgentChatEvent {
             return .userTurn(text: text, source: source, commandSeq: json["relay_command_seq"] as? Int, date: date)
         case "final":
             return .finalMessage(text: text, date: date, correcting: json["corrects_acknowledgement"] as? Bool ?? false)
+        case "command_output":
+            return text.isEmpty ? nil : .commandOutput(text: text, date: date)
         case "compaction":
             let finished = json["stage"] as? String == "finished"
             return .status(text: finished ? compacted : compacting, kind: .compaction, date: date)

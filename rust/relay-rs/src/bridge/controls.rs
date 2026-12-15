@@ -414,9 +414,93 @@ pub fn interrupt(
     commands::publish_command("__INTERRUPT__", &metadata, &paths, inbox.as_deref());
 }
 
+/// A command for the agent's own CLI, such as `/context` or `/model opus`,
+/// typed in the chat or on the phone or spoken as "slash context": one line
+/// that starts with `/` and a name. A path such as `/Users/me` is a message.
+pub fn is_terminal_command(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or("");
+    !text.contains('\n')
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+}
+
+/// Delivers a terminal command as typed, unwrapped, so the CLI runs it
+/// instead of reading it as a message (user, 2026-12-16: "/context reached
+/// me as text"). The terminal acknowledges it once it is submitted, since a
+/// built-in command starts no provider turn, and the messenger stays quiet.
+pub fn deliver_terminal_command(
+    bridge: &'static Bridge,
+    text: &str,
+    relay_command: &Dict,
+    target: Option<&targets::VoiceTarget>,
+) {
+    let settings = settings();
+    let active = commands::active_work(&settings.provider_turns_file, None);
+    let intent_id = relay_command.string("relay_command_id");
+    let disposition = arbitration::resolve_intent_disposition(&DispositionRequest {
+        intent_id: &intent_id,
+        action_kind: "control",
+        action_reason: Some("terminal_command"),
+        source_text: text,
+        active_work: &active,
+        requested_resources: &[],
+        cancellation_scope: None,
+        target_work_ids: &[],
+    });
+    let mut metadata = relay_command.clone();
+    metadata.insert("action", "control");
+    metadata.insert("outcome", "control action terminal command");
+    metadata.insert("reason", "terminal_command");
+    metadata.insert("authorization_relationship", "control");
+    metadata.insert("terminal_command", true);
+    metadata.insert("intent_id", disposition.intent_id.as_str());
+    metadata.insert("work_disposition", disposition.to_dict());
+    let mut paths = PublishPaths::default();
+    if let Some(target) = target {
+        metadata.insert("voice_target_session_key", target.session_key.as_str());
+        if !target.provider.is_empty() {
+            metadata.insert("provider", target.provider.as_str());
+        }
+        paths.command_path = target.command_path.clone();
+        paths.meta_path = target.meta_path.clone();
+    }
+    let inbox = bridge.inbox();
+    commands::publish_command(text, &metadata, &paths, inbox.as_deref());
+    store::record_command_action_state(&metadata, "queued");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_commands_are_one_line_naming_a_command() {
+        for command in [
+            "/context",
+            "/usage",
+            "/model opus",
+            "/figma:figma-use make it",
+            "/compact keep the plan",
+        ] {
+            assert!(is_terminal_command(command), "{command}");
+        }
+        for message in [
+            "context",
+            "/",
+            "/ context",
+            "/Users/me/notes.md",
+            "/context\n\nI attached a file.",
+            "what does /context show?",
+            "/3 items",
+        ] {
+            assert!(!is_terminal_command(message), "{message}");
+        }
+    }
 
     #[test]
     fn play_timestamps_parse_as_python_floats() {

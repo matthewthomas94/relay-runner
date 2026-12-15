@@ -265,53 +265,135 @@ enum AgentChatCommandCatalog {
         pairs.map { AgentChatCommand(trigger: trigger, name: $0.0, detail: $0.1, kind: .builtIn) }
     }
 
-    /// Claude Code's own commands.
+    /// Claude Code's own commands, as 2.1.348 lists them (user, 2026-12-16:
+    /// "audit all similar commands"). Bundled skills come from the folders.
     static let claudeBuiltIns = builtIn("/", [
         ("add-dir", "Add a working directory"),
-        ("agents", "Manage subagents"),
-        ("bug", "Report a bug"),
-        ("clear", "Clear the conversation"),
-        ("compact", "Compact the conversation, with optional focus instructions"),
+        ("advisor", "Let Claude consult a stronger model at key moments"),
+        ("autocompact", "Set how full the context gets before it is summarised"),
+        ("background", "Send this session to the background"),
+        ("branch", "Branch the conversation at this point"),
+        ("btw", "Ask a side question without interrupting"),
+        ("bug", "Report a bug or share the session"),
+        ("cd", "Move the session to another working directory"),
+        ("changelog", "Show release notes"),
+        ("clear", "Start again with an empty context"),
+        ("color", "Set the prompt bar's colour"),
+        ("compact", "Summarise the conversation to free context, with optional focus instructions"),
         ("config", "Open settings"),
-        ("context", "Show what is using the context window"),
-        ("cost", "Show token usage"),
-        ("doctor", "Check the Claude Code installation"),
-        ("export", "Export the conversation"),
-        ("help", "Show help"),
-        ("hooks", "Manage hooks"),
+        ("context", "Show what fills the context"),
+        ("copy", "Copy the last response"),
+        ("cost", "Show session cost and plan usage"),
+        ("debug", "Turn on debug logging"),
+        ("diff", "Toggle the panel of uncommitted changes"),
+        ("doctor", "Check the setup and fix issues"),
+        ("effort", "Set the model's effort level"),
+        ("exit", "Exit the CLI"),
+        ("export", "Export the session to a file or the clipboard"),
+        ("fast", "Toggle fast mode"),
+        ("feedback", "Send feedback or report a bug"),
+        ("focus", "Toggle focus view"),
+        ("fork", "Copy the conversation into a new background session"),
+        ("goal", "Set a goal Claude checks before stopping"),
+        ("help", "Show help and the commands"),
+        ("hooks", "Show the hooks for tool events"),
+        ("ide", "Manage IDE integrations"),
+        ("import", "Import settings from another coding agent"),
         ("init", "Write a CLAUDE.md for the project"),
+        ("insights", "Report on your Claude Code sessions"),
+        ("keybindings", "Open the keyboard shortcuts file"),
+        ("list-agents", "List the subagents and sessions you can message"),
         ("login", "Sign in"),
         ("logout", "Sign out"),
+        ("loop", "Repeat a prompt or command on an interval"),
         ("mcp", "Manage MCP servers"),
-        ("memory", "Edit CLAUDE.md memory files"),
+        ("memory", "Edit CLAUDE.md files and memory settings"),
         ("model", "Choose the model"),
-        ("permissions", "View or change permissions"),
+        ("output-style", "Choose an output style"),
+        ("permissions", "Manage allow and deny rules"),
+        ("plan", "Write a plan, or open the last one"),
         ("plugin", "Manage plugins"),
-        ("pr-comments", "Show a pull request's comments"),
-        ("release-notes", "Show release notes"),
-        ("resume", "Resume a conversation"),
-        ("review", "Review a pull request"),
-        ("rewind", "Rewind the conversation or code"),
+        ("powerup", "Learn features in short lessons"),
+        ("privacy-settings", "View and change privacy settings"),
+        ("rate-limit-options", "Manage usage limits"),
+        ("recap", "Summarise the session in one line"),
+        ("reload-plugins", "Activate plugin changes"),
+        ("reload-skills", "Pick up skills changed on disk"),
+        ("remote-env", "Choose the default cloud environment"),
+        ("rename", "Rename the conversation"),
+        ("restart", "Restart Claude Code and keep the session"),
+        ("resume", "Resume a previous session"),
+        ("rewind", "Restore earlier code, conversation or both"),
+        ("sandbox", "Configure the sandbox"),
+        ("schedule", "Manage scheduled cloud tasks"),
+        ("scroll-speed", "Adjust the scroll speed"),
         ("security-review", "Review the pending changes for security"),
-        ("status", "Show version, model, account and connectivity"),
+        ("skill-doctor", "Show unused skills and what they cost"),
+        ("skills", "List the skills"),
+        ("stats", "Show usage statistics"),
+        ("status", "Show version, account, model and MCP servers"),
+        ("statusline", "Set up the status line"),
+        ("tasks", "Show the session's background work"),
+        ("teleport", "Resume a cloud session here"),
+        ("theme", "Change the theme"),
         ("todos", "List the current to-dos"),
+        ("tui", "Choose the terminal interface renderer"),
         ("usage", "Show plan usage limits"),
+        ("usage-credits", "Configure usage credits"),
+        ("workflows", "Show running and finished workflows"),
     ])
 
-    /// Codex's own commands.
+    /// Codex's own commands, as rust-v0.167.0's `slash_command.rs` names them.
     static let codexBuiltIns = builtIn("/", [
-        ("approvals", "Choose what Codex can do without asking"),
+        ("agents", "Open the agent command center"),
+        ("apps", "Manage apps"),
+        ("archive", "Archive this session"),
+        ("btw", "Start a side conversation"),
+        ("cd", "Change the working directory"),
+        ("clear", "Clear the terminal and start a new chat"),
         ("compact", "Summarise the conversation to free context"),
+        ("config", "Configure Codex"),
+        ("copy", "Copy the last response"),
         ("diff", "Show the git diff, including untracked files"),
+        ("experimental", "Toggle experimental features"),
+        ("export", "Export the conversation as Markdown"),
+        ("feedback", "Send logs to the maintainers"),
+        ("fork", "Fork the chat"),
+        ("goal", "Set or view the goal of a long task"),
+        ("hooks", "View and manage hooks"),
+        ("ide", "Include context from your IDE"),
+        ("import", "Import setup and chats from Claude Code"),
         ("init", "Write an AGENTS.md for the project"),
+        ("keymap", "Remap shortcuts"),
         ("logout", "Sign out"),
-        ("mcp", "List the configured MCP tools"),
+        ("mcp", "List the MCP tools"),
+        ("memories", "Configure memories"),
         ("mention", "Mention a file"),
         ("model", "Choose the model and reasoning effort"),
-        ("new", "Start a new conversation"),
+        ("new", "Start a new chat"),
+        ("permissions", "Choose what Codex can do"),
+        ("plan", "Switch to Plan mode"),
+        ("plugins", "Browse plugins"),
+        ("ps", "List background terminals"),
+        ("pwd", "Show the working directory"),
+        ("quit", "Exit Codex"),
+        ("recap", "Summarise the conversation now"),
+        ("rename", "Rename the thread"),
+        ("resume", "Resume a saved chat"),
         ("review", "Review the current changes"),
+        ("rollout", "Show the rollout file's path"),
+        ("skills", "Use skills"),
         ("status", "Show the session's configuration and token usage"),
-        ("undo", "Undo the last turn's changes"),
+        ("statusline", "Choose the status line's items"),
+        ("stop", "Stop all background terminals"),
+        ("subagents", "Switch between this session's subagents"),
+        ("theme", "Choose a syntax highlighting theme"),
+        ("title", "Choose the terminal title's items"),
+        ("usage", "View account usage"),
+        ("vim", "Toggle Vim mode"),
+        ("voice", "Start or stop voice"),
+        ("warnings", "View retained warnings"),
+        ("worktree", "Work in a new worktree"),
     ])
 }
 
@@ -423,5 +505,137 @@ enum AgentChatPermissionMode {
             return label.prefix(1).uppercased() + label.dropFirst()
         }
         return nil
+    }
+}
+
+/// What a command the chat sent printed, for the chat to show it (user,
+/// 2026-12-16: "all commands work as expected in chat").
+enum AgentChatCommandOutput {
+    /// Claude Code's output of a built-in command, as its session file keeps
+    /// it: `<local-command-stdout>` with the terminal's colours; nil for the
+    /// line naming the command, and for empty output.
+    static func localCommand(_ content: String) -> String? {
+        let tags = ["local-command-stdout", "local-command-stderr"]
+        guard let tag = tags.first(where: { content.contains("<\($0)>") }),
+              let open = content.range(of: "<\(tag)>") else { return nil }
+        let close = content.range(of: "</\(tag)>", range: open.upperBound..<content.endIndex)
+        // Claude Code starts the output with a space after the tag.
+        let body = String(content[open.upperBound..<(close?.lowerBound ?? content.endIndex)].drop(while: { $0 == " " }))
+        let text = trimmed(withoutEscapes(body).components(separatedBy: "\n"))
+        return text.isEmpty ? nil : text
+    }
+
+    /// A panel or menu Claude Code opened that the chat cannot answer as a
+    /// card (`/usage`, `/help`, `/mcp`, `/effort`…): its rows under the `▔`
+    /// edge it draws above every panel, without its tab bar, scroll marks
+    /// and key hints. Nil when no panel is open.
+    static func claudePanel(_ rows: [String]) -> String? {
+        var body: [String]
+        if let edge = rows.lastIndex(where: isPanelEdge) {
+            body = Array(rows[(edge + 1)...])
+        } else if let last = rows.last(where: { !isBlank($0) }), isKeyHint(last), !showsPromptBox(rows) {
+            // A panel taller than the screen (`/hooks`, `/permissions`) has
+            // its edge scrolled away; its key hint still ends the screen.
+            body = rows
+        } else {
+            return nil
+        }
+        if let first = body.firstIndex(where: { !isBlank($0) }), isTabBar(body[first]) { body.remove(at: first) }
+        return cleaned(body)
+    }
+
+    /// The rows a command added to the screen, as Codex draws both its
+    /// answers (`/status`, `/diff`) and its panels: what `rows` holds that
+    /// `before` did not, in order. Nil when nothing was added.
+    static func addedRows(_ rows: [String], before: [String]) -> String? {
+        var earlier: [String: Int] = [:]
+        for row in before where !isBlank(row) { earlier[trimmedEnd(row), default: 0] += 1 }
+        let added = rows.filter { row in
+            guard !isBlank(row) else { return true }
+            let key = trimmedEnd(row)
+            guard let count = earlier[key], count > 0 else { return true }
+            earlier[key] = count - 1
+            return false
+        }
+        return cleaned(added)
+    }
+
+    /// Codex commands that answer by printing to the screen, which its
+    /// session file never records.
+    static let codexScreenCommands: Set<String> = [
+        "status", "diff", "mcp", "pwd", "cwd", "rollout", "ps", "debug-config", "warnings",
+    ]
+
+    /// The command's name: `status` for `/status verbose`.
+    static func name(_ command: String) -> String {
+        String(command.dropFirst().prefix(while: { !$0.isWhitespace }))
+    }
+
+    private static func cleaned(_ rows: [String]) -> String? {
+        var lines = rows.map { row -> String in
+            var row = trimmedEnd(row)
+            while let last = row.last, last == "↓" || last == "↑" || last == " " { row.removeLast() }
+            return row
+        }
+        while let last = lines.last, isBlank(last) { lines.removeLast() }
+        if let last = lines.last, isKeyHint(last) { lines.removeLast() }
+        let text = trimmed(lines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// The `▔` row above a panel; a notice such as "No items imported." can
+    /// be drawn into its end.
+    private static func isPanelEdge(_ row: String) -> Bool {
+        row.trimmingCharacters(in: .whitespaces).prefix(10).allSatisfy { $0 == "▔" }
+            && row.trimmingCharacters(in: .whitespaces).count >= 10
+    }
+
+    /// "Settings  Status   Config   Usage": short capitalised names apart.
+    private static func isTabBar(_ row: String) -> Bool {
+        let tabs = row.trimmingCharacters(in: .whitespaces)
+            .components(separatedBy: "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return tabs.count >= 3 && tabs.allSatisfy { tab in
+            tab.split(separator: " ").count <= 2 && tab.first?.isUppercase == true
+        }
+    }
+
+    /// The panel's last row naming its keys: "↑/↓ to navigate · esc to cancel".
+    private static func isKeyHint(_ row: String) -> Bool {
+        let row = row.lowercased()
+        // "esc to interrupt" is the prompt's own footer during a turn.
+        guard !row.contains("interrupt") else { return false }
+        return ["esc to", "esc back", "esc close", "esc save", "to cancel", "to close", "enter to", "enter select"]
+            .contains { row.contains($0) }
+    }
+
+    /// Claude Code's own prompt box: a `❯` row under a rule.
+    private static func showsPromptBox(_ rows: [String]) -> Bool {
+        rows.indices.dropFirst().contains { index in
+            rows[index].hasPrefix("❯") && rows[index - 1].hasPrefix("─")
+        }
+    }
+
+    private static func isBlank(_ row: String) -> Bool { row.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private static func trimmedEnd(_ row: String) -> String {
+        String(row.reversed().drop(while: { $0 == " " }).reversed())
+    }
+
+    /// The lines without leading and trailing blank ones, runs of blank lines
+    /// as one, and the indentation they all share.
+    private static func trimmed(_ lines: [String]) -> String {
+        var kept: [String] = []
+        for line in lines {
+            let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
+            if blank, kept.last?.isEmpty ?? true { continue }
+            kept.append(blank ? "" : line)
+        }
+        while kept.last?.isEmpty == true { kept.removeLast() }
+        let indent = kept.filter { !$0.isEmpty }.map { $0.prefix(while: { $0 == " " }).count }.min() ?? 0
+        return kept.map { $0.isEmpty ? $0 : String($0.dropFirst(indent)) }.joined(separator: "\n")
+    }
+
+    private static func withoutEscapes(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
     }
 }

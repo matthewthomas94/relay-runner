@@ -101,6 +101,11 @@ struct AgentChatTranscript: Equatable {
                                            isFullMessage: false)
             message.isAcknowledgement = true
             append(message)
+        case .commandOutput(let text, let date):
+            // Shown as the terminal shows it, in fixed-width type.
+            let block = "```\n\(text)\n```"
+            guard messages.last?.text != block else { return false }
+            append(AgentChatMessage(role: .agent, text: block, date: date))
         case .question(let text, let date):
             // Not a reply: it has no `isFullMessage`, so the turn's final
             // message is filed after it and never over it.
@@ -250,6 +255,9 @@ final class AgentChatModel {
     /// RR-634: messages spoken to an agent on the Mac that its provider has
     /// not taken yet, shown after the chat as "Waiting to send". Not saved.
     private(set) var pending: [SessionAgent: [AgentChatMessage]] = [:]
+    /// Sends what a command from the phone printed back to the phone, as a
+    /// snippet titled with the command (`AppState`).
+    @ObservationIgnored var sendToPhone: ((SessionAgent, _ command: String, _ output: String) -> Void)?
     /// RR-636: each agent's prompt waiting on an answer, shown as a card.
     private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:]
     /// Each agent's text box, kept while another agent or the terminal shows.
@@ -574,6 +582,18 @@ final class AgentChatModel {
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
                 if case .userTurn = event { awaiting[agent] = nil; openTurns.insert(agent) }
                 if case .finalMessage = event { openTurns.remove(agent) }
+                // A built-in command's output is its whole answer: no turn follows.
+                if case .commandOutput(let text, _) = event {
+                    awaiting[agent] = nil
+                    openTurns.remove(agent)
+                    // Sent from the phone: the phone gets it as a snippet,
+                    // which comes back here as the command's row.
+                    if let sendToPhone, let asked = messages(agent).last, asked.role == .user,
+                       asked.source == .phone, asked.text.hasPrefix("/") {
+                        sendToPhone(agent, asked.text, text)
+                        continue
+                    }
+                }
                 // RR-634: the provider took a spoken message: its waiting row
                 // goes, with every one spoken before it. Taking only the
                 // oldest left the newest rows waiting after their turns had
@@ -669,6 +689,8 @@ final class AgentChatModel {
                 if known.map({ date > $0 }) ?? true { events.append(.toolStarted(step, date: date)) }
             case .toolFinished(let id, let failed, let date):
                 events.append(.toolFinished(id: id, failed: failed, date: date))
+            case .commandOutput(let text, let date):
+                if known.map({ date > $0 }) ?? true { events.append(.commandOutput(text: text, date: date)) }
             case .context(let use):
                 context = use
             default:
@@ -860,7 +882,7 @@ extension AgentChatEvent {
         case .userTurn(_, _, _, let date), .finalMessage(_, let date, _), .spoken(_, _, let date),
              .acknowledgement(_, _, let date),
              .question(_, let date), .status(_, _, let date), .media(_, _, let date),
-             .toolStarted(_, let date), .toolFinished(_, _, let date):
+             .toolStarted(_, let date), .toolFinished(_, _, let date), .commandOutput(_, let date):
             return date
         }
     }
