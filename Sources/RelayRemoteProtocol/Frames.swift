@@ -420,9 +420,13 @@ public struct Speech: Codable, Equatable, Sendable {
     public var audio: Bool?
     /// RR-532: the agent speaking. Absent: the focused agent, as before.
     public var agent: String?
+    /// RR-638: a final that corrects the acknowledgement already spoken for
+    /// its command, so the chat keeps that line above it. Absent: it does not.
+    public var correctsAcknowledgement: Bool?
 
     public init(seq: Int, kind: SpeechKind, source: SpeechSource, text: String, relayCommandSeq: Int? = nil,
-                spokenBy: SpokenBy? = nil, audio: Bool? = nil, agent: String? = nil) {
+                spokenBy: SpokenBy? = nil, audio: Bool? = nil, agent: String? = nil,
+                correctsAcknowledgement: Bool? = nil) {
         self.seq = seq
         self.kind = kind
         self.source = source
@@ -431,6 +435,7 @@ public struct Speech: Codable, Equatable, Sendable {
         self.spokenBy = spokenBy
         self.audio = audio
         self.agent = agent
+        self.correctsAcknowledgement = correctsAcknowledgement
     }
 }
 

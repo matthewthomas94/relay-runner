@@ -768,8 +768,18 @@ struct AgentChatRow: View, Equatable {
 
     private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
-            AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
-                .equatable()
+            VStack(alignment: .leading, spacing: 6) {
+                // RR-638: the acknowledgement a correcting reply replaced.
+                if let acknowledgement = message.acknowledgement {
+                    Text(acknowledgement)
+                        .font(AppTypography.font(.caption))
+                        .foregroundStyle(ProgramBoardStyle.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
+                    .equatable()
+            }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)

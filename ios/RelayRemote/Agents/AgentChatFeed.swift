@@ -250,11 +250,19 @@ struct AgentChatFeed: View {
             VStack(alignment: .leading, spacing: 6) {
                 // Web and mail addresses open when tapped, and a long press
                 // copies the reply (user, 2026-11-28).
-                Text(Self.linked(message.text))
-                    .relayTextStyle(.body)
-                    .foregroundStyle(RelayColor.neutral10)
-                    .tint(RelayColor.neutral10)
-                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    // RR-638: the acknowledgement a correcting reply replaced.
+                    if let acknowledgement = message.acknowledgement {
+                        Text(acknowledgement)
+                            .relayTextStyle(.caption)
+                            .foregroundStyle(RelayColor.neutral7)
+                    }
+                    Text(Self.linked(message.text))
+                        .relayTextStyle(.body)
+                        .foregroundStyle(RelayColor.neutral10)
+                        .tint(RelayColor.neutral10)
+                        .textSelection(.enabled)
+                }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .modifier(FeedGlass())
