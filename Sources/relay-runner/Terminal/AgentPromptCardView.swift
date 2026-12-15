@@ -385,7 +385,7 @@ private struct AgentPickerCard: View {
             if let notice { AgentPromptNotice(text: notice) }
             HStack {
                 Spacer(minLength: 0)
-                AgentPromptButton(title: "Close", isEnabled: !isSending, help: "Leave the list, as Escape does") {
+                AgentPromptButton(title: "Close", isEnabled: !isSending, help: "Close the list") {
                     act(.cancel)
                 }
             }
@@ -478,7 +478,7 @@ struct AgentPromptButton: View {
         .opacity(isEnabled ? 1 : 0.5)
         .onHover { isHovered = $0 }
         .animation(RelayMotion.hover, value: isHovered)
-        .help(help ?? title)
+        .notchHint(help ?? "")
         .accessibilityLabel(title)
     }
 }

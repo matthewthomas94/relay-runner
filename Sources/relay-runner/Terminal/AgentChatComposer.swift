@@ -245,8 +245,7 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
         // A disabled button takes no hover, so its container says why.
         .padding(0.5)
         .contentShape(Rectangle())
-        .help(micUnavailableReason ?? "")
-        .notchHint(micUnavailableReason == nil ? (isDictating ? "Stop dictating" : "Tap to talk") : "")
+        .notchHint(micUnavailableReason == nil ? (isDictating ? "Stop dictating" : "Tap to talk") : "Mic unavailable")
         .accessibilityLabel(isDictating ? "Stop dictating" : "Tap to talk")
         .accessibilityHint(micUnavailableReason ?? "")
     }

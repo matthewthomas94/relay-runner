@@ -455,7 +455,7 @@ struct AgentChatPanel: View {
                         .font(AppTypography.font(.caption))
                         .foregroundStyle(ProgramBoardStyle.mutedText)
                 }
-                .notchHint("Context used by this conversation")
+                .notchHint("Context used")
                 .accessibilityLabel("Context used: \(use.label)")
             }
         }
@@ -929,7 +929,6 @@ struct AgentChatPlaybackButton: View {
         }
         .buttonStyle(.secondaryIcon)
         .notchHint(face.label)
-        .help(face.label)
         .accessibilityLabel(face.label)
     }
 }
@@ -1126,7 +1125,6 @@ struct AgentTerminalNeedBanner: View {
                 .foregroundStyle(Color.white.opacity(0.9))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(AgentTerminalNeed.detail(reason))
                 .accessibilityHint(AgentTerminalNeed.detail(reason))
             AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal (⌘J)", action: switchToTerminal)
         }

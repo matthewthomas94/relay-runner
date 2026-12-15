@@ -413,7 +413,7 @@ struct AgentChatMediaViewer: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
                 action("Save…", .download, help: "Save a copy") { save() }
-                action("Reveal in Finder", .folderOpen, help: "Show the file in Finder") { reveal() }
+                action("Reveal in Finder", .folderOpen, help: "Show in Finder") { reveal() }
                 Button { dismiss() } label: {
                     LucideImage(.x, size: 14)
                         .foregroundStyle(ProgramBoardStyle.secondaryText)
