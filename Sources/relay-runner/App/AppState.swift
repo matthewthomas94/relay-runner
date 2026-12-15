@@ -275,6 +275,11 @@ final class AppState {
         conversationHistory.filter { $0.contextID == activeContext.id }
     }
     @ObservationIgnored private let assistantSessionStore = AssistantSessionStore()
+    /// The native binding the provider hook writes for a session, which names
+    /// its transcript; the Agents chat follows that file.
+    func nativeBindingPath(transportSessionID: String) -> String {
+        assistantSessionStore.bindingURL(transportSessionID: transportSessionID).path
+    }
     @ObservationIgnored private var pendingContextSelection: AssistantSessionContext?
     @ObservationIgnored private var pendingContextSelectionShowsTerminal = true
     /// The brief notch outcome of a session wheel switch.

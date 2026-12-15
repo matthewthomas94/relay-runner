@@ -75,8 +75,41 @@ struct AgentChatTranscript: Equatable {
             // The same item twice is one row.
             guard !messages.contains(where: { $0.media?.id == media.id }) else { return false }
             append(AgentChatMessage(role: .agent, text: text ?? "", date: date, media: media))
+        case .toolStarted(let step, let date):
+            // Calls in a row share one row; anything else between them starts another.
+            if messages.suffix(2).contains(where: { $0.tools?.contains { $0.id == step.id } == true }) { return false }
+            if let index = messages.indices.last, let tools = messages[index].tools, tools.count < Self.toolsPerRow {
+                messages[index].tools = tools + [step]
+            } else {
+                var message = AgentChatMessage(role: .status, text: "", date: date)
+                message.tools = [step]
+                append(message)
+            }
+        case .toolFinished(let id, let failed, _):
+            // A result finds its call among the last few rows.
+            guard let index = messages.indices.reversed().prefix(Self.toolSearchRows)
+                .first(where: { messages[$0].tools?.contains { $0.id == id } == true }),
+                  let step = messages[index].tools?.firstIndex(where: { $0.id == id }),
+                  messages[index].tools?[step].state == .running else { return false }
+            messages[index].tools?[step].state = failed ? .failed : .done
         }
         return true
+    }
+
+    static let toolsPerRow = 200
+    static let toolSearchRows = 12
+
+    /// A turn that ended leaves no call running: a result the session file
+    /// never got, such as an interrupted call, ends with the turn.
+    mutating func endRunningTools() -> Bool {
+        var changed = false
+        for index in messages.indices.reversed().prefix(Self.toolSearchRows) {
+            guard var tools = messages[index].tools, tools.contains(where: { $0.state == .running }) else { continue }
+            for step in tools.indices where tools[step].state == .running { tools[step].state = .done }
+            messages[index].tools = tools
+            changed = true
+        }
+        return changed
     }
 
     /// The newest turn: its command, and the reply already shown for it.
@@ -124,6 +157,10 @@ struct AgentChatSessionSnapshot: Equatable {
     /// nil when it cannot be read now.
     var promptStyle: RelayPromptLayout.Style?
     var screen: AgentPromptScreen?
+    /// Claude Code's permission mode, such as "Plan mode"; nil in the default.
+    var permissionMode: String?
+    /// The session's native binding, which names the provider's session file.
+    var bindingPath: String?
 }
 
 /// RR-556: the Workspace chat's state for the four agents: each agent's panel
@@ -136,6 +173,12 @@ final class AgentChatModel {
     /// Agents whose provider is running a turn, or was just sent a message.
     private(set) var working: Set<SessionAgent> = []
     private(set) var terminalNeeds: [SessionAgent: AgentTerminalNeed.Reason] = [:]
+    /// Each Claude Code agent's permission mode while it is not the default.
+    private(set) var permissionModes: [SessionAgent: String] = [:]
+    /// Each agent's to-do list, from its provider's session file.
+    private(set) var todos: [SessionAgent: AgentChatTodoList] = [:]
+    /// How much context each agent's conversation fills.
+    private(set) var contextUse: [SessionAgent: AgentChatContextUse] = [:]
     /// RR-634: when each working agent started its turn, for "· 1m 12s".
     private(set) var workingSince: [SessionAgent: Date] = [:]
     /// RR-634: the agents' states and the Mac's voice, as of the last refresh.
@@ -177,6 +220,7 @@ final class AgentChatModel {
     @ObservationIgnored private var unheardSince: [AgentChatMessage.ID: Date] = [:]
     @ObservationIgnored private var needs: [SessionAgent: AgentTerminalNeed] = [:]
     @ObservationIgnored private var journals: [SessionAgent: AgentChatJournalReader] = [:]
+    @ObservationIgnored private var providerLogs: [SessionAgent: AgentChatProviderLogReader] = [:]
     /// Sent messages the bridge has not accepted yet, by `client_id`.
     @ObservationIgnored private var unaccepted: [String: (agent: SessionAgent, message: AgentChatMessage.ID)] = [:]
     /// Sent messages the provider has not taken yet, and when each was sent.
@@ -284,6 +328,11 @@ final class AgentChatModel {
         // free-text answer.
         if let card = promptCards[agent], files.isEmpty {
             guard !card.isSending else { return false }
+            // A picker takes typing only as its search; a message waits until it closes.
+            if let picker = card.prompt.picker, !picker.searchable {
+                promptCards[agent]?.notice = "Pick from the list or close it first."
+                return false
+            }
             drafts[agent] = ""
             if card.prompt.permission != nil {
                 answerPrompt(.deny, for: agent, insteadMessage: text)
@@ -329,6 +378,14 @@ final class AgentChatModel {
             updateWorking()
         } else {
             report("Couldn't reach \(agent.name)'s session to stop it.", to: agent)
+        }
+    }
+
+    /// Shift-Tab to the agent's terminal: Claude Code's next permission mode.
+    func cycleMode(_ agent: SessionAgent) {
+        guard let terminal = promptTerminal(agent), terminal.sendPromptKeys(AgentChatPermissionMode.cycleKeys) else {
+            report("Couldn't reach \(agent.name)'s terminal to change its mode.", to: agent)
+            return
         }
     }
 
@@ -452,9 +509,10 @@ final class AgentChatModel {
             // A journal seen for the first time may hold turns already filed
             // before a relaunch: only what is newer than the chat is new.
             let known = reader.path == session.journalPath ? nil : messages(agent).last?.date
-            for line in reader.read(session.journalPath) {
-                guard let event = AgentChatEvent.journalLine(line) else { continue }
-                if let known, event.date <= known { continue }
+            var events = reader.read(session.journalPath).compactMap { AgentChatEvent.journalLine($0) }
+                .filter { event in known.map { event.date > $0 } ?? true }
+            events = merged(events, providerEvents(session), for: agent)
+            for event in events {
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
                 if case .userTurn = event { awaiting[agent] = nil }
                 // RR-634: the provider took a spoken message: its waiting row goes.
@@ -468,6 +526,7 @@ final class AgentChatModel {
             if responders[agent] == nil {
                 trackPrompt(session, for: agent)
             }
+            if permissionModes[agent] != session.permissionMode { permissionModes[agent] = session.permissionMode }
             var signals = session.signals
             signals.promptAnswerable = promptCards[agent] != nil || promptTrackers[agent]?.isTracking == true
             var need = needs[agent] ?? AgentTerminalNeed()
@@ -477,15 +536,24 @@ final class AgentChatModel {
         }
         for agent in SessionAgent.allCases where !live.contains(agent) {
             journals[agent] = nil
+            providerLogs[agent] = nil
+            if todos[agent] != nil { todos[agent] = nil }
+            if contextUse[agent] != nil { contextUse[agent] = nil }
             needs[agent] = nil
             promptTrackers[agent] = nil
             responders[agent] = nil
             if promptCards[agent] != nil { promptCards[agent] = nil }
             awaiting[agent] = nil
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
+            if permissionModes[agent] != nil { permissionModes[agent] = nil }
         }
         // A provider that stopped mid-turn is not working, whatever its last turn says.
-        turnActive = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))
+        let active = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))
+        for agent in turnActive.subtracting(active) {
+            var transcript = transcripts[agent] ?? AgentChatTranscript()
+            if transcript.endRunningTools() { commit(transcript, for: agent) }
+        }
+        turnActive = active
         for (agent, since) in awaiting
         where turnActive.contains(agent) || now().timeIntervalSince(since) > Self.awaitingLimit {
             awaiting[agent] = nil
@@ -499,6 +567,46 @@ final class AgentChatModel {
         if typedCommands.count > 400 {
             typedCommands = Set(typedCommands.sorted().suffix(200))
         }
+    }
+
+    // MARK: Provider session file
+
+    /// The tool calls in the agent's session file that are new to the chat;
+    /// its to-do list and context use are taken on the way.
+    private func providerEvents(_ session: AgentChatSessionSnapshot) -> [AgentChatEvent] {
+        let agent = session.agent
+        var reader = providerLogs[agent] ?? AgentChatProviderLogReader()
+        let lines = reader.read(bindingPath: session.bindingPath, now: now())
+        // A file first read after a relaunch holds calls the chat already has.
+        let known = reader.isNewFile ? messages(agent).last?.date : nil
+        var list = todos[agent] ?? AgentChatTodoList()
+        var context = contextUse[agent]
+        var events: [AgentChatEvent] = []
+        for event in reader.events(lines) {
+            switch event {
+            case .toolStarted(let step, let date):
+                if known.map({ date > $0 }) ?? true { events.append(.toolStarted(step, date: date)) }
+            case .toolFinished(let id, let failed, let date):
+                events.append(.toolFinished(id: id, failed: failed, date: date))
+            case .context(let use):
+                context = use
+            default:
+                list.apply(event)
+            }
+        }
+        providerLogs[agent] = reader
+        if todos[agent] != list { todos[agent] = list }
+        if contextUse[agent] != context { contextUse[agent] = context }
+        return events
+    }
+
+    /// The journal's events and the session file's, in the order they happened.
+    private func merged(_ journal: [AgentChatEvent], _ provider: [AgentChatEvent],
+                        for agent: SessionAgent) -> [AgentChatEvent] {
+        guard !provider.isEmpty else { return journal }
+        return (journal + provider).enumerated().sorted {
+            $0.element.date != $1.element.date ? $0.element.date < $1.element.date : $0.offset < $1.offset
+        }.map(\.element)
     }
 
     // MARK: Prompt cards (RR-636)
@@ -521,6 +629,8 @@ final class AgentChatModel {
                 promptCards[agent]?.prompt = prompt
             case .closed(let prompt):
                 promptCards[agent] = nil
+                // A list closed in the terminal, such as /model left with Escape, leaves no row.
+                guard prompt.picker == nil else { continue }
                 let record = AgentPromptRecord.terminalAnswer(prompt, screen: session.screen)
                 apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
             }
@@ -665,7 +775,8 @@ extension AgentChatEvent {
     var date: Date {
         switch self {
         case .userTurn(_, _, _, let date), .finalMessage(_, let date), .spoken(_, _, let date),
-             .question(_, let date), .status(_, _, let date), .media(_, _, let date):
+             .question(_, let date), .status(_, _, let date), .media(_, _, let date),
+             .toolStarted(_, let date), .toolFinished(_, _, let date):
             return date
         }
     }

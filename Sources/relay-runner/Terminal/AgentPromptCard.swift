@@ -94,6 +94,11 @@ enum AgentPromptRecord {
             default: return nil
             }
         }
+        if let picker = prompt.picker {
+            guard case .choose(let position) = action,
+                  let option = picker.options.first(where: { $0.position == position }) else { return nil }
+            return ("\(picker.title) · \(option.label)", .answered)
+        }
         guard let question = prompt.question else { return nil }
         switch action {
         case .choose(let number) where question.isSubmitStep:
@@ -187,6 +192,7 @@ enum AgentPromptText {
 
     /// The text box's placeholder while a card waits.
     static func placeholder(_ prompt: AgentPrompt, agent: String) -> String {
-        prompt.permission != nil ? "Or tell \(agent) what to do instead" : "Or type an answer"
+        if let picker = prompt.picker { return picker.searchable ? "Type to search" : "Message \(agent)" }
+        return prompt.permission != nil ? "Or tell \(agent) what to do instead" : "Or type an answer"
     }
 }

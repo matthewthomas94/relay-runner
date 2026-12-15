@@ -20,6 +20,10 @@ enum AgentChatEvent: Equatable {
     /// RR-635: an image, GIF, video or snippet the agent sent. `text` is a
     /// snippet's text, exactly as sent.
     case media(AgentChatMedia, text: String?, date: Date)
+    /// A tool call the agent started, from its provider's session file.
+    case toolStarted(AgentChatToolStep, date: Date)
+    /// The result of one, which ends it.
+    case toolFinished(id: String, failed: Bool, date: Date)
 }
 
 extension AgentChatEvent {

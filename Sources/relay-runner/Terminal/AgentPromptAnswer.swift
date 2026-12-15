@@ -18,6 +18,8 @@ enum AgentPromptAction: Equatable {
     case next
     /// Back to the previous question.
     case back
+    /// Leave a picker as Escape does.
+    case cancel
 }
 
 /// One key press the chat sends, and what the screen must show after it.
@@ -33,6 +35,9 @@ struct AgentPromptStep: Equatable {
         case checked(Int, Bool)
         /// The same prompt showing this question tab.
         case tab(Int)
+        /// Whatever the provider shows next: a picker's Enter may close it,
+        /// change a value in place or open another list.
+        case settled
     }
 
     let keys: [UInt8]
@@ -58,6 +63,29 @@ enum AgentPromptPlan {
         switch prompt.kind {
         case .permission(let permission): return steps(action, permission: permission)
         case .question(let question): return steps(action, question: question)
+        case .picker(let picker): return steps(action, picker: picker)
+        }
+    }
+
+    private static func steps(_ action: AgentPromptAction, picker: AgentPickerPrompt) -> [AgentPromptStep]? {
+        switch action {
+        case .choose(let position):
+            guard picker.options.contains(where: { $0.position == position }) else { return nil }
+            var steps: [AgentPromptStep] = []
+            var at = picker.highlighted
+            while at != position {
+                at += position > at ? 1 : -1
+                steps.append(AgentPromptStep(keys: position > picker.highlighted ? down : up, expect: .highlighted(at)))
+            }
+            return steps + [AgentPromptStep(keys: enter, expect: .settled)]
+        case .cancel:
+            return [AgentPromptStep(keys: [27], expect: .settled)]
+        case .other(let text):
+            let words = text.components(separatedBy: .newlines).joined(separator: " ")
+            guard picker.searchable, !words.isEmpty else { return nil }
+            return [AgentPromptStep(keys: Array(words.utf8), expect: .settled)]
+        default:
+            return nil
         }
     }
 
@@ -117,7 +145,7 @@ enum AgentPromptPlan {
                 steps.append(AgentPromptStep(keys: up, expect: .highlighted(other.number - 1)))
             }
             return steps + [AgentPromptStep(keys: left, expect: .tab(tab - 1))]
-        case .allow, .allowForSession, .deny:
+        case .allow, .allowForSession, .deny, .cancel:
             return nil
         }
     }
@@ -160,19 +188,22 @@ enum AgentPromptPlan {
     /// Whether `prompt`, read after a step, shows what the step expects of
     /// the prompt whose fingerprint is `fingerprint`.
     static func holds(_ expectation: AgentPromptStep.Expectation, on prompt: AgentPrompt?, fingerprint: String) -> Bool {
+        if expectation == .settled { return true }
         guard let prompt, prompt.fingerprint == fingerprint else { return expectation == .closed }
         switch expectation {
         case .closed:
             return false
         case .highlighted(let number):
             return prompt.question?.highlighted == number && prompt.question?.editingOther == false
-                || prompt.permission?.highlighted == number
+                || prompt.permission?.highlighted == number || prompt.picker?.highlighted == number
         case .editingOther:
             return prompt.question?.editingOther == true
         case .checked(let number, let checked):
             return prompt.question?.allOptions.first(where: { $0.number == number })?.checked == checked
         case .tab(let tab):
             return prompt.question?.currentTab == tab
+        case .settled:
+            return true
         }
     }
 }

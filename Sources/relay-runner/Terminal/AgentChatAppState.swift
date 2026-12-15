@@ -94,16 +94,31 @@ extension AppState {
             // RR-636: the screen is read while something replaces the input
             // box, and while a card waits, to see how the terminal answered.
             let readsScreen = live && (signals.promptOnScreen != true || agentChat.promptCards[agent] != nil)
+            // Claude Code's mode line is under its input box, so its screen
+            // is read while the box shows too.
+            let readsMode = live && session.promptStyle == .claude
+            let screen = readsScreen || readsMode ? session.readPromptScreen() : nil
             snapshots[agent] = AgentChatSessionSnapshot(
                 agent: agent,
                 journalPath: spool?.chatJournal,
                 turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
                 signals: signals,
                 promptStyle: live ? session.promptStyle : nil,
-                screen: readsScreen ? session.readPromptScreen() : nil
+                screen: readsScreen ? screen : nil,
+                permissionMode: readsMode ? screen.flatMap(AgentChatPermissionMode.parse) : nil,
+                bindingPath: spool.flatMap { nativeBindingPath(spoolFile: $0.providerSessionID) }
             )
         }
         return SessionAgent.allCases.compactMap { snapshots[$0] }
+    }
+}
+
+extension AppState {
+    /// The native binding of the session whose transport id the spool file holds.
+    func nativeBindingPath(spoolFile: String) -> String? {
+        guard let id = (try? String(contentsOfFile: spoolFile, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        return nativeBindingPath(transportSessionID: id)
     }
 }
 

@@ -4578,7 +4578,8 @@ struct WorkspaceTerminalPanel: View {
                     chooseFiles: { appState.chooseChatAttachments(completion: $0) },
                     startAgent: { appState.startChatAgent() },
                     cancelRecording: { appState.cancelChatRecording(for: appState.terminalPanelAgent) },
-                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) }
+                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) },
+                    provider: appState.config.general.provider
                 )
             } terminal: { hidesInput in
                 EmbeddedTerminalTab(

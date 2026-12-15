@@ -188,7 +188,8 @@ final class AgentPromptTests: XCTestCase {
     // MARK: Fallback
 
     func testUnknownScreensFallBackToTheBanner() {
-        XCTAssertNil(claude(F.claudeModelPicker), "The /model picker")
+        XCTAssertEqual(claude(F.claudeModelPicker)?.picker?.title, "Select model",
+                       "The /model picker is a list card (user, 2026-12-15)")
         XCTAssertNil(claude(F.claudeBashDenied), "The input box after a denial")
         XCTAssertNil(claude(F.claudeQuestionAnswered), "The input box after an answer")
         XCTAssertNil(codex(F.codexQuestion), "Codex's question overlay stays in the terminal")
@@ -433,6 +434,13 @@ final class AgentPromptTests: XCTestCase {
         XCTAssertEqual(chat.messages(.puck).last?.status, .allowed)
     }
 
+    /// An approval with a title the chat does not know: only the terminal answers it.
+    static var unknownApproval: AgentPromptScreen {
+        var screen = F.claudeBash
+        screen.rows = screen.rows.map { $0 == " Bash command" ? " Read file" : $0 }
+        return screen
+    }
+
     func testACardThatCannotBeReadForAMomentStays() {
         let chat = model()
         chat.refresh([snapshot(F.claudeBash)])
@@ -443,7 +451,7 @@ final class AgentPromptTests: XCTestCase {
         chat.refresh([snapshot(nil)])
         XCTAssertNotNil(chat.promptCards[.puck])
         // A screen that shows no prompt for long enough closes it.
-        for _ in 0..<AgentPromptTracker.missingLimit { chat.refresh([snapshot(F.claudeModelPicker)]) }
+        for _ in 0..<AgentPromptTracker.missingLimit { chat.refresh([snapshot(Self.unknownApproval)]) }
         XCTAssertNil(chat.promptCards[.puck])
     }
 
@@ -461,7 +469,7 @@ final class AgentPromptTests: XCTestCase {
         let other = model()
         other.now = { now }
         for _ in 0..<4 {
-            other.refresh([snapshot(F.claudeModelPicker)])
+            other.refresh([snapshot(Self.unknownApproval)])
             now = now.addingTimeInterval(1)
         }
         XCTAssertNil(other.promptCards[.puck])

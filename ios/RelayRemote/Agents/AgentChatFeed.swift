@@ -63,6 +63,15 @@ struct AgentChatFeed: View {
     /// as on the Mac's chat.
     static let awayDistance: CGFloat = 48
 
+    /// How far the chat is scrolled up from its newest message. The visible
+    /// rect runs under the dock, which the bottom inset makes room for; the
+    /// container size stops at the dock, so measured with it a chat resting
+    /// at the bottom read as the dock's height up (Jump to latest stayed).
+    static func fromBottom(contentHeight: CGFloat, bottomInset: CGFloat,
+                           visibleHeight: CGFloat, offset: CGFloat) -> CGFloat {
+        contentHeight + bottomInset - visibleHeight - offset
+    }
+
     /// Whether a chat scrolled `fromBottom` points up from its newest
     /// message shows "Jump to latest".
     static func isAway(fromBottom: CGFloat) -> Bool {
@@ -114,8 +123,10 @@ struct AgentChatFeed: View {
         // layout pass.
         .onScrollGeometryChange(for: Extent.self) { geometry in
             Extent(height: geometry.contentSize.height, offset: geometry.contentOffset.y,
-                   fromBottom: geometry.contentSize.height + geometry.contentInsets.bottom
-                       - geometry.containerSize.height - geometry.contentOffset.y)
+                   fromBottom: Self.fromBottom(contentHeight: geometry.contentSize.height,
+                                               bottomInset: geometry.contentInsets.bottom,
+                                               visibleHeight: geometry.visibleRect.height,
+                                               offset: geometry.contentOffset.y))
         } action: { old, new in
             paging.fromBottom = new.fromBottom
             let away = Self.isAway(fromBottom: new.fromBottom)

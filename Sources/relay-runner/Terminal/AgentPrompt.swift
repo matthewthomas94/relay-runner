@@ -35,6 +35,9 @@ struct AgentPrompt: Equatable {
     enum Kind: Equatable {
         case permission(AgentPermissionPrompt)
         case question(AgentQuestionPrompt)
+        /// Any other list the TUI asks the person to pick from, such as
+        /// `/model`, `/config` or the folder-trust check.
+        case picker(AgentPickerPrompt)
     }
 
     let style: RelayPromptLayout.Style
@@ -53,11 +56,20 @@ struct AgentPrompt: Equatable {
         return nil
     }
 
+    var picker: AgentPickerPrompt? {
+        if case .picker(let picker) = kind { return picker }
+        return nil
+    }
+
     /// The prompt on `screen`, or nil when it shows none the chat can read.
     static func parse(_ screen: AgentPromptScreen, style: RelayPromptLayout.Style) -> AgentPrompt? {
         switch style {
-        case .claude: return ClaudePromptReader(screen: screen).prompt()
-        case .codex: return CodexPromptReader(screen: screen).prompt()
+        case .claude:
+            return ClaudePromptReader(screen: screen).prompt()
+                ?? AgentPickerReader(screen: screen, marker: "❯").prompt(style: .claude)
+        case .codex:
+            return CodexPromptReader(screen: screen).prompt()
+                ?? AgentPickerReader(screen: screen, marker: "›").prompt(style: .codex)
         }
     }
 }
@@ -175,6 +187,31 @@ struct AgentQuestionPrompt: Equatable {
 
     /// The number the action row counts as.
     var actionRowNumber: Int? { actionRow == nil ? nil : (allOptions.map(\.number).max() ?? 0) + 1 }
+}
+
+/// A list the TUI shows for the person to pick from, other than an approval
+/// or a question: a title, the rows under one highlight, and a footer that
+/// says Escape leaves it (user, 2026-12-15: the chat mirrors the TUI's
+/// pickers). Recorded from Claude Code 2.1.347's `/model`, `/config` and
+/// folder-trust screens.
+struct AgentPickerPrompt: Equatable {
+    struct Option: Equatable {
+        /// Its place in the list, from 1.
+        let position: Int
+        let label: String
+        /// What the row says beside the label, such as a setting's value.
+        let detail: String?
+        /// The provider marks the current choice with a tick.
+        let current: Bool
+    }
+
+    let title: String
+    let subtitle: String?
+    let options: [Option]
+    /// The highlighted option's position.
+    let highlighted: Int
+    /// The list filters as the person types.
+    let searchable: Bool
 }
 
 // MARK: - Reading
@@ -675,6 +712,74 @@ private struct CodexPromptReader {
         guard let colon = row.range(of: ": ") else { return false }
         let word = row[..<colon.lowerBound]
         return word.first?.isUppercase == true && word.allSatisfy(\.isLetter)
+    }
+}
+
+/// Any list under one highlight that the provider's own readers did not
+/// take, between the rule over it and a footer that names Escape.
+private struct AgentPickerReader {
+    let screen: AgentPromptScreen
+    let marker: Character
+
+    var rows: [String] { screen.rows }
+
+    func prompt(style: RelayPromptLayout.Style) -> AgentPrompt? {
+        guard let footer = rows.lastIndex(where: { !$0.trimmed.isEmpty }),
+              rows[footer].lowercased().contains("esc") else { return nil }
+        let marked = rows.indices.filter { $0 < footer && markerColumn(rows[$0]) != nil }
+        guard marked.count == 1, let at = marked.first, let column = markerColumn(rows[at]) else { return nil }
+        let labelColumn = column + 2
+        var first = at
+        while first > 0, isOption(rows[first - 1], labelColumn: labelColumn) { first -= 1 }
+        var last = at
+        while last + 1 < footer, isOption(rows[last + 1], labelColumn: labelColumn) { last += 1 }
+        let options = (first...last).map { option(rows[$0], labelColumn: labelColumn, position: $0 - first + 1) }
+        guard options.count >= 2,
+              let rule = rows[..<first].lastIndex(where: Self.isRule) else { return nil }
+        let above = rows[(rule + 1)..<first].map(\.trimmed).filter { !$0.isEmpty }
+        // An approval the provider's reader did not know stays in the terminal.
+        guard !above.contains(where: { $0.hasPrefix("Do you want") || $0.hasPrefix("Would you like") }) else { return nil }
+        let searchable = above.contains { $0.hasPrefix("⌕") }
+        let text = above.filter { !$0.hasPrefix("⌕") }
+        // A tab row, "Settings  Status   Config", is named by its first tab.
+        guard let title = text.first?.components(separatedBy: "  ").first?.trimmed, !title.isEmpty else { return nil }
+        let picker = AgentPickerPrompt(title: title, subtitle: text.dropFirst().first, options: options,
+                                       highlighted: at - first + 1, searchable: searchable)
+        let fingerprint = (["picker", title] + options.map(\.label)).joined(separator: "\u{1F}")
+        return AgentPrompt(style: style, kind: .picker(picker), fingerprint: fingerprint)
+    }
+
+    /// Where a row's highlight is: past the left edge, with only spaces before it.
+    private func markerColumn(_ row: String) -> Int? {
+        let characters = Array(row)
+        guard let column = characters.firstIndex(where: { $0 != " " }), column >= 1, characters[column] == marker,
+              column + 2 < characters.count, characters[column + 1] == " " else { return nil }
+        return column
+    }
+
+    private func isOption(_ row: String, labelColumn: Int) -> Bool {
+        let characters = Array(row)
+        guard characters.count > labelColumn, characters[..<labelColumn].allSatisfy({ $0 == " " }),
+              characters[labelColumn] != " " else { return false }
+        // "↓ 21 more" says the list goes on; "⌕" is its search field.
+        return !["↓", "↑", "⌕"].contains(characters[labelColumn])
+    }
+
+    private func option(_ row: String, labelColumn: Int, position: Int) -> AgentPickerPrompt.Option {
+        var text = String(Array(row)[labelColumn...]).trimmed
+        if let range = text.range(of: #"^\d+\.\s+"#, options: .regularExpression) { text.removeSubrange(range) }
+        if text.hasPrefix("▸") { text = String(text.dropFirst()).trimmed }
+        let parts = text.components(separatedBy: "  ").map(\.trimmed).filter { !$0.isEmpty }
+        var label = parts.first ?? text
+        let current = label.hasSuffix(" ✔")
+        if current { label = String(label.dropLast(2)) }
+        let detail = parts.dropFirst().joined(separator: " · ")
+        return .init(position: position, label: label, detail: detail.isEmpty ? nil : detail, current: current)
+    }
+
+    private static func isRule(_ row: String) -> Bool {
+        let text = row.trimmed
+        return text.count >= 20 && (text.allSatisfy { $0 == "▔" } || text.allSatisfy { $0 == "─" })
     }
 }
 

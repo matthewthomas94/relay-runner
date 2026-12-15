@@ -60,6 +60,11 @@ enum AgentPanelLayout {
 /// arrangement and keeps its place in the hierarchy, so switching never
 /// remounts it; only its frame changes, and without animation, because each
 /// animated frame would resize the PTY.
+///
+/// Switching GUI and TUI is one surface swap (user, 2026-12-15: the parts
+/// moved separately, the terminal jumping while the chat faded): the whole
+/// panel leaves on the exit curve, the terminal takes its new frame while
+/// nothing shows, and after the replacement beat the new arrangement enters.
 struct AgentPanelSplit<Chat: View, Terminal: View>: View {
     let mode: WorkspaceTerminalMode
     let agentName: String
@@ -67,19 +72,25 @@ struct AgentPanelSplit<Chat: View, Terminal: View>: View {
     /// The terminal, told whether it shows output only.
     @ViewBuilder let terminal: (_ hidesInput: Bool) -> Terminal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The mode on screen; it follows `mode` once the panel has left.
+    @State private var shownMode: WorkspaceTerminalMode?
+    @State private var isHidden = false
+    /// Bumped by each switch, so a quick second switch cancels the first's steps.
+    @State private var swap = 0
 
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let arrangement = AgentPanelLayout.arrangement(mode: mode, width: width)
+            let arrangement = AgentPanelLayout.arrangement(mode: shownMode ?? mode, width: width)
             ZStack(alignment: .topLeading) {
                 terminal(arrangement.hidesTerminalInput)
                     .padding(AgentPanelLayout.terminalPadding(arrangement, panelWidth: width))
                     .frame(width: width, height: proxy.size.height)
-                    .opacity(arrangement.showsTerminal ? 1 : 0)
+                    .transaction { $0.animation = nil }
+                    // An AppKit view takes opacity but not blur or scale.
+                    .opacity(arrangement.showsTerminal && !isHidden ? 1 : 0)
                     .allowsHitTesting(arrangement.showsTerminal)
                     .accessibilityHidden(!arrangement.showsTerminal)
-                    .transaction { $0.animation = nil }
                 if arrangement.showsChat {
                     HStack(spacing: 0) {
                         chat()
@@ -98,10 +109,33 @@ struct AgentPanelSplit<Chat: View, Terminal: View>: View {
                         }
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
-                    .transition(.relayReplacing(.surface))
+                    .modifier(RelayMotionEffect(style: .surface, hidden: isHidden))
                 }
             }
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: arrangement)
+        }
+        .onChange(of: mode) { old, new in switchMode(from: old, to: new) }
+    }
+
+    private func switchMode(from old: WorkspaceTerminalMode, to new: WorkspaceTerminalMode) {
+        swap += 1
+        let current = swap
+        guard !reduceMotion else {
+            shownMode = new
+            return
+        }
+        // Leave as the arrangement that was showing.
+        if shownMode == nil { shownMode = old }
+        withAnimation(RelayMotion.exit) { isHidden = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + RelayMotion.exitDuration) {
+            guard current == swap else { return }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { shownMode = new }
+            // The beat lets the CLI redraw for its new size before it shows.
+            DispatchQueue.main.asyncAfter(deadline: .now() + RelayMotion.replacementGap) {
+                guard current == swap else { return }
+                withAnimation(RelayMotion.enter) { isHidden = false }
+            }
         }
     }
 

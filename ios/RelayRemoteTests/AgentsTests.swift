@@ -607,6 +607,17 @@ final class AgentsTests: XCTestCase {
         XCTAssertTrue(AgentChatFeed.isAway(fromBottom: 2_000))
     }
 
+    /// Measured on an iPhone 17 Pro resting at its newest message, with the
+    /// dock's 278 pt as the bottom inset: the chat is at the bottom.
+    func testAChatRestingAboveTheDockIsAtTheBottom() {
+        let resting = AgentChatFeed.fromBottom(contentHeight: 2244, bottomInset: 278,
+                                               visibleHeight: 754, offset: 1767.67)
+        XCTAssertEqual(resting, 0, accuracy: 1)
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: resting))
+        XCTAssertEqual(AgentChatFeed.fromBottom(contentHeight: 2244, bottomInset: 278,
+                                                visibleHeight: 754, offset: 1467.67), 300, accuracy: 1)
+    }
+
     // MARK: - Entrances (RR-589)
 
     /// The rows that rise in between two feeds. The feed animates on

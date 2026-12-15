@@ -11,8 +11,8 @@ enum WorkspaceTerminalMode: String, CaseIterable, Equatable {
 
     var title: String {
         switch self {
-        case .chat: return "Chat"
-        case .terminal: return "Terminal"
+        case .chat: return "GUI"
+        case .terminal: return "TUI"
         }
     }
 

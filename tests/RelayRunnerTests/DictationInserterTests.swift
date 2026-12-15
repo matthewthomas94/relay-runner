@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 @testable import relay_runner
 
-/// RR-640: a finished dictation is typed at the cursor through Accessibility,
-/// pasted when the field refuses, and copied when there is nowhere to type.
+/// RR-640: a finished dictation is pasted at the cursor and the clipboard
+/// put back; it is copied when nothing focused can take text.
 final class DictationInserterTests: XCTestCase {
     /// An in-memory clipboard with NSPasteboard's change counting.
     private final class Clipboard {
@@ -25,7 +25,7 @@ final class DictationInserterTests: XCTestCase {
 
     private var clipboard: Clipboard!
     private var trusted = true
-    private var field: DictationInserter.Field?
+    private var focus = DictationInserter.Focus.text
     private var pastes = 0
     private var pendingRestore: (() -> Void)?
 
@@ -34,7 +34,7 @@ final class DictationInserterTests: XCTestCase {
         clipboard = Clipboard()
         clipboard.items = [[(.string, Data("previous".utf8)), (.rtf, Data("{rtf}".utf8))]]
         trusted = true
-        field = nil
+        focus = .text
         pastes = 0
         pendingRestore = nil
     }
@@ -42,49 +42,41 @@ final class DictationInserterTests: XCTestCase {
     private var inserter: DictationInserter {
         DictationInserter(
             accessibilityTrusted: { self.trusted },
-            focusedField: { self.field },
+            focus: { self.focus },
             pasteboard: clipboard.pasteboard,
             postPaste: { self.pastes += 1; return true },
             afterPaste: { self.pendingRestore = $0 }
         )
     }
 
-    func testAccessibilityInsertsAtTheCursorWithoutTouchingTheClipboard() {
-        var inserted: [String] = []
-        field = DictationInserter.Field(insertSelectedText: { inserted.append($0); return true })
+    /// A text field, a web page's search box, Slack or Figma: every one is
+    /// pasted into, and the user's clipboard comes back.
+    func testDictationIsPastedThenTheClipboardIsPutBack() {
+        for target in [DictationInserter.Focus.text, .unknown] {
+            setUp()
+            focus = target
 
-        XCTAssertEqual(inserter.insert("hello world"), .typed)
+            XCTAssertEqual(inserter.insert("hello world"), .typed)
 
-        XCTAssertEqual(inserted, ["hello world"])
-        XCTAssertEqual(pastes, 0)
-        XCTAssertEqual(clipboard.string, "previous")
-        XCTAssertEqual(clipboard.changes, 0)
+            XCTAssertEqual(pastes, 1, "Command-V is posted once; nothing else is pressed")
+            XCTAssertEqual(clipboard.string, "hello world", "the dictation is on the clipboard while it pastes")
+            let restore = try? XCTUnwrap(pendingRestore)
+            restore?()
+            XCTAssertEqual(clipboard.items.count, 1)
+            XCTAssertEqual(clipboard.items[0].map(\.0), [.string, .rtf])
+            XCTAssertEqual(clipboard.string, "previous")
+        }
     }
 
-    func testPasteFallbackRestoresThePreviousClipboard() {
-        field = DictationInserter.Field(insertSelectedText: { _ in false })
-
-        XCTAssertEqual(inserter.insert("hello world"), .typed)
-
-        XCTAssertEqual(pastes, 1, "Command-V is posted once; nothing else is pressed")
-        XCTAssertEqual(clipboard.string, "hello world", "the dictation is on the clipboard while it pastes")
-        let restore = try? XCTUnwrap(pendingRestore)
-        restore?()
-        XCTAssertEqual(clipboard.items.count, 1)
-        XCTAssertEqual(clipboard.items[0].map(\.0), [.string, .rtf])
-        XCTAssertEqual(clipboard.string, "previous")
-    }
-
-    func testPasteFallbackLeavesAClipboardChangedMeanwhile() {
-        field = DictationInserter.Field(insertSelectedText: { _ in false })
+    func testAClipboardChangedMeanwhileIsLeft() {
         XCTAssertEqual(inserter.insert("hello world"), .typed)
         clipboard.pasteboard.writeString("copied by the user")
         pendingRestore?()
         XCTAssertEqual(clipboard.string, "copied by the user")
     }
 
-    func testNoFocusedFieldCopiesTheTextAndSaysSo() {
-        field = nil
+    func testSomethingThatTakesNoTextGetsACopyAndSaysSo() {
+        focus = .notText
 
         let outcome = inserter.insert("hello world")
 
@@ -97,16 +89,25 @@ final class DictationInserterTests: XCTestCase {
 
     func testMissingAccessibilityCopiesAndPointsToPermissions() {
         trusted = false
-        var asked = false
-        field = DictationInserter.Field(insertSelectedText: { _ in asked = true; return true })
 
         let outcome = inserter.insert("hello world")
 
         XCTAssertEqual(outcome, .copiedNeedsAccessibility)
         XCTAssertTrue(outcome.pillTitle.contains("Settings > Permissions"))
-        XCTAssertFalse(asked)
         XCTAssertEqual(clipboard.string, "hello world")
         XCTAssertEqual(pastes, 0)
+    }
+
+    /// Electron apps such as Slack and Figma expose no focused element: that
+    /// is unknown, and pasted into. Only a role that never takes text copies.
+    func testFocusFromTheAccessibilityRole() {
+        XCTAssertEqual(DictationInserter.focus(role: "AXTextField", selectedTextSettable: false), .text)
+        XCTAssertEqual(DictationInserter.focus(role: "AXGroup", selectedTextSettable: true), .text, "a web editor")
+        XCTAssertEqual(DictationInserter.focus(role: nil, selectedTextSettable: false), .unknown)
+        XCTAssertEqual(DictationInserter.focus(role: "AXWebArea", selectedTextSettable: false), .unknown)
+        XCTAssertEqual(DictationInserter.focus(role: "AXWindow", selectedTextSettable: false), .unknown)
+        XCTAssertEqual(DictationInserter.focus(role: "AXOutline", selectedTextSettable: false), .notText, "a Finder list")
+        XCTAssertEqual(DictationInserter.focus(role: "AXButton", selectedTextSettable: false), .notText)
     }
 
     func testOutcomeLabels() {

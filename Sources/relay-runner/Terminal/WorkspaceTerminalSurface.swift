@@ -153,9 +153,8 @@ private struct WorkspaceModeSwitch: View {
             selection: Binding(get: { mode }, set: setMode),
             options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
         )
-        // Wide enough that "Terminal" clears its segment's edges.
-        .frame(width: 184)
-        .notchHint("Switch between chat and terminal (⌘J)")
+        .frame(width: 144)
+        .notchHint("Switch view (⌘J)")
     }
 }
 

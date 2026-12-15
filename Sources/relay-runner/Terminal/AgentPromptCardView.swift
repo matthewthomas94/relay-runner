@@ -36,6 +36,9 @@ struct AgentPromptCardView: View {
                     AgentQuestionCard(question: question, isSending: card.isSending, notice: card.notice,
                                       otherDraft: card.otherDraft, act: act, setOther: setOther)
                         .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
+                case .picker(let picker):
+                    AgentPickerCard(picker: picker, isSending: card.isSending, notice: card.notice, act: act)
+                        .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
                 }
             }
             .padding(.horizontal, 18)
@@ -325,6 +328,71 @@ private struct AgentQuestionCard: View {
 // MARK: - Parts
 
 /// A ticked box shows only the tick, with no border of its own (user, 2026-12-14).
+// MARK: - Picker
+
+/// A list the TUI shows to pick from, such as `/model` or `/config`: each
+/// visible row as a button that picks it as Enter would, and Escape's way out.
+private struct AgentPickerCard: View {
+    let picker: AgentPickerPrompt
+    let isSending: Bool
+    let notice: String?
+    let act: (AgentPromptAction) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(picker.title)
+                    .font(AppTypography.font(.cardHeading, size: 15))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                if let subtitle = picker.subtitle {
+                    Text(subtitle)
+                        .font(AppTypography.font(.body, size: 13))
+                        .foregroundStyle(AgentPromptCardStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(spacing: 6) {
+                ForEach(picker.options, id: \.position) { option in
+                    Button { act(.choose(option.position)) } label: {
+                        HStack(spacing: 10) {
+                            Text(option.label)
+                                .font(AppTypography.font(.body, size: 14))
+                                .foregroundStyle(ProgramBoardStyle.primaryText)
+                            if option.current {
+                                LucideImage(.check, size: 13).foregroundStyle(ProgramBoardStyle.primaryText)
+                            }
+                            Spacer(minLength: 8)
+                            if let detail = option.detail {
+                                Text(detail)
+                                    .font(AppTypography.font(.body, size: 13))
+                                    .foregroundStyle(AgentPromptCardStyle.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .modifier(AgentPromptOptionRow())
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(option.position == picker.highlighted ? 0.5 : 0), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.graphicalPress)
+                    .disabled(isSending)
+                    .accessibilityLabel(option.label)
+                    .accessibilityValue([option.current ? "Current" : nil, option.detail].compactMap { $0 }.joined(separator: ", "))
+                }
+            }
+            if let notice { AgentPromptNotice(text: notice) }
+            HStack {
+                Spacer(minLength: 0)
+                AgentPromptButton(title: "Close", isEnabled: !isSending, help: "Close the list") {
+                    act(.cancel)
+                }
+            }
+        }
+    }
+}
+
 private struct AgentPromptCheckbox: View {
     let checked: Bool
 
@@ -410,7 +478,7 @@ struct AgentPromptButton: View {
         .opacity(isEnabled ? 1 : 0.5)
         .onHover { isHovered = $0 }
         .animation(RelayMotion.hover, value: isHovered)
-        .help(help ?? title)
+        .notchHint(help ?? "")
         .accessibilityLabel(title)
     }
 }
