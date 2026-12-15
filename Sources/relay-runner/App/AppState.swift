@@ -5226,6 +5226,14 @@ final class AppState {
                 self?.agentChat.receiveMedia(filed.media, text: filed.text, agentSlug: header.agent)
             }
         }
+        // A command the phone sent, such as /context, answers it with what it printed.
+        agentChat.sendToPhone = { agent, command, output in
+            let title = String(command.prefix(RelayRemoteSnippet.titleLimit))
+            var text = output
+            while text.utf8.count > RelayRemoteSnippet.maxBytes { text.removeLast() }
+            guard let snippet = try? RelayRemoteSnippet(text: text, title: title, language: nil) else { return }
+            Task { _ = try? await media.send(snippet, agent: agent.slug) }
+        }
         let commands = MainActor.assumeIsolated {
             RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
                              media: media)

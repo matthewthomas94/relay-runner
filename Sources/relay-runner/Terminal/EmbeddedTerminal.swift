@@ -1399,6 +1399,15 @@ final class RelayVoiceCommandDelivery {
         /// Submitted into a turn that was already running: the provider
         /// holds the message until its current step ends.
         var steering = false
+        /// A command for the CLI itself, such as `/context`, and its
+        /// metadata: acknowledged once submitted, since a built-in command
+        /// starts no provider turn to acknowledge it.
+        var terminalCommand: (text: String, metadata: Data?)?
+
+        static func == (lhs: PendingSubmission, rhs: PendingSubmission) -> Bool {
+            lhs.key == rhs.key && lhs.events == rhs.events && lhs.submittedAt == rhs.submittedAt
+                && lhs.steering == rhs.steering && lhs.terminalCommand?.text == rhs.terminalCommand?.text
+        }
     }
 
     private struct BufferedManualInput: Equatable {
@@ -1469,6 +1478,7 @@ final class RelayVoiceCommandDelivery {
     private let onDeliveryBlocked: (Bool) -> Void
     private let onInboxRecoveryBlocked: (InboxRecoveryBlocker?) -> Void
     private let onProviderTurnFinished: () -> Void
+    private let onTerminalCommandSubmitted: (String, Data?) -> Void
     private var inboxRecoveryBlocker: InboxRecoveryBlocker?
     private let clearedDraftSafetyDelay: TimeInterval
     private let deferralDiagnosticInterval: TimeInterval
@@ -1528,6 +1538,7 @@ final class RelayVoiceCommandDelivery {
         onDeliveryBlocked: @escaping (Bool) -> Void = { _ in },
         onInboxRecoveryBlocked: @escaping (InboxRecoveryBlocker?) -> Void = { _ in },
         onProviderTurnFinished: @escaping () -> Void = {},
+        onTerminalCommandSubmitted: @escaping (String, Data?) -> Void = { _, _ in },
         clearedDraftSafetyDelay: TimeInterval = 0.25,
         deferralDiagnosticInterval: TimeInterval = 5.0,
         commandStateSyncGrace: TimeInterval = 2.0,
@@ -1564,6 +1575,7 @@ final class RelayVoiceCommandDelivery {
         self.onDeliveryBlocked = onDeliveryBlocked
         self.onInboxRecoveryBlocked = onInboxRecoveryBlocked
         self.onProviderTurnFinished = onProviderTurnFinished
+        self.onTerminalCommandSubmitted = onTerminalCommandSubmitted
         self.clearedDraftSafetyDelay = max(0, clearedDraftSafetyDelay)
         self.deferralDiagnosticInterval = max(0.25, deferralDiagnosticInterval)
         self.commandStateSyncGrace = max(0, commandStateSyncGrace)
@@ -2046,14 +2058,17 @@ final class RelayVoiceCommandDelivery {
         }
         let steeringProvider = (provider ?? key.provider)?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let terminalCommand = Self.metadataIsTerminalCommand(command.metadata)
         // Claude queues Enter during an active turn. Ctrl-X Ctrl-S sends its
-        // queued message now; Codex steers on Enter without another key.
+        // queued message now; Codex steers on Enter without another key. A
+        // command for the CLI waits in its queue, as typed in the terminal.
         let pending = PendingSubmission(
             key: key,
             events: Array(events.dropFirst())
-                + (activeTurn && steeringProvider == "claude" ? [[24, 19]] : []),
+                + (activeTurn && steeringProvider == "claude" && !terminalCommand ? [[24, 19]] : []),
             submittedAt: now(),
-            steering: activeTurn
+            steering: activeTurn,
+            terminalCommand: terminalCommand ? (command.text, command.metadata) : nil
         )
         deliveryState = .promptWritten(pending)
         promptSend(ArraySlice(first)) { [weak self] in
@@ -2112,6 +2127,15 @@ final class RelayVoiceCommandDelivery {
                 let nextIndex = index + 1
                 if confirmed.events.indices.contains(nextIndex) {
                     self.sendPendingSubmissionEvents(confirmed, index: nextIndex)
+                    return
+                }
+                if let command = confirmed.terminalCommand {
+                    self.writeConsumerAcknowledgement(command.metadata)
+                    self.recordDeliveryEvent("delivery_acknowledged", key: confirmed.key,
+                                             fields: ["deferral_reason": "terminal_command"])
+                    self.deliveryState = .acknowledged(confirmed.key)
+                    self.restoreBufferedManualDraft()
+                    self.onTerminalCommandSubmitted(command.text, command.metadata)
                     return
                 }
                 self.deliveryState = .awaitingAcknowledgement(confirmed)
@@ -2616,6 +2640,12 @@ final class RelayVoiceCommandDelivery {
             return .superseded
         }
         return .unconfirmed(listed: deliverable != nil)
+    }
+
+    /// The bridge's mark on a command for the CLI itself (`controls.rs`).
+    static func metadataIsTerminalCommand(_ data: Data?) -> Bool {
+        guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return object["terminal_command"] as? Bool == true
     }
 
     private static func metadataIsInboxOwned(_ data: Data?) -> Bool {
@@ -3733,6 +3763,57 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
         return kill(pid_t(pid), SIGTERM) == 0
     }
     private var voiceDelivery: RelayVoiceCommandDelivery?
+
+    /// A command the chat or the phone sent can open Claude Code's settings
+    /// panel (`/usage`, `/status`), which waits for Esc the chat cannot
+    /// press. Once its text stops changing it goes to the chat's journal and
+    /// the panel closes. Commands typed in the terminal never come here.
+    private func closeSettingsPanel(opened command: String, journal: String?, previous: String? = nil, polls: Int = 0) {
+        guard polls < 20 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.localProcess.running else { return }
+            let panel = self.readPromptScreen().flatMap { AgentChatCommandOutput.settingsPanel($0.rows) }
+            guard let panel, panel == previous else {
+                // No panel yet, or it is still loading: look again.
+                self.closeSettingsPanel(opened: command, journal: journal, previous: panel, polls: polls + 1)
+                return
+            }
+            self.terminalView.sendPromptAnswerKeys([27])
+            if let journal { Self.appendCommandOutput(panel, command: command, to: journal) }
+        }
+    }
+
+    /// One `command_output` line in the chat journal the completion hook
+    /// writes (`rust/relay-rs/src/hook/chat.rs`).
+    static func appendCommandOutput(_ text: String, command: String, to path: String) {
+        appendJournal(["kind": "command_output", "text": text, "command": command], to: path)
+    }
+
+    /// The `user` line the hook writes for a Relay turn, for a command that
+    /// starts none. A command that does start one, such as a skill, is filed
+    /// by the hook too, and the chat shows the turn once.
+    static func appendCommandTurn(_ text: String, metadata: Data?, to path: String) {
+        var entry: [String: Any] = ["kind": "user", "text": text, "origin": "relay"]
+        let claim = metadata.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        for field in ["relay_command_seq", "relay_command_id", "input_source", "device_id"] {
+            if let value = claim[field] { entry[field] = value }
+        }
+        appendJournal(entry, to: path)
+    }
+
+    private static func appendJournal(_ fields: [String: Any], to path: String) {
+        var entry = fields
+        entry["at"] = Date().timeIntervalSince1970
+        guard var line = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return }
+        line.append(0x0A)
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        guard let handle = FileHandle(forWritingAtPath: path) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
+    }
     private var usesAppOwnedInput = false
     private var appOwnedInputGeneration = 0
     private var appOwnedWriteInFlight = false
@@ -3907,6 +3988,14 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
                 },
                 onProviderTurnFinished: { [weak self] in
                     self?.onAttention?()
+                },
+                onTerminalCommandSubmitted: { [weak self, journal = launch.spool.chatJournal] command, metadata in
+                    // A built-in command starts no turn, so no hook files it:
+                    // the chat files it here, as the hook files a turn.
+                    if let journal { Self.appendCommandTurn(command, metadata: metadata, to: journal) }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.closeSettingsPanel(opened: command, journal: journal)
+                    }
                 },
                 isRunning: { [weak self] in
                     self?.localProcess.running == true

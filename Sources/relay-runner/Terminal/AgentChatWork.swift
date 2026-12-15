@@ -178,6 +178,8 @@ enum AgentChatWorkEvent: Equatable {
     /// A created task's id, once the provider's result names it.
     case todoIdentified(provisional: String, id: String)
     case context(AgentChatContextUse)
+    /// What a built-in command printed, such as `/context`.
+    case commandOutput(String, date: Date)
 }
 
 enum AgentChatDiff {
@@ -247,6 +249,10 @@ struct AgentChatProviderLog {
     // MARK: Claude Code
 
     private mutating func claude(_ json: [String: Any], date: Date) -> [AgentChatWorkEvent] {
+        if json["type"] as? String == "system", json["subtype"] as? String == "local_command",
+           let output = (json["content"] as? String).flatMap(AgentChatCommandOutput.localCommand) {
+            return [.commandOutput(output, date: date)]
+        }
         // A subagent's own steps are its, not the agent's.
         guard json["isSidechain"] as? Bool != true, let message = json["message"] as? [String: Any] else { return [] }
         var events: [AgentChatWorkEvent] = []

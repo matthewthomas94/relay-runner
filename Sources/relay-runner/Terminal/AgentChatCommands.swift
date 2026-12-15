@@ -425,3 +425,58 @@ enum AgentChatPermissionMode {
         return nil
     }
 }
+
+/// What a command the chat sent printed, for the chat to show it (user,
+/// 2026-12-16: "all commands work as expected in chat").
+enum AgentChatCommandOutput {
+    /// Claude Code's output of a built-in command, as its session file keeps
+    /// it: `<local-command-stdout>` with the terminal's colours; nil for the
+    /// line naming the command, and for empty output.
+    static func localCommand(_ content: String) -> String? {
+        let tags = ["local-command-stdout", "local-command-stderr"]
+        guard let tag = tags.first(where: { content.contains("<\($0)>") }),
+              let open = content.range(of: "<\(tag)>") else { return nil }
+        let close = content.range(of: "</\(tag)>", range: open.upperBound..<content.endIndex)
+        // Claude Code starts the output with a space after the tag.
+        let body = String(content[open.upperBound..<(close?.lowerBound ?? content.endIndex)].drop(while: { $0 == " " }))
+        let text = trimmed(withoutEscapes(body).components(separatedBy: "\n"))
+        return text.isEmpty ? nil : text
+    }
+
+    /// Claude Code's settings panel (`/usage`, `/status`, `/config`,
+    /// `/stats`) when the screen shows it: its rows under the tab bar,
+    /// without the scroll marks. Nil when no panel is open.
+    static func settingsPanel(_ rows: [String]) -> String? {
+        guard let header = rows.lastIndex(where: isTabBar) else { return nil }
+        let body = rows[(header + 1)...].map { row -> String in
+            var row = row
+            while let last = row.last, last == "↓" || last == "↑" || last == " " { row.removeLast() }
+            return row
+        }
+        let text = trimmed(Array(body))
+        return text.isEmpty ? nil : text
+    }
+
+    private static func isTabBar(_ row: String) -> Bool {
+        let words = row.split(separator: " ")
+        return words.first == "Settings" && ["Status", "Config", "Usage"].allSatisfy { words.contains(Substring($0)) }
+    }
+
+    /// The lines without leading and trailing blank ones, runs of blank lines
+    /// as one, and the indentation they all share.
+    private static func trimmed(_ lines: [String]) -> String {
+        var kept: [String] = []
+        for line in lines {
+            let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
+            if blank, kept.last?.isEmpty ?? true { continue }
+            kept.append(blank ? "" : line)
+        }
+        while kept.last?.isEmpty == true { kept.removeLast() }
+        let indent = kept.filter { !$0.isEmpty }.map { $0.prefix(while: { $0 == " " }).count }.min() ?? 0
+        return kept.map { $0.isEmpty ? $0 : String($0.dropFirst(indent)) }.joined(separator: "\n")
+    }
+
+    private static func withoutEscapes(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+    }
+}

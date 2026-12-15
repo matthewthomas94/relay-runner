@@ -749,6 +749,10 @@ fn handle_entry(
             command
         }
     };
+    if controls::is_terminal_command(&text) {
+        controls::deliver_terminal_command(bridge, &text, &relay_command, voice_target.as_ref());
+        return;
+    }
     let received_at = relay_command.get("received_at").and_then(Value::py_float);
     speech::record_messenger_stage(
         bridge.speech(),
