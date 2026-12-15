@@ -1,26 +1,25 @@
 import Foundation
 
-/// RR-556: what an agent's Workspace terminal panel shows. RR-632: `chat` is
-/// the chat beside the live terminal (layout B); `terminal` is the terminal
-/// alone, full width. The terminal stays mounted and running in both, so
-/// switching never restarts it or loses its scrollback. The raw values are
-/// the RR-556 GUI | TUI ones, so each agent's saved choice carries over.
+/// What shows beside an agent's chat (user, 2026-12-15; it was GUI | TUI):
+/// its live terminal or the browser. The terminal stays mounted and running
+/// either way, so switching never restarts it or loses its scrollback. A
+/// GUI or TUI choice saved before reads as the terminal.
 enum WorkspaceTerminalMode: String, CaseIterable, Equatable {
-    case chat = "gui"
-    case terminal = "tui"
+    case terminal
+    case browser
 
     var title: String {
         switch self {
-        case .chat: return "GUI"
-        case .terminal: return "TUI"
+        case .terminal: return "Terminal"
+        case .browser: return "Browser"
         }
     }
 
-    var toggled: WorkspaceTerminalMode { self == .chat ? .terminal : .chat }
+    var toggled: WorkspaceTerminalMode { self == .terminal ? .browser : .terminal }
 }
 
 /// Each agent's mode, remembered across relaunches. An agent that never chose
-/// one shows the chat.
+/// one shows its terminal.
 struct WorkspaceTerminalModeStore {
     static let keyPrefix = "workspaceTerminalMode."
 
@@ -31,7 +30,7 @@ struct WorkspaceTerminalModeStore {
     }
 
     func mode(for agent: SessionAgent) -> WorkspaceTerminalMode {
-        defaults.string(forKey: Self.keyPrefix + agent.slug).flatMap(WorkspaceTerminalMode.init(rawValue:)) ?? .chat
+        defaults.string(forKey: Self.keyPrefix + agent.slug).flatMap(WorkspaceTerminalMode.init(rawValue:)) ?? .terminal
     }
 
     func set(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {

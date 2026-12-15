@@ -45,6 +45,8 @@ struct AgentChatPanel: View {
     /// RR-634: drops the message the Mac is recording for this agent.
     var cancelRecording: () -> Void = {}
     var switchToTerminal: () -> Void = {}
+    /// A web page or HTML file opens in the browser beside the chat.
+    var openInBrowser: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// The CLI the agent runs, whose commands and skills `/` and `$` list.
     var provider: GeneralConfig.AgentProvider = .claude
 
@@ -110,7 +112,12 @@ struct AgentChatPanel: View {
         .simultaneousGesture(TapGesture().onEnded { composerFocused = true })
         .environment(\.colorScheme, .dark)
         .environment(\.openURL, OpenURLAction { url in
-            // A path in a reply is shown in Finder, not opened or run.
+            // Web pages and HTML files open in the browser beside the chat.
+            if AgentBrowser.opensHere(url) {
+                openInBrowser(url)
+                return .handled
+            }
+            // Any other path in a reply is shown in Finder, not opened or run.
             guard url.isFileURL else { return .systemAction }
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return .handled

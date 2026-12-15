@@ -318,7 +318,7 @@ final class AgentChatModel {
 
     // MARK: Mode
 
-    func mode(for agent: SessionAgent) -> WorkspaceTerminalMode { modes[agent] ?? .chat }
+    func mode(for agent: SessionAgent) -> WorkspaceTerminalMode { modes[agent] ?? .terminal }
 
     func setMode(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {
         guard modes[agent] != mode else { return }

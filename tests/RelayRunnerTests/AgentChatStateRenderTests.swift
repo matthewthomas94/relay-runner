@@ -117,7 +117,7 @@ final class AgentChatStateRenderTests: XCTestCase {
                            isActive: $0 == .george)
         }
         let view = WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in#tab-george",
-                                            tabStates: model.screen(.george).tabs, mode: .chat) {
+                                            tabStates: model.screen(.george).tabs, mode: .terminal) {
             AgentChatPanel(model: model, agent: .george, canMessage: canMessage, unavailableReason: reason,
                            workingDirectory: "/tmp")
         }

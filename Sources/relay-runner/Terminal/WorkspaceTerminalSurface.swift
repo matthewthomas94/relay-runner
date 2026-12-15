@@ -139,10 +139,9 @@ struct WorkspaceTerminalOutline: Shape {
     }
 }
 
-/// RR-556: the toggle on the strip's far right switches the selected agent's
-/// panel between the chat and the terminal. It is the app's standard segmented
-/// toggle, detached from the panel outline (user, 2026-11-29). RR-632: it reads
-/// Chat | Terminal; Chat is the chat beside the live terminal.
+/// RR-556: the toggle on the strip's far right, the app's standard segmented
+/// toggle, detached from the panel outline (user, 2026-11-29). It reads
+/// Terminal | Browser: what shows beside the chat (user, 2026-12-15).
 private struct WorkspaceModeSwitch: View {
     let mode: WorkspaceTerminalMode
     let setMode: (WorkspaceTerminalMode) -> Void
@@ -153,7 +152,7 @@ private struct WorkspaceModeSwitch: View {
             selection: Binding(get: { mode }, set: setMode),
             options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
         )
-        .frame(width: 144)
+        .frame(width: 184)
         .notchHint("Switch view")
     }
 }

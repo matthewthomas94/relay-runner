@@ -18,28 +18,40 @@ extension AppState {
         focusTerminalPanel()
     }
 
-    /// Command-J: the chat instead of the terminal, or the reverse.
+    /// Command-J: the browser beside the chat instead of the terminal, or the reverse.
     func toggleTerminalMode() {
         setTerminalPanelMode(terminalPanelMode.toggled)
     }
 
-    /// Keyboard focus follows the panel's mode: the terminal's prompt, or the
-    /// chat's text box. The terminal never takes the keys by itself while the
-    /// chat shows; RR-632: clicking it in the split still focuses it.
+    /// The chat's text box keeps the keyboard while a session runs, whichever
+    /// pane is beside it; clicking the terminal or the browser still focuses
+    /// it. With no session the terminal's empty state takes it.
     func focusTerminalPanel() {
-        if terminalPanelMode == .terminal {
-            embeddedTerminal.focus()
-        } else {
+        if sessionRegistry.hasLiveSessions {
             agentChatFocusRequest += 1
+        } else {
+            embeddedTerminal.focus()
         }
     }
 
     /// RR-632: Command-L puts keyboard focus in the chat box. False, leaving
-    /// the key alone, while the panel shows the terminal and no chat box.
+    /// the key alone, while no session shows a chat box.
     func focusChatBox() -> Bool {
-        guard terminalPanelMode == .chat else { return false }
+        guard sessionRegistry.hasLiveSessions else { return false }
         agentChatFocusRequest += 1
         return true
+    }
+
+    /// A web page or HTML file from the chat opens in the browser beside it.
+    @MainActor func openInAgentBrowser(_ url: URL) {
+        AgentBrowser.shared.open(url)
+        setTerminalPanelMode(.browser)
+    }
+
+    /// The agent waits on its terminal: show it, with its input, and give it the keys.
+    func showTerminalForAnswer() {
+        setTerminalPanelMode(.terminal)
+        embeddedTerminal.focus()
     }
 
     /// Starts the chat's refresh of the live sessions; called once with the overlay.

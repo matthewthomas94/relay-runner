@@ -4,9 +4,9 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-556: the Chat | Terminal mode (RR-632; GUI | TUI before) of each agent's
-/// Workspace terminal panel, its shortcuts, the mode toggle beside the panel
-/// outline, and the banner that sends the user to the terminal.
+/// RR-556: what shows beside each agent's chat, Terminal | Browser (GUI | TUI
+/// until 2026-12-15), its shortcuts, the toggle beside the panel outline, and
+/// the banner that sends the user to the terminal.
 final class WorkspaceTerminalModeTests: XCTestCase {
     private var defaults: UserDefaults!
     private var suite: String!
@@ -22,39 +22,39 @@ final class WorkspaceTerminalModeTests: XCTestCase {
 
     // MARK: Mode preference
 
-    func testEveryAgentDefaultsToTheChat() {
+    func testEveryAgentDefaultsToItsTerminalBesideTheChat() {
         let store = WorkspaceTerminalModeStore(defaults: defaults)
         for agent in SessionAgent.allCases {
-            XCTAssertEqual(store.mode(for: agent), .chat, agent.name)
+            XCTAssertEqual(store.mode(for: agent), .terminal, agent.name)
         }
-        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["GUI", "TUI"])
-        XCTAssertEqual(WorkspaceTerminalMode.chat.toggled, .terminal)
-        XCTAssertEqual(WorkspaceTerminalMode.terminal.toggled, .chat)
+        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["Terminal", "Browser"])
+        XCTAssertEqual(WorkspaceTerminalMode.terminal.toggled, .browser)
+        XCTAssertEqual(WorkspaceTerminalMode.browser.toggled, .terminal)
     }
 
     func testTheModeIsRememberedPerAgentAcrossRelaunch() {
         let store = WorkspaceTerminalModeStore(defaults: defaults)
-        store.set(.terminal, for: .george)
-        XCTAssertEqual(store.mode(for: .george), .terminal)
-        XCTAssertEqual(store.mode(for: .puck), .chat, "Only George's panel changed")
+        store.set(.browser, for: .george)
+        XCTAssertEqual(store.mode(for: .george), .browser)
+        XCTAssertEqual(store.mode(for: .puck), .terminal, "Only George's panel changed")
 
         // A relaunch reads the same defaults.
         let relaunched = WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: suite)!)
-        XCTAssertEqual(relaunched.mode(for: .george), .terminal)
-        XCTAssertEqual(relaunched.all(), [.puck: .chat, .isabella: .chat, .george: .terminal, .sky: .chat])
+        XCTAssertEqual(relaunched.mode(for: .george), .browser)
+        XCTAssertEqual(relaunched.all(), [.puck: .terminal, .isabella: .terminal, .george: .browser, .sky: .terminal])
 
         defaults.set("neither", forKey: WorkspaceTerminalModeStore.keyPrefix + "sky")
-        XCTAssertEqual(store.mode(for: .sky), .chat, "A value that is not a mode is the default")
+        XCTAssertEqual(store.mode(for: .sky), .terminal, "A value that is not a mode is the default")
     }
 
-    /// RR-632 renamed GUI | TUI to Chat | Terminal; a choice saved under the
-    /// old names still reads back as the same mode.
-    func testAChoiceSavedAsGUIOrTUIReadsAsChatOrTerminal() {
+    /// GUI | TUI is gone (user, 2026-12-15): either old choice reads as the
+    /// terminal beside the chat.
+    func testAChoiceSavedAsGUIOrTUIReadsAsTheTerminal() {
         defaults.set("tui", forKey: WorkspaceTerminalModeStore.keyPrefix + "george")
         defaults.set("gui", forKey: WorkspaceTerminalModeStore.keyPrefix + "puck")
         let store = WorkspaceTerminalModeStore(defaults: defaults)
         XCTAssertEqual(store.mode(for: .george), .terminal)
-        XCTAssertEqual(store.mode(for: .puck), .chat)
+        XCTAssertEqual(store.mode(for: .puck), .terminal)
     }
 
     func testTheModelSwitchesOnlyTheGivenAgentAndPersistsIt() {
@@ -63,13 +63,28 @@ final class WorkspaceTerminalModeTests: XCTestCase {
                            modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
         }
         let first = model()
-        XCTAssertEqual(first.mode(for: .isabella), .chat)
-        first.toggleMode(for: .isabella)
         XCTAssertEqual(first.mode(for: .isabella), .terminal)
-        XCTAssertEqual(first.mode(for: .puck), .chat)
-        XCTAssertEqual(model().mode(for: .isabella), .terminal, "The choice survives a relaunch")
-        first.setMode(.chat, for: .isabella)
-        XCTAssertEqual(model().mode(for: .isabella), .chat)
+        first.toggleMode(for: .isabella)
+        XCTAssertEqual(first.mode(for: .isabella), .browser)
+        XCTAssertEqual(first.mode(for: .puck), .terminal)
+        XCTAssertEqual(model().mode(for: .isabella), .browser, "The choice survives a relaunch")
+        first.setMode(.terminal, for: .isabella)
+        XCTAssertEqual(model().mode(for: .isabella), .terminal)
+    }
+
+    // MARK: Browser
+
+    func testWebPagesAndHTMLFilesOpenInTheBrowserPane() {
+        XCTAssertTrue(AgentBrowser.opensHere(URL(string: "https://claude.ai/artifact/abc")!))
+        XCTAssertTrue(AgentBrowser.opensHere(URL(string: "http://localhost:3000")!))
+        XCTAssertTrue(AgentBrowser.opensHere(URL(fileURLWithPath: "/tmp/report.html")))
+        XCTAssertFalse(AgentBrowser.opensHere(URL(fileURLWithPath: "/tmp/notes.md")), "Other files show in Finder")
+        XCTAssertFalse(AgentBrowser.opensHere(URL(string: "mailto:someone@example.com")!))
+        XCTAssertEqual(AgentBrowser.url(typed: "example.com/page"), URL(string: "https://example.com/page"))
+        XCTAssertEqual(AgentBrowser.url(typed: "http://localhost:8080"), URL(string: "http://localhost:8080"))
+        XCTAssertEqual(AgentBrowser.url(typed: "/tmp/a.html"), URL(fileURLWithPath: "/tmp/a.html"))
+        XCTAssertNil(AgentBrowser.url(typed: "two words"))
+        XCTAssertNil(AgentBrowser.url(typed: ""))
     }
 
     // MARK: Shortcut
@@ -120,7 +135,7 @@ final class WorkspaceTerminalModeTests: XCTestCase {
     // MARK: Outline
 
     func testTheOutlineRisesOnlyIntoTheAgentTabAndTheModeSwitchIsDetached() {
-        // The Chat | Terminal switch is a free-standing toggle (user, 2026-11-29):
+        // The Terminal | Browser switch is a free-standing toggle (user, 2026-11-29):
         // the panel rises into the selected agent's tab and nowhere else.
         let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
         let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
@@ -220,10 +235,13 @@ final class WorkspaceTerminalModeTests: XCTestCase {
                 }
             }
         }
+        // The switch, Command-J, a link the person clicks in the chat, and
+        // the banner's Open terminal; nothing else.
         XCTAssertEqual(callers.sorted(), [
             "setMode: { appState.setTerminalPanelMode($0) }",
+            "setTerminalPanelMode(.browser)",
+            "setTerminalPanelMode(.terminal)",
             "setTerminalPanelMode(terminalPanelMode.toggled)",
-            "switchToTerminal: { appState.setTerminalPanelMode(.terminal) },",
         ])
     }
 }

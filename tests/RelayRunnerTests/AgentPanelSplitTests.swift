@@ -5,39 +5,44 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-632: the Agents panel's chat beside the live terminal. The split shows
-/// the terminal as output only, so the CLI's prompt, input rules and status
-/// line are measured from the rendered grid and cut off; the Terminal view and
-/// narrow windows follow their own rules.
+/// RR-632: the Agents panel's chat beside the live terminal or the browser.
+/// The split shows the terminal as output only, so the CLI's prompt, input
+/// rules and status line are measured from the rendered grid and cut off;
+/// narrow windows and a panel with no session follow their own rules.
 final class AgentPanelSplitTests: XCTestCase {
     // MARK: Arrangement
 
-    func testChatSplitsTheWidePanelAndShowsTheChatAloneBelowTheMinimumWidth() {
+    /// The chat is always on the left; the right shows the terminal or the
+    /// browser (user, 2026-12-15). A panel without room for both shows the
+    /// chat alone, and with no session the terminal's empty state fills it.
+    func testTheChatSplitsWithTheTerminalOrTheBrowserAndStandsAloneBelowTheMinimumWidth() {
         let minimum = AgentPanelLayout.splitMinWidth
-        XCTAssertEqual(minimum, 1100)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum), .split)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 2900), .split)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum - 1), .chatOnly)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 900), .chatOnly)
-        // The toggle still switches a narrow window to the terminal.
-        for width: CGFloat in [700, minimum - 1, minimum, 2900] {
-            XCTAssertEqual(AgentPanelLayout.arrangement(mode: .terminal, width: width), .terminalOnly)
+        XCTAssertEqual(minimum, 380 + 1 + 320)
+        for mode in WorkspaceTerminalMode.allCases {
+            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: minimum), .split(mode))
+            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: 2900), .split(mode))
+            XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: true, width: minimum - 1), .chatOnly)
+            for width: CGFloat in [500, minimum, 2900] {
+                XCTAssertEqual(AgentPanelLayout.arrangement(mode: mode, live: false, width: width), .terminalOnly)
+            }
         }
     }
 
-    func testOnlyTheSplitHidesTheTerminalsInput() {
-        XCTAssertTrue(AgentPanelLayout.Arrangement.split.hidesTerminalInput)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.hidesTerminalInput)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.hidesTerminalInput)
-        XCTAssertTrue(AgentPanelLayout.Arrangement.split.showsChat && AgentPanelLayout.Arrangement.split.showsTerminal)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.showsTerminal)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.showsChat)
+    func testEachArrangementShowsItsPanes() {
+        typealias A = AgentPanelLayout.Arrangement
+        XCTAssertTrue(A.split(.terminal).showsChat && A.split(.terminal).showsTerminal)
+        XCTAssertFalse(A.split(.terminal).showsBrowser)
+        XCTAssertTrue(A.split(.browser).showsChat && A.split(.browser).showsBrowser)
+        XCTAssertFalse(A.split(.browser).showsTerminal)
+        XCTAssertFalse(A.chatOnly.showsTerminal || A.chatOnly.showsBrowser)
+        XCTAssertTrue(A.terminalOnly.showsTerminal)
+        XCTAssertFalse(A.terminalOnly.showsChat)
     }
 
-    func testTheSplitMatchesFrameB() {
+    func testTheSplitStartsAtFrameBAndTheDividerKeepsBothPanesUsable() {
         // 940 of 1496 points for the chat, then a 1-point divider.
         XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1496), 940)
-        let padding = AgentPanelLayout.terminalPadding(.split, panelWidth: 1496)
+        let padding = AgentPanelLayout.terminalPadding(.split(.terminal), chatWidth: 940)
         let grid = EmbeddedTerminalHostNSView.terminalInset
         // The terminal's text starts 24 points past the divider and under the
         // header, and its pane ends level with the divider's bottom.
@@ -45,8 +50,12 @@ final class AgentPanelSplitTests: XCTestCase {
         XCTAssertEqual(padding.top + grid.top, 24 + 32)
         XCTAssertEqual(padding.bottom + grid.bottom, 24)
         XCTAssertEqual(padding.trailing + grid.right, 24)
-        // Terminal view: the terminal fills the panel as before.
-        XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, panelWidth: 1496), EdgeInsets())
+        // With no session the terminal fills the panel.
+        XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, chatWidth: 940), EdgeInsets())
+        // Dragged, the chat follows the share but never leaves either pane too narrow.
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.5), 750)
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.05), 380)
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.99), 1500 - 1 - 320)
         // The chat box's bottom is level with the divider's.
         XCTAssertEqual(AgentChatLayout.bottomInset, AgentPanelLayout.inset)
     }
@@ -57,12 +66,12 @@ final class AgentPanelSplitTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
                                    modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
-        model.setMode(.terminal, for: .george)
+        model.setMode(.browser, for: .george)
         model.drafts[.puck] = "Half a thought for Puck"
         model.drafts[.george] = "And one for George"
         // Switching agents reads each one's own state; nothing is shared.
-        XCTAssertEqual(model.mode(for: .puck), .chat)
-        XCTAssertEqual(model.mode(for: .george), .terminal)
+        XCTAssertEqual(model.mode(for: .puck), .terminal)
+        XCTAssertEqual(model.mode(for: .george), .browser)
         XCTAssertEqual(model.drafts[.puck], "Half a thought for Puck")
         XCTAssertEqual(model.drafts[.george], "And one for George")
         XCTAssertNil(model.drafts[.sky])

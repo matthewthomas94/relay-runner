@@ -113,7 +113,7 @@ final class AgentChatLayoutTests: XCTestCase {
                                                     signals: .init(phase: .stopped))])
             model.attach([URL(fileURLWithPath: "/tmp/a-screenshot-with-a-very-long-file-name-that-keeps-going.png"),
                           URL(fileURLWithPath: "/tmp/notes.md")], to: .puck)
-            let view = surface(mode: .chat, width: width) { self.chat(model) }
+            let view = surface(mode: .terminal, width: width) { self.chat(model) }
             let controller = NSHostingController(rootView: view)
             // Proposed the panel's own size, the content asks for no more: no
             // horizontal scroll and nothing pushed past the panel's edge.
@@ -154,7 +154,7 @@ final class AgentChatLayoutTests: XCTestCase {
         // In the real feed at the widest size the column stays centred and capped.
         let model = sampleModel(working: false)
         model.apply(.finalMessage(text: long, date: date), to: .puck)
-        let window = host(surface(mode: .chat, width: Self.largestWidth) { self.chat(model) },
+        let window = host(surface(mode: .terminal, width: Self.largestWidth) { self.chat(model) },
                           size: NSSize(width: Self.largestWidth + 24, height: Self.panelHeight + 24))
         defer { window.close() }
         let bitmap = bitmap(of: window)
@@ -216,7 +216,7 @@ final class AgentChatLayoutTests: XCTestCase {
     func testTheFeedFollowsNewRowsUnlessTheUserScrolledUp() throws {
         let model = sampleModel(working: false)
         let follow = AgentChatFollowState()
-        let window = host(surface(mode: .chat, width: 1100) { self.chat(model, follow: follow) },
+        let window = host(surface(mode: .terminal, width: 1100) { self.chat(model, follow: follow) },
                           size: NSSize(width: 1124, height: Self.panelHeight + 24))
         defer { window.close() }
         let scroll = try XCTUnwrap(scrollView(in: window))
@@ -267,7 +267,7 @@ final class AgentChatLayoutTests: XCTestCase {
                                       ("split-claude-short", .claude, CGFloat(520)),
                                       ("split-codex", .codex, Self.panelHeight)] {
             let terminal = sampleTerminal(style)
-            let window = host(split(mode: .chat, width: wide, height: height, model: sampleModel(), terminal: terminal),
+            let window = host(split(mode: .terminal, width: wide, height: height, model: sampleModel(), terminal: terminal),
                               size: NSSize(width: wide + 24, height: height + 24))
             feedSample(terminal, style: style)
             XCTAssertGreaterThan(terminal.hiddenInputRows, 0, name)
@@ -275,17 +275,16 @@ final class AgentChatLayoutTests: XCTestCase {
             window.close()
         }
 
-        let terminal = sampleTerminal(.claude)
-        let full = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: sampleModel(), terminal: terminal),
-                        size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
-        feedSample(terminal, style: .claude)
-        XCTAssertEqual(terminal.hiddenInputRows, 0, "The Terminal view shows its input")
-        try export(full, as: "terminal-view")
-        full.close()
+        // The browser beside the chat in place of the terminal.
+        let browser = host(split(mode: .browser, width: wide, height: Self.panelHeight, model: sampleModel(),
+                                 terminal: sampleTerminal(.claude)),
+                           size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
+        try export(browser, as: "browser-view")
+        browser.close()
 
         let narrowTerminal = sampleTerminal(.claude)
-        let narrow = host(split(mode: .chat, width: 980, height: Self.panelHeight, model: sampleModel(), terminal: narrowTerminal),
-                          size: NSSize(width: 1004, height: Self.panelHeight + 24))
+        let narrow = host(split(mode: .terminal, width: 680, height: Self.panelHeight, model: sampleModel(), terminal: narrowTerminal),
+                          size: NSSize(width: 704, height: Self.panelHeight + 24))
         feedSample(narrowTerminal, style: .claude)
         try export(narrow, as: "narrow-window")
         narrow.close()
@@ -293,7 +292,7 @@ final class AgentChatLayoutTests: XCTestCase {
         let empty = AgentChatModel(store: AgentChatStore(directory: nil),
                                    modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-layout")!),
                                    link: SilentLink())
-        let emptyWindow = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: empty,
+        let emptyWindow = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: empty,
                                      terminal: sampleTerminal(.claude)),
                                size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
         try export(emptyWindow, as: "empty-chat")
@@ -309,7 +308,7 @@ final class AgentChatLayoutTests: XCTestCase {
         banner.refresh([waiting])
         XCTAssertEqual(banner.terminalNeeds[.puck], .prompt)
         let question = sampleTerminal(.claude)
-        let bannerWindow = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: banner, terminal: question),
+        let bannerWindow = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: banner, terminal: question),
                                 size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
         let rule = String(repeating: "─", count: question.getTerminal().cols)
         question.feed(text: "● Update(Sources/relay-runner/App/AppState.swift)\r\n  ⎿ Updated with 63 additions\r\n\r\n"
@@ -348,7 +347,7 @@ final class AgentChatLayoutTests: XCTestCase {
             model.refresh([waiting])
             XCTAssertNotNil(model.promptCards[.puck], item.name)
             let terminal = sampleTerminal(.claude)
-            let window = host(split(mode: .chat, width: wide, height: Self.panelHeight, model: model, terminal: terminal),
+            let window = host(split(mode: .terminal, width: wide, height: Self.panelHeight, model: model, terminal: terminal),
                               size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
             feedPrompt(terminal, item.screen)
             try export(window, as: "\(item.name)-waiting")
@@ -404,10 +403,12 @@ final class AgentChatLayoutTests: XCTestCase {
                        terminal: RelayTerminalView) -> some View {
         WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky],
                                  mode: mode) {
-            AgentPanelSplit(mode: mode, agentName: "Puck") {
+            AgentPanelSplit(mode: mode, live: true, agentName: "Puck") {
                 self.chat(model)
             } terminal: { hidesInput in
                 TerminalSample(view: terminal, hidesInput: hidesInput)
+            } browser: {
+                AgentBrowserPane()
             }
         }
         .frame(width: width, height: height)
@@ -474,7 +475,7 @@ final class AgentChatLayoutTests: XCTestCase {
     /// The chat beside nothing else, so the feed's height is the panel less the box.
     private func composerWindow(_ model: AgentChatModel, width: CGFloat = 900, micAvailable: Bool = true) -> NSWindow {
         if micAvailable { model.dictationAvailability = .available }
-        let view = surface(mode: .chat, width: width) { self.chat(model) }
+        let view = surface(mode: .terminal, width: width) { self.chat(model) }
         return host(view, size: NSSize(width: width + 24, height: Self.panelHeight + 24))
     }
 

@@ -4565,9 +4565,10 @@ struct WorkspaceTerminalPanel: View {
             setMode: { appState.setTerminalPanelMode($0) }
         ) {
             // RR-556: the terminal stays mounted under the chat, so switching
-            // modes never restarts it or loses its scrollback. RR-632: Chat
-            // shows it beside the chat, output only; Terminal shows it whole.
-            AgentPanelSplit(mode: mode, agentName: appState.terminalPanelAgent.name) {
+            // never restarts it or loses its scrollback. It shows beside the
+            // chat, output only, or the browser does (user, 2026-12-15).
+            AgentPanelSplit(mode: mode, live: running, agentName: appState.terminalPanelAgent.name,
+                            terminalNeeded: appState.agentChat.terminalNeeds[appState.terminalPanelAgent] != nil) {
                 AgentChatPanel(
                     model: appState.agentChat,
                     agent: appState.terminalPanelAgent,
@@ -4578,7 +4579,8 @@ struct WorkspaceTerminalPanel: View {
                     chooseFiles: { appState.chooseChatAttachments(completion: $0) },
                     startAgent: { appState.startChatAgent() },
                     cancelRecording: { appState.cancelChatRecording(for: appState.terminalPanelAgent) },
-                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) },
+                    switchToTerminal: { appState.showTerminalForAnswer() },
+                    openInBrowser: { appState.openInAgentBrowser($0) },
                     provider: appState.config.general.provider
                 )
             } terminal: { hidesInput in
@@ -4595,9 +4597,11 @@ struct WorkspaceTerminalPanel: View {
                                          end: { appState.endSession() },
                                          start: { _ = appState.newSession(agent: $0) })
                     ),
-                    takesFocus: mode == .terminal,
+                    takesFocus: !running,
                     hidesInput: hidesInput
                 )
+            } browser: {
+                AgentBrowserPane()
             }
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
