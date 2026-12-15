@@ -42,8 +42,9 @@ struct AgentChatFeed: View {
         var fromBottom: CGFloat
     }
 
-    /// Rows laid out for the first frame: several screens' worth.
-    static let page = 24
+    /// Rows laid out at a time: the newest 20, as on the Mac, and 20 more
+    /// each time the chat comes to rest scrolled up (user, 2026-12-15).
+    static let page = 20
 
     init(name: String, messages: [ChatMessage], speakingSeq: Int? = nil, waitingSeq: Int? = nil) {
         self.name = name
@@ -201,14 +202,14 @@ struct AgentChatFeed: View {
     }
 
     /// The chat has come to rest scrolled up from its newest message: the
-    /// reader is going back, so the held rows are laid out. Never under a
+    /// reader is going back, so the next page of held rows is laid out. Never under a
     /// moving finger or a coasting chat, where placing it again would stop
     /// the scroll.
     private func showHistory() {
         guard held > 0, paging.fromBottom > 1 else { return }
         RelayPerf.untilFrame("ChatHistory")
         paging.pending = true
-        held = 0
+        held = max(0, held - Self.page)
     }
 
     @ViewBuilder

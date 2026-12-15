@@ -22,11 +22,12 @@ enum AgentChatLayout {
     static let followDistance: CGFloat = 48
     /// The text box grows to this many lines, then scrolls.
     static let composerMaxLines = 8
-    /// How many of the newest messages the feed lays out; "Show earlier"
-    /// adds this many more. Every paragraph is selectable, and each selectable
+    /// How many of the newest messages the feed lays out (20 since the user
+    /// asked, 2026-12-15: they rarely read past ten); "Show earlier" adds
+    /// this many more. Every paragraph is selectable, and each selectable
     /// paragraph is its own AppKit view, so a full 200-row chat made every
     /// layout of the window slow (user, 2026-12-15: the app lagged).
-    static let feedPage = 40
+    static let feedPage = 20
 }
 
 /// RR-556: the selected agent's chat, in the Workspace panel where its
