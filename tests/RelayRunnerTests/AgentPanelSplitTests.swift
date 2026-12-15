@@ -5,39 +5,53 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-632: the Agents panel's chat beside the live terminal. The split shows
-/// the terminal as output only, so the CLI's prompt, input rules and status
-/// line are measured from the rendered grid and cut off; the Terminal view and
-/// narrow windows follow their own rules.
+/// RR-632: the Agents panel's chat beside the live terminal or the browser.
+/// The split shows the terminal as output only, so the CLI's prompt, input
+/// rules and status line are measured from the rendered grid and cut off;
+/// narrow windows and a panel with no session follow their own rules.
 final class AgentPanelSplitTests: XCTestCase {
     // MARK: Arrangement
 
-    func testChatSplitsTheWidePanelAndShowsTheChatAloneBelowTheMinimumWidth() {
+    /// The browser is on the right; the left is the chat, or the terminal
+    /// when Settings asks (user, 2026-12-15). The terminal comes to the right
+    /// only while the agent waits on it. A panel without room for both shows
+    /// the left alone, and with no session the terminal's empty state fills it.
+    func testTheBrowserIsOnTheRightAndTheSettingPutsTheTerminalInTheChatsPlace() {
         let minimum = AgentPanelLayout.splitMinWidth
-        XCTAssertEqual(minimum, 1100)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum), .split)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 2900), .split)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: minimum - 1), .chatOnly)
-        XCTAssertEqual(AgentPanelLayout.arrangement(mode: .chat, width: 900), .chatOnly)
-        // The toggle still switches a narrow window to the terminal.
-        for width: CGFloat in [700, minimum - 1, minimum, 2900] {
-            XCTAssertEqual(AgentPanelLayout.arrangement(mode: .terminal, width: width), .terminalOnly)
+        XCTAssertEqual(minimum, 380 + 1 + 320)
+        func arrangement(live: Bool = true, terminal: Bool = false, needed: Bool = false, width: CGFloat) -> AgentPanelLayout.Arrangement {
+            AgentPanelLayout.arrangement(live: live, terminalInsteadOfChat: terminal, terminalNeeded: needed, width: width)
+        }
+        XCTAssertEqual(arrangement(width: minimum), .split(.browser))
+        XCTAssertEqual(arrangement(width: 2900), .split(.browser))
+        XCTAssertEqual(arrangement(needed: true, width: 2900), .split(.terminal), "The terminal comes in to be answered")
+        XCTAssertEqual(arrangement(width: minimum - 1), .chatOnly)
+        XCTAssertEqual(arrangement(terminal: true, width: 2900), .terminalBeside)
+        XCTAssertEqual(arrangement(terminal: true, needed: true, width: 2900), .terminalBeside)
+        XCTAssertEqual(arrangement(terminal: true, width: minimum - 1), .terminalOnly)
+        for width: CGFloat in [500, minimum, 2900] {
+            XCTAssertEqual(arrangement(live: false, width: width), .terminalOnly)
+            XCTAssertEqual(arrangement(live: false, terminal: true, width: width), .terminalOnly)
         }
     }
 
-    func testOnlyTheSplitHidesTheTerminalsInput() {
-        XCTAssertTrue(AgentPanelLayout.Arrangement.split.hidesTerminalInput)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.hidesTerminalInput)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.hidesTerminalInput)
-        XCTAssertTrue(AgentPanelLayout.Arrangement.split.showsChat && AgentPanelLayout.Arrangement.split.showsTerminal)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.chatOnly.showsTerminal)
-        XCTAssertFalse(AgentPanelLayout.Arrangement.terminalOnly.showsChat)
+    func testEachArrangementShowsItsPanes() {
+        typealias A = AgentPanelLayout.Arrangement
+        XCTAssertTrue(A.split(.terminal).showsChat && A.split(.terminal).showsTerminal)
+        XCTAssertFalse(A.split(.terminal).showsBrowser)
+        XCTAssertTrue(A.split(.browser).showsChat && A.split(.browser).showsBrowser)
+        XCTAssertFalse(A.split(.browser).showsTerminal)
+        XCTAssertFalse(A.chatOnly.showsTerminal || A.chatOnly.showsBrowser)
+        XCTAssertTrue(A.terminalOnly.showsTerminal)
+        XCTAssertFalse(A.terminalOnly.showsChat)
+        XCTAssertTrue(A.terminalBeside.showsTerminal && A.terminalBeside.showsBrowser && A.terminalBeside.isSplit)
+        XCTAssertFalse(A.terminalBeside.showsChat)
     }
 
-    func testTheSplitMatchesFrameB() {
+    func testTheSplitStartsAtFrameBAndTheDividerKeepsBothPanesUsable() {
         // 940 of 1496 points for the chat, then a 1-point divider.
         XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1496), 940)
-        let padding = AgentPanelLayout.terminalPadding(.split, panelWidth: 1496)
+        let padding = AgentPanelLayout.terminalPadding(.split(.terminal), chatWidth: 940)
         let grid = EmbeddedTerminalHostNSView.terminalInset
         // The terminal's text starts 24 points past the divider and under the
         // header, and its pane ends level with the divider's bottom.
@@ -45,24 +59,26 @@ final class AgentPanelSplitTests: XCTestCase {
         XCTAssertEqual(padding.top + grid.top, 24 + 32)
         XCTAssertEqual(padding.bottom + grid.bottom, 24)
         XCTAssertEqual(padding.trailing + grid.right, 24)
-        // Terminal view: the terminal fills the panel as before.
-        XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, panelWidth: 1496), EdgeInsets())
+        // In the chat's place, the terminal keeps to the left column.
+        let beside = AgentPanelLayout.terminalPadding(.terminalBeside, chatWidth: 940, panelWidth: 1496)
+        XCTAssertEqual(beside.leading + grid.left, 24)
+        XCTAssertEqual(beside.trailing + grid.right, 1496 - 940 + 24)
+        // With no session the terminal fills the panel.
+        XCTAssertEqual(AgentPanelLayout.terminalPadding(.terminalOnly, chatWidth: 940), EdgeInsets())
+        // Dragged, the chat follows the share but never leaves either pane too narrow.
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.5), 750)
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.05), 380)
+        XCTAssertEqual(AgentPanelLayout.chatWidth(panelWidth: 1500, fraction: 0.99), 1500 - 1 - 320)
         // The chat box's bottom is level with the divider's.
         XCTAssertEqual(AgentChatLayout.bottomInset, AgentPanelLayout.inset)
     }
 
-    func testEachAgentKeepsItsOwnToggleAndDraft() {
-        let suite = "agent-panel-split-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testEachAgentKeepsItsOwnDraft() {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
-        model.setMode(.terminal, for: .george)
+                                   link: SilentLink())
         model.drafts[.puck] = "Half a thought for Puck"
         model.drafts[.george] = "And one for George"
         // Switching agents reads each one's own state; nothing is shared.
-        XCTAssertEqual(model.mode(for: .puck), .chat)
-        XCTAssertEqual(model.mode(for: .george), .terminal)
         XCTAssertEqual(model.drafts[.puck], "Half a thought for Puck")
         XCTAssertEqual(model.drafts[.george], "And one for George")
         XCTAssertNil(model.drafts[.sky])
@@ -89,6 +105,21 @@ final class AgentPanelSplitTests: XCTestCase {
             XCTAssertEqual(terminal.hiddenInputHeight,
                            CGFloat(hidden) * terminal.getOptimalFrameSize().height / CGFloat(rows), accuracy: 0.01)
         }
+    }
+
+    func testClaudesPromptIsHiddenWhenALabelFillsMostOfItsTopRule() {
+        let terminal = Self.terminal(height: 400, style: .claude)
+        let cols = terminal.getTerminal().cols
+        let label = " Relay intent qualification and a long session name "
+        XCTAssertGreaterThan(label.count * 2, cols, "The label takes most of the rule")
+        terminal.feed(text: Self.claudeScreen(cols: cols, outputLines: 6, label: label))
+        terminal.measureInputChrome()
+        let rows = terminal.getTerminal().rows
+        let hidden = terminal.hiddenInputRows
+        XCTAssertGreaterThan(hidden, 0)
+        let cut = ((rows - hidden)..<rows).map { Self.text(terminal, row: $0) }
+        XCTAssertTrue(cut.first?.contains("Relay intent qualification") == true, "\(cut)")
+        XCTAssertTrue(cut.contains { $0.hasPrefix("❯") })
     }
 
     func testCodexsComposerAndFooterAreHiddenAtTwoHeights() {
@@ -188,12 +219,14 @@ final class AgentPanelSplitTests: XCTestCase {
 
     /// Claude Code's screen: output, the working line, then its input box
     /// framed by rules and the status line under it.
-    static func claudeScreen(cols: Int, outputLines: Int) -> String {
+    static func claudeScreen(cols: Int, outputLines: Int, label: String? = nil) -> String {
         let rule = String(repeating: "─", count: cols)
+        // Claude Code names the session near the right end of the top rule.
+        let top = label.map { String(repeating: "─", count: max(1, cols - $0.count - 1)) + $0 + "─" } ?? rule
         var text = "> Nice. Start all four agents when the app opens, too.\r\n\r\n"
         for line in 0..<outputLines { text += "● Step \(line + 1): read the app's start-up path.\r\n" }
         text += "\r\n\u{1B}[38;5;208m· Percolating… (1m 12s · ↓ 4.1k tokens)\u{1B}[0m\r\n\r\n"
-        text += "\(rule)\r\n❯ \r\n\(rule)\r\n"
+        text += "\(top)\r\n❯ \r\n\(rule)\r\n"
         text += "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
         return text
     }

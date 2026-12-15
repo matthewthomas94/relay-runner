@@ -2471,8 +2471,15 @@ final class ProcessManager {
         let hooks = "\"hooks\":[{\"type\":\"command\",\"command\":\(Self.jsonStringLiteral(command)),\"timeout\":2}]"
         let handler = "[{\(hooks)}]"
         let claimHandler = "[{\"matcher\":\(Self.jsonStringLiteral(claudeCheckoutClaimMatcher)),\(hooks)}]"
-        return "{\"autoCompactEnabled\":true,\"hooks\":{\"SessionStart\":\(handler),\"UserPromptSubmit\":\(handler),\"PreToolUse\":\(claimHandler),\"Stop\":\(handler),\"StopFailure\":\(handler),\"PreCompact\":\(handler),\"PostCompact\":\(handler)}}"
+        let statusLine = "\"statusLine\":{\"type\":\"command\",\"command\":\(Self.jsonStringLiteral(claudeStatusLineCommand))}"
+        return "{\"autoCompactEnabled\":true,\(statusLine),\"hooks\":{\"SessionStart\":\(handler),\"UserPromptSubmit\":\(handler),\"PreToolUse\":\(claimHandler),\"Stop\":\(handler),\"StopFailure\":\(handler),\"PreCompact\":\(handler),\"PostCompact\":\(handler)}}"
     }
+
+    /// Claude Code's status line input, with the auto-compact window in force,
+    /// saved in the session's spool for the chat's footer: tokens against the
+    /// window and the 5-hour limit. It prints nothing, so the terminal shows
+    /// no status line.
+    static let claudeStatusLineCommand = #"d="$RELAY_SESSION_SPOOL_DIR"; [ -n "$d" ] || exit 0; { printf '{"auto_compact_window":"%s","status":' "$CLAUDE_CODE_AUTO_COMPACT_WINDOW"; cat; printf '}'; } > "$d/provider_status.json.tmp" && mv -f "$d/provider_status.json.tmp" "$d/provider_status.json"; exit 0"#
 
     /// RR-527: the tool calls the checkout-claim check sees: each provider's
     /// file-writing tools and its shell. Reads, searches and MCP tools never

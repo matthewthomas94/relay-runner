@@ -8,7 +8,11 @@ enum AgentChatLayout {
     /// A reply's longest line, about 80 characters of body text.
     static let replyMaxWidth: CGFloat = 720
     static let userBubbleMaxWidth: CGFloat = 560
-    static let bubbleCornerRadius: CGFloat = 14
+    /// Relay Remote's chat bubbles: 16 pt corners (`RelayMetrics.panelRadius`).
+    static let bubbleCornerRadius: CGFloat = 16
+    /// An agent's reply: Relay Remote's dark panel glass, #0c0f13 at 75%,
+    /// in place of the shell's black.
+    static let replyFill = GraphicalTheme.neutral2.opacity(0.75)
     static let rowSpacing: CGFloat = 18
     static let sideInset: CGFloat = 20
     /// RR-632: the chat box's bottom sits level with the bottom of the split's
@@ -18,6 +22,12 @@ enum AgentChatLayout {
     static let followDistance: CGFloat = 48
     /// The text box grows to this many lines, then scrolls.
     static let composerMaxLines = 8
+    /// How many of the newest messages the feed lays out (20 since the user
+    /// asked, 2026-12-15: they rarely read past ten); "Show earlier" adds
+    /// this many more. Every paragraph is selectable, and each selectable
+    /// paragraph is its own AppKit view, so a full 200-row chat made every
+    /// layout of the window slow (user, 2026-12-15: the app lagged).
+    static let feedPage = 20
 }
 
 /// RR-556: the selected agent's chat, in the Workspace panel where its
@@ -41,11 +51,15 @@ struct AgentChatPanel: View {
     /// RR-634: drops the message the Mac is recording for this agent.
     var cancelRecording: () -> Void = {}
     var switchToTerminal: () -> Void = {}
+    /// A web page or HTML file opens in the browser beside the chat.
+    var openInBrowser: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// The CLI the agent runs, whose commands and skills `/` and `$` list.
     var provider: GeneralConfig.AgentProvider = .claude
 
     /// Whether the feed follows its newest row; a test passes its own to read it.
     @State var follow = AgentChatFollowState()
+    /// How many of the newest messages the feed shows.
+    @State private var shownCount = AgentChatLayout.feedPage
 
     @FocusState private var composerFocused: Bool
     @State private var pasteMonitor: Any?
@@ -106,7 +120,12 @@ struct AgentChatPanel: View {
         .simultaneousGesture(TapGesture().onEnded { composerFocused = true })
         .environment(\.colorScheme, .dark)
         .environment(\.openURL, OpenURLAction { url in
-            // A path in a reply is shown in Finder, not opened or run.
+            // Web pages and HTML files open in the browser beside the chat.
+            if AgentBrowser.opensHere(url) {
+                openInBrowser(url)
+                return .handled
+            }
+            // Any other path in a reply is shown in Finder, not opened or run.
             guard url.isFileURL else { return .systemAction }
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return .handled
@@ -188,7 +207,15 @@ struct AgentChatPanel: View {
             // reply. A chat holds at most `AgentChatStore.limit` rows.
             VStack(spacing: AgentChatLayout.rowSpacing) {
                 let screen = screen
-                ForEach(model.messages(agent)) { message in
+                let all = model.messages(agent)
+                if all.count > shownCount {
+                    Button("Show earlier") { shownCount += AgentChatLayout.feedPage }
+                        .buttonStyle(.plain)
+                        .font(AppTypography.font(.metadata))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .padding(.vertical, 4)
+                }
+                ForEach(all.suffix(shownCount)) { message in
                     AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory,
                                  playback: AgentChatRow.Playback(message.id, screen: screen))
                         .equatable()
@@ -203,7 +230,9 @@ struct AgentChatPanel: View {
                     )
                     .transition(.relayElement)
                 } else if isWorking {
-                    AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent]) { model.stop(agent) }
+                    AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
+                                        activity: model.activity(agent),
+                                        orbPhase: Double(agent.order) * 2.3) { model.stop(agent) }
                         .transition(.relayElement)
                 }
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
@@ -239,7 +268,10 @@ struct AgentChatPanel: View {
         .onChange(of: messages.last?.text) { _, _ in arrived(proxy) }
         .onChange(of: isWorking) { _, _ in arrived(proxy) }
         .onChange(of: card?.prompt.fingerprint) { _, _ in arrived(proxy) }
-        .onChange(of: agent) { _, _ in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        .onChange(of: agent) { _, _ in
+            shownCount = AgentChatLayout.feedPage
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        }
     }
 
     /// Something new is at the bottom: follow it, unless the user scrolled up
@@ -420,6 +452,7 @@ struct AgentChatPanel: View {
 
     private var hasModeRow: Bool {
         model.permissionModes[agent] != nil || model.contextUse[agent] != nil
+            || model.providerStatus[agent]?.fiveHourUsed != nil
     }
 
     /// Claude Code's permission mode when it is not the default (a click, or
@@ -433,23 +466,10 @@ struct AgentChatPanel: View {
     }
 
     private var modeButtons: some View {
-        HStack {
+        HStack(spacing: 8) {
             if let mode = model.permissionModes[agent], provider == .claude {
-                Button { model.cycleMode(agent) } label: {
-                    RelaySwap(mode, style: .text, alignment: .leading) { mode in
-                        Text(mode)
-                            .font(AppTypography.font(.label, size: 12))
-                            .foregroundStyle(ProgramBoardStyle.primaryText)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(Capsule().fill(BoardDarkSurfaceStyle.cardActiveFill))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.graphicalPress)
-                .notchHint("Change mode")
-                .accessibilityLabel("\(mode). Change mode")
-                .transition(.relayElement)
+                AgentChatModePill(mode: mode) { model.cycleMode(agent) }
+                    .transition(.relayElement)
             }
             Spacer(minLength: 0)
             if let use = model.contextUse[agent] {
@@ -460,6 +480,15 @@ struct AgentChatPanel: View {
                 }
                 .notchHint("Context used")
                 .accessibilityLabel("Context used: \(use.label)")
+            }
+            if let used = model.providerStatus[agent]?.fiveHourUsed(at: Date()) {
+                if model.contextUse[agent] != nil {
+                    Circle()
+                        .fill(ProgramBoardStyle.mutedText)
+                        .frame(width: 3, height: 3)
+                        .accessibilityHidden(true)
+                }
+                AgentChatFiveHourLimit(used: used, resetsAt: model.providerStatus[agent]?.fiveHourResetsAt)
             }
         }
         .frame(height: 24)
@@ -686,11 +715,12 @@ struct AgentChatRow: View, Equatable {
             if !message.text.isEmpty || !otherFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.text.isEmpty {
-                        Text(message.text)
+                        AgentChatMarkdown.text(AgentChatMarkdown.codeSpans(message.text))
                             .font(AppTypography.font(.body))
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
+                            .agentChatCodeSpans(message.text)
                     }
                     // The other files sent with it, by name.
                     ForEach(Array(otherFiles.enumerated()), id: \.offset) { _, name in
@@ -769,7 +799,7 @@ struct AgentChatRow: View, Equatable {
     private var reply: some View {
         VStack(alignment: .leading, spacing: 5) {
             VStack(alignment: .leading, spacing: 6) {
-                // RR-638: the acknowledgement a correcting reply replaced.
+                // RR-638: the messenger's acknowledgement, above the reply it led to.
                 if let acknowledgement = message.acknowledgement {
                     Text(acknowledgement)
                         .font(AppTypography.font(.caption))
@@ -781,14 +811,17 @@ struct AgentChatRow: View, Equatable {
                     .equatable()
             }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
+                .padding(.vertical, 10)
                 .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
-                                                       fill: BoardDarkSurfaceStyle.contentFill))
+                                                       fill: AgentChatLayout.replyFill))
                 // RR-634 (Figma 07): the purple beam runs round the reply Play
                 // will play, on the bubble only, never on the buttons.
                 .agentChatPlaybackBeam(active: playback.waiting, cornerRadius: AgentChatLayout.bubbleCornerRadius)
                 .modifier(AgentChatCopyable(text: message.text, copied: $copied))
+                // The width limit goes outside the background, as on the
+                // user's bubble, so a short reply's bubble fits its text
+                // (user, 2026-12-15: it filled the column).
+                .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
             AgentChatLinkCards(text: message.text)
             meta(Self.replyMeta(agentName: agentName, time: Self.time(message.date), playback: playback))
         }
@@ -830,6 +863,7 @@ struct AgentChatRow: View, Equatable {
         case .allowed: return .circleCheck
         case .denied: return .circleX
         case .answered: return .messageCircle
+        case .compaction: return .layers
         case .progress, nil: return .sparkles
         }
     }
@@ -861,39 +895,38 @@ private struct AgentChatCopyable: ViewModifier {
     }
 }
 
-/// The compact working indicator under the newest row: "Puck is working ·
-/// 1m 12s" (Figma B), and Stop, which interrupts the turn. RR-639: the
-/// Notetaker's chats show it with their own text ("Reading your notes…") and no Stop.
+/// The compact working indicator under the newest row: the agent's orb in
+/// miniature, "Puck is reading files · 1m 12s" (Figma B), and Stop, which
+/// interrupts the turn. RR-639: the Notetaker's chats show it with their own
+/// text ("Reading your notes…") and no Stop.
 struct AgentChatWorkingRow: View {
     let agentName: String
     /// RR-634: when the turn started.
     var since: Date?
+    /// What the agent is doing: "thinking", "reading files", "running a command".
+    var activity: String = "working"
+    /// Where this agent's orb starts in its cycle, as on its card.
+    var orbPhase: Double = 0
     /// RR-639: what the row says instead of "… is working".
     var text: String? = nil
     var stop: (() -> Void)? = {}
     @State private var stopHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let orbSize = CGSize(width: 28, height: 24)
+
     var body: some View {
         HStack(spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 0.35)) { timeline in
-                let step = reduceMotion ? -1 : Int(timeline.date.timeIntervalSinceReferenceDate / 0.35) % 3
-                HStack(spacing: 4) {
-                    ForEach(0..<3, id: \.self) { index in
-                        Circle()
-                            .frame(width: 5, height: 5)
-                            .opacity(step == index ? 1 : 0.35)
-                            .animation(reduceMotion ? nil : RelayMotion.hover, value: step)
-                    }
-                }
-            }
+            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion)
+                .frame(width: Self.orbSize.width, height: Self.orbSize.height)
+                .accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
                 Text(label(at: timeline.date))
                     .font(AppTypography.font(.caption))
                     .monospacedDigit()
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(text ?? "\(agentName) is working")
+            .accessibilityLabel(text ?? "\(agentName) is \(activity)")
             if let stop {
                 Button(action: stop) {
                     Text("Stop")
@@ -918,8 +951,26 @@ struct AgentChatWorkingRow: View {
 
     private func label(at date: Date) -> String {
         if let text { return text }
-        guard let since else { return "\(agentName) is working" }
-        return "\(agentName) is working · \(AgentChatModel.elapsed(date.timeIntervalSince(since)))"
+        guard let since else { return "\(agentName) is \(activity)" }
+        return "\(agentName) is \(activity) · \(AgentChatModel.elapsed(date.timeIntervalSince(since)))"
+    }
+}
+
+/// The agent's card orb in miniature, thinking, for the working row.
+struct AgentChatWorkingOrb: NSViewRepresentable {
+    let phase: Double
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> SettingsAgentParticleHostView {
+        SettingsAgentParticleHostView(phase: phase, fit: .preview)
+    }
+
+    func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
+        nsView.update(theme: .idle, activity: .thinking, reduceMotion: reduceMotion)
+    }
+
+    static func dismantleNSView(_ nsView: SettingsAgentParticleHostView, coordinator: ()) {
+        nsView.stop()
     }
 }
 
@@ -1022,6 +1073,113 @@ private struct AgentChatCommandRow: View {
         .accessibilityValue(command.detail)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
+
+/// Claude Code's permission mode, under the box: a click steps it. It
+/// lightens under the pointer, so it reads as a control.
+private struct AgentChatModePill: View {
+    let mode: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            RelaySwap(mode, style: .text, alignment: .leading) { mode in
+                Text(mode)
+                    .font(AppTypography.font(.label, size: 12))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(Capsule().fill(isHovered ? Self.hoverFill : BoardDarkSurfaceStyle.cardActiveFill))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.graphicalPress)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint("Change mode")
+        .accessibilityLabel("\(mode). Change mode")
+    }
+
+    /// One neutral step above the pill's resting fill.
+    static let hoverFill = GraphicalTheme.neutral5.opacity(BoardDarkSurfaceStyle.actionOpacity)
+}
+
+/// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
+/// with the share of the 5-hour usage limit used; its dots run down the
+/// listening beam's warm palette, white through peach and orange to dark red.
+struct AgentChatFiveHourLimit: View {
+    let used: Double
+    let resetsAt: Date?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("5HR")
+                .font(AppTypography.font(.caption))
+                .foregroundStyle(ProgramBoardStyle.mutedText)
+            AgentChatLimitRing(used: used)
+        }
+        .notchHint(hint)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hint)
+    }
+
+    private var hint: String {
+        let percent = "\(Int(used.rounded()))% of the 5-hour limit used"
+        guard let resetsAt else { return percent }
+        return percent + ", resets at " + resetsAt.formatted(.dateTime.hour().minute())
+    }
+}
+
+struct AgentChatLimitRing: View {
+    let used: Double
+
+    static let dots = 12
+    static let radius: CGFloat = 7.5
+    /// The notch glyph's and the working orb's dot: 3 pt.
+    static let dotRadius = DotMatrixStyle.dotRadius
+    static let size = (radius + dotRadius) * 2
+
+    /// Dots lit for a share used: any use lights the first.
+    static func lit(_ used: Double) -> Int {
+        guard used > 0 else { return 0 }
+        return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
+    }
+
+    /// The warm palette step of dot `index`: white for the first, dark red
+    /// for the last, solid steps only, as every dot-matrix dot is.
+    static func step(_ index: Int) -> Int {
+        let brightest = 7, darkest = 2
+        let t = Double(index) / Double(dots - 1)
+        return brightest - Int((t * Double(brightest - darkest)).rounded())
+    }
+
+    static func color(_ index: Int) -> Color {
+        let c = DotMatrixStyle.Palette.warm.steps[step(index)]
+        return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
+    }
+
+    var body: some View {
+        let lit = Self.lit(used)
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = Self.dotRadius
+            for index in 0..<Self.dots {
+                // Typed steps: Xcode 16's compiler times out on the one-line form.
+                let turn: CGFloat = CGFloat(index) / CGFloat(Self.dots)
+                let angle: CGFloat = turn * 2 * CGFloat.pi - CGFloat.pi / 2
+                let x: CGFloat = center.x + Self.radius * cos(angle)
+                let y: CGFloat = center.y + Self.radius * sin(angle)
+                let point = CGPoint(x: x, y: y)
+                let dot = Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
+                context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
+            }
+        }
+        .frame(width: Self.size, height: Self.size)
+        .animation(nil, value: lit)
+    }
+
+    private static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
 }
 
 private struct AgentChatJumpButton: View {
@@ -1139,7 +1297,7 @@ struct AgentTerminalNeedBanner: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHint(AgentTerminalNeed.detail(reason))
-            AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal (⌘J)", action: switchToTerminal)
+            AgentPromptButton(title: "Open terminal", help: "Show \(agentName)'s terminal", action: switchToTerminal)
         }
         .padding(.leading, 16)
         .padding(.trailing, 6)
@@ -1172,6 +1330,7 @@ struct AgentChatMarkdownView: View, Equatable {
         }
         .foregroundStyle(ProgramBoardStyle.primaryText)
         .tint(ProgramBoardStyle.primaryText)
+        .agentChatCodeSpans(text)
     }
 
     @ViewBuilder
@@ -1179,7 +1338,7 @@ struct AgentChatMarkdownView: View, Equatable {
         switch block {
         case .heading(let level, let text):
             let size: CGFloat = level <= 1 ? GraphicalTheme.textM : (level == 2 ? 18 : GraphicalTheme.textS)
-            Text(AgentChatMarkdown.inline(text, context: context, style: .init(size: size)))
+            AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context, style: .init(size: size)))
                 .font(AppTypography.font(.sectionHeading, size: size))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -1222,12 +1381,13 @@ struct AgentChatMarkdownView: View, Equatable {
     }
 
     private func body(_ text: String, context: AgentChatMarkdown.LinkContext) -> some View {
-        Text(AgentChatMarkdown.inline(text, context: context))
+        AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context))
             .font(AppTypography.font(.body))
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // No full-width frame: a short reply's bubble fits its text
+            // (user, 2026-12-15: it stretched far past it).
     }
 }
 
@@ -1301,7 +1461,7 @@ private struct AgentChatTable: View {
     }
 
     private func cell(_ text: String, style: AgentChatMarkdown.InlineStyle) -> some View {
-        Text(AgentChatMarkdown.inline(text, context: context, style: style))
+        AgentChatMarkdown.text(AgentChatMarkdown.inline(text, context: context, style: style))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)

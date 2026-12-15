@@ -144,7 +144,6 @@ final class AgentChatComposerTests: XCTestCase {
 
     private func makeModel(_ source: Source?, link: RecordingLink = RecordingLink(), reason: String? = nil) -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-chat-composer")!),
                                    link: link)
         model.dictationSource = { (source, reason) }
         return model

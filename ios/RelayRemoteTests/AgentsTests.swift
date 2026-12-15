@@ -70,14 +70,14 @@ final class AgentsTests: XCTestCase {
                        agent: "sky", correctsAcknowledgement: corrects))
     }
 
-    func testAcknowledgementThenFinalIsOneMessageWithTheFinal() {
+    func testAcknowledgementThenFinalIsOneMessageWithBoth() {
         let agents = model()
         agents.receive(speech(1, .handoff, .messenger, "On it.", command: 7))
         XCTAssertEqual(agents.chat("sky").map(\.text), ["On it."])
         agents.receive(speech(2, .final, .orchestrator, "Done, the build is green.", command: 7))
         let chat = agents.chat("sky")
         XCTAssertEqual(chat.map(\.text), ["Done, the build is green."])
-        XCTAssertNil(chat[0].acknowledgement)
+        XCTAssertEqual(chat[0].acknowledgement, "On it.")
         XCTAssertEqual(chat[0].seq, 2, "Play follows the final")
         XCTAssertEqual(agents.agent(ofSeq: 1), "sky")
         XCTAssertEqual(agents.agent(ofSeq: 2), "sky")
@@ -110,11 +110,12 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(agents.chat("sky").map(\.text), ["First done.", "Second done."])
     }
 
-    func testAnAcknowledgementAfterTheFinalOrAReplayIsNotShown() {
+    func testAnAcknowledgementAfterTheFinalJoinsIt() {
         let agents = model()
         agents.receive(speech(2, .final, .orchestrator, "Done.", command: 7))
         agents.receive(speech(1, .handoff, .messenger, "On it.", command: 7))
         XCTAssertEqual(agents.chat("sky").map(\.text), ["Done."])
+        XCTAssertEqual(agents.chat("sky")[0].acknowledgement, "On it.")
     }
 
     func testGroupedReplySurvivesARelaunch() {

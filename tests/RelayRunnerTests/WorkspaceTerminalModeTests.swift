@@ -4,99 +4,40 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-556: the Chat | Terminal mode (RR-632; GUI | TUI before) of each agent's
-/// Workspace terminal panel, its shortcuts, the mode toggle beside the panel
-/// outline, and the banner that sends the user to the terminal.
+/// RR-556: the Agents page's panel. Since 2026-12-15 (user) the browser is
+/// always on the right and a setting puts the terminal in the chat's place;
+/// the Terminal | Browser switch and Command-J are gone. Also the banner that
+/// sends the user to the terminal.
 final class WorkspaceTerminalModeTests: XCTestCase {
-    private var defaults: UserDefaults!
-    private var suite: String!
+    // MARK: Setting
 
-    override func setUp() {
-        suite = "workspace-terminal-mode-tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)
+    func testTheTerminalInsteadOfChatSettingIsOffByDefaultAndSettable() {
+        XCTAssertFalse(AwarenessConfig().terminal_instead_of_chat)
+        XCTAssertTrue(RelayAppSettings.fields["awareness"]?.contains("terminal_instead_of_chat") == true)
     }
 
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-    }
+    // MARK: Browser
 
-    // MARK: Mode preference
-
-    func testEveryAgentDefaultsToTheChat() {
-        let store = WorkspaceTerminalModeStore(defaults: defaults)
-        for agent in SessionAgent.allCases {
-            XCTAssertEqual(store.mode(for: agent), .chat, agent.name)
-        }
-        XCTAssertEqual(WorkspaceTerminalMode.allCases.map(\.title), ["GUI", "TUI"])
-        XCTAssertEqual(WorkspaceTerminalMode.chat.toggled, .terminal)
-        XCTAssertEqual(WorkspaceTerminalMode.terminal.toggled, .chat)
-    }
-
-    func testTheModeIsRememberedPerAgentAcrossRelaunch() {
-        let store = WorkspaceTerminalModeStore(defaults: defaults)
-        store.set(.terminal, for: .george)
-        XCTAssertEqual(store.mode(for: .george), .terminal)
-        XCTAssertEqual(store.mode(for: .puck), .chat, "Only George's panel changed")
-
-        // A relaunch reads the same defaults.
-        let relaunched = WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: suite)!)
-        XCTAssertEqual(relaunched.mode(for: .george), .terminal)
-        XCTAssertEqual(relaunched.all(), [.puck: .chat, .isabella: .chat, .george: .terminal, .sky: .chat])
-
-        defaults.set("neither", forKey: WorkspaceTerminalModeStore.keyPrefix + "sky")
-        XCTAssertEqual(store.mode(for: .sky), .chat, "A value that is not a mode is the default")
-    }
-
-    /// RR-632 renamed GUI | TUI to Chat | Terminal; a choice saved under the
-    /// old names still reads back as the same mode.
-    func testAChoiceSavedAsGUIOrTUIReadsAsChatOrTerminal() {
-        defaults.set("tui", forKey: WorkspaceTerminalModeStore.keyPrefix + "george")
-        defaults.set("gui", forKey: WorkspaceTerminalModeStore.keyPrefix + "puck")
-        let store = WorkspaceTerminalModeStore(defaults: defaults)
-        XCTAssertEqual(store.mode(for: .george), .terminal)
-        XCTAssertEqual(store.mode(for: .puck), .chat)
-    }
-
-    func testTheModelSwitchesOnlyTheGivenAgentAndPersistsIt() {
-        func model() -> AgentChatModel {
-            AgentChatModel(store: AgentChatStore(directory: nil),
-                           modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: SilentLink())
-        }
-        let first = model()
-        XCTAssertEqual(first.mode(for: .isabella), .chat)
-        first.toggleMode(for: .isabella)
-        XCTAssertEqual(first.mode(for: .isabella), .terminal)
-        XCTAssertEqual(first.mode(for: .puck), .chat)
-        XCTAssertEqual(model().mode(for: .isabella), .terminal, "The choice survives a relaunch")
-        first.setMode(.chat, for: .isabella)
-        XCTAssertEqual(model().mode(for: .isabella), .chat)
+    func testWebPagesAndHTMLFilesOpenInTheBrowserPane() {
+        XCTAssertTrue(AgentBrowser.opensHere(URL(string: "https://claude.ai/artifact/abc")!))
+        XCTAssertTrue(AgentBrowser.opensHere(URL(string: "http://localhost:3000")!))
+        XCTAssertTrue(AgentBrowser.opensHere(URL(fileURLWithPath: "/tmp/report.html")))
+        XCTAssertFalse(AgentBrowser.opensHere(URL(fileURLWithPath: "/tmp/notes.md")), "Other files show in Finder")
+        XCTAssertFalse(AgentBrowser.opensHere(URL(string: "mailto:someone@example.com")!))
+        XCTAssertEqual(AgentBrowser.url(typed: "example.com/page"), URL(string: "https://example.com/page"))
+        XCTAssertEqual(AgentBrowser.url(typed: "http://localhost:8080"), URL(string: "http://localhost:8080"))
+        XCTAssertEqual(AgentBrowser.url(typed: "/tmp/a.html"), URL(fileURLWithPath: "/tmp/a.html"))
+        XCTAssertNil(AgentBrowser.url(typed: "two words"))
+        XCTAssertNil(AgentBrowser.url(typed: ""))
     }
 
     // MARK: Shortcut
 
-    func testCommandJTogglesTheModeOnTheTerminalTabOfARunningSession() throws {
-        func event(_ characters: String, flags: NSEvent.ModifierFlags) -> NSEvent {
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
-                             context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                             isARepeat: false, keyCode: 38)!
-        }
-        XCTAssertEqual(PMTabShortcut(event: event("j", flags: .command)), .toggleMode)
-        XCTAssertNil(PMTabShortcut(event: event("j", flags: [.command, .shift])), "Plain Command-J only")
-        XCTAssertNil(PMTabShortcut(event: event("j", flags: [])))
-        XCTAssertEqual(PMTabShortcut(event: event("t", flags: .command)), .open, "Command-T still opens the agent menu")
-
-        XCTAssertEqual(PMTabShortcut.route(.toggleMode, terminalTabShowing: true, sessionRunning: true, liveTabCount: 2),
-                       .toggleMode)
-        XCTAssertEqual(PMTabShortcut.route(.toggleMode, terminalTabShowing: false, sessionRunning: true, liveTabCount: 2),
-                       .passThrough)
-        XCTAssertEqual(PMTabShortcut.route(.toggleMode, terminalTabShowing: true, sessionRunning: false, liveTabCount: 0),
-                       .passThrough)
-        // It is not one of the terminal's own Command keys, so nothing is lost there.
-        XCTAssertNil(RelayTerminalView.keyCommand(keyCode: 38, charactersIgnoringModifiers: "j", modifierFlags: .command))
-
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let shortcut = try String(contentsOf: root.appendingPathComponent("Sources/relay-runner/Board/PMTabShortcut.swift"), encoding: .utf8)
-        XCTAssertTrue(shortcut.contains("case .toggleMode:\n            toggleTerminalMode()"))
+    func testCommandJIsNoLongerOurs() {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "j", charactersIgnoringModifiers: "j",
+                                     isARepeat: false, keyCode: 38)!
+        XCTAssertNil(PMTabShortcut(event: event), "The switch it toggled is gone")
     }
 
     /// RR-632: Command-L puts keyboard focus in the chat box, on the terminal
@@ -119,19 +60,18 @@ final class WorkspaceTerminalModeTests: XCTestCase {
 
     // MARK: Outline
 
-    func testTheOutlineRisesOnlyIntoTheAgentTabAndTheModeSwitchIsDetached() {
-        // The Chat | Terminal switch is a free-standing toggle (user, 2026-11-29):
-        // the panel rises into the selected agent's tab and nowhere else.
+    func testTheOutlineRisesOnlyIntoTheAgentTabAndThereIsNoModeSwitch() {
+        // The panel rises into the selected agent's tab and nowhere else.
         let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
         let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
         let path = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: contentTop)
             .path(in: CGRect(x: 0, y: 0, width: 1200, height: 600))
         XCTAssertTrue(path.contains(CGPoint(x: agentTab.midX, y: 20)))
-        XCTAssertFalse(path.contains(CGPoint(x: 1100, y: 20)), "Nothing rises under the far-right switch")
+        XCTAssertFalse(path.contains(CGPoint(x: 1100, y: 20)), "Nothing rises at the strip's far right")
         XCTAssertTrue(path.contains(CGPoint(x: 600, y: 300)))
 
         let source = try? String(contentsOf: Self.surfaceSource, encoding: .utf8)
-        XCTAssertEqual(source?.contains("SettingsSegmentedPicker("), true, "The switch is the standard segmented toggle")
+        XCTAssertEqual(source?.contains("SettingsSegmentedPicker("), false, "The Terminal | Browser switch is gone")
     }
 
     private static var surfaceSource: URL {
@@ -204,33 +144,4 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         session.markFailed(EmbeddedTerminalProcessError.couldNotStart)
         XCTAssertEqual(AgentTerminalNeed.Signals(session: session).phase, .stopped)
     }
-
-    /// The panel never switches mode by itself: only the tab, the shortcut
-    /// and the banner's button call `setTerminalPanelMode`.
-    func testNothingSwitchesTheModeAutomatically() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        var callers: [String] = []
-        for path in ["Sources/relay-runner/Terminal", "Sources/relay-runner/App", "Sources/relay-runner/Board"] {
-            let folder = root.appendingPathComponent(path)
-            for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) where name.hasSuffix(".swift") {
-                let source = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
-                for line in source.components(separatedBy: "\n")
-                where line.contains("setTerminalPanelMode(") && !line.contains("func setTerminalPanelMode(") {
-                    callers.append(line.trimmingCharacters(in: .whitespaces))
-                }
-            }
-        }
-        XCTAssertEqual(callers.sorted(), [
-            "setMode: { appState.setTerminalPanelMode($0) }",
-            "setTerminalPanelMode(terminalPanelMode.toggled)",
-            "switchToTerminal: { appState.setTerminalPanelMode(.terminal) },",
-        ])
-    }
-}
-
-private final class SilentLink: AgentChatLinking {
-    var onFrame: ((Frame) -> Void)?
-    func send(_ frame: Frame) -> Bool { false }
-    func connectIfNeeded() {}
-    func close() {}
 }

@@ -34,6 +34,9 @@ extension AgentChatEvent {
     /// A line of the hook's chat journal (`rust/relay-rs/src/hook/chat.rs`);
     /// nil for anything else. `chatDeviceID` is this chat's own device id on
     /// the bridge, which tells its turns from a phone's.
+    static let compacting = "Compacting the conversation…"
+    static let compacted = "Compacted the conversation"
+
     static func journalLine(_ line: Data, chatDeviceID: String = AgentChatLink.deviceID) -> AgentChatEvent? {
         guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let kind = json["kind"] as? String else { return nil }
@@ -56,6 +59,9 @@ extension AgentChatEvent {
             return .userTurn(text: text, source: source, commandSeq: json["relay_command_seq"] as? Int, date: date)
         case "final":
             return .finalMessage(text: text, date: date, correcting: json["corrects_acknowledgement"] as? Bool ?? false)
+        case "compaction":
+            let finished = json["stage"] as? String == "finished"
+            return .status(text: finished ? compacted : compacting, kind: .compaction, date: date)
         default:
             return nil
         }

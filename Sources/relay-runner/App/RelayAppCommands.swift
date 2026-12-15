@@ -81,6 +81,8 @@ struct RelayAppCommandHost {
     }
     /// RR-617: shows a snippet in the notch's card, never spoken.
     var showSnippet: (RelayRemoteSnippet, SessionAgent?) -> Void = { _, _ in }
+    /// Loads a page in the Agents page's browser pane and shows that pane.
+    var openInBrowser: (URL) -> Void = { _ in }
     /// False once the app that supplies these closures is gone; every command then refuses.
     var isAvailable: () -> Bool = { true }
 }
@@ -110,6 +112,12 @@ protocol RelayAppCommandOwner: AnyObject {
     @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError>
     /// RR-617: the notch's snippet card.
     func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?)
+    /// The Agents page's browser pane, showing `url`.
+    func openRelayAppBrowser(_ url: URL)
+}
+
+extension RelayAppCommandOwner {
+    func openRelayAppBrowser(_ url: URL) {}
 }
 
 extension RelayAppCommandHost {
@@ -153,6 +161,7 @@ extension RelayAppCommandHost {
                 return await owner.exportRelayAppDiagnostics()
             },
             showSnippet: { [weak owner] snippet, agent in owner?.showRelayAppSnippet(snippet, agent: agent) },
+            openInBrowser: { [weak owner] url in owner?.openRelayAppBrowser(url) },
             isAvailable: { [weak owner] in owner != nil }
         )
     }
@@ -174,7 +183,7 @@ final class RelayAppCommands {
         "relay_remote_pending_approval", "relay_remote_approve", "relay_remote_deny",
         "keep_awake", "set_working_on", "relay_remote_send_media", "send_snippet",
         "switch_agent", "stop_agent", "notetaker", "close_workspace",
-        "check_for_update", "install_update", "export_diagnostics",
+        "check_for_update", "install_update", "export_diagnostics", "open_in_browser",
     ]
 
     /// RR-609: `notetaker`'s actions, as the Workspace and session wheel offer them.
@@ -254,6 +263,9 @@ final class RelayAppCommands {
         case "navigate":
             try a.only(["destination", "settings_page"])
             return try navigate(a)
+        case "open_in_browser":
+            try a.only(["url"])
+            return try openInBrowser(a)
         case "get_settings":
             try a.only([])
             return ["settings": RelayAppSettings.effectiveJSON(host.config()), "read_only": RelayAppSettings.readOnly.sorted()]
@@ -422,6 +434,37 @@ final class RelayAppCommands {
         var result: [String: Any] = ["opened": name == "terminal" ? "agents" : name]
         if let page { result["settings_page"] = page }
         return result
+    }
+
+    /// The Agents page with `url` in its browser pane: a web address, or a
+    /// local HTML file by path (user, 2026-12-15: show artifacts there).
+    private func openInBrowser(_ a: Arguments) throws -> [String: Any] {
+        let given = try a.requiredString("url").trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = try Self.browserURL(given)
+        if let reason = host.navigate(.terminal) { throw RelayAppCommandError(reason) }
+        host.openInBrowser(url)
+        return ["opened": url.isFileURL ? url.path : url.absoluteString]
+    }
+
+    /// An http or https address, or an existing .html or .htm file given by
+    /// absolute path, `~` path or file URL.
+    static func browserURL(_ given: String) throws -> URL {
+        var url: URL
+        if given.hasPrefix("/") || given.hasPrefix("~") {
+            url = URL(fileURLWithPath: (given as NSString).expandingTildeInPath)
+        } else if let parsed = URL(string: given), parsed.scheme != nil {
+            url = parsed
+        } else {
+            throw RelayAppCommandError("url must be an http or https address, or the absolute path of an HTML file.")
+        }
+        url = url.isFileURL ? url.standardizedFileURL : url
+        guard AgentBrowser.opensHere(url) else {
+            throw RelayAppCommandError("The browser pane opens http and https addresses and .html or .htm files; '\(given)' is neither.")
+        }
+        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
+            throw RelayAppCommandError("No file at \(url.path).")
+        }
+        return url
     }
 
     // MARK: Relay Remote

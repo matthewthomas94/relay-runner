@@ -526,11 +526,6 @@ final class AppState {
     /// Grace period: don't let the watchdog revert a session before the bridge has time to start.
     private var sessionStartTime: Date = .distantPast
     @ObservationIgnored private var pendingSessionLaunchID: UUID?
-    /// Agents still to start at launch, one after another, and the agent to
-    /// focus once they have all started.
-    @ObservationIgnored private var queuedAgentStarts: [SessionAgent] = []
-    @ObservationIgnored private var queuedAgentStartsFocus: String?
-    @ObservationIgnored private var queuedAgentStartTask: Task<Void, Never>?
     /// Has the bridge for the current menu-started session been observed alive at least once?
     /// Used to distinguish "still starting up" from "came up and then died".
     private var sessionBridgeSeen = false {
@@ -1353,7 +1348,7 @@ final class AppState {
             }
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
-            if launchPlan.startsAwareness { self.startAllAgentsOnLaunch() }
+            if launchPlan.startsAwareness { self.startAgentOnLaunch() }
             FourFingerTapMonitor.shared.onTap = { [weak self] in self?.toggleSessionWheel() }
             FourFingerTapMonitor.shared.start()
             if self.refreshBundledServicesOnLaunch {
@@ -1726,56 +1721,15 @@ final class AppState {
                           agent: agent)
     }
 
-    /// Every agent starts with Relay Runner (user, 2026-12-14). The last
-    /// active agent starts first and keeps the focus; each other agent starts
-    /// as soon as the launch before it has handed its provider off, so all
-    /// four providers boot together.
-    private func startAllAgentsOnLaunch() {
+    /// Relay Runner starts one agent when it opens: the last active one, or
+    /// Puck if none has run (user, 2026-12-15; it used to start all four).
+    /// Any other agent starts when its tab, the wheel or a message picks it.
+    private func startAgentOnLaunch() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
               allowsAppShellAccess, permissions.microphone == .granted,
               !sessionRegistry.hasLiveSessions else { return }
-        let first = SessionAgent(context: activeContext)
-        guard newSession(workingDirectory: activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
-                         agent: first) else { return }
-        queuedAgentStartsFocus = activeContext.id
-        queuedAgentStarts = SessionAgent.allCases.filter { $0 != first }
-    }
-
-    private func startNextQueuedAgent() {
-        guard !queuedAgentStarts.isEmpty || queuedAgentStartsFocus != nil else { return }
-        guard sessionRegistry.hasLiveSessions else {
-            queuedAgentStarts = []
-            queuedAgentStartsFocus = nil
-            return
-        }
-        guard !queuedAgentStarts.isEmpty else {
-            if let focus = queuedAgentStartsFocus {
-                queuedAgentStartsFocus = nil
-                selectPMTab(focus, showsTerminal: false)
-            }
-            return
-        }
-        // The others join the voice bridge the first agent starts; starting
-        // one before that bridge is up would start a second bridge.
-        let processManager = processManager
-        queuedAgentStartTask?.cancel()
-        queuedAgentStartTask = Task { @MainActor [weak self] in
-            let deadline = Date().addingTimeInterval(30)
-            while Date() < deadline {
-                let alive = await Task.detached(priority: .userInitiated) { processManager.bridgeAlive() }.value
-                guard !Task.isCancelled else { return }
-                if alive { break }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-            }
-            guard let self, !Task.isCancelled, !self.queuedAgentStarts.isEmpty else { return }
-            self.queuedAgentStartTask = nil
-            let agent = self.queuedAgentStarts.removeFirst()
-            // Only the first agent greets; four greetings at launch is noise.
-            let started = self.allowsAppShellAccess && self.sessionRegistry.hasLiveSessions
-                && self.newSession(workingDirectory: self.activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
-                                   suppressesStartupGreeting: true, agent: agent)
-            if !started { self.startNextQueuedAgent() }
-        }
+        newSession(workingDirectory: activeContext.repositoryPath, showsWorkspaceOnLaunch: false,
+                   agent: SessionAgent(context: activeContext))
     }
 
     /// RR-523: Command-T opens the "+" agent menu and starts nothing itself.
@@ -3411,7 +3365,6 @@ final class AppState {
             defer {
                 if pendingSessionLaunchID == launchID {
                     pendingSessionLaunchID = nil
-                    startNextQueuedAgent()
                 }
             }
             do {
@@ -3450,8 +3403,11 @@ final class AppState {
                 let joinsVoiceBridge = !preservesVoiceBridge
                     && sessionRegistry.liveContextIDs.contains { $0 != context.id }
                     && processManager.bridgeAlive()
+                // With the greeting turned off in Settings the bridge holds it
+                // and is never asked for it; the first messenger reply stays.
+                let greets = launchConfig.tts.startup_greeting
                 let greetingRoute = Self.startupGreetingRoute(
-                    suppressesStartupGreeting: suppressesStartupGreeting,
+                    suppressesStartupGreeting: suppressesStartupGreeting || !greets,
                     startsVoiceBridge: !preservesVoiceBridge,
                     joinsVoiceBridge: joinsVoiceBridge,
                     phoneInRemoteMode: request.destination == .embedded
@@ -3468,7 +3424,7 @@ final class AppState {
                     config: launchConfig,
                     voiceDelivery: voiceDelivery,
                     suppressStartupGreeting: suppressesStartupGreeting,
-                    holdStartupGreeting: greetingRoute == .afterRemoteDevice || greetingWaitsForProvider,
+                    holdStartupGreeting: greetingRoute == .afterRemoteDevice || greetingWaitsForProvider || !greets,
                     sessionEventPath: session.diagnosticEventPath,
                     projectScopeToken: projectScopeToken,
                     recoveryGeneration: recoveryGeneration,
@@ -6178,6 +6134,11 @@ final class AppState {
     /// RR-617: `send_snippet` shows the snippet under the notch, never spoken.
     func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?) {
         Task { @MainActor [weak self] in self?.notchCard.showSnippet(snippet, agent: agent) }
+    }
+
+    /// `open_in_browser`: the page in the Agents page's browser pane.
+    func openRelayAppBrowser(_ url: URL) {
+        Task { @MainActor [weak self] in self?.openInAgentBrowser(url) }
     }
 
     /// RR-617: a reply's web links, as cards under the notch.

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Hovered controls name themselves in the notch instead of in a tooltip
 /// beside the pointer. A descriptor is one to three words: longer copy is
-/// not shown at all, so the notch never fills with a sentence.
+/// not shown at all, so the notch never fills with a sentence. It names the
+/// control and never its keyboard shortcut.
 enum NotchHoverDescriptor {
     static let maximumWords = 3
     static let delay: TimeInterval = 0.35

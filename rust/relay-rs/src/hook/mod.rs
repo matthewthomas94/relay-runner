@@ -224,6 +224,10 @@ fn handle_hook_payload(settings: &Settings, payload: &Dict) -> Result<(), Failur
             chat::record_final(&event, &name);
             turns::complete_turn(&event, &name, broker.as_ref())
         }
+        "PreCompact" | "PostCompact" => {
+            chat::record_compaction(&event, &name);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

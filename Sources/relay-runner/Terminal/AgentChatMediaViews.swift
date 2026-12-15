@@ -69,10 +69,12 @@ struct AgentChatLinkCard: View {
     let url: URL
     static let maxWidth: CGFloat = 520
     private static let tile: CGFloat = 36
+    /// The chat's, so the card opens in the browser beside it.
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let state = AgentChatLinkPreviews.shared.states[url.absoluteString]
-        Button { NSWorkspace.shared.open(url) } label: {
+        Button { openURL(url) } label: {
             HStack(spacing: 10) {
                 icon(state)
                 VStack(alignment: .leading, spacing: 1) {

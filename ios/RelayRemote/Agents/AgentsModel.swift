@@ -106,7 +106,7 @@ final class AgentsModel {
                 seqOwners[speech.seq] = agent
                 return
             }
-            file(reply(speech), to: owner(of: speech.agent), correcting: speech.correctsAcknowledgement == true)
+            file(reply(speech), to: owner(of: speech.agent))
         case .status(let status):
             file(ChatMessage(role: .status, text: status.text, date: now(), seq: status.seq), to: owner(of: status.agent))
         case .media(let header):
@@ -156,26 +156,32 @@ final class AgentsModel {
     }
 
     /// RR-638: a voice turn is one reply. The final replaces the
-    /// acknowledgement in its message and keeps it as a muted line only when
-    /// it corrects it. True when `message` joined one already shown.
-    private func merge(_ message: ChatMessage, correcting: Bool, into chat: inout [ChatMessage]) -> Bool {
+    /// acknowledgement in its message and keeps it above as a muted line.
+    /// True when `message` joined one already shown.
+    private func merge(_ message: ChatMessage, into chat: inout [ChatMessage]) -> Bool {
         guard message.role == .agent, message.media == nil, let command = message.commandSeq,
               let index = chat.indices.suffix(20).last(where: {
                   chat[$0].role == .agent && chat[$0].commandSeq == command
               })
         else { return false }
-        // An acknowledgement that is replayed, or comes after the reply, is
-        // not a second message.
-        if message.isAcknowledgement == true { return true }
+        // A replayed acknowledgement is not a second message; one that comes
+        // after the reply joins it above the reply.
+        if message.isAcknowledgement == true {
+            if chat[index].isAcknowledgement != true, chat[index].acknowledgement == nil,
+               chat[index].text != message.text {
+                chat[index].acknowledgement = message.text
+            }
+            return true
+        }
         guard chat[index].isAcknowledgement == true else { return false }
-        chat[index].acknowledgement = correcting ? chat[index].text : nil
+        chat[index].acknowledgement = chat[index].text
         chat[index].text = message.text
         chat[index].isAcknowledgement = nil
         chat[index].seq = message.seq
         return true
     }
 
-    private func file(_ message: ChatMessage, to agent: String, correcting: Bool = false) {
+    private func file(_ message: ChatMessage, to agent: String) {
         var chat = chats[agent] ?? []
         // A reconnect after a relaunch can replay a reply already filed.
         if let seq = message.seq,
@@ -183,7 +189,7 @@ final class AgentsModel {
             seqOwners[seq] = agent
             return
         }
-        if merge(message, correcting: correcting, into: &chat) {
+        if merge(message, into: &chat) {
             chats[agent] = chat
             store.save(chat, for: agent)
             if let seq = message.seq { seqOwners[seq] = agent }

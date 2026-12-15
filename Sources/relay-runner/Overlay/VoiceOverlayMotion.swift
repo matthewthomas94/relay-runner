@@ -36,6 +36,11 @@ final class VoiceOverlayMotion {
         return departingTheme
     }
 
+    /// The screen dots' travel at `now`, between overlay ticks; it changes nothing.
+    func overlayDeparture(at now: TimeInterval) -> CGFloat {
+        overlayTravel.value(at: now)
+    }
+
     func reset() {
         overlayDeparture = 1
         pillDeparture = 1
@@ -71,12 +76,16 @@ final class VoiceOverlayMotion {
             }
         }
 
-        private mutating func advance(now: TimeInterval) {
+        func value(at now: TimeInterval) -> CGFloat {
             let distance = abs(target - startValue)
-            guard distance > 0 else { return }
+            guard distance > 0 else { return value }
             let t = max(0, min(1, (now - startedAt) / (duration * distance)))
             let eased = t * t * (3 - 2 * t)
-            value = startValue + (target - startValue) * eased
+            return startValue + (target - startValue) * eased
+        }
+
+        private mutating func advance(now: TimeInterval) {
+            value = value(at: now)
         }
     }
 }

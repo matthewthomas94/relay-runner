@@ -146,6 +146,8 @@ struct TtsConfig: Codable, Equatable {
     var auto_play: Bool = false
     var chime: String = "Tink"
     var show_notification: Bool = true
+    /// An agent says hello in its voice when its session starts.
+    var startup_greeting: Bool = true
 }
 
 struct GeneralConfig: Codable, Equatable {
@@ -610,4 +612,7 @@ struct AwarenessConfig: Codable, Equatable {
     var glow_intensity: Double = 0.6
     /// When another agent's reply starts playing, talk to that agent next.
     var follow_speaking_agent: Bool = true
+    /// The Agents page shows the agent's terminal where the chat would be;
+    /// the browser stays on the right either way (user, 2026-12-15).
+    var terminal_instead_of_chat: Bool = false
 }

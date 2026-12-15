@@ -39,7 +39,7 @@ final class AgentChatModelTests: XCTestCase {
 
     private func model(_ link: FakeLink = FakeLink()) -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: directory.appendingPathComponent("chats")),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: defaults), link: link)
+                                   link: link)
         model.now = { Date(timeIntervalSince1970: 2_000) }
         return model
     }
@@ -149,7 +149,8 @@ final class AgentChatModelTests: XCTestCase {
                               date: date)!
     }
 
-    func testAcknowledgementThenFinalIsOneBubbleWithTheFinal() {
+    /// The messenger's answer stays in the bubble, above the agent's reply.
+    func testAcknowledgementThenFinalIsOneBubbleWithBoth() {
         var chat = AgentChatTranscript()
         chat.apply(.userTurn(text: "fix it", source: .voice, commandSeq: 4, date: date))
         chat.apply(handoff("On it.", seq: 4))
@@ -159,7 +160,7 @@ final class AgentChatModelTests: XCTestCase {
         chat.apply(.finalMessage(text: "Fixed.", date: date))
         let agentRows = chat.messages.filter { $0.role == .agent }
         XCTAssertEqual(agentRows.map(\.text), ["Fixed."])
-        XCTAssertNil(agentRows[0].acknowledgement)
+        XCTAssertEqual(agentRows[0].acknowledgement, "On it.")
         XCTAssertNil(agentRows[0].isAcknowledgement)
         XCTAssertEqual(agentRows[0].commandSeq, 4)
     }
@@ -183,6 +184,17 @@ final class AgentChatModelTests: XCTestCase {
         XCTAssertEqual(chat.messages.map(\.text), ["go", "All done."])
         chat.apply(.finalMessage(text: "All done, in full.", date: date))
         XCTAssertEqual(chat.messages.map(\.text), ["go", "All done, in full."])
+        XCTAssertEqual(chat.messages.last?.acknowledgement, "On it.")
+    }
+
+    func testAnAcknowledgementAfterItsReplyJoinsTheReply() {
+        var chat = AgentChatTranscript()
+        chat.apply(.userTurn(text: "go", source: .voice, commandSeq: 4, date: date))
+        chat.apply(.spoken(text: "Done.", commandSeq: 4, date: date))
+        XCTAssertTrue(chat.apply(handoff("On it.", seq: 4)))
+        XCTAssertEqual(chat.messages.map(\.text), ["go", "Done."])
+        XCTAssertEqual(chat.messages.last?.acknowledgement, "On it.")
+        XCTAssertFalse(chat.apply(handoff("On it.", seq: 4)), "A replay changes nothing")
     }
 
     func testAnAcknowledgementAloneStaysAndASpokenFirstOneGoesBelowItsTurn() {

@@ -35,8 +35,17 @@ struct AgentChatTranscript: Equatable {
     mutating func apply(_ event: AgentChatEvent) -> Bool {
         switch event {
         case .userTurn(let text, let source, let seq, let date):
-            // Already shown: sent from this chat, or the journal read twice.
-            if let seq, messages.contains(where: { $0.role == .user && $0.commandSeq == seq }) { return false }
+            if let seq, let index = messages.lastIndex(where: { $0.role == .user && $0.commandSeq == seq }) {
+                // Already shown: sent from this chat, or the journal read twice.
+                if messages[index].text.contains(text) || source != .voice || messages[index].source != .voice {
+                    return false
+                }
+                // A later part of the same spoken message joins its bubble;
+                // it was dropped (user, 2026-12-15: "parts of my chat are
+                // getting dropped").
+                messages[index].text += " " + text
+                return true
+            }
             let user = AgentChatMessage(role: .user, text: text, date: date, source: source, commandSeq: seq)
             // The acknowledgement can be spoken before the provider takes the
             // turn: the turn's message goes above it.
@@ -48,7 +57,7 @@ struct AgentChatTranscript: Equatable {
             } else {
                 append(user)
             }
-        case .finalMessage(let text, let date, let correcting):
+        case .finalMessage(let text, let date, _):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             let turn = currentTurn
             if let index = turn.reply {
@@ -59,7 +68,7 @@ struct AgentChatTranscript: Equatable {
                     append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: turn.seq,
                                             isFullMessage: true))
                 } else {
-                    take(text, at: index, correcting: correcting)
+                    take(text, at: index)
                     messages[index].isFullMessage = true
                 }
             } else {
@@ -73,15 +82,21 @@ struct AgentChatTranscript: Equatable {
                 // The acknowledgement is the reply in progress: the spoken
                 // reply takes its place.
                 guard messages[index].isAcknowledgement == true else { return false }
-                take(text, at: index, correcting: false)
+                take(text, at: index)
                 return true
             }
             if currentTurn.reply != nil { return false }
             append(AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq, isFullMessage: false))
         case .acknowledgement(let text, let seq, let date):
-            // One bubble per voice turn: a replay of the acknowledgement, or
-            // one that comes after the reply, is not a second message.
-            if let seq, messages.contains(where: { $0.role == .agent && $0.commandSeq == seq }) { return false }
+            // One bubble per voice turn: a replay of the acknowledgement is
+            // not a second message, and one that comes after the reply joins
+            // it above the reply.
+            if let seq, let index = messages.lastIndex(where: { $0.role == .agent && $0.commandSeq == seq }) {
+                guard messages[index].isAcknowledgement != true, messages[index].acknowledgement == nil,
+                      messages[index].text != text else { return false }
+                messages[index].acknowledgement = text
+                return true
+            }
             var message = AgentChatMessage(role: .agent, text: text, date: date, commandSeq: seq,
                                            isFullMessage: false)
             message.isAcknowledgement = true
@@ -94,6 +109,14 @@ struct AgentChatTranscript: Equatable {
         case .status(let text, let kind, let date):
             // The same line twice in a row is one row.
             if let last = messages.last, last.role == .status, last.text == text { return false }
+            // A compaction that finished turns its "Compacting" row into "Compacted".
+            if kind == .compaction, text == AgentChatEvent.compacted,
+               let index = messages.indices.reversed().prefix(Self.toolSearchRows).first(where: {
+                   messages[$0].status == .compaction && messages[$0].text == AgentChatEvent.compacting
+               }) {
+                messages[index].text = text
+                return true
+            }
             append(AgentChatMessage(role: .status, text: text, date: date, status: kind))
         case .media(let media, let text, let date):
             // The same item twice is one row.
@@ -120,12 +143,12 @@ struct AgentChatTranscript: Equatable {
         return true
     }
 
-    /// RR-638: a reply takes the place of the row's acknowledgement. The
-    /// acknowledgement stays above it as a muted line only when the reply
-    /// corrects it.
-    private mutating func take(_ text: String, at index: Int, correcting: Bool) {
+    /// RR-638: a reply takes the place of the row's acknowledgement, which
+    /// stays above it in the same bubble: the messenger's answer, then the
+    /// agent's.
+    private mutating func take(_ text: String, at index: Int) {
         if messages[index].isAcknowledgement == true {
-            messages[index].acknowledgement = correcting ? messages[index].text : nil
+            messages[index].acknowledgement = messages[index].text
             messages[index].isAcknowledgement = nil
         }
         messages[index].text = text
@@ -185,6 +208,8 @@ struct AgentChatSessionSnapshot: Equatable {
     let agent: SessionAgent
     /// The session's chat journal, written by the completion hook.
     var journalPath: String?
+    /// Claude Code's saved status line input: its window and 5-hour limit.
+    var statusPath: String? = nil
     /// Its provider is running a turn.
     var turnActive = false
     var signals: AgentTerminalNeed.Signals
@@ -198,12 +223,10 @@ struct AgentChatSessionSnapshot: Equatable {
     var bindingPath: String?
 }
 
-/// RR-556: the Workspace chat's state for the four agents: each agent's panel
-/// mode, its chat, whether it is working, and whether only its terminal can
+/// RR-556: the Workspace chat's state for the four agents: each agent's chat, whether it is working, and whether only its terminal can
 /// answer. It is used on the main thread, like the rest of the app's models.
 @Observable
 final class AgentChatModel {
-    private(set) var modes: [SessionAgent: WorkspaceTerminalMode]
     private(set) var transcripts: [SessionAgent: AgentChatTranscript] = [:]
     /// Agents whose provider is running a turn, or was just sent a message.
     private(set) var working: Set<SessionAgent> = []
@@ -214,6 +237,9 @@ final class AgentChatModel {
     private(set) var todos: [SessionAgent: AgentChatTodoList] = [:]
     /// How much context each agent's conversation fills.
     private(set) var contextUse: [SessionAgent: AgentChatContextUse] = [:]
+    /// Each Claude Code agent's status line: its window and 5-hour limit.
+    private(set) var providerStatus: [SessionAgent: AgentChatProviderStatus] = [:]
+    @ObservationIgnored private var statusReaders: [SessionAgent: AgentChatProviderStatusReader] = [:]
     /// RR-634: when each working agent started its turn, for "· 1m 12s".
     private(set) var workingSince: [SessionAgent: Date] = [:]
     /// RR-634: the agents' states and the Mac's voice, as of the last refresh.
@@ -242,7 +268,6 @@ final class AgentChatModel {
     }
 
     @ObservationIgnored private let store: AgentChatStore
-    @ObservationIgnored private let modeStore: WorkspaceTerminalModeStore
     @ObservationIgnored private let link: AgentChatLinking
     @ObservationIgnored let mediaLibrary: AgentChatMediaLibrary
     @ObservationIgnored var now: () -> Date = Date.init
@@ -260,6 +285,10 @@ final class AgentChatModel {
     @ObservationIgnored private var unaccepted: [String: (agent: SessionAgent, message: AgentChatMessage.ID)] = [:]
     /// Sent messages the provider has not taken yet, and when each was sent.
     @ObservationIgnored private var awaiting: [SessionAgent: Date] = [:]
+    /// Agents whose journal has a turn of the user's and no final message
+    /// yet: the turn is not over until the agent has answered it (user,
+    /// 2026-12-15: "working" went before the agent had finished).
+    @ObservationIgnored private var openTurns: Set<SessionAgent> = []
     @ObservationIgnored private var turnActive: Set<SessionAgent> = []
     /// Which agent each Relay command went to, for traces that name one.
     @ObservationIgnored private var commandAgents: [Int: SessionAgent] = [:]
@@ -278,6 +307,10 @@ final class AgentChatModel {
 
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
+    /// How long a provider with an open turn writes nothing to its terminal
+    /// before the chat takes the turn as over. Claude Code and Codex redraw
+    /// their working line every second while they work.
+    static let openTurnQuiet: TimeInterval = 8
     static let refreshInterval: TimeInterval = 0.5
     /// How long a reply waits for the speech queue to report it before it no
     /// longer counts as unheard (the queue's state is published about twice
@@ -287,13 +320,11 @@ final class AgentChatModel {
     /// seeing its provider take it.
     static let pendingLimit: TimeInterval = 600
 
-    init(store: AgentChatStore = .standard, modeStore: WorkspaceTerminalModeStore = WorkspaceTerminalModeStore(),
+    init(store: AgentChatStore = .standard,
          link: AgentChatLinking = AgentChatLink(), mediaLibrary: AgentChatMediaLibrary = .standard) {
         self.store = store
         self.mediaLibrary = mediaLibrary
-        self.modeStore = modeStore
         self.link = link
-        modes = modeStore.all()
         for agent in SessionAgent.allCases { transcripts[agent] = AgentChatTranscript(store.load(agent)) }
         link.onFrame = { [weak self] frame in self?.receive(frame) }
         // Media the chats no longer show (older than the last 200 rows) goes.
@@ -310,23 +341,15 @@ final class AgentChatModel {
         }
     }
 
-    // MARK: Mode
-
-    func mode(for agent: SessionAgent) -> WorkspaceTerminalMode { modes[agent] ?? .chat }
-
-    func setMode(_ mode: WorkspaceTerminalMode, for agent: SessionAgent) {
-        guard modes[agent] != mode else { return }
-        modes[agent] = mode
-        modeStore.set(mode, for: agent)
-    }
-
-    func toggleMode(for agent: SessionAgent) {
-        setMode(mode(for: agent).toggled, for: agent)
-    }
-
     // MARK: Chat
 
     func messages(_ agent: SessionAgent) -> [AgentChatMessage] { transcripts[agent]?.messages ?? [] }
+
+    /// What a working agent is doing now: its newest running tool call's
+    /// activity, or "thinking" between calls.
+    func activity(_ agent: SessionAgent) -> String {
+        messages(agent).last?.tools?.last { $0.state == .running }?.activity ?? "thinking"
+    }
 
     /// RR-634: the chat with the spoken messages still waiting to be sent after it.
     func feed(_ agent: SessionAgent) -> [AgentChatMessage] { messages(agent) + (pending[agent] ?? []) }
@@ -549,10 +572,16 @@ final class AgentChatModel {
             events = merged(events, providerEvents(session), for: agent)
             for event in events {
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
-                if case .userTurn = event { awaiting[agent] = nil }
-                // RR-634: the provider took a spoken message: its waiting row goes.
-                if case .userTurn(_, .voice, _, _) = event, pending[agent]?.isEmpty == false {
-                    pending[agent]?.removeFirst()
+                if case .userTurn = event { awaiting[agent] = nil; openTurns.insert(agent) }
+                if case .finalMessage = event { openTurns.remove(agent) }
+                // RR-634: the provider took a spoken message: its waiting row
+                // goes, with every one spoken before it. Taking only the
+                // oldest left the newest rows waiting after their turns had
+                // arrived (user, 2026-12-15: each voice message showed twice).
+                if case .userTurn(let text, .voice, _, let date) = event, let rows = pending[agent] {
+                    let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let kept = rows.filter { $0.date > date.addingTimeInterval(1) && $0.text != spoken }
+                    if kept.count != rows.count { pending[agent] = kept.isEmpty ? nil : kept }
                 }
                 apply(event, to: agent)
             }
@@ -574,6 +603,8 @@ final class AgentChatModel {
             providerLogs[agent] = nil
             if todos[agent] != nil { todos[agent] = nil }
             if contextUse[agent] != nil { contextUse[agent] = nil }
+            if providerStatus[agent] != nil { providerStatus[agent] = nil }
+            statusReaders[agent] = nil
             needs[agent] = nil
             promptTrackers[agent] = nil
             responders[agent] = nil
@@ -582,8 +613,19 @@ final class AgentChatModel {
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
             if permissionModes[agent] != nil { permissionModes[agent] = nil }
         }
+        // A turn left open by an interrupt has no final message: a provider
+        // that is quiet and holds no active turn has finished.
+        for session in sessions where openTurns.contains(session.agent) {
+            let quiet = session.signals.lastOutputAt.map { now().timeIntervalSince($0) >= Self.openTurnQuiet } ?? true
+            if session.signals.phase != .running || (!session.turnActive && quiet) {
+                openTurns.remove(session.agent)
+            }
+        }
+        openTurns.formIntersection(live)
         // A provider that stopped mid-turn is not working, whatever its last turn says.
-        let active = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))
+        let active = Set(sessions.filter {
+            ($0.turnActive || openTurns.contains($0.agent)) && $0.signals.phase == .running
+        }.map(\.agent))
         for agent in turnActive.subtracting(active) {
             var transcript = transcripts[agent] ?? AgentChatTranscript()
             if transcript.endRunningTools() { commit(transcript, for: agent) }
@@ -616,6 +658,10 @@ final class AgentChatModel {
         let known = reader.isNewFile ? messages(agent).last?.date : nil
         var list = todos[agent] ?? AgentChatTodoList()
         var context = contextUse[agent]
+        var statusReader = statusReaders[agent] ?? AgentChatProviderStatusReader()
+        let status = statusReader.read(session.statusPath)
+        statusReaders[agent] = statusReader
+        if providerStatus[agent] != status { providerStatus[agent] = status }
         var events: [AgentChatEvent] = []
         for event in reader.events(lines) {
             switch event {
@@ -630,6 +676,8 @@ final class AgentChatModel {
             }
         }
         providerLogs[agent] = reader
+        // Claude Code's transcript has no window: its status line names it.
+        if let window = status?.contextWindow, context != nil { context?.window = window }
         if todos[agent] != list { todos[agent] = list }
         if contextUse[agent] != context { contextUse[agent] = context }
         return events

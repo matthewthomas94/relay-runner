@@ -494,13 +494,14 @@ private struct SettingsAgentParticleView: NSViewRepresentable {
 }
 
 final class SettingsAgentParticleHostView: NSView {
-    private let renderer = ParticleFieldRenderer(coverage: .agentOrb)
+    private let renderer: ParticleFieldRenderer
     private var windowObservation: NSObjectProtocol?
     private var theme: ParticleFieldRenderer.Theme = .idle
     private var reduceMotion = false
     private(set) var showsField = false
 
-    init(phase: Double = 0) {
+    init(phase: Double = 0, fit: ParticleFieldRenderer.OrbFit = .card) {
+        renderer = ParticleFieldRenderer(coverage: .agentOrb, orbFit: fit)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true

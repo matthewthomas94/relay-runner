@@ -79,6 +79,7 @@ final class ConfigManager {
             if let v = tomlBool(tts, "auto_play") { config.tts.auto_play = v }
             if let v = tomlString(tts, "chime") { config.tts.chime = v }
             if let v = tomlBool(tts, "show_notification") { config.tts.show_notification = v }
+            if let v = tomlBool(tts, "startup_greeting") { config.tts.startup_greeting = v }
         }
 
         var generalProviderWasExplicit = false
@@ -119,6 +120,7 @@ final class ConfigManager {
             if let v = tomlBool(awareness, "live_captions") { config.awareness.live_captions = v }
             if let v = tomlDouble(awareness, "glow_intensity") { config.awareness.glow_intensity = v }
             if let v = tomlBool(awareness, "follow_speaking_agent") { config.awareness.follow_speaking_agent = v }
+            if let v = tomlBool(awareness, "terminal_instead_of_chat") { config.awareness.terminal_instead_of_chat = v }
         }
 
         config.agents = Self.agents(from: table)
@@ -184,6 +186,7 @@ final class ConfigManager {
         lines.append("auto_play = \(c.tts.auto_play)")
         lines.append("chime = \"\(c.tts.chime)\"")
         lines.append("show_notification = \(c.tts.show_notification)")
+        lines.append("startup_greeting = \(c.tts.startup_greeting)")
         lines.append("")
 
         lines.append("[general]")
@@ -213,6 +216,7 @@ final class ConfigManager {
         lines.append("live_captions = \(c.awareness.live_captions)")
         lines.append("glow_intensity = \(String(format: "%.2f", c.awareness.glow_intensity))")
         lines.append("follow_speaking_agent = \(c.awareness.follow_speaking_agent)")
+        lines.append("terminal_instead_of_chat = \(c.awareness.terminal_instead_of_chat)")
         lines.append("")
 
         // An agent without a chosen work style gets no table, so a project's

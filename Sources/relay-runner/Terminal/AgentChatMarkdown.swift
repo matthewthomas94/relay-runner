@@ -243,8 +243,7 @@ enum AgentChatMarkdown {
         for run in result.runs {
             let intent = run.inlinePresentationIntent ?? []
             if intent.contains(.code) {
-                result[run.range].font = style.code
-                result[run.range].backgroundColor = BoardDarkSurfaceStyle.cardActiveFill
+                styleCode(&result, run.range, style: style)
             } else if intent.contains(.stronglyEmphasized) {
                 result[run.range].font = intent.contains(.emphasized) ? style.strongEmphasis : style.strong
             } else if intent.contains(.emphasized) {
@@ -265,6 +264,63 @@ enum AgentChatMarkdown {
             guard result[lower..<upper].runs.allSatisfy({ $0.link == nil }) else { continue }
             result[lower..<upper].link = match.url
             result[lower..<upper].underlineStyle = .single
+        }
+        return result
+    }
+
+    /// Text in backticks: monospaced, lavender, on a lighter fill, so it
+    /// stands apart from the words around it.
+    static let codeForeground = GraphicalTheme.accent3
+    static let codeCornerRadius: CGFloat = 4
+    static let codeBackground = GraphicalTheme.neutral5.opacity(0.7)
+
+    private static func styleCode(_ text: inout AttributedString, _ range: Range<AttributedString.Index>,
+                                  style: InlineStyle) {
+        text[range].font = style.code
+        text[range].foregroundColor = codeForeground
+        text[range].backgroundColor = codeBackground
+    }
+
+    /// The person's own message: only spans in backticks are styled, and
+    /// everything else, asterisks and underscores included, stays as typed.
+    static func codeSpans(_ text: String, style: InlineStyle = .body) -> AttributedString {
+        var result = AttributedString()
+        var rest = Substring(text)
+        while let open = rest.firstIndex(of: "`"),
+              let close = rest[rest.index(after: open)...].firstIndex(of: "`"),
+              close > rest.index(after: open),
+              !rest[rest.index(after: open)..<close].contains("\n") {
+            result += AttributedString(String(rest[..<open]))
+            var code = AttributedString(String(rest[rest.index(after: open)..<close]))
+            code.inlinePresentationIntent = .code
+            styleCode(&code, code.startIndex..<code.endIndex, style: style)
+            result += code
+            rest = rest[rest.index(after: close)...]
+        }
+        result += AttributedString(String(rest))
+        return result
+    }
+
+    /// Inline text as a `Text`. From macOS 15 each code span is padded and
+    /// tagged, and `agentChatCodeSpans(_:)` draws its fill as a rounded
+    /// rectangle; earlier it keeps the flat run background.
+    static func text(_ attributed: AttributedString) -> Text {
+        guard #available(macOS 15, *) else { return Text(attributed) }
+        var result = Text(verbatim: "")
+        var span = 0
+        for run in attributed.runs {
+            var piece = AttributedString(attributed[run.range])
+            guard run.inlinePresentationIntent?.contains(.code) == true else {
+                result = Text("\(result)\(Text(piece))")
+                continue
+            }
+            span += 1
+            piece.backgroundColor = nil
+            let pad = Text(verbatim: AgentChatCodeSpan.padding)
+                .font(.system(size: AgentChatCodeSpan.paddingFontSize))
+                .customAttribute(AgentChatCodeSpan(id: span, isPadding: true))
+            let code = Text(piece).customAttribute(AgentChatCodeSpan(id: span, isPadding: false))
+            result = Text("\(result)\(pad)\(code)\(pad)")
         }
         return result
     }
@@ -321,5 +377,64 @@ enum AgentChatMarkdown {
         let standardized = (resolved as NSString).standardizingPath
         guard standardized != "/", context.fileExists(standardized) else { return nil }
         return URL(fileURLWithPath: standardized)
+    }
+}
+
+/// Marks one inline code span in a `Text`, its padding included.
+@available(macOS 15, *)
+struct AgentChatCodeSpan: TextAttribute {
+    let id: Int
+    /// The en space either side of the code, inside its fill.
+    let isPadding: Bool
+
+    /// An en space at 8 pt: 4 pt between the fill's edge and the code.
+    static let padding = "\u{2002}"
+    static let paddingFontSize: CGFloat = 8
+    /// How far the fill reaches above and below the code's line box.
+    static let verticalPadding: CGFloat = 1.5
+}
+
+/// Draws each code span's fill as a rounded rectangle behind its text, one
+/// per line the span runs across.
+@available(macOS 15, *)
+struct AgentChatCodeSpanRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            var spans: [Int: (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)] = [:]
+            for run in line {
+                guard let span = run[AgentChatCodeSpan.self] else { continue }
+                let bounds = run.typographicBounds.rect
+                var box = spans[span.id] ?? (.infinity, -.infinity, .infinity, -.infinity)
+                box.minX = min(box.minX, bounds.minX)
+                box.maxX = max(box.maxX, bounds.maxX)
+                if !span.isPadding {
+                    box.minY = min(box.minY, bounds.minY)
+                    box.maxY = max(box.maxY, bounds.maxY)
+                }
+                spans[span.id] = box
+            }
+            for box in spans.values where box.minY.isFinite {
+                let rect = CGRect(x: box.minX, y: box.minY - AgentChatCodeSpan.verticalPadding,
+                                  width: box.maxX - box.minX,
+                                  height: box.maxY - box.minY + AgentChatCodeSpan.verticalPadding * 2)
+                context.fill(
+                    RoundedRectangle(cornerRadius: AgentChatMarkdown.codeCornerRadius, style: .continuous)
+                        .path(in: rect),
+                    with: .color(AgentChatMarkdown.codeBackground))
+            }
+            for run in line { context.draw(run) }
+        }
+    }
+}
+
+extension View {
+    /// Rounded, padded fills behind inline code in the text below. Text with
+    /// no backtick skips the custom renderer, which costs on every redraw.
+    @ViewBuilder func agentChatCodeSpans(_ text: String) -> some View {
+        if text.contains("`"), #available(macOS 15, *) {
+            textRenderer(AgentChatCodeSpanRenderer())
+        } else {
+            self
+        }
     }
 }

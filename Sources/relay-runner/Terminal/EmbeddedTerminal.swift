@@ -574,6 +574,9 @@ final class RelayTerminalView: TerminalView {
     var inputChromeLine: Int?
     var inputChromeMeasure: DispatchWorkItem?
     var reportedHiddenInputRows = 0
+    /// When the grid last changed size. The CLI redraws its input a moment
+    /// after a resize; until then the rows it covered stay hidden.
+    var lastInputChromeResize: Date?
     /// Called when the hidden rows change, so the host clips again.
     var onInputChromeChange: (() -> Void)?
 
@@ -678,6 +681,7 @@ final class RelayTerminalView: TerminalView {
         super.setFrameSize(newSize)
         if promptSelection != nil { clearPromptSelection() }
         updateEdgeFade()
+        if hidesInputChrome { lastInputChromeResize = Date() }
         scheduleInputChromeMeasure()
     }
 
@@ -4345,11 +4349,13 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     @Bindable var session: EmbeddedTerminalSession
     var takesFocus = true
     var hidesInput = false
+    var shown = true
 
     func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
         let host = EmbeddedTerminalHostNSView()
         host.takesFocus = takesFocus
         host.hidesInput = hidesInput
+        host.isHidden = !shown
         host.install(session.hostedView)
         return host
     }
@@ -4358,6 +4364,7 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
         _ = session.presentationRevision
         nsView.takesFocus = takesFocus
         nsView.hidesInput = hidesInput
+        if nsView.isHidden == shown { nsView.isHidden = !shown }
         nsView.install(session.hostedView)
     }
 
@@ -4375,6 +4382,7 @@ struct EmbeddedTerminalTab: View {
     var takesFocus = true
     /// RR-632: true in the chat's split, which shows the terminal's output only.
     var hidesInput = false
+    @Environment(\.agentTerminalShown) private var shown
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4450,7 +4458,8 @@ struct EmbeddedTerminalTab: View {
                 // left; a restart (new presentation revision) swaps in place.
                 if session.presentsTerminal {
                     ZStack {
-                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput)
+                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput,
+                                                      shown: shown)
                             .id(session.presentationRevision)
                     }
                     // Stays mounted, sized, and hidden while the loader stands
@@ -4549,7 +4558,7 @@ struct WorkspaceTerminalPanel: View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
         // and the empty state's Start both open the agent menu.
         let running = appState.sessionRegistry.hasLiveSessions
-        let mode = appState.terminalPanelMode
+        let terminalInsteadOfChat = appState.terminalInsteadOfChat
         let session = appState.embeddedTerminal
         WorkspaceTerminalSurface(
             tabs: running ? appState.pmTabs : [],
@@ -4560,14 +4569,15 @@ struct WorkspaceTerminalPanel: View {
             select: { appState.selectPMTab($0) },
             close: { appState.stopPMTab($0) },
             add: { appState.openPMTab(agent: $0) },
-            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs,
-            mode: mode,
-            setMode: { appState.setTerminalPanelMode($0) }
+            tabStates: appState.agentChat.screen(appState.terminalPanelAgent).tabs
         ) {
-            // RR-556: the terminal stays mounted under the chat, so switching
-            // modes never restarts it or loses its scrollback. RR-632: Chat
-            // shows it beside the chat, output only; Terminal shows it whole.
-            AgentPanelSplit(mode: mode, agentName: appState.terminalPanelAgent.name) {
+            // RR-556: the terminal stays mounted under the chat, so it never
+            // restarts or loses its scrollback. The browser is on the right;
+            // the terminal shows in the chat's place when Settings asks, or on
+            // the right while the agent waits on it (user, 2026-12-15).
+            AgentPanelSplit(live: running, terminalInsteadOfChat: terminalInsteadOfChat,
+                            agentName: appState.terminalPanelAgent.name,
+                            terminalNeeded: appState.agentChat.terminalNeeds[appState.terminalPanelAgent] != nil) {
                 AgentChatPanel(
                     model: appState.agentChat,
                     agent: appState.terminalPanelAgent,
@@ -4578,7 +4588,8 @@ struct WorkspaceTerminalPanel: View {
                     chooseFiles: { appState.chooseChatAttachments(completion: $0) },
                     startAgent: { appState.startChatAgent() },
                     cancelRecording: { appState.cancelChatRecording(for: appState.terminalPanelAgent) },
-                    switchToTerminal: { appState.setTerminalPanelMode(.terminal) },
+                    switchToTerminal: { appState.showTerminalForAnswer() },
+                    openInBrowser: { appState.openInAgentBrowser($0) },
                     provider: appState.config.general.provider
                 )
             } terminal: { hidesInput in
@@ -4595,9 +4606,11 @@ struct WorkspaceTerminalPanel: View {
                                          end: { appState.endSession() },
                                          start: { _ = appState.newSession(agent: $0) })
                     ),
-                    takesFocus: mode == .terminal,
+                    takesFocus: !running || terminalInsteadOfChat,
                     hidesInput: hidesInput
                 )
+            } browser: {
+                AgentBrowserPane()
             }
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)

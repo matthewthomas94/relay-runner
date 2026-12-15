@@ -13,7 +13,7 @@ use std::path::Path;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
-use crate::broker::{self, AUTHORITATIVE_REPLY, ensure_broker_schema, record_intent_events};
+use crate::broker::{self, ensure_broker_schema, record_intent_events};
 use crate::database::{self, LockWait, bind, immediate, placeholders, row_dict, sql_to_json};
 use crate::json::{self, Dict, Value};
 use crate::model::{
@@ -947,27 +947,6 @@ impl IntentInbox {
     /// A later voice turn can steer an active PM turn. Siblings of one source
     /// turn stay ordered, and a completed final still waits for its
     /// authoritative reply effect.
-    fn awaits_source_predecessor(&self, row: &IntentRow) -> Result<bool> {
-        if !self.events_enabled() {
-            return Ok(false);
-        }
-        let reply_deadline = database::now() - UNRECORDED_REPLY_GRACE_SECONDS;
-        Ok(self
-            .connection
-            .query_row(
-                AWAITS_SOURCE_PREDECESSOR,
-                params![
-                    row.command_seq,
-                    row.command_id,
-                    reply_deadline,
-                    AUTHORITATIVE_REPLY
-                ],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    }
-
     /// Atomically leases the oldest deliverable intent into its session's
     /// mailbox: the prompt to `command_path` and the metadata, with its
     /// delivery id, to `metadata_path`. `paths_for` routes an intent to its
@@ -1028,11 +1007,13 @@ impl IntentInbox {
                 if blocked.contains(&owner) {
                     continue;
                 }
-                // Only a session's oldest pending intent is eligible.
+                // Only a session's oldest pending intent is eligible. A later
+                // item of the same spoken message does not wait for the
+                // earlier item's turn: it steers that turn, as any other
+                // voice message does (user, 2026-12-15: a long message
+                // reached the agent one part per turn, and everything said
+                // after it waited minutes behind it).
                 blocked.push(owner);
-                if self.awaits_source_predecessor(&candidate)? {
-                    continue;
-                }
                 let metadata = candidate.metadata()?;
                 let mut paths = (command_path.to_string(), metadata_path.to_string());
                 if let Some(paths_for) = paths_for {
@@ -1527,53 +1508,6 @@ const RECOVER_LEASES: &str = "
                     OR (? = 1 AND state='pending')
                 ";
 
-/// An acknowledged sibling of the same source turn whose turn is still
-/// running, or finished without its authoritative reply.
-/// How long a later item of a voice command waits for an earlier item's
-/// finished turn to record its reply. Some finished turns never record one
-/// (the reply was empty, dropped or already spoken), and the wait must not
-/// hold the session's queue for good.
-const UNRECORDED_REPLY_GRACE_SECONDS: f64 = 30.0;
-
-const AWAITS_SOURCE_PREDECESSOR: &str = "
-            SELECT intents.ordinal
-             FROM intents
-             WHERE intents.state='acked'
-               AND intents.command_seq=?
-               AND intents.command_id=?
-               AND (
-                   EXISTS (
-                       SELECT 1
-                         FROM provider_turns
-                        WHERE provider_turns.intent_id=intents.intent_id
-                          AND provider_turns.command_seq=intents.command_seq
-                          AND provider_turns.command_id=intents.command_id
-                          AND provider_turns.state='active'
-                   )
-                   OR (
-                       EXISTS (
-                           SELECT 1
-                             FROM provider_turns
-                            WHERE provider_turns.intent_id=intents.intent_id
-                              AND provider_turns.command_seq=intents.command_seq
-                              AND provider_turns.command_id=intents.command_id
-                              AND provider_turns.state='completed_final'
-                              AND provider_turns.updated_at > ?
-                       )
-                       AND NOT EXISTS (
-                           SELECT 1
-                             FROM provider_turn_effects
-                            WHERE provider_turn_effects.intent_id=intents.intent_id
-                              AND provider_turn_effects.effect_kind=?
-                              AND provider_turn_effects.state IN ('delivered', 'failed')
-                       )
-                   )
-               )
-             ORDER BY intents.command_seq, intents.within_turn_order,
-                      intents.ordinal
-             LIMIT 1
-            ";
-
 /// `_cancellation_fields`: the scope, the explicit target intents and the
 /// target text of a cancelling command.
 fn cancellation_fields(metadata: &Dict) -> (String, Vec<String>, Option<String>) {
@@ -1795,11 +1729,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // A later item waits for the reply to an earlier item's finished turn,
-    // but not for good when that turn never records one.
+    // A later item of the same spoken message steers the earlier item's
+    // turn: it is delivered while that turn runs and just after it ends.
     #[test]
-    fn a_finished_turn_without_a_recorded_reply_stops_holding_the_next_item() {
-        fn next_after_finished_turn(name: &str, finished_ago: f64) -> Option<Dict> {
+    fn a_later_item_never_waits_for_the_earlier_items_turn() {
+        fn next_after_turn(name: &str, finished_ago: Option<f64>) -> Option<Dict> {
             let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
@@ -1846,22 +1780,22 @@ mod tests {
                 turn.insert(field, value);
             }
             turn.insert("relay_command_seq", 700);
-            let finished = database::now() - finished_ago;
-            broker
-                .activate(&turn, Some(finished - 1.0), "test")
-                .unwrap();
-            assert!(
-                broker
-                    .transition(
-                        &turn,
-                        TurnState::CompletedFinal,
-                        "provider_stop",
-                        "provider_stop",
-                        Some(finished),
-                        None
-                    )
-                    .unwrap()
-            );
+            let now = database::now();
+            broker.activate(&turn, Some(now - 5.0), "test").unwrap();
+            if let Some(finished_ago) = finished_ago {
+                assert!(
+                    broker
+                        .transition(
+                            &turn,
+                            TurnState::CompletedFinal,
+                            "provider_stop",
+                            "provider_stop",
+                            Some(now - finished_ago),
+                            None
+                        )
+                        .unwrap()
+                );
+            }
             let next = inbox
                 .materialize_next(&command_path, &meta_path, "test", None)
                 .unwrap();
@@ -1869,12 +1803,14 @@ mod tests {
             next
         }
 
-        assert!(
-            next_after_finished_turn("reply-pending", 1.0).is_none(),
-            "a just-finished turn's reply may still be on its way"
-        );
-        let released = next_after_finished_turn("reply-never-recorded", 60.0);
-        assert_eq!(released.unwrap().string("intent_id"), "cmd-700:item:2");
+        for (name, finished_ago) in [("turn-running", None), ("turn-just-finished", Some(1.0))] {
+            let next = next_after_turn(name, finished_ago);
+            assert_eq!(
+                next.unwrap().string("intent_id"),
+                "cmd-700:item:2",
+                "{name}"
+            );
+        }
     }
 
     // A session that ended holding a claimed command no longer holds the

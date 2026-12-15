@@ -59,6 +59,15 @@ struct AwarenessSettingsTab: View {
                 }
             }
 
+            SettingsSection("Agents") {
+                SettingsControlRow(
+                    "Use the terminal instead of the chat",
+                    description: "The Agents page shows each agent's terminal in the chat's place. The browser stays on the right."
+                ) {
+                    Toggle("Use the terminal instead of the chat", isOn: $config.terminal_instead_of_chat)
+                }
+            }
+
             SettingsSection("Overlay") {
                 SettingsControlRow("Particle field") {
                     Toggle("Particle field", isOn: $config.screen_glow)

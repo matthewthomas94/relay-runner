@@ -29,10 +29,6 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var add: (SessionAgent) -> Void = { _ in }
     /// RR-634: each agent's status glyph and status line, as on Relay Remote's tabs.
     var tabStates: [SessionAgent: AgentChatScreenState.Tab] = [:]
-    /// RR-556: the selected agent's panel mode, switched from the
-    /// Chat | Terminal toggle on the strip's far right (RR-632).
-    var mode: WorkspaceTerminalMode = .terminal
-    var setMode: (WorkspaceTerminalMode) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -58,7 +54,6 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
                                           isMenuPresented: addMenuRequested, add: add)
                     Spacer(minLength: 0)
-                    WorkspaceModeSwitch(mode: mode, setMode: setMode)
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
                 .padding(.horizontal, WorkspaceTerminalLayout.horizontalPadding)
@@ -136,25 +131,6 @@ struct WorkspaceTerminalOutline: Shape {
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: bounds.maxY), tangent2End: CGPoint(x: bounds.minX, y: bounds.maxY - radius), radius: radius)
         path.closeSubpath()
         return path
-    }
-}
-
-/// RR-556: the toggle on the strip's far right switches the selected agent's
-/// panel between the chat and the terminal. It is the app's standard segmented
-/// toggle, detached from the panel outline (user, 2026-11-29). RR-632: it reads
-/// Chat | Terminal; Chat is the chat beside the live terminal.
-private struct WorkspaceModeSwitch: View {
-    let mode: WorkspaceTerminalMode
-    let setMode: (WorkspaceTerminalMode) -> Void
-
-    var body: some View {
-        SettingsSegmentedPicker(
-            "Panel mode",
-            selection: Binding(get: { mode }, set: setMode),
-            options: WorkspaceTerminalMode.allCases.map { (label: $0.title, value: $0) }
-        )
-        .frame(width: 144)
-        .notchHint("Switch view (⌘J)")
     }
 }
 

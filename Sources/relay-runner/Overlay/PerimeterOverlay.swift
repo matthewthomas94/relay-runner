@@ -50,6 +50,17 @@ final class PerimeterOverlayManager {
     /// Bumped by start and stop, so a stopped manager applies nothing.
     private var observationGeneration = 0
     private var screenObserver: NSObjectProtocol?
+    /// The screens the panels were built for: frame and backing scale.
+    private var builtScreens: [ScreenLayout] = []
+
+    struct ScreenLayout: Equatable {
+        let frame: CGRect
+        let scale: CGFloat
+    }
+
+    static func screenLayout(_ screens: [NSScreen]) -> [ScreenLayout] {
+        screens.map { ScreenLayout(frame: $0.frame, scale: $0.backingScaleFactor) }
+    }
 
     private weak var stateMachine: StateMachine?
 
@@ -68,7 +79,14 @@ final class PerimeterOverlayManager {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.rebuildPanels()
+            guard let self else { return }
+            // The notification also comes when only the Dock or menu bar
+            // changes a screen's visible frame. The panels cover whole
+            // screens, and remaking them held the main thread for up to
+            // 0.7 s, so they are remade only when a screen changed.
+            let screens = Self.screenLayout(NSScreen.screens)
+            guard screens != self.builtScreens else { return }
+            self.rebuildPanels()
         }
 
         observationGeneration += 1
@@ -101,6 +119,7 @@ final class PerimeterOverlayManager {
             panel.orderOut(nil)
         }
         panels.removeAll()
+        builtScreens = []
     }
 
     private func rebuildPanels() {
@@ -112,6 +131,7 @@ final class PerimeterOverlayManager {
         }
         panels.removeAll()
 
+        builtScreens = Self.screenLayout(NSScreen.screens)
         for screen in NSScreen.screens {
             let panel = PerimeterPanel(for: screen)
             // Panel itself stays at full alpha — visibility is controlled

@@ -63,6 +63,8 @@ struct VoiceSessionSpool: Equatable {
     /// RR-556: the completion hook's chat journal for this session
     /// (`rust/relay-rs/src/hook/chat.rs`); a legacy spool has none.
     var chatJournal: String? { isLegacy ? nil : path("relay_chat_events.jsonl") }
+    /// Claude Code's status line input, which its status line command saves.
+    var providerStatus: String? { isLegacy ? nil : path(AgentChatProviderStatus.fileName) }
 
     /// This session's delivery files; the shared surfaces come from `base`.
     func deliveryPaths(sharing base: RelayVoiceCommandDelivery.Paths = .init()) -> RelayVoiceCommandDelivery.Paths {

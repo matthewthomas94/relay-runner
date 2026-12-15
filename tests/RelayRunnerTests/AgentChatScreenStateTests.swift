@@ -24,7 +24,6 @@ final class AgentChatScreenStateTests: XCTestCase {
     private func model(_ link: FakeLink = FakeLink(), at clock: @escaping () -> Date = { Date(timeIntervalSince1970: 2_000) })
         -> AgentChatModel {
         let model = AgentChatModel(store: AgentChatStore(directory: nil),
-                                   modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "rr634-\(UUID())")!),
                                    link: link)
         model.now = clock
         return model
@@ -243,6 +242,81 @@ final class AgentChatScreenStateTests: XCTestCase {
         XCTAssertNil(model.workingSince[.george])
     }
 
+    /// The user, 2026-12-15: "working" went before the agent had finished.
+    /// A turn in the journal keeps the row until its final message, or until
+    /// a provider with no active turn has been quiet a while (an interrupt
+    /// writes no final).
+    func testWorkingLastsUntilTheTurnsFinalMessage() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("working-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl")
+        var clock = Date(timeIntervalSince1970: 6_000)
+        let model = model { clock }
+        func session(active: Bool, output: Date?) -> AgentChatSessionSnapshot {
+            AgentChatSessionSnapshot(agent: .sky, journalPath: journal.path, turnActive: active,
+                                     signals: .init(phase: .running, lastOutputAt: output))
+        }
+        func write(_ lines: [String]) throws {
+            try Data(lines.map { $0 + "\n" }.joined().utf8).write(to: journal)
+        }
+        model.refresh([session(active: false, output: nil)])
+        clock = clock.addingTimeInterval(1)
+        let user = #"{"at":6001,"kind":"user","origin":"relay","relay_command_seq":40,"text":"Fix it"}"#
+        try write([user])
+        model.refresh([session(active: true, output: clock)])
+        XCTAssertTrue(model.isWorking(.sky))
+
+        // The turn store lets go early, but the provider is still drawing.
+        clock = clock.addingTimeInterval(20)
+        model.refresh([session(active: false, output: clock.addingTimeInterval(-1))])
+        XCTAssertTrue(model.isWorking(.sky), "Still working until the final message")
+
+        // The final message ends it.
+        clock = clock.addingTimeInterval(1)
+        try write([user, #"{"at":6022,"kind":"final","text":"Done."}"#])
+        model.refresh([session(active: false, output: clock)])
+        XCTAssertFalse(model.isWorking(.sky))
+
+        // An interrupted turn has no final: a quiet provider has finished.
+        clock = clock.addingTimeInterval(5)
+        try write([user, #"{"at":6022,"kind":"final","text":"Done."}"#,
+                   #"{"at":6027,"kind":"user","origin":"manual","text":"Another"}"#])
+        model.refresh([session(active: false, output: clock)])
+        XCTAssertTrue(model.isWorking(.sky))
+        clock = clock.addingTimeInterval(AgentChatModel.openTurnQuiet + 1)
+        model.refresh([session(active: false, output: clock.addingTimeInterval(-AgentChatModel.openTurnQuiet - 1))])
+        XCTAssertFalse(model.isWorking(.sky))
+    }
+
+    /// One spoken message can reach the agent in parts that share its
+    /// command: each part joins the bubble instead of being dropped.
+    func testLaterPartsOfOneSpokenMessageJoinItsBubble() {
+        var transcript = AgentChatTranscript()
+        let date = Date(timeIntervalSince1970: 8_000)
+        XCTAssertTrue(transcript.apply(.userTurn(text: "It lags. Um yeah, try", source: .voice, commandSeq: 288, date: date)))
+        XCTAssertTrue(transcript.apply(.userTurn(text: "fix the lag as well.", source: .voice, commandSeq: 288, date: date)))
+        XCTAssertFalse(transcript.apply(.userTurn(text: "fix the lag as well.", source: .voice, commandSeq: 288, date: date)),
+                       "the journal read twice")
+        XCTAssertEqual(transcript.messages.map(\.text), ["It lags. Um yeah, try fix the lag as well."])
+        // A message sent from the chat shows its own text, not the file list the agent read.
+        XCTAssertTrue(transcript.apply(.userTurn(text: "Look", source: .chat, commandSeq: 300, date: date)))
+        XCTAssertFalse(transcript.apply(.userTurn(text: "Look\n\nI attached a file.", source: .chat, commandSeq: 300, date: date)))
+        XCTAssertEqual(transcript.messages.last?.text, "Look")
+    }
+
+    func testCompactionShowsInTheChatAsOneRow() throws {
+        let started = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7000,"kind":"compaction","stage":"started","text":"","trigger":"auto"}"#.utf8)))
+        let finished = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7060,"kind":"compaction","stage":"finished","text":""}"#.utf8)))
+        var transcript = AgentChatTranscript()
+        XCTAssertTrue(transcript.apply(started))
+        XCTAssertEqual(transcript.messages.map(\.text), ["Compacting the conversation…"])
+        XCTAssertEqual(transcript.messages.first?.status, .compaction)
+        XCTAssertTrue(transcript.apply(finished))
+        XCTAssertEqual(transcript.messages.map(\.text), ["Compacted the conversation"], "The row says it is done")
+        XCTAssertEqual(AgentChatRow.icon(.compaction), .layers)
+    }
+
     // MARK: Message sources
 
     func testUserMetaNamesWhereEachMessageCameFrom() {
@@ -288,6 +362,36 @@ final class AgentChatScreenStateTests: XCTestCase {
         clock = clock.addingTimeInterval(AgentChatModel.pendingLimit + 1)
         model.updateAgentStates(AgentChatAgentStates())
         XCTAssertTrue(model.feed(.sky).isEmpty)
+    }
+
+    /// The user, 2026-12-15: a voice turn that went straight through also
+    /// stayed below as "Waiting to send". A turn the agent takes clears every
+    /// row spoken before it, not only the oldest.
+    func testATakenVoiceTurnClearsEveryRowSpokenBeforeIt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rr634b-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl").path
+        var clock = Date(timeIntervalSince1970: 5_000)
+        let model = model { clock }
+        let session = AgentChatSessionSnapshot(agent: .sky, journalPath: journal, signals: .init(phase: .running))
+        model.refresh([session])
+
+        model.noteSpoken("One that went elsewhere", to: .sky)
+        clock = clock.addingTimeInterval(3)
+        model.noteSpoken("Why did I get Puck?", to: .sky)
+        clock = clock.addingTimeInterval(1)
+        let line = #"{"at":5003.4,"kind":"user","origin":"relay","relay_command_seq":281,"text":"Why did I get Puck?"}"#
+        try Data((line + "\n").utf8).write(to: URL(fileURLWithPath: journal))
+        model.refresh([session])
+
+        XCTAssertEqual(model.feed(.sky).map(\.text), ["Why did I get Puck?"])
+        XCTAssertEqual(model.feed(.sky).map(\.pending), [nil], "Nothing left waiting")
+
+        // A row spoken after the turn the agent took still waits.
+        clock = clock.addingTimeInterval(5)
+        model.noteSpoken("Still on its way", to: .sky)
+        XCTAssertEqual(model.feed(.sky).last?.pending, true)
     }
 
     // MARK: Beam

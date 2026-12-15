@@ -125,6 +125,23 @@ final class AgentChatMarkdownTests: XCTestCase {
             text.runs.first { $0.inlinePresentationIntent?.contains(.code) == true }?.swiftUI.backgroundColor)
     }
 
+    /// Backticks stand apart in agents' replies and the person's own messages
+    /// alike; a sent message keeps every other character as typed.
+    func testBacktickSpansTakeTheCodeFaceInRepliesAndSentMessages() {
+        let reply = AgentChatMarkdown.inline("run `swift test` now")
+        let replyCode = reply.runs.first { $0.inlinePresentationIntent?.contains(.code) == true }
+        XCTAssertEqual(replyCode?.swiftUI.foregroundColor, AgentChatMarkdown.codeForeground)
+        XCTAssertEqual(replyCode?.swiftUI.backgroundColor, AgentChatMarkdown.codeBackground)
+
+        let sent = AgentChatMarkdown.codeSpans("make *this* use `AgentChatView` and `a_b`, not ` ` or `open")
+        XCTAssertEqual(String(sent.characters), "make *this* use AgentChatView and a_b, not   or `open")
+        let styled = sent.runs.filter { $0.swiftUI.foregroundColor == AgentChatMarkdown.codeForeground }
+            .map { String(sent[$0.range].characters) }
+        XCTAssertEqual(styled, ["AgentChatView", "a_b", " "])
+        XCTAssertNotNil(sent.runs.first { String(sent[$0.range].characters) == "AgentChatView" }?.swiftUI.font)
+        XCTAssertEqual(String(AgentChatMarkdown.codeSpans("no code\nhere").characters), "no code\nhere")
+    }
+
     func testInlineKeepsLineBreaksAndUnfinishedMarkdown() {
         XCTAssertEqual(String(AgentChatMarkdown.inline("one\ntwo").characters), "one\ntwo")
         XCTAssertEqual(String(AgentChatMarkdown.inline("2 * 3 * 4 and a_b_c").characters), "2 * 3 * 4 and a_b_c")

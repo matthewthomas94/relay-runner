@@ -214,15 +214,43 @@ private struct AgentChatToolPulse: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-            let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
-            Circle()
-                .fill(ProgramBoardStyle.secondaryText)
-                .frame(width: 5, height: 5)
-                .opacity(reduceMotion ? 0.8 : 0.35 + 0.65 * (0.5 + 0.5 * cos(phase * 2 * .pi)))
+        AgentChatPulseDot(reduceMotion: reduceMotion)
+            .frame(width: 8, height: 8)
+            .accessibilityLabel("Running")
+    }
+}
+
+/// The pulse runs in Core Animation: a SwiftUI timeline here redrew the whole
+/// Agents window 30 times a second while a call ran (user, 2026-12-15).
+private struct AgentChatPulseDot: NSViewRepresentable {
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        let dot = CALayer()
+        dot.frame = CGRect(x: 1.5, y: 1.5, width: 5, height: 5)
+        dot.cornerRadius = 2.5
+        dot.backgroundColor = NSColor(ProgramBoardStyle.secondaryText).cgColor
+        view.layer?.addSublayer(dot)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let dot = view.layer?.sublayers?.first else { return }
+        dot.removeAnimation(forKey: "pulse")
+        guard !reduceMotion else {
+            dot.opacity = 0.8
+            return
         }
-        .frame(width: 8, height: 8)
-        .accessibilityLabel("Running")
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.35
+        pulse.duration = 0.6
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        dot.add(pulse, forKey: "pulse")
     }
 }
 

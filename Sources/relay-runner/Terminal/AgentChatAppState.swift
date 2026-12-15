@@ -6,40 +6,38 @@ extension AppState {
     /// The agent whose panel the Workspace terminal shows.
     var terminalPanelAgent: SessionAgent { SessionAgent(context: activeContext) }
 
-    /// The selected agent's panel mode. Without a running session the panel
-    /// is the terminal's empty state, which has the Start control.
-    var terminalPanelMode: WorkspaceTerminalMode {
-        sessionRegistry.hasLiveSessions ? agentChat.mode(for: terminalPanelAgent) : .terminal
-    }
+    /// Settings > Interface: the Agents page shows the terminal where the
+    /// chat would be (user, 2026-12-15).
+    var terminalInsteadOfChat: Bool { config.awareness.terminal_instead_of_chat }
 
-    func setTerminalPanelMode(_ mode: WorkspaceTerminalMode) {
-        guard sessionRegistry.hasLiveSessions else { return }
-        agentChat.setMode(mode, for: terminalPanelAgent)
-        focusTerminalPanel()
-    }
-
-    /// Command-J: the chat instead of the terminal, or the reverse.
-    func toggleTerminalMode() {
-        setTerminalPanelMode(terminalPanelMode.toggled)
-    }
-
-    /// Keyboard focus follows the panel's mode: the terminal's prompt, or the
-    /// chat's text box. The terminal never takes the keys by itself while the
-    /// chat shows; RR-632: clicking it in the split still focuses it.
+    /// The chat's text box keeps the keyboard while a session runs; clicking
+    /// the browser still focuses it. With no session, or with the terminal in
+    /// the chat's place, the terminal takes it.
     func focusTerminalPanel() {
-        if terminalPanelMode == .terminal {
-            embeddedTerminal.focus()
-        } else {
+        if sessionRegistry.hasLiveSessions, !terminalInsteadOfChat {
             agentChatFocusRequest += 1
+        } else {
+            embeddedTerminal.focus()
         }
     }
 
     /// RR-632: Command-L puts keyboard focus in the chat box. False, leaving
-    /// the key alone, while the panel shows the terminal and no chat box.
+    /// the key alone, while no session shows a chat box.
     func focusChatBox() -> Bool {
-        guard terminalPanelMode == .chat else { return false }
+        guard sessionRegistry.hasLiveSessions, !terminalInsteadOfChat else { return false }
         agentChatFocusRequest += 1
         return true
+    }
+
+    /// A web page or HTML file from the chat opens in the browser beside it.
+    @MainActor func openInAgentBrowser(_ url: URL) {
+        AgentBrowser.shared.open(url)
+    }
+
+    /// The agent waits on its terminal, which shows on the right until it is
+    /// answered: give it the keys.
+    func showTerminalForAnswer() {
+        embeddedTerminal.focus()
     }
 
     /// Starts the chat's refresh of the live sessions; called once with the overlay.
@@ -101,6 +99,7 @@ extension AppState {
             snapshots[agent] = AgentChatSessionSnapshot(
                 agent: agent,
                 journalPath: spool?.chatJournal,
+                statusPath: live && session.promptStyle == .claude ? spool?.providerStatus : nil,
                 turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
                 signals: signals,
                 promptStyle: live ? session.promptStyle : nil,

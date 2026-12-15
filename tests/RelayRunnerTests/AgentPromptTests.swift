@@ -378,7 +378,6 @@ final class AgentPromptTests: XCTestCase {
 
     private func model(_ link: Link = Link()) -> AgentChatModel {
         AgentChatModel(store: AgentChatStore(directory: nil),
-                       modeStore: WorkspaceTerminalModeStore(defaults: UserDefaults(suiteName: "agent-prompt-tests")!),
                        link: link)
     }
 

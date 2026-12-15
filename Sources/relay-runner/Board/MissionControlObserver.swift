@@ -19,6 +19,11 @@ final class MissionControlObserver {
     /// keep one up all the time, so only a fresh one counts as Mission Control
     /// opening; otherwise the Workspace would close as soon as it opened.
     private var showingAtStart = false
+    /// The window list is read off the main thread: each read waits on the
+    /// window server, and at 4 Hz on the main thread it cost the Workspace
+    /// frames (user, 2026-12-15).
+    private let queue = DispatchQueue(label: "com.relayrunner.mission-control-observer", qos: .utility)
+    private var polling = false
 
     init(
         windowList: @escaping WindowListProvider = {
@@ -39,7 +44,7 @@ final class MissionControlObserver {
         guard timer == nil else { return }
         showingAtStart = Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes())
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-            self?.check()
+            self?.poll()
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -51,7 +56,27 @@ final class MissionControlObserver {
     }
 
     func check() {
-        let showing = Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes())
+        apply(showing: Self.isMissionControlShowing(windows: windowList(), screenSizes: screenSizes()))
+    }
+
+    private func poll() {
+        guard !polling else { return }
+        polling = true
+        let windowList = self.windowList
+        let sizes = screenSizes()
+        queue.async { [weak self] in
+            let showing = Self.isMissionControlShowing(windows: windowList(), screenSizes: sizes)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.polling = false
+                // A read that finishes after stop() changes nothing.
+                guard self.timer != nil else { return }
+                self.apply(showing: showing)
+            }
+        }
+    }
+
+    private func apply(showing: Bool) {
         if showingAtStart {
             if !showing { showingAtStart = false }
             return

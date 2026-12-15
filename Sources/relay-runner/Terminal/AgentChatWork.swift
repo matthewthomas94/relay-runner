@@ -20,6 +20,21 @@ struct AgentChatToolStep: Codable, Equatable, Identifiable {
     var added: Int?
     var removed: Int?
 
+    /// What the agent is doing while this call runs, as the working row
+    /// says it: "Sky is reading files".
+    var activity: String {
+        switch verb {
+        case "Ran": return "running a command"
+        case "Read": return "reading files"
+        case "Edited", "Wrote": return "editing files"
+        case "Searched": return "searching the code"
+        case "Searched the web": return "searching the web"
+        case "Fetched": return "reading a web page"
+        case "Asked": return "working with an agent"
+        default: return "using a tool"
+        }
+    }
+
     var icon: LucideIcon {
         switch verb {
         case "Ran": return .squareTerminal
@@ -67,16 +82,87 @@ struct AgentChatContextUse: Equatable {
     let tokens: Int
     var window: Int?
 
+    /// "337k / 500k context" against the window the provider compacts in, so
+    /// the person can see how close the compaction is.
     var label: String {
         if let window, window > 0 {
-            return "\(min(100, Int((Double(tokens) / Double(window) * 100).rounded())))% context"
+            return "\(Self.short(tokens)) / \(Self.short(window)) context"
         }
-        return "\(Self.short(tokens)) tokens"
+        return "\(Self.short(tokens)) context"
     }
 
     static func short(_ count: Int) -> String {
-        count >= 1_000_000 ? String(format: "%.1fM", Double(count) / 1_000_000)
-            : count >= 1000 ? "\(Int((Double(count) / 1000).rounded()))k" : "\(count)"
+        if count >= 1_000_000 {
+            let millions = Double(count) / 1_000_000
+            return millions == millions.rounded() ? "\(Int(millions))M" : String(format: "%.1fM", millions)
+        }
+        return count >= 1000 ? "\(Int((Double(count) / 1000).rounded()))k" : "\(count)"
+    }
+}
+
+/// What Claude Code gives its status line, as the session's status line
+/// command saves it in the spool (`provider_status.json`): the context
+/// window, and how much of the 5-hour usage limit is used.
+struct AgentChatProviderStatus: Equatable {
+    /// The window the provider compacts in: the auto-compact window when one
+    /// is set, else the model's whole window.
+    var contextWindow: Int?
+    /// Percent of the 5-hour limit used, 0 to 100.
+    var fiveHourUsed: Double?
+    var fiveHourResetsAt: Date?
+
+    static let fileName = "provider_status.json"
+
+    /// `{"auto_compact_window": "500000", "status": {…}}`; a bare status is read too.
+    static func parse(_ data: Data) -> AgentChatProviderStatus? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let status = root["status"] as? [String: Any] ?? root
+        let compactWindow = (root["auto_compact_window"] as? String)
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let modelWindow = ((status["context_window"] as? [String: Any])?["context_window_size"] as? NSNumber)?.intValue
+        var result = AgentChatProviderStatus()
+        result.contextWindow = [compactWindow, modelWindow].compactMap { $0 }.filter { $0 > 0 }.min()
+        if let five = (status["rate_limits"] as? [String: Any])?["five_hour"] as? [String: Any] {
+            result.fiveHourUsed = (five["used_percentage"] as? NSNumber).map { min(100, max(0, $0.doubleValue)) }
+            result.fiveHourResetsAt = (five["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        }
+        return result
+    }
+
+    /// The share used now: none once the limit has reset.
+    func fiveHourUsed(at now: Date) -> Double? {
+        guard let used = fiveHourUsed else { return nil }
+        if let resets = fiveHourResetsAt, resets <= now { return 0 }
+        return used
+    }
+}
+
+/// Reads the status file again only when it changed.
+struct AgentChatProviderStatusReader {
+    private var path: String?
+    private var modified: Date?
+    private var size: Int?
+    private(set) var status: AgentChatProviderStatus?
+
+    mutating func read(_ path: String?) -> AgentChatProviderStatus? {
+        guard let path else {
+            self = AgentChatProviderStatusReader()
+            return nil
+        }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        let modified = attributes?[.modificationDate] as? Date
+        let size = (attributes?[.size] as? NSNumber)?.intValue
+        guard path != self.path || modified != self.modified || size != self.size else { return status }
+        self.path = path
+        self.modified = modified
+        self.size = size
+        if attributes != nil, let data = FileManager.default.contents(atPath: path),
+           let parsed = AgentChatProviderStatus.parse(data) {
+            status = parsed
+        } else if attributes == nil {
+            status = nil
+        }
+        return status
     }
 }
 
