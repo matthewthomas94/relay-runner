@@ -566,6 +566,18 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(starts(), 2)
     }
 
+    // MARK: - Jump to latest
+
+    /// Scrolled more than 48 pt up from the newest message, as on the Mac,
+    /// the chat shows "Jump to latest"; resting at the bottom it does not.
+    func testJumpToLatestShowsOnceScrolledUpFromTheNewestMessage() {
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: 0))
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: -20), "the bottom's bounce")
+        XCTAssertFalse(AgentChatFeed.isAway(fromBottom: 48))
+        XCTAssertTrue(AgentChatFeed.isAway(fromBottom: 49))
+        XCTAssertTrue(AgentChatFeed.isAway(fromBottom: 2_000))
+    }
+
     // MARK: - Entrances (RR-589)
 
     /// The rows that rise in between two feeds. The feed animates on
