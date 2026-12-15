@@ -434,7 +434,7 @@ struct AgentChatPanel: View {
 
     private var commandMatches: [AgentChatCommand] {
         guard let commandQuery else { return [] }
-        return AgentChatCommandCatalog.matches(commandQuery, in: commands.all)
+        return AgentChatCommandCatalog.matches(commandQuery, in: commands.candidates(for: commandQuery))
     }
 
     /// The list over the box while a command is being typed.
@@ -509,11 +509,15 @@ struct AgentChatPanel: View {
     }
 
     private func loadCommandsIfNeeded() {
-        guard AgentChatCommandQuery(draft: draft, provider: provider) != nil else {
+        guard let query = AgentChatCommandQuery(draft: draft, provider: provider) else {
             commands.selected = 0
             return
         }
-        commands.loadIfStale(provider: provider, workingDirectory: workingDirectory)
+        if query.trigger == "@" {
+            commands.loadFilesIfStale(workingDirectory: workingDirectory)
+        } else {
+            commands.loadIfStale(provider: provider, workingDirectory: workingDirectory)
+        }
     }
 
     /// RR-634: the playback control's action for its face.

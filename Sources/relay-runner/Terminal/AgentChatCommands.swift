@@ -4,9 +4,9 @@ import Foundation
 /// the user types `/` (both CLIs) or `$` (Codex skills), the way the TUI's
 /// own menus do (user, 2026-12-15).
 struct AgentChatCommand: Equatable, Identifiable {
-    enum Kind: Equatable { case builtIn, command, skill }
+    enum Kind: Equatable { case builtIn, command, skill, file }
 
-    /// `/` or `$`.
+    /// `/` or `$`, or `@` for a file or folder.
     let trigger: Character
     /// The name after the trigger, such as `compact` or `figma:figma-use`.
     let name: String
@@ -18,7 +18,8 @@ struct AgentChatCommand: Equatable, Identifiable {
 }
 
 /// The word being typed that names a command: `/` only as the message's
-/// first word, as both CLIs read it; `$` as any word, for a Codex skill.
+/// first word, as both CLIs read it; `$` as any word, for a Codex skill;
+/// `@` as any word, for a file both CLIs attach.
 struct AgentChatCommandQuery: Equatable {
     let trigger: Character
     let prefix: String
@@ -34,6 +35,8 @@ struct AgentChatCommandQuery: Equatable {
             guard wordStart == draft.startIndex else { return nil }
         case "$":
             guard provider == .codex else { return nil }
+        case "@":
+            break
         default:
             return nil
         }
@@ -82,16 +85,87 @@ enum AgentChatCommandCatalog {
     }
 
     /// Those whose name starts with the prefix, then those containing it.
+    /// For a file the name is its last path part, so `@chat` finds
+    /// `Sources/AgentChat.swift` first, then any path containing it.
     static func matches(_ query: AgentChatCommandQuery, in commands: [AgentChatCommand],
                         limit: Int = 8) -> [AgentChatCommand] {
         let prefix = query.prefix.lowercased()
         let candidates = commands.filter { $0.trigger == query.trigger }
         guard !prefix.isEmpty else { return Array(candidates.prefix(limit)) }
+        if query.trigger == "@" {
+            let leaf = { (file: AgentChatCommand) in
+                (file.name.hasSuffix("/") ? String(file.name.dropLast()) : file.name)
+                    .split(separator: "/").last.map { $0.lowercased() } ?? ""
+            }
+            let starting = candidates.filter { $0.name.lowercased().hasPrefix(prefix) || leaf($0).hasPrefix(prefix) }
+            var seen = Set(starting.map(\.id))
+            var found = Array(starting.prefix(limit))
+            for file in candidates where found.count < limit && !seen.contains(file.id)
+            && file.name.lowercased().contains(prefix) {
+                seen.insert(file.id)
+                found.append(file)
+            }
+            return found
+        }
         let starting = candidates.filter { $0.name.lowercased().hasPrefix(prefix) }
         let containing = candidates.filter {
             !$0.name.lowercased().hasPrefix(prefix) && $0.name.lowercased().contains(prefix)
         }
         return Array((starting + containing).prefix(limit))
+    }
+
+    /// The project's files and folders for `@`, as paths from
+    /// `workingDirectory`: git's tracked and untracked-but-not-ignored files
+    /// in a repository, else a walk that skips hidden folders. Folders end
+    /// in `/`, as the TUI lists them. At most `limit` files are read.
+    static func files(in workingDirectory: String?, limit: Int = 20_000) -> [AgentChatCommand] {
+        guard let workingDirectory else { return [] }
+        let root = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+        let paths = Array((gitFiles(in: root) ?? walkedFiles(in: root, limit: limit)).prefix(limit))
+        var folders = Set<String>()
+        for path in paths {
+            var parts = path.split(separator: "/").dropLast()
+            while !parts.isEmpty {
+                guard folders.insert(parts.joined(separator: "/") + "/").inserted else { break }
+                parts = parts.dropLast()
+            }
+        }
+        // Shallow paths first, so an empty `@` starts at the top of the project.
+        let depth = { (path: String) in path.dropLast(path.hasSuffix("/") ? 1 : 0).filter { $0 == "/" }.count }
+        let all = (folders + paths).map { (path: $0, depth: depth($0)) }.sorted {
+            $0.depth != $1.depth ? $0.depth < $1.depth : $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
+        return all.map { AgentChatCommand(trigger: "@", name: $0.path, detail: "", kind: .file) }
+    }
+
+    private static func gitFiles(in root: URL) -> [String]? {
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", root.path, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+        let output = Pipe()
+        git.standardOutput = output
+        git.standardError = FileHandle.nullDevice
+        do { try git.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        git.waitUntilExit()
+        guard git.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self).split(separator: "\0").map(String.init)
+    }
+
+    private static func walkedFiles(in root: URL, limit: Int) -> [String] {
+        guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                                                        options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        let base = root.standardizedFileURL.path + "/"
+        var found: [String] = []
+        for case let url as URL in walk {
+            if url.lastPathComponent == "node_modules" { walk.skipDescendants(); continue }
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(base) else { continue }
+            found.append(String(path.dropFirst(base.count)))
+            if found.count >= limit { break }
+        }
+        return found
     }
 
     // MARK: Reading
@@ -245,8 +319,11 @@ enum AgentChatCommandCatalog {
 /// read the folders on every key, and the list's highlighted row.
 struct AgentChatCommandList {
     private(set) var all: [AgentChatCommand] = []
+    /// The project's files, read only once `@` is typed.
+    private(set) var files: [AgentChatCommand] = []
     var selected = 0
     private var loaded: (key: String, at: Date)?
+    private var filesLoaded: (key: String, at: Date)?
     /// The draft Escape closed the list on; it stays closed until the draft changes.
     private var dismissedDraft: String?
 
@@ -258,6 +335,18 @@ struct AgentChatCommandList {
         if let loaded, loaded.key == key, now.timeIntervalSince(loaded.at) < Self.freshFor { return }
         all = AgentChatCommandCatalog.commands(provider: provider, workingDirectory: workingDirectory)
         loaded = (key, now)
+    }
+
+    mutating func loadFilesIfStale(workingDirectory: String?, now: Date = Date()) {
+        let key = workingDirectory ?? ""
+        if let filesLoaded, filesLoaded.key == key, now.timeIntervalSince(filesLoaded.at) < Self.freshFor { return }
+        files = AgentChatCommandCatalog.files(in: workingDirectory)
+        filesLoaded = (key, now)
+    }
+
+    /// What the list offers for `query`.
+    func candidates(for query: AgentChatCommandQuery) -> [AgentChatCommand] {
+        query.trigger == "@" ? files : all
     }
 
     func isDismissed(_ draft: String) -> Bool { dismissedDraft == draft }

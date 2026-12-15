@@ -143,4 +143,45 @@ final class AgentChatCommandsTests: XCTestCase {
                      "output above no box is not the status line")
         XCTAssertEqual(AgentChatPermissionMode.cycleKeys, [27, 91, 90], "Shift-Tab")
     }
+
+    // MARK: Files
+
+    func testAtListsTheProjectsFilesAndFoldersInEitherCLI() throws {
+        try write("x", to: "project/README.md")
+        try write("x", to: "project/Sources/Chat/AgentChatView.swift")
+        try write("x", to: "project/Sources/Chat/AgentChatModel.swift")
+        try write("x", to: "project/node_modules/left-pad/index.js")
+        let files = AgentChatCommandCatalog.files(in: project.path)
+        let names = files.map(\.name)
+        XCTAssertTrue(files.allSatisfy { $0.trigger == "@" && $0.kind == .file })
+        XCTAssertEqual(Array(names.prefix(2)), ["README.md", "Sources/"], "the top of the project first")
+        XCTAssertTrue(names.contains("Sources/Chat/"))
+        XCTAssertTrue(names.contains("Sources/Chat/AgentChatView.swift"))
+        XCTAssertFalse(names.contains { $0.contains("node_modules") || $0.hasPrefix(".claude") })
+
+        for provider in [GeneralConfig.AgentProvider.claude, .codex] {
+            let query = try XCTUnwrap(AgentChatCommandQuery(draft: "look at @chatv", provider: provider))
+            XCTAssertEqual(AgentChatCommandCatalog.matches(query, in: files).map(\.name), ["Sources/Chat/AgentChatView.swift"])
+            XCTAssertEqual(query.complete("look at @chatv", with: files.first { $0.name.hasSuffix("View.swift") }!),
+                           "look at @Sources/Chat/AgentChatView.swift ")
+        }
+        let folder = try XCTUnwrap(AgentChatCommandQuery(draft: "@chat", provider: .claude))
+        XCTAssertEqual(AgentChatCommandCatalog.matches(folder, in: files).first?.name, "Sources/Chat/",
+                       "a folder named by its last part comes first")
+        XCTAssertNil(AgentChatCommandQuery(draft: "mail me@example.com", provider: .claude), "@ inside a word")
+    }
+
+    func testInARepositoryGitsIgnoredFilesStayOut() throws {
+        try write("build/\n", to: "project/.gitignore")
+        try write("x", to: "project/main.swift")
+        try write("x", to: "project/build/main.o")
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", project.path, "init", "-q"]
+        try git.run()
+        git.waitUntilExit()
+        let names = AgentChatCommandCatalog.files(in: project.path).map(\.name)
+        XCTAssertTrue(names.contains("main.swift"), "untracked but not ignored")
+        XCTAssertFalse(names.contains { $0.hasPrefix("build") })
+    }
 }
