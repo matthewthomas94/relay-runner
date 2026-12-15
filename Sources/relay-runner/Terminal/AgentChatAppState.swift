@@ -105,10 +105,20 @@ extension AppState {
                 signals: signals,
                 promptStyle: live ? session.promptStyle : nil,
                 screen: readsScreen ? screen : nil,
-                permissionMode: readsMode ? screen.flatMap(AgentChatPermissionMode.parse) : nil
+                permissionMode: readsMode ? screen.flatMap(AgentChatPermissionMode.parse) : nil,
+                bindingPath: spool.flatMap { nativeBindingPath(spoolFile: $0.providerSessionID) }
             )
         }
         return SessionAgent.allCases.compactMap { snapshots[$0] }
+    }
+}
+
+extension AppState {
+    /// The native binding of the session whose transport id the spool file holds.
+    func nativeBindingPath(spoolFile: String) -> String? {
+        guard let id = (try? String(contentsOfFile: spoolFile, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        return nativeBindingPath(transportSessionID: id)
     }
 }
 

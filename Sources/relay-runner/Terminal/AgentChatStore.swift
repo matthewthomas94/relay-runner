@@ -77,6 +77,9 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
     /// The images and GIFs sent with a message of the user's, shown as
     /// previews like the ones agents send.
     var sentImages: [AgentChatMedia]?
+    /// The agent's tool calls in a row of its turn, as one row that grows
+    /// while it works. Such a row is a status row with no `status`.
+    var tools: [AgentChatToolStep]?
 
     /// RR-634: the meta line under a message of the user's: where it came
     /// from and when, or "Waiting to send" until its agent takes it.

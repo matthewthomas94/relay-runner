@@ -397,9 +397,36 @@ struct AgentChatPanel: View {
 
     // MARK: Mode
 
-    /// Claude Code's permission mode when it is not the default, as the TUI
-    /// shows it under its box; a click, or Shift-Tab in the box, steps it.
+    /// The agent's to-do list while something on it is left, then Claude
+    /// Code's permission mode when it is not the default, as the TUI shows it
+    /// under its box (a click, or Shift-Tab in the box, steps it), and how
+    /// much context the conversation fills.
     private var modeLine: some View {
+        VStack(spacing: 8) {
+            if let list = model.todos[agent], list.isOpen {
+                AgentChatTodoCard(items: list.items)
+                    .transition(.relayElement)
+            }
+            modeRow
+        }
+        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+        .padding(.top, hasModeLine ? 10 : 0)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.permissionModes[agent])
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.todos[agent])
+    }
+
+    private var hasModeLine: Bool {
+        model.permissionModes[agent] != nil || model.contextUse[agent] != nil || model.todos[agent]?.isOpen == true
+    }
+
+    @ViewBuilder
+    private var modeRow: some View {
+        if model.permissionModes[agent] != nil || model.contextUse[agent] != nil {
+            modeButtons
+        }
+    }
+
+    private var modeButtons: some View {
         HStack {
             if let mode = model.permissionModes[agent], provider == .claude {
                 Button { model.cycleMode(agent) } label: {
@@ -419,10 +446,17 @@ struct AgentChatPanel: View {
                 .transition(.relayElement)
             }
             Spacer(minLength: 0)
+            if let use = model.contextUse[agent] {
+                RelaySwap(use.label, style: .text, alignment: .trailing) {
+                    Text($0)
+                        .font(AppTypography.font(.caption))
+                        .foregroundStyle(ProgramBoardStyle.mutedText)
+                }
+                .notchHint("Context used by this conversation")
+                .accessibilityLabel("Context used: \(use.label)")
+            }
         }
-        .frame(maxWidth: AgentChatLayout.columnMaxWidth)
-        .padding(.top, model.permissionModes[agent] == nil ? 0 : 10)
-        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: model.permissionModes[agent])
+        .frame(height: 24)
     }
 
     // MARK: Commands
@@ -630,7 +664,12 @@ struct AgentChatRow: View, Equatable {
         switch message.role {
         case .user: user
         case .agent: agent
-        case .status: status
+        case .status:
+            if let tools = message.tools {
+                AgentChatToolRow(steps: tools, workingDirectory: workingDirectory)
+            } else {
+                status
+            }
         }
     }
 
