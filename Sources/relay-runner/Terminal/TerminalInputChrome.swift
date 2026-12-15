@@ -42,9 +42,14 @@ enum RelayInputChrome {
 
         switch style {
         case .claude:
-            // A label may sit inside a rule, so most of the row is enough.
+            // A label may sit inside a rule: a row that is mostly `─`, or one
+            // that runs `─` from edge to edge around a label, as Claude Code
+            // names the session in the box's top rule (user, 2026-12-15: in
+            // a narrow pane the label took most of the rule, and the box showed).
             func isRule(_ row: Int) -> Bool {
-                character(0, row) == "─" && (0..<cols).filter { character($0, row) == "─" }.count * 2 >= cols
+                guard character(0, row) == "─" else { return false }
+                return character(cols - 1, row) == "─"
+                    || (0..<cols).filter { character($0, row) == "─" }.count * 2 >= cols
             }
             func closes(_ top: Int) -> Bool {
                 var row = top + 2

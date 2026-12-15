@@ -100,6 +100,21 @@ final class AgentPanelSplitTests: XCTestCase {
         }
     }
 
+    func testClaudesPromptIsHiddenWhenALabelFillsMostOfItsTopRule() {
+        let terminal = Self.terminal(height: 400, style: .claude)
+        let cols = terminal.getTerminal().cols
+        let label = " Relay intent qualification and a long session name "
+        XCTAssertGreaterThan(label.count * 2, cols, "The label takes most of the rule")
+        terminal.feed(text: Self.claudeScreen(cols: cols, outputLines: 6, label: label))
+        terminal.measureInputChrome()
+        let rows = terminal.getTerminal().rows
+        let hidden = terminal.hiddenInputRows
+        XCTAssertGreaterThan(hidden, 0)
+        let cut = ((rows - hidden)..<rows).map { Self.text(terminal, row: $0) }
+        XCTAssertTrue(cut.first?.contains("Relay intent qualification") == true, "\(cut)")
+        XCTAssertTrue(cut.contains { $0.hasPrefix("❯") })
+    }
+
     func testCodexsComposerAndFooterAreHiddenAtTwoHeights() {
         for height: CGFloat in [620, 300] {
             let terminal = Self.terminal(height: height, style: .codex)
@@ -197,12 +212,14 @@ final class AgentPanelSplitTests: XCTestCase {
 
     /// Claude Code's screen: output, the working line, then its input box
     /// framed by rules and the status line under it.
-    static func claudeScreen(cols: Int, outputLines: Int) -> String {
+    static func claudeScreen(cols: Int, outputLines: Int, label: String? = nil) -> String {
         let rule = String(repeating: "─", count: cols)
+        // Claude Code names the session near the right end of the top rule.
+        let top = label.map { String(repeating: "─", count: max(1, cols - $0.count - 1)) + $0 + "─" } ?? rule
         var text = "> Nice. Start all four agents when the app opens, too.\r\n\r\n"
         for line in 0..<outputLines { text += "● Step \(line + 1): read the app's start-up path.\r\n" }
         text += "\r\n\u{1B}[38;5;208m· Percolating… (1m 12s · ↓ 4.1k tokens)\u{1B}[0m\r\n\r\n"
-        text += "\(rule)\r\n❯ \r\n\(rule)\r\n"
+        text += "\(top)\r\n❯ \r\n\(rule)\r\n"
         text += "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
         return text
     }
