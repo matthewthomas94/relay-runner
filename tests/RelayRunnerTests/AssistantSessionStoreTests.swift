@@ -453,6 +453,21 @@ final class AssistantSessionStoreTests: XCTestCase {
         XCTAssertEqual(AssistantSessionStore.publicEntries(data: Data(claude.utf8), contextID: "general", nativeID: UUID().uuidString, provider: "claude").map(\.text), ["Public reply"])
     }
 
+    func testHistoryKeepsOnlyTheNewestEntriesOfEachContext() throws {
+        let limit = AssistantSessionStore.historyPerContext
+        let entries = (0..<(limit + 30)).flatMap { index in
+            ["general", "project:a"].map { context in
+                AssistantConversationEntry(id: "\(context)-\(index)", contextID: context, role: .user,
+                                           text: "\(index)", createdAt: Date(timeIntervalSince1970: Double(index)))
+            }
+        } + [AssistantConversationEntry(id: "quiet", contextID: "project:b", role: .user, text: "only", createdAt: Date())]
+        let kept = AssistantSessionStore.recent(entries)
+        XCTAssertEqual(kept.filter { $0.contextID == "general" }.map(\.text), (30..<(limit + 30)).map(String.init))
+        XCTAssertEqual(kept.filter { $0.contextID == "project:a" }.count, limit)
+        XCTAssertEqual(kept.filter { $0.contextID == "project:b" }.map(\.id), ["quiet"])
+        XCTAssertEqual(kept.map(\.id), entries.filter { kept.map(\.id).contains($0.id) }.map(\.id), "Order is kept")
+    }
+
     func testStreamingHistoryRetainsMessagesBeforeLargeToolsAndImportsEachTurnOnce() throws {
         let home = try temporaryDirectory(), store = AssistantSessionStore(directory: home.appendingPathComponent("state"))
         let native = UUID().uuidString.lowercased(), transport = UUID().uuidString.lowercased()

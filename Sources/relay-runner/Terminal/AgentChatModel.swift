@@ -35,8 +35,17 @@ struct AgentChatTranscript: Equatable {
     mutating func apply(_ event: AgentChatEvent) -> Bool {
         switch event {
         case .userTurn(let text, let source, let seq, let date):
-            // Already shown: sent from this chat, or the journal read twice.
-            if let seq, messages.contains(where: { $0.role == .user && $0.commandSeq == seq }) { return false }
+            if let seq, let index = messages.lastIndex(where: { $0.role == .user && $0.commandSeq == seq }) {
+                // Already shown: sent from this chat, or the journal read twice.
+                if messages[index].text.contains(text) || source != .voice || messages[index].source != .voice {
+                    return false
+                }
+                // A later part of the same spoken message joins its bubble;
+                // it was dropped (user, 2026-12-15: "parts of my chat are
+                // getting dropped").
+                messages[index].text += " " + text
+                return true
+            }
             let user = AgentChatMessage(role: .user, text: text, date: date, source: source, commandSeq: seq)
             // The acknowledgement can be spoken before the provider takes the
             // turn: the turn's message goes above it.

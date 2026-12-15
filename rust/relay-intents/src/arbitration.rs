@@ -377,14 +377,38 @@ fn third_party_clause(before: &str) -> bool {
     search(&THIRD_PARTY_SUBJECT, sentence)
 }
 
+/// Whether `before` ends in a verb that takes "and" for "to": "try and fix
+/// it" is one request, "try to fix it" (user, 2026-12-15: a message split
+/// there reached the agent ending "… really try").
+fn and_means_to(before: &str) -> bool {
+    let last = before
+        .trim_end_matches([' ', ','])
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '\'')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(last.as_str(), "try" | "go" | "come" | "sure")
+}
+
 /// `ITEM_BOUNDARY` splits, except at "and/then/but + verb" inside a clause
-/// whose subject is a third party: "unless they go in and click …" describes.
+/// whose subject is a third party: "unless they go in and click …" describes,
+/// and at "try and <verb>", which is one request.
 fn item_clauses(text: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut last = 0;
     for found in ITEM_BOUNDARY.find_iter(text).map_while(Result::ok) {
         let conjunction = found.as_str().chars().any(char::is_alphabetic);
         if conjunction && third_party_clause(&text[last..found.start()]) {
+            continue;
+        }
+        if conjunction
+            && found
+                .as_str()
+                .trim_start()
+                .to_lowercase()
+                .starts_with("and")
+            && and_means_to(&text[last..found.start()])
+        {
             continue;
         }
         pieces.push(&text[last..found.start()]);
@@ -824,6 +848,26 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn try_and_fix_is_one_request() {
+        let texts: Vec<String> = items(
+            "It doesn't push from the bottom anymore. Um yeah, try and fix the lag as well. \
+             And I want you to really try and fix the lag, like really",
+        )
+        .into_iter()
+        .map(|item| item.0)
+        .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "It doesn't push from the bottom anymore. Um yeah, try and fix the lag as well. \
+                  And I want you to really try and fix the lag, like really"
+            ]
+        );
+        // "and" still separates two requests.
+        assert_eq!(items("fix the login bug and update the readme").len(), 2);
     }
 
     #[test]

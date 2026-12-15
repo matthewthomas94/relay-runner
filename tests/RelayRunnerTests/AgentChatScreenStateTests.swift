@@ -289,6 +289,22 @@ final class AgentChatScreenStateTests: XCTestCase {
         XCTAssertFalse(model.isWorking(.sky))
     }
 
+    /// One spoken message can reach the agent in parts that share its
+    /// command: each part joins the bubble instead of being dropped.
+    func testLaterPartsOfOneSpokenMessageJoinItsBubble() {
+        var transcript = AgentChatTranscript()
+        let date = Date(timeIntervalSince1970: 8_000)
+        XCTAssertTrue(transcript.apply(.userTurn(text: "It lags. Um yeah, try", source: .voice, commandSeq: 288, date: date)))
+        XCTAssertTrue(transcript.apply(.userTurn(text: "fix the lag as well.", source: .voice, commandSeq: 288, date: date)))
+        XCTAssertFalse(transcript.apply(.userTurn(text: "fix the lag as well.", source: .voice, commandSeq: 288, date: date)),
+                       "the journal read twice")
+        XCTAssertEqual(transcript.messages.map(\.text), ["It lags. Um yeah, try fix the lag as well."])
+        // A message sent from the chat shows its own text, not the file list the agent read.
+        XCTAssertTrue(transcript.apply(.userTurn(text: "Look", source: .chat, commandSeq: 300, date: date)))
+        XCTAssertFalse(transcript.apply(.userTurn(text: "Look\n\nI attached a file.", source: .chat, commandSeq: 300, date: date)))
+        XCTAssertEqual(transcript.messages.last?.text, "Look")
+    }
+
     func testCompactionShowsInTheChatAsOneRow() throws {
         let started = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7000,"kind":"compaction","stage":"started","text":"","trigger":"auto"}"#.utf8)))
         let finished = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7060,"kind":"compaction","stage":"finished","text":""}"#.utf8)))

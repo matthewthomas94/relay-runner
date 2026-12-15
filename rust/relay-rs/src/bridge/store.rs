@@ -494,7 +494,13 @@ pub fn write_bridge_pid_file() {
 pub fn lock_bridge_start() -> Option<fs::File> {
     use std::os::fd::AsRawFd;
     let path = format!("{}.lock", settings().bridge_pid_file);
-    let file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path).ok()?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .ok()?;
     // SAFETY: flock on a descriptor this function owns.
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
 }
@@ -684,7 +690,10 @@ mod start_tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let (_dir, path) = pid_file(other.id());
         super::stop_bridge_named_in(&path);
-        assert!(other.try_wait().expect("try_wait").is_none(), "still running");
+        assert!(
+            other.try_wait().expect("try_wait").is_none(),
+            "still running"
+        );
         let _ = other.kill();
         let _ = other.wait();
     }
@@ -704,7 +713,9 @@ mod start_tests {
                         .as_nanos()
                 ));
                 std::fs::create_dir_all(&path).unwrap();
-                Dir { path: path.to_string_lossy().into_owned() }
+                Dir {
+                    path: path.to_string_lossy().into_owned(),
+                }
             }
         }
         impl Drop for Dir {

@@ -143,7 +143,7 @@ final class AssistantSessionStore {
             do {
                 document = try JSONDecoder().decode(Document.self, from: Data(contentsOf: url))
                 guard document.schemaVersion == 1 else { throw CocoaError(.fileReadCorruptFile) }
-                document.history = document.history.map(Self.sanitizedEntry)
+                document.history = Self.recent(document.history.map(Self.sanitizedEntry))
                 for key in document.continuations?.keys.map({ $0 }) ?? [] {
                     if document.continuations?[key]?.state == .queued || document.continuations?[key]?.state == .submitting {
                         document.continuations?[key]?.state = .recoveryRequired
@@ -166,6 +166,22 @@ final class AssistantSessionStore {
         document.bindings.values.compactMap(\.managedProcess)
     }
     func binding(for context: AssistantSessionContext) -> Binding? { document.bindings[context.id] }
+    /// Entries kept per context. Only the last few are ever read (the public
+    /// handoff takes six); an unbounded history grew to megabytes that were
+    /// re-encoded on every save.
+    static let historyPerContext = 50
+
+    /// The newest `historyPerContext` entries of each context, in order.
+    static func recent(_ history: [AssistantConversationEntry]) -> [AssistantConversationEntry] {
+        var counts: [String: Int] = [:]
+        var kept: [AssistantConversationEntry] = []
+        for entry in history.reversed() {
+            counts[entry.contextID, default: 0] += 1
+            if counts[entry.contextID]! <= historyPerContext { kept.append(entry) }
+        }
+        return kept.reversed()
+    }
+
     func history(for context: AssistantSessionContext) -> [AssistantConversationEntry] {
         document.history.filter { $0.contextID == context.id }
     }
@@ -456,6 +472,13 @@ final class AssistantSessionStore {
         let known = Set(document.history.map(\.id))
         let additions = entries.filter { !known.contains($0.id) }
         guard !additions.isEmpty || binding.transcriptOffset != offset else { return }
+        // Tool output moves the cursor every poll. Saving the whole document
+        // for that alone stalled the main thread; the cursor is saved with the
+        // next real change, and a re-read after a crash is deduplicated by id.
+        guard !additions.isEmpty else {
+            document.bindings[context.id]?.transcriptOffset = offset
+            return
+        }
         try update { document in
             document.history.append(contentsOf: additions)
             document.bindings[context.id]?.transcriptOffset = offset
@@ -564,6 +587,7 @@ final class AssistantSessionStore {
         if loadError != nil { throw CocoaError(.fileReadCorruptFile) }
         var next = document
         mutation(&next)
+        next.history = Self.recent(next.history)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("conversation-v1.json")

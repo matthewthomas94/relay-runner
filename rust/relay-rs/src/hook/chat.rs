@@ -156,7 +156,11 @@ pub fn record_compaction(event: &Event, name: &str) {
     if event.settings.chat_journal_path.is_empty() {
         return;
     }
-    let stage = if name == "PreCompact" { "started" } else { "finished" };
+    let stage = if name == "PreCompact" {
+        "started"
+    } else {
+        "finished"
+    };
     let mut record = entry(event, "compaction", "");
     record.insert("stage", stage);
     let trigger = event.payload.text("trigger");
@@ -172,7 +176,8 @@ mod tests {
 
     #[test]
     fn compaction_is_journaled_for_the_chat() {
-        let dir = std::env::temp_dir().join(format!("relay-chat-compaction-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("relay-chat-compaction-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let mut settings = super::super::Settings::from_environment();
         settings.chat_journal_path = journal_path(dir.to_str().unwrap());
