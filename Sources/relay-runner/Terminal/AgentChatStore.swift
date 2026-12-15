@@ -52,6 +52,8 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
         case denied
         /// RR-636: a question the person answered.
         case answered
+        /// The provider is compacting its context, or has compacted it.
+        case compaction
     }
 
     var id = UUID()

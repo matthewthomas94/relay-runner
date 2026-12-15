@@ -242,6 +242,65 @@ final class AgentChatScreenStateTests: XCTestCase {
         XCTAssertNil(model.workingSince[.george])
     }
 
+    /// The user, 2026-12-15: "working" went before the agent had finished.
+    /// A turn in the journal keeps the row until its final message, or until
+    /// a provider with no active turn has been quiet a while (an interrupt
+    /// writes no final).
+    func testWorkingLastsUntilTheTurnsFinalMessage() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("working-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl")
+        var clock = Date(timeIntervalSince1970: 6_000)
+        let model = model { clock }
+        func session(active: Bool, output: Date?) -> AgentChatSessionSnapshot {
+            AgentChatSessionSnapshot(agent: .sky, journalPath: journal.path, turnActive: active,
+                                     signals: .init(phase: .running, lastOutputAt: output))
+        }
+        func write(_ lines: [String]) throws {
+            try Data(lines.map { $0 + "\n" }.joined().utf8).write(to: journal)
+        }
+        model.refresh([session(active: false, output: nil)])
+        clock = clock.addingTimeInterval(1)
+        let user = #"{"at":6001,"kind":"user","origin":"relay","relay_command_seq":40,"text":"Fix it"}"#
+        try write([user])
+        model.refresh([session(active: true, output: clock)])
+        XCTAssertTrue(model.isWorking(.sky))
+
+        // The turn store lets go early, but the provider is still drawing.
+        clock = clock.addingTimeInterval(20)
+        model.refresh([session(active: false, output: clock.addingTimeInterval(-1))])
+        XCTAssertTrue(model.isWorking(.sky), "Still working until the final message")
+
+        // The final message ends it.
+        clock = clock.addingTimeInterval(1)
+        try write([user, #"{"at":6022,"kind":"final","text":"Done."}"#])
+        model.refresh([session(active: false, output: clock)])
+        XCTAssertFalse(model.isWorking(.sky))
+
+        // An interrupted turn has no final: a quiet provider has finished.
+        clock = clock.addingTimeInterval(5)
+        try write([user, #"{"at":6022,"kind":"final","text":"Done."}"#,
+                   #"{"at":6027,"kind":"user","origin":"manual","text":"Another"}"#])
+        model.refresh([session(active: false, output: clock)])
+        XCTAssertTrue(model.isWorking(.sky))
+        clock = clock.addingTimeInterval(AgentChatModel.openTurnQuiet + 1)
+        model.refresh([session(active: false, output: clock.addingTimeInterval(-AgentChatModel.openTurnQuiet - 1))])
+        XCTAssertFalse(model.isWorking(.sky))
+    }
+
+    func testCompactionShowsInTheChatAsOneRow() throws {
+        let started = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7000,"kind":"compaction","stage":"started","text":"","trigger":"auto"}"#.utf8)))
+        let finished = try XCTUnwrap(AgentChatEvent.journalLine(Data(#"{"at":7060,"kind":"compaction","stage":"finished","text":""}"#.utf8)))
+        var transcript = AgentChatTranscript()
+        XCTAssertTrue(transcript.apply(started))
+        XCTAssertEqual(transcript.messages.map(\.text), ["Compacting the conversation…"])
+        XCTAssertEqual(transcript.messages.first?.status, .compaction)
+        XCTAssertTrue(transcript.apply(finished))
+        XCTAssertEqual(transcript.messages.map(\.text), ["Compacted the conversation"], "The row says it is done")
+        XCTAssertEqual(AgentChatRow.icon(.compaction), .layers)
+    }
+
     // MARK: Message sources
 
     func testUserMetaNamesWhereEachMessageCameFrom() {

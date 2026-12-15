@@ -228,6 +228,9 @@ final class ClaudeOnboardingReadinessTests: XCTestCase {
             voiceDelivery: .appOwned
         )
         XCTAssertTrue(claude.contains(#""autoCompactEnabled":true"#))
+        // The chat's footer reads the status line's window and 5-hour limit.
+        XCTAssertTrue(claude.contains(#""statusLine":{"type":"command""#))
+        XCTAssertTrue(claude.contains("provider_status.json"))
         XCTAssertTrue(claude.contains(#""SessionStart":[{"hooks""#))
         // Relay doesn't accept Claude's bypass-permissions disclaimer for the
         // user; the terminal holds voice until they have answered it.
@@ -243,6 +246,7 @@ final class ClaudeOnboardingReadinessTests: XCTestCase {
         )
         XCTAssertFalse(codex.contains("SessionStart"))
         XCTAssertFalse(codex.contains("autoCompactEnabled"))
+        XCTAssertFalse(codex.contains("statusLine"))
     }
 
     func testFreshClaudeProfileDoesNotReceiveVoiceInFirstRunDialog() throws {

@@ -100,6 +100,14 @@ struct AgentChatTranscript: Equatable {
         case .status(let text, let kind, let date):
             // The same line twice in a row is one row.
             if let last = messages.last, last.role == .status, last.text == text { return false }
+            // A compaction that finished turns its "Compacting" row into "Compacted".
+            if kind == .compaction, text == AgentChatEvent.compacted,
+               let index = messages.indices.reversed().prefix(Self.toolSearchRows).first(where: {
+                   messages[$0].status == .compaction && messages[$0].text == AgentChatEvent.compacting
+               }) {
+                messages[index].text = text
+                return true
+            }
             append(AgentChatMessage(role: .status, text: text, date: date, status: kind))
         case .media(let media, let text, let date):
             // The same item twice is one row.
@@ -191,6 +199,8 @@ struct AgentChatSessionSnapshot: Equatable {
     let agent: SessionAgent
     /// The session's chat journal, written by the completion hook.
     var journalPath: String?
+    /// Claude Code's saved status line input: its window and 5-hour limit.
+    var statusPath: String? = nil
     /// Its provider is running a turn.
     var turnActive = false
     var signals: AgentTerminalNeed.Signals
@@ -218,6 +228,9 @@ final class AgentChatModel {
     private(set) var todos: [SessionAgent: AgentChatTodoList] = [:]
     /// How much context each agent's conversation fills.
     private(set) var contextUse: [SessionAgent: AgentChatContextUse] = [:]
+    /// Each Claude Code agent's status line: its window and 5-hour limit.
+    private(set) var providerStatus: [SessionAgent: AgentChatProviderStatus] = [:]
+    @ObservationIgnored private var statusReaders: [SessionAgent: AgentChatProviderStatusReader] = [:]
     /// RR-634: when each working agent started its turn, for "· 1m 12s".
     private(set) var workingSince: [SessionAgent: Date] = [:]
     /// RR-634: the agents' states and the Mac's voice, as of the last refresh.
@@ -263,6 +276,10 @@ final class AgentChatModel {
     @ObservationIgnored private var unaccepted: [String: (agent: SessionAgent, message: AgentChatMessage.ID)] = [:]
     /// Sent messages the provider has not taken yet, and when each was sent.
     @ObservationIgnored private var awaiting: [SessionAgent: Date] = [:]
+    /// Agents whose journal has a turn of the user's and no final message
+    /// yet: the turn is not over until the agent has answered it (user,
+    /// 2026-12-15: "working" went before the agent had finished).
+    @ObservationIgnored private var openTurns: Set<SessionAgent> = []
     @ObservationIgnored private var turnActive: Set<SessionAgent> = []
     /// Which agent each Relay command went to, for traces that name one.
     @ObservationIgnored private var commandAgents: [Int: SessionAgent] = [:]
@@ -281,6 +298,10 @@ final class AgentChatModel {
 
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
+    /// How long a provider with an open turn writes nothing to its terminal
+    /// before the chat takes the turn as over. Claude Code and Codex redraw
+    /// their working line every second while they work.
+    static let openTurnQuiet: TimeInterval = 8
     static let refreshInterval: TimeInterval = 0.5
     /// How long a reply waits for the speech queue to report it before it no
     /// longer counts as unheard (the queue's state is published about twice
@@ -542,7 +563,8 @@ final class AgentChatModel {
             events = merged(events, providerEvents(session), for: agent)
             for event in events {
                 if case .userTurn(_, _, let seq?, _) = event { commandAgents[seq] = agent }
-                if case .userTurn = event { awaiting[agent] = nil }
+                if case .userTurn = event { awaiting[agent] = nil; openTurns.insert(agent) }
+                if case .finalMessage = event { openTurns.remove(agent) }
                 // RR-634: the provider took a spoken message: its waiting row
                 // goes, with every one spoken before it. Taking only the
                 // oldest left the newest rows waiting after their turns had
@@ -572,6 +594,8 @@ final class AgentChatModel {
             providerLogs[agent] = nil
             if todos[agent] != nil { todos[agent] = nil }
             if contextUse[agent] != nil { contextUse[agent] = nil }
+            if providerStatus[agent] != nil { providerStatus[agent] = nil }
+            statusReaders[agent] = nil
             needs[agent] = nil
             promptTrackers[agent] = nil
             responders[agent] = nil
@@ -580,8 +604,19 @@ final class AgentChatModel {
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
             if permissionModes[agent] != nil { permissionModes[agent] = nil }
         }
+        // A turn left open by an interrupt has no final message: a provider
+        // that is quiet and holds no active turn has finished.
+        for session in sessions where openTurns.contains(session.agent) {
+            let quiet = session.signals.lastOutputAt.map { now().timeIntervalSince($0) >= Self.openTurnQuiet } ?? true
+            if session.signals.phase != .running || (!session.turnActive && quiet) {
+                openTurns.remove(session.agent)
+            }
+        }
+        openTurns.formIntersection(live)
         // A provider that stopped mid-turn is not working, whatever its last turn says.
-        let active = Set(sessions.filter { $0.turnActive && $0.signals.phase == .running }.map(\.agent))
+        let active = Set(sessions.filter {
+            ($0.turnActive || openTurns.contains($0.agent)) && $0.signals.phase == .running
+        }.map(\.agent))
         for agent in turnActive.subtracting(active) {
             var transcript = transcripts[agent] ?? AgentChatTranscript()
             if transcript.endRunningTools() { commit(transcript, for: agent) }
@@ -614,6 +649,10 @@ final class AgentChatModel {
         let known = reader.isNewFile ? messages(agent).last?.date : nil
         var list = todos[agent] ?? AgentChatTodoList()
         var context = contextUse[agent]
+        var statusReader = statusReaders[agent] ?? AgentChatProviderStatusReader()
+        let status = statusReader.read(session.statusPath)
+        statusReaders[agent] = statusReader
+        if providerStatus[agent] != status { providerStatus[agent] = status }
         var events: [AgentChatEvent] = []
         for event in reader.events(lines) {
             switch event {
@@ -628,6 +667,8 @@ final class AgentChatModel {
             }
         }
         providerLogs[agent] = reader
+        // Claude Code's transcript has no window: its status line names it.
+        if let window = status?.contextWindow, context != nil { context?.window = window }
         if todos[agent] != list { todos[agent] = list }
         if contextUse[agent] != context { contextUse[agent] = context }
         return events

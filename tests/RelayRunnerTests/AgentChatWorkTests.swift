@@ -167,4 +167,50 @@ final class AgentChatWorkTests: XCTestCase {
         try handle.close()
         XCTAssertEqual(reader.read(bindingPath: binding.path), [Data("{\"partial\":true}".utf8)])
     }
+
+    // MARK: Context window and 5-hour limit
+
+    func testTokensShowAgainstTheWindow() {
+        XCTAssertEqual(AgentChatContextUse(tokens: 337_400, window: 500_000).label, "337k / 500k tokens")
+        XCTAssertEqual(AgentChatContextUse(tokens: 82_510, window: 1_000_000).label, "83k / 1M tokens")
+        XCTAssertEqual(AgentChatContextUse.short(1_500_000), "1.5M")
+        XCTAssertEqual(AgentChatContextUse(tokens: 82_510).label, "83k tokens")
+    }
+
+    /// The shape Claude Code 2.1.347 gives its status line, as the status
+    /// line command saves it.
+    func testStatusLineGivesTheWindowAndTheFiveHourLimit() throws {
+        let saved = #"{"auto_compact_window":"500000","status":{"model":{"id":"claude-opus-5-5"},"context_window":{"total_input_tokens":0,"context_window_size":1000000,"used_percentage":null},"rate_limits":{"five_hour":{"used_percentage":26,"resets_at":1797342600},"seven_day":{"used_percentage":44,"resets_at":1797382800}}}}"#
+        let status = try XCTUnwrap(AgentChatProviderStatus.parse(Data(saved.utf8)))
+        XCTAssertEqual(status.contextWindow, 500_000, "the auto-compact window, the smaller")
+        XCTAssertEqual(status.fiveHourUsed, 26)
+        XCTAssertEqual(status.fiveHourResetsAt, Date(timeIntervalSince1970: 1_797_342_600))
+        XCTAssertEqual(status.fiveHourUsed(at: Date(timeIntervalSince1970: 1_797_342_601)), 0, "reset since")
+
+        let bare = #"{"auto_compact_window":"","status":{"context_window":{"context_window_size":200000}}}"#
+        let noLimit = try XCTUnwrap(AgentChatProviderStatus.parse(Data(bare.utf8)))
+        XCTAssertEqual(noLimit.contextWindow, 200_000)
+        XCTAssertNil(noLimit.fiveHourUsed)
+        XCTAssertNil(AgentChatProviderStatus.parse(Data("not json".utf8)))
+    }
+
+    func testStatusReaderFollowsTheFile() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("status-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: path) }
+        var reader = AgentChatProviderStatusReader()
+        XCTAssertNil(reader.read(path.path))
+        try Data(#"{"status":{"rate_limits":{"five_hour":{"used_percentage":10}}}}"#.utf8).write(to: path)
+        XCTAssertEqual(reader.read(path.path)?.fiveHourUsed, 10)
+        try Data(#"{"status":{"rate_limits":{"five_hour":{"used_percentage":55.5}}}}"#.utf8).write(to: path)
+        XCTAssertEqual(reader.read(path.path)?.fiveHourUsed, 55.5)
+        XCTAssertNil(reader.read(nil))
+    }
+
+    func testLimitRingFillsClockwiseFromPurpleToOrange() {
+        XCTAssertEqual(AgentChatLimitRing.lit(0), 0)
+        XCTAssertEqual(AgentChatLimitRing.lit(1), 1, "any use shows")
+        XCTAssertEqual(AgentChatLimitRing.lit(50), 6)
+        XCTAssertEqual(AgentChatLimitRing.lit(100), AgentChatLimitRing.dots)
+        XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 20, "small enough for the footer")
+    }
 }

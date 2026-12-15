@@ -452,6 +452,7 @@ struct AgentChatPanel: View {
 
     private var hasModeRow: Bool {
         model.permissionModes[agent] != nil || model.contextUse[agent] != nil
+            || model.providerStatus[agent]?.fiveHourUsed != nil
     }
 
     /// Claude Code's permission mode when it is not the default (a click, or
@@ -465,23 +466,10 @@ struct AgentChatPanel: View {
     }
 
     private var modeButtons: some View {
-        HStack {
+        HStack(spacing: 8) {
             if let mode = model.permissionModes[agent], provider == .claude {
-                Button { model.cycleMode(agent) } label: {
-                    RelaySwap(mode, style: .text, alignment: .leading) { mode in
-                        Text(mode)
-                            .font(AppTypography.font(.label, size: 12))
-                            .foregroundStyle(ProgramBoardStyle.primaryText)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(Capsule().fill(BoardDarkSurfaceStyle.cardActiveFill))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.graphicalPress)
-                .notchHint("Change mode")
-                .accessibilityLabel("\(mode). Change mode")
-                .transition(.relayElement)
+                AgentChatModePill(mode: mode) { model.cycleMode(agent) }
+                    .transition(.relayElement)
             }
             Spacer(minLength: 0)
             if let use = model.contextUse[agent] {
@@ -492,6 +480,15 @@ struct AgentChatPanel: View {
                 }
                 .notchHint("Context used")
                 .accessibilityLabel("Context used: \(use.label)")
+            }
+            if let used = model.providerStatus[agent]?.fiveHourUsed(at: Date()) {
+                if model.contextUse[agent] != nil {
+                    Circle()
+                        .fill(ProgramBoardStyle.mutedText)
+                        .frame(width: 3, height: 3)
+                        .accessibilityHidden(true)
+                }
+                AgentChatFiveHourLimit(used: used, resetsAt: model.providerStatus[agent]?.fiveHourResetsAt)
             }
         }
         .frame(height: 24)
@@ -866,6 +863,7 @@ struct AgentChatRow: View, Equatable {
         case .allowed: return .circleCheck
         case .denied: return .circleX
         case .answered: return .messageCircle
+        case .compaction: return .layers
         case .progress, nil: return .sparkles
         }
     }
@@ -1075,6 +1073,111 @@ private struct AgentChatCommandRow: View {
         .accessibilityValue(command.detail)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
+
+/// Claude Code's permission mode, under the box: a click steps it. It
+/// lightens under the pointer, so it reads as a control.
+private struct AgentChatModePill: View {
+    let mode: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            RelaySwap(mode, style: .text, alignment: .leading) { mode in
+                Text(mode)
+                    .font(AppTypography.font(.label, size: 12))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(Capsule().fill(isHovered ? Self.hoverFill : BoardDarkSurfaceStyle.cardActiveFill))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.graphicalPress)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint("Change mode")
+        .accessibilityLabel("\(mode). Change mode")
+    }
+
+    /// One neutral step above the pill's resting fill.
+    static let hoverFill = GraphicalTheme.neutral5.opacity(BoardDarkSurfaceStyle.actionOpacity)
+}
+
+/// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
+/// with the share of the 5-hour usage limit used; its dots run from Relay's
+/// purple to the warm palette's red and orange.
+struct AgentChatFiveHourLimit: View {
+    let used: Double
+    let resetsAt: Date?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("5HR")
+                .font(AppTypography.font(.caption))
+                .foregroundStyle(ProgramBoardStyle.mutedText)
+            AgentChatLimitRing(used: used)
+        }
+        .notchHint(hint)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hint)
+    }
+
+    private var hint: String {
+        let percent = "\(Int(used.rounded()))% of the 5-hour limit used"
+        guard let resetsAt else { return percent }
+        return percent + ", resets at " + resetsAt.formatted(.dateTime.hour().minute())
+    }
+}
+
+struct AgentChatLimitRing: View {
+    let used: Double
+
+    static let dots = 12
+    static let radius: CGFloat = 7.5
+    static let size = (radius + DotMatrixStyle.dotRadius) * 2
+
+    /// Dots lit for a share used: any use lights the first.
+    static func lit(_ used: Double) -> Int {
+        guard used > 0 else { return 0 }
+        return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
+    }
+
+    /// The colour of dot `index`, from purple through red to orange.
+    static func color(_ index: Int) -> Color {
+        let stops = Self.stops
+        let t = Double(index) / Double(dots - 1) * Double(stops.count - 1)
+        let low = min(stops.count - 2, Int(t))
+        let f = t - Double(low)
+        let a = stops[low], b = stops[low + 1]
+        let c = a + (b - a) * f
+        return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
+    }
+
+    private static let stops: [SIMD3<Double>] = [
+        DotMatrixStyle.Palette.blue.steps[5],
+        DotMatrixStyle.Palette.warm.steps[3],
+        DotMatrixStyle.Palette.warm.steps[4]
+    ]
+
+    var body: some View {
+        let lit = Self.lit(used)
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = DotMatrixStyle.dotRadius
+            for index in 0..<Self.dots {
+                let angle = Double(index) / Double(Self.dots) * 2 * .pi - .pi / 2
+                let point = CGPoint(x: center.x + Self.radius * cos(angle), y: center.y + Self.radius * sin(angle))
+                let dot = Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
+                context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
+            }
+        }
+        .frame(width: Self.size, height: Self.size)
+        .animation(nil, value: lit)
+    }
+
+    private static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
 }
 
 private struct AgentChatJumpButton: View {

@@ -150,9 +150,53 @@ pub fn record_final(event: &Event, name: &str) {
     append(event, reply);
 }
 
+/// `PreCompact` and `PostCompact`: the provider is compacting its context, so
+/// the chat can show it. `trigger` is Claude's `auto` or `manual`.
+pub fn record_compaction(event: &Event, name: &str) {
+    if event.settings.chat_journal_path.is_empty() {
+        return;
+    }
+    let stage = if name == "PreCompact" { "started" } else { "finished" };
+    let mut record = entry(event, "compaction", "");
+    record.insert("stage", stage);
+    let trigger = event.payload.text("trigger");
+    if !trigger.is_empty() {
+        record.insert("trigger", trigger.as_str());
+    }
+    append(event, record);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_is_journaled_for_the_chat() {
+        let dir = std::env::temp_dir().join(format!("relay-chat-compaction-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut settings = super::super::Settings::from_environment();
+        settings.chat_journal_path = journal_path(dir.to_str().unwrap());
+        let _ = fs::remove_file(&settings.chat_journal_path);
+        let mut payload = Dict::new();
+        payload.insert("trigger", "auto");
+        let event = Event {
+            settings: &settings,
+            payload: &payload,
+            now: 12.0,
+            ownership: None,
+            environment_provider_session_id: None,
+        };
+        record_compaction(&event, "PreCompact");
+        record_compaction(&event, "PostCompact");
+        let journal = fs::read_to_string(&settings.chat_journal_path).unwrap();
+        let lines: Vec<&str> = journal.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"kind\":\"compaction\""), "{}", lines[0]);
+        assert!(lines[0].contains("\"stage\":\"started\""), "{}", lines[0]);
+        assert!(lines[0].contains("\"trigger\":\"auto\""), "{}", lines[0]);
+        assert!(lines[1].contains("\"stage\":\"finished\""), "{}", lines[1]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn no_spool_means_no_journal() {

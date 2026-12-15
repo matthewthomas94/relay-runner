@@ -99,6 +99,7 @@ extension AppState {
             snapshots[agent] = AgentChatSessionSnapshot(
                 agent: agent,
                 journalPath: spool?.chatJournal,
+                statusPath: live && session.promptStyle == .claude ? spool?.providerStatus : nil,
                 turnActive: spool.map { ProcessManager.providerTurnActive(forSpoolFile: $0.providerSessionID) } ?? false,
                 signals: signals,
                 promptStyle: live ? session.promptStyle : nil,
