@@ -22,6 +22,11 @@ enum AgentChatLayout {
     static let followDistance: CGFloat = 48
     /// The text box grows to this many lines, then scrolls.
     static let composerMaxLines = 8
+    /// How many of the newest messages the feed lays out; "Show earlier"
+    /// adds this many more. Every paragraph is selectable, and each selectable
+    /// paragraph is its own AppKit view, so a full 200-row chat made every
+    /// layout of the window slow (user, 2026-12-15: the app lagged).
+    static let feedPage = 40
 }
 
 /// RR-556: the selected agent's chat, in the Workspace panel where its
@@ -52,6 +57,8 @@ struct AgentChatPanel: View {
 
     /// Whether the feed follows its newest row; a test passes its own to read it.
     @State var follow = AgentChatFollowState()
+    /// How many of the newest messages the feed shows.
+    @State private var shownCount = AgentChatLayout.feedPage
 
     @FocusState private var composerFocused: Bool
     @State private var pasteMonitor: Any?
@@ -199,7 +206,15 @@ struct AgentChatPanel: View {
             // reply. A chat holds at most `AgentChatStore.limit` rows.
             VStack(spacing: AgentChatLayout.rowSpacing) {
                 let screen = screen
-                ForEach(model.messages(agent)) { message in
+                let all = model.messages(agent)
+                if all.count > shownCount {
+                    Button("Show earlier") { shownCount += AgentChatLayout.feedPage }
+                        .buttonStyle(.plain)
+                        .font(AppTypography.font(.metadata))
+                        .foregroundStyle(ProgramBoardStyle.secondaryText)
+                        .padding(.vertical, 4)
+                }
+                ForEach(all.suffix(shownCount)) { message in
                     AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory,
                                  playback: AgentChatRow.Playback(message.id, screen: screen))
                         .equatable()
@@ -252,7 +267,10 @@ struct AgentChatPanel: View {
         .onChange(of: messages.last?.text) { _, _ in arrived(proxy) }
         .onChange(of: isWorking) { _, _ in arrived(proxy) }
         .onChange(of: card?.prompt.fingerprint) { _, _ in arrived(proxy) }
-        .onChange(of: agent) { _, _ in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        .onChange(of: agent) { _, _ in
+            shownCount = AgentChatLayout.feedPage
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        }
     }
 
     /// Something new is at the bottom: follow it, unless the user scrolled up
