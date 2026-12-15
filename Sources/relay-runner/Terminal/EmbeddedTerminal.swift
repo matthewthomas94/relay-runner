@@ -4349,11 +4349,13 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
     @Bindable var session: EmbeddedTerminalSession
     var takesFocus = true
     var hidesInput = false
+    var shown = true
 
     func makeNSView(context: Context) -> EmbeddedTerminalHostNSView {
         let host = EmbeddedTerminalHostNSView()
         host.takesFocus = takesFocus
         host.hidesInput = hidesInput
+        host.isHidden = !shown
         host.install(session.hostedView)
         return host
     }
@@ -4362,6 +4364,7 @@ private struct EmbeddedTerminalRepresentable: NSViewRepresentable {
         _ = session.presentationRevision
         nsView.takesFocus = takesFocus
         nsView.hidesInput = hidesInput
+        if nsView.isHidden == shown { nsView.isHidden = !shown }
         nsView.install(session.hostedView)
     }
 
@@ -4379,6 +4382,7 @@ struct EmbeddedTerminalTab: View {
     var takesFocus = true
     /// RR-632: true in the chat's split, which shows the terminal's output only.
     var hidesInput = false
+    @Environment(\.agentTerminalShown) private var shown
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4454,7 +4458,8 @@ struct EmbeddedTerminalTab: View {
                 // left; a restart (new presentation revision) swaps in place.
                 if session.presentsTerminal {
                     ZStack {
-                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput)
+                        EmbeddedTerminalRepresentable(session: session, takesFocus: takesFocus, hidesInput: hidesInput,
+                                                      shown: shown)
                             .id(session.presentationRevision)
                     }
                     // Stays mounted, sized, and hidden while the loader stands

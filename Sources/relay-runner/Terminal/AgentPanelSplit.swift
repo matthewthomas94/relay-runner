@@ -99,6 +99,7 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
             let chatWidth = AgentPanelLayout.chatWidth(panelWidth: width, fraction: CGFloat(fraction))
             ZStack(alignment: .topLeading) {
                 terminal(arrangement.isSplit && !terminalNeeded)
+                    .environment(\.agentTerminalShown, arrangement.showsTerminal)
                     .padding(AgentPanelLayout.terminalPadding(arrangement, chatWidth: chatWidth))
                     .frame(width: width, height: proxy.size.height)
                     .transaction { $0.animation = nil }
@@ -195,5 +196,18 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
         .padding(.leading, AgentPanelLayout.inset - 4)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Terminal, \(agentName), live")
+    }
+}
+
+/// False while the browser covers the terminal: the terminal's view is then
+/// hidden, so it reads output but draws nothing (user, 2026-12-15: lighter).
+private struct AgentTerminalShownKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var agentTerminalShown: Bool {
+        get { self[AgentTerminalShownKey.self] }
+        set { self[AgentTerminalShownKey.self] = newValue }
     }
 }

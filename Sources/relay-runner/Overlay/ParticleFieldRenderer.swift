@@ -116,7 +116,14 @@ final class ParticleFieldRenderer {
     private var animationTimer: Timer?
     private var startTime: CFTimeInterval = 0
 
-    private var bitmapContext: CGContext?
+    /// Two bitmaps drawn in turn. The layer holds the image of the last
+    /// frame; drawing into that same bitmap again made Core Graphics copy all
+    /// of it first, every frame (user, 2026-12-15: the beam lagged).
+    private var bitmapContexts: [CGContext] = []
+    private var frameIndex = 0
+    private var bitmapContext: CGContext? {
+        bitmapContexts.isEmpty ? nil : bitmapContexts[frameIndex % bitmapContexts.count]
+    }
     private var bitmapColorSpace = CGColorSpaceCreateDeviceRGB()
     private weak var hostView: NSView?
     private var latestParticleImage: CGImage?
@@ -426,6 +433,7 @@ final class ParticleFieldRenderer {
             let image = ctx.makeImage()
             latestParticleImage = image
             particleLayer.contents = image
+            frameIndex &+= 1
             return
         }
         beam.advance(to: time, reduceMotion: reduceMotion)
@@ -455,6 +463,7 @@ final class ParticleFieldRenderer {
         let image = ctx.makeImage()
         latestParticleImage = image
         particleLayer.contents = image
+        frameIndex &+= 1
     }
 
     private func paletteColors(_ palette: DotMatrixStyle.Palette) -> [SIMD3<Double>] {
@@ -668,16 +677,19 @@ final class ParticleFieldRenderer {
         let w = Int(fieldSize.width * screenScale)
         let h = Int(fieldSize.height * screenScale)
         guard w > 0, h > 0 else {
-            bitmapContext = nil
+            bitmapContexts = []
             return
         }
-        bitmapContext = CGContext(
-            data: nil, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: bitmapColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )
-        if bitmapContext == nil, bitmapColorSpace != CGColorSpaceCreateDeviceRGB() {
+        bitmapContexts = (0..<2).compactMap { _ in
+            CGContext(
+                data: nil, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: bitmapColorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        }
+        if bitmapContexts.count < 2 { bitmapContexts = [] }
+        if bitmapContexts.isEmpty, bitmapColorSpace != CGColorSpaceCreateDeviceRGB() {
             bitmapColorSpace = CGColorSpaceCreateDeviceRGB()
             rebuildContext()
         }

@@ -153,6 +153,15 @@ enum AppTools {
                 client: client
             ),
             AppTool(
+                name: "open_in_browser",
+                description: "Show a page in the browser pane on Relay Runner's Agents page, beside the chat: an artifact, a local HTML file you made, or any web page. Opens the Agents page and switches its right side to Browser. Takes an http or https address, or the absolute path of an existing .html or .htm file; anything else is refused. The pane keeps its own sign-ins, separate from the user's browser.",
+                properties: [
+                    "url": ["type": "string", "minLength": 1, "description": "An http or https address, or an absolute path to an .html or .htm file."],
+                ],
+                required: ["url"],
+                client: client
+            ),
+            AppTool(
                 name: "get_settings",
                 description: "Read Relay Runner's effective settings (config.toml) as JSON sections stt, tts, general, awareness and agents (each named agent's work_style: auto, direct or orchestrated), plus the keys Relay Runner records itself. Read-only; contains no credentials.",
                 properties: [:],

@@ -46,6 +46,7 @@ final class RelayAppCommandsTests: XCTestCase {
         var installRefusal: String?
         var export: Result<URL, RelayAppCommandError> = .success(URL(fileURLWithPath: "/tmp/Relay-Support-local.zip"))
         var exports = 0
+        var browsed: [URL] = []
         var onToggle: (KeepAwakeState) -> KeepAwakeState = { state in
             switch state {
             case .off, .failed: return .enabling
@@ -155,7 +156,8 @@ final class RelayAppCommandsTests: XCTestCase {
                 exportDiagnostics: {
                     self.exports += 1
                     return self.export
-                }
+                },
+                openInBrowser: { self.browsed.append($0) }
             )
         }
     }
@@ -289,6 +291,29 @@ final class RelayAppCommandsTests: XCTestCase {
         app.navigationRefusal = "Relay Runner is still in first-run setup."
         let blocked = await refused("navigate", ["destination": "workspace"])
         XCTAssertEqual(blocked, "Relay Runner is still in first-run setup.")
+    }
+
+    func testOpenInBrowserShowsAWebPageOrAnHTMLFileInTheAgentsPane() async throws {
+        let web = try await ok("open_in_browser", ["url": "https://example.com/report"])
+        XCTAssertEqual(web["opened"] as? String, "https://example.com/report")
+        let file = root.appendingPathComponent("artifact.html")
+        try Data("<p>Hi</p>".utf8).write(to: file)
+        let local = try await ok("open_in_browser", ["url": file.path])
+        XCTAssertEqual(local["opened"] as? String, file.standardizedFileURL.path)
+        XCTAssertEqual(app.browsed.map(\.absoluteString), ["https://example.com/report", file.standardizedFileURL.absoluteString])
+        XCTAssertEqual(app.destinations, [.terminal, .terminal], "it opens the Agents page each time")
+
+        let text = root.appendingPathComponent("notes.txt")
+        try Data("x".utf8).write(to: text)
+        let notHTML = await refused("open_in_browser", ["url": text.path])
+        XCTAssertTrue(notHTML.contains("is neither"), notHTML)
+        let missing = await refused("open_in_browser", ["url": root.appendingPathComponent("gone.html").path])
+        XCTAssertTrue(missing.hasPrefix("No file at"), missing)
+        let scheme = await refused("open_in_browser", ["url": "ftp://example.com/a.html"])
+        XCTAssertTrue(scheme.contains("is neither"), scheme)
+        let bare = await refused("open_in_browser", ["url": "report.html"])
+        XCTAssertTrue(bare.hasPrefix("url must be"), bare)
+        XCTAssertEqual(app.browsed.count, 2, "nothing refused was opened")
     }
 
     // MARK: Weakly held AppState
