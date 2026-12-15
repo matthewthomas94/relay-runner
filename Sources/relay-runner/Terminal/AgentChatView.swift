@@ -704,7 +704,7 @@ struct AgentChatRow: View, Equatable {
                             .foregroundStyle(ProgramBoardStyle.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                            .agentChatCodeSpans()
+                            .agentChatCodeSpans(message.text)
                     }
                     // The other files sent with it, by name.
                     ForEach(Array(otherFiles.enumerated()), id: \.offset) { _, name in
@@ -1203,7 +1203,7 @@ struct AgentChatMarkdownView: View, Equatable {
         }
         .foregroundStyle(ProgramBoardStyle.primaryText)
         .tint(ProgramBoardStyle.primaryText)
-        .agentChatCodeSpans()
+        .agentChatCodeSpans(text)
     }
 
     @ViewBuilder

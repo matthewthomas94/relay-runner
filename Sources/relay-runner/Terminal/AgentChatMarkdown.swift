@@ -302,7 +302,7 @@ enum AgentChatMarkdown {
     }
 
     /// Inline text as a `Text`. From macOS 15 each code span is padded and
-    /// tagged, and `agentChatCodeSpans()` draws its fill as a rounded
+    /// tagged, and `agentChatCodeSpans(_:)` draws its fill as a rounded
     /// rectangle; earlier it keeps the flat run background.
     static func text(_ attributed: AttributedString) -> Text {
         guard #available(macOS 15, *) else { return Text(attributed) }
@@ -428,9 +428,10 @@ struct AgentChatCodeSpanRenderer: TextRenderer {
 }
 
 extension View {
-    /// Rounded, padded fills behind inline code in the text below.
-    @ViewBuilder func agentChatCodeSpans() -> some View {
-        if #available(macOS 15, *) {
+    /// Rounded, padded fills behind inline code in the text below. Text with
+    /// no backtick skips the custom renderer, which costs on every redraw.
+    @ViewBuilder func agentChatCodeSpans(_ text: String) -> some View {
+        if text.contains("`"), #available(macOS 15, *) {
             textRenderer(AgentChatCodeSpanRenderer())
         } else {
             self

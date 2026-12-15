@@ -121,6 +121,16 @@ extension RelayTerminalView {
                 cursor: .init(col: cursor.x, row: cursor.y),
                 cell: promptCell
             ).map { terminal.getTopVisibleRow() + $0 }
+            // Just after a resize the CLI's input is half redrawn, so its
+            // shape is not found: keep the same rows hidden from the bottom
+            // and look again once it settles, instead of flashing it.
+            if line == nil, reportedHiddenInputRows > 0,
+               let resized = lastInputChromeResize, Date().timeIntervalSince(resized) < 1 {
+                line = terminal.getTopVisibleRow() + terminal.rows - reportedHiddenInputRows
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.scheduleInputChromeMeasure()
+                }
+            }
         }
         inputChromeLine = line
         let hidden = hiddenInputRows

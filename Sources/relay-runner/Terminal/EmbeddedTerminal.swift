@@ -574,6 +574,9 @@ final class RelayTerminalView: TerminalView {
     var inputChromeLine: Int?
     var inputChromeMeasure: DispatchWorkItem?
     var reportedHiddenInputRows = 0
+    /// When the grid last changed size. The CLI redraws its input a moment
+    /// after a resize; until then the rows it covered stay hidden.
+    var lastInputChromeResize: Date?
     /// Called when the hidden rows change, so the host clips again.
     var onInputChromeChange: (() -> Void)?
 
@@ -678,6 +681,7 @@ final class RelayTerminalView: TerminalView {
         super.setFrameSize(newSize)
         if promptSelection != nil { clearPromptSelection() }
         updateEdgeFade()
+        if hidesInputChrome { lastInputChromeResize = Date() }
         scheduleInputChromeMeasure()
     }
 

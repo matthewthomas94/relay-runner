@@ -70,8 +70,8 @@ enum AgentPanelLayout {
 /// One agent's panel. The terminal is the same live view in every
 /// arrangement and keeps its place in the hierarchy, so switching never
 /// remounts it; only its frame changes, and without animation, because each
-/// animated frame would resize the PTY. The browser stays mounted too, so a
-/// page keeps its place while the terminal shows.
+/// animated frame would resize the PTY. The browser's page lives in
+/// `AgentBrowser.shared`, so the pane mounts only while it shows.
 struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     let mode: WorkspaceTerminalMode
     let live: Bool
@@ -86,6 +86,10 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     @AppStorage(AgentPanelLayout.fractionKey) private var fraction = Double(AgentPanelLayout.chatFraction)
     @State private var dividerHovered = false
     @State private var dragging = false
+    /// Where the divider is being dragged to. Only a guide line follows the
+    /// pointer; the panes resize once, on release, because every resize
+    /// reflows the terminal and the chat (user, 2026-12-15: dragging lagged).
+    @State private var dragChatWidth: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -113,11 +117,10 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                                     .padding(.top, AgentPanelLayout.inset)
                                     .opacity(arrangement.showsTerminal ? 1 : 0)
                                     .allowsHitTesting(false)
-                                browser()
-                                    .padding(AgentPanelLayout.inset - 4)
-                                    .opacity(arrangement.showsBrowser ? 1 : 0)
-                                    .allowsHitTesting(arrangement.showsBrowser)
-                                    .accessibilityHidden(!arrangement.showsBrowser)
+                                if arrangement.showsBrowser {
+                                    browser()
+                                        .padding(AgentPanelLayout.inset - 4)
+                                }
                             }
                             .padding(.leading, 4)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -125,6 +128,14 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                         }
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
+                }
+                if let dragChatWidth {
+                    Rectangle()
+                        .fill(AgentPanelLayout.dividerHoverColor)
+                        .frame(width: 1)
+                        .padding(.vertical, AgentPanelLayout.inset)
+                        .offset(x: dragChatWidth)
+                        .allowsHitTesting(false)
                 }
             }
             .coordinateSpace(name: "agentPanel")
@@ -149,11 +160,12 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("agentPanel"))
                     .onChanged { value in
                         dragging = true
-                        let width = AgentPanelLayout.chatWidth(panelWidth: panelWidth,
-                                                               fraction: value.location.x / panelWidth)
-                        fraction = Double(width / panelWidth)
+                        dragChatWidth = AgentPanelLayout.chatWidth(panelWidth: panelWidth,
+                                                                   fraction: value.location.x / panelWidth)
                     }
                     .onEnded { _ in
+                        if let dragChatWidth { fraction = Double(dragChatWidth / panelWidth) }
+                        dragChatWidth = nil
                         dragging = false
                         if !dividerHovered { NSCursor.pop() }
                     }
