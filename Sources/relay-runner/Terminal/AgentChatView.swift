@@ -8,7 +8,11 @@ enum AgentChatLayout {
     /// A reply's longest line, about 80 characters of body text.
     static let replyMaxWidth: CGFloat = 720
     static let userBubbleMaxWidth: CGFloat = 560
-    static let bubbleCornerRadius: CGFloat = 14
+    /// Relay Remote's chat bubbles: 16 pt corners (`RelayMetrics.panelRadius`).
+    static let bubbleCornerRadius: CGFloat = 16
+    /// An agent's reply: Relay Remote's dark panel glass, #0c0f13 at 75%,
+    /// in place of the shell's black.
+    static let replyFill = GraphicalTheme.neutral2.opacity(0.75)
     static let rowSpacing: CGFloat = 18
     static let sideInset: CGFloat = 20
     /// RR-632: the chat box's bottom sits level with the bottom of the split's
@@ -784,10 +788,10 @@ struct AgentChatRow: View, Equatable {
                     .equatable()
             }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
                 .frame(maxWidth: AgentChatLayout.replyMaxWidth, alignment: .leading)
                 .background(BoardDarkSurfaceBackground(cornerRadius: AgentChatLayout.bubbleCornerRadius,
-                                                       fill: BoardDarkSurfaceStyle.contentFill))
+                                                       fill: AgentChatLayout.replyFill))
                 // RR-634 (Figma 07): the purple beam runs round the reply Play
                 // will play, on the bubble only, never on the buttons.
                 .agentChatPlaybackBeam(active: playback.waiting, cornerRadius: AgentChatLayout.bubbleCornerRadius)
@@ -882,7 +886,7 @@ struct AgentChatWorkingRow: View {
     @State private var stopHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let orbSize = CGSize(width: 22, height: 18)
+    static let orbSize = CGSize(width: 28, height: 24)
 
     var body: some View {
         HStack(spacing: 8) {

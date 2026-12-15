@@ -206,8 +206,9 @@ final class ParticleFieldRenderer {
         /// An agent's card: full-size dots, clear of the name and picker.
         static let card = OrbFit(dotScale: 1, horizontalReserve: 28,
                                  verticalReserve: ParticleFieldRenderer.orbVerticalReserve)
-        /// The chat's working row: the same orb in miniature, filling its frame.
-        static let preview = OrbFit(dotScale: 0.5, horizontalReserve: 0, verticalReserve: 0)
+        /// The chat's working row: the same orb, its dots full size, filling
+        /// its small frame, so it shows fewer of them (user, 2026-12-15).
+        static let preview = OrbFit(dotScale: 1, horizontalReserve: 0, verticalReserve: 0)
 
         var pitch: CGFloat { DotMatrixStyle.pitch * dotScale }
         var dotRadius: CGFloat { DotMatrixStyle.dotRadius * dotScale }
