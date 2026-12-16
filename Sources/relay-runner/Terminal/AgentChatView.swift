@@ -1106,8 +1106,8 @@ private struct AgentChatModePill: View {
 }
 
 /// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
-/// with the share of the 5-hour usage limit used; its dots run down the
-/// listening beam's warm palette, white through peach and orange to dark red.
+/// with the share of the 5-hour usage limit used; the whole ring turns from
+/// white to yellow, orange, red and dark red as the share grows.
 struct AgentChatFiveHourLimit: View {
     let used: Double
     let resetsAt: Date?
@@ -1135,10 +1135,12 @@ struct AgentChatLimitRing: View {
     let used: Double
 
     static let dots = 12
-    static let radius: CGFloat = 7.5
     /// The notch glyph's and the working orb's dot: 3 pt.
     static let dotRadius = DotMatrixStyle.dotRadius
-    static let size = (radius + dotRadius) * 2
+    /// Wide enough that neighbouring dots sit one glyph pitch (5 pt) apart,
+    /// as the glyph's do, instead of crowding into a smaller circle.
+    static let radius: CGFloat = DotMatrixStyle.pitch / (2 * sin(CGFloat.pi / CGFloat(dots)))
+    static let size = ((radius + dotRadius) * 2).rounded(.up)
 
     /// Dots lit for a share used: any use lights the first.
     static func lit(_ used: Double) -> Int {
@@ -1146,21 +1148,34 @@ struct AgentChatLimitRing: View {
         return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
     }
 
-    /// The warm palette step of dot `index`: white for the first, dark red
-    /// for the last, solid steps only, as every dot-matrix dot is.
-    static func step(_ index: Int) -> Int {
-        let brightest = 7, darkest = 2
-        let t = Double(index) / Double(dots - 1)
-        return brightest - Int((t * Double(brightest - darkest)).rounded())
+    /// The ring's colours as use grows: white, yellow, orange, red and dark
+    /// red. Orange, red and dark red are the listening beam's warm steps; the
+    /// palette has no yellow.
+    static let stops: [SIMD3<Double>] = {
+        let warm = DotMatrixStyle.Palette.warm.steps
+        return [warm[7], SIMD3(1, 0xC6 / 255.0, 0x33 / 255.0), warm[4], warm[3], warm[2]]
+    }()
+
+    /// The share used where each colour after white takes over.
+    static let thresholds: [Double] = [25, 50, 75, 90]
+
+    /// Every lit dot shares one colour, picked by the share used (user,
+    /// 2026-12-16): the whole ring turns yellow at 25%, and so on.
+    static func stage(_ used: Double) -> Int {
+        thresholds.filter { used >= $0 }.count
     }
 
-    static func color(_ index: Int) -> Color {
-        let c = DotMatrixStyle.Palette.warm.steps[step(index)]
+    static func color(_ used: Double) -> Color {
+        let c = stops[stage(used)]
         return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
     }
 
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         let lit = Self.lit(used)
+        let litColor = Self.color(used)
+        let scale = max(1, displayScale)
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = Self.dotRadius
@@ -1170,9 +1185,12 @@ struct AgentChatLimitRing: View {
                 let angle: CGFloat = turn * 2 * CGFloat.pi - CGFloat.pi / 2
                 let x: CGFloat = center.x + Self.radius * cos(angle)
                 let y: CGFloat = center.y + Self.radius * sin(angle)
-                let point = CGPoint(x: x, y: y)
-                let dot = Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
-                context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
+                // On whole screen pixels, like the glyph's dots, so each one
+                // draws as a crisp full-size dot instead of a blurred smaller one.
+                let left: CGFloat = ((x - r) * scale).rounded() / scale
+                let top: CGFloat = ((y - r) * scale).rounded() / scale
+                let dot = Path(ellipseIn: CGRect(x: left, y: top, width: r * 2, height: r * 2))
+                context.fill(dot, with: .color(index < lit ? litColor : Self.unlit))
             }
         }
         .frame(width: Self.size, height: Self.size)

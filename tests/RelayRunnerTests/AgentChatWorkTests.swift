@@ -206,16 +206,21 @@ final class AgentChatWorkTests: XCTestCase {
         XCTAssertNil(reader.read(nil))
     }
 
-    func testLimitRingFillsClockwiseFromWhiteToDarkRed() {
-        XCTAssertEqual(AgentChatLimitRing.step(0), 7, "white first")
-        XCTAssertEqual(AgentChatLimitRing.step(AgentChatLimitRing.dots - 1), 2, "dark red last")
-        let steps = (0..<AgentChatLimitRing.dots).map(AgentChatLimitRing.step)
-        XCTAssertEqual(steps, steps.sorted(by: >), "it only darkens")
+    func testLimitRingTurnsFromWhiteToDarkRedAsItFills() {
+        let warm = DotMatrixStyle.Palette.warm.steps
+        XCTAssertEqual(AgentChatLimitRing.stops.first, warm[7], "white first")
+        XCTAssertEqual(AgentChatLimitRing.stops.last, warm[2], "dark red last")
+        XCTAssertFalse(AgentChatLimitRing.stops.contains(warm[5]), "no peach")
+        XCTAssertFalse(AgentChatLimitRing.stops.contains(warm[6]), "no pale peach")
+        XCTAssertEqual([0, 24, 25, 49, 50, 74, 75, 89, 90, 100].map(AgentChatLimitRing.stage),
+                       [0, 0, 1, 1, 2, 2, 3, 3, 4, 4], "the whole ring changes colour with the share used")
         XCTAssertEqual(AgentChatLimitRing.lit(0), 0)
         XCTAssertEqual(AgentChatLimitRing.lit(1), 1, "any use shows")
         XCTAssertEqual(AgentChatLimitRing.lit(50), 6)
         XCTAssertEqual(AgentChatLimitRing.lit(100), AgentChatLimitRing.dots)
-        XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 20, "small enough for the footer")
+        XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 24, "fits the footer row")
+        let gap = 2 * AgentChatLimitRing.radius * sin(CGFloat.pi / CGFloat(AgentChatLimitRing.dots))
+        XCTAssertEqual(gap, DotMatrixStyle.pitch, accuracy: 0.001, "neighbours one glyph pitch apart")
         // The user: the same dots as the notch glyph and the working orb.
         XCTAssertEqual(AgentChatLimitRing.dotRadius * 2, SkeletonLoaderView.dotDiameter)
         XCTAssertEqual(AgentChatLimitRing.dotRadius, ParticleFieldRenderer.OrbFit.preview.dotRadius)

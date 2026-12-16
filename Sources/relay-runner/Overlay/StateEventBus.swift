@@ -197,6 +197,20 @@ actor StateEventBus {
 
     static let socketPath = RelayRuntimePath.voiceStateSocket
 
+    /// macOS gives a Unix datagram socket 4 KB to queue in, about a dozen
+    /// state updates. The voice services send without retrying, so a burst
+    /// (a reply stopped, the next one preparing, the queue depth) while the
+    /// main thread was busy dropped updates, and a lost "idle" left the
+    /// speaking overlay up until another reply played. 1 MB holds thousands.
+    static let receiveBufferBytes: Int32 = 1 << 20
+
+    /// Gives `fd` room for `receiveBufferBytes`; false if the system refused.
+    @discardableResult
+    static func enlargeReceiveBuffer(_ fd: Int32) -> Bool {
+        var size = receiveBufferBytes
+        return setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size)) == 0
+    }
+
     private var fd: Int32 = -1
     private var receiveTask: Task<Void, Never>?
     private weak var stateMachine: StateMachine?
@@ -285,6 +299,9 @@ actor StateEventBus {
             return
         }
 
+        if !StateEventBus.enlargeReceiveBuffer(sock) {
+            NSLog("[StateEventBus] Could not enlarge the receive buffer: \(errno)")
+        }
         self.fd = sock
         NSLog("[StateEventBus] Listening on \(StateEventBus.socketPath)")
 
