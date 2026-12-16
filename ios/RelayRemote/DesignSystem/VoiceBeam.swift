@@ -115,6 +115,20 @@ final class VoiceBeamEngine {
         return gate * syllable * 0.85
     }
 
+    /// The frayed top edge, as on the Mac's screen field: every dot at or
+    /// above `solid` is drawn, none at or below `gone`, and in between each
+    /// survives on a fixed per-dot chance that falls toward the outside, so
+    /// the beam breaks up into scattered dots instead of ending on a line.
+    static let fray = (gone: 0.05, solid: 0.5)
+
+    static func keepsDot(_ value: Double, ix: Int, iy: Int) -> Bool {
+        if value >= fray.solid { return true }
+        if value <= fray.gone { return false }
+        let t = (value - fray.gone) / (fray.solid - fray.gone)
+        let chance = t * t * (3 - 2 * t)
+        return DotMatrix.hash(ix, iy, 11) < chance * chance
+    }
+
     /// The beam's dots for one frame: `rise` is the eased rise (`e`),
     /// `voice` the voice (`V`), `phase` the ripple's phase (`phi`).
     static func dots(width w: Double, height h: Double, cornerRadius r: Double,
@@ -128,12 +142,13 @@ final class VoiceBeamEngine {
         let reach = e * (0.2 + 0.8 * voice) * maxRise
         let glow = 0.5 + 0.5 * voice
         let edge = e * (0.3 + 0.45 * voice)
+        // The edge line fades out below `fray.gone` this far up.
+        let lineTop = edge > fray.gone ? 4.5 * log(edge / fray.gone) : 0
         var result: [DotMatrix.Dot] = []
         for j in 0..<rows {
             let y = Double(j) * p + oy, up = h - y
-            // Nothing lights above `maxRise`, and the edge line is under
-            // 0.08 by 11 pt up.
-            guard up < max(maxRise, 11) else { continue }
+            // Nothing lights above `maxRise` or the edge line's top.
+            guard up < max(maxRise, lineTop) else { continue }
             let line = edge * exp(-up / 4.5)
             for i in 0..<cols {
                 let x = Double(i) * p + ox
@@ -145,7 +160,7 @@ final class VoiceBeamEngine {
                 let height = envelope * ripple * reach
                 let body = height > 0 ? max(0, 1 - (up / height) * (up / height)) : 0
                 let v = max(body * glow, line * pow(max(0, 1 - uu), 0.7))
-                guard v >= 0.08 else { continue }
+                guard keepsDot(v, ix: i, iy: j) else { continue }
                 let step = DotMatrix.step(0.04 + 0.96 * v, ix: i, iy: j)
                 guard step > 0 else { continue }
                 result.append(DotMatrix.Dot(x: CGFloat(x), y: CGFloat(y), step: step))

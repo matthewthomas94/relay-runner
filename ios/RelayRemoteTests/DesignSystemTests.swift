@@ -173,6 +173,16 @@ final class DesignSystemTests: XCTestCase {
             .isEmpty, "gone at no rise")
     }
 
+    /// As on the Mac, the beam's top breaks up into scattered dots: bright
+    /// dots always stay, faint ones never do, and in between some do.
+    func testVoiceBeamHasAFrayedTop() {
+        XCTAssertTrue(VoiceBeamEngine.keepsDot(0.5, ix: 3, iy: 4))
+        XCTAssertFalse(VoiceBeamEngine.keepsDot(0.05, ix: 3, iy: 4))
+        let kept = (0..<400).filter { VoiceBeamEngine.keepsDot(0.25, ix: $0 % 20, iy: $0 / 20) }.count
+        XCTAssertGreaterThan(kept, 20, "some dots in the fray stay")
+        XCTAssertLessThan(kept, 380, "and some drop out")
+    }
+
     /// The beam rises in and out over 0.6 s; listening is warm, playing blue,
     /// and a listening beam eases out before the playing one comes in.
     func testVoiceBeamRisesAndPicksItsPalette() {

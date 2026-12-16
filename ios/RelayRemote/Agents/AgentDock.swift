@@ -1,3 +1,4 @@
+import RelayRemoteProtocol
 import SwiftUI
 
 /// The dock's controls, so the tutorial (RR-542) can dim the ones a step is
@@ -69,6 +70,10 @@ struct AgentDock: View {
     var drawsGlass = true
     /// Files picked for the next message, shown above the text.
     var attachments: [DockAttachment] = []
+    /// The commands and skills matching what is typed after `/` or `$`,
+    /// listed above the text box (user, 2026-12-16).
+    var commands: [CommandEntry] = []
+    var onPickCommand: (CommandEntry) -> Void = { _ in }
     var onAttach: (AttachSource) -> Void = { _ in }
     var onRemoveAttachment: (DockAttachment.ID) -> Void = { _ in }
     var onSend: () -> Void = {}
@@ -93,6 +98,10 @@ struct AgentDock: View {
                 tabs
                     .contentMargins(.horizontal, Self.padding, for: .scrollContent)
                     .padding(.horizontal, -Self.padding)
+            }
+            if !commands.isEmpty {
+                CommandMenu(commands: commands, pick: onPickCommand)
+                    .transition(.opacity.combined(with: .offset(y: 8)))
             }
             textBox
             HStack(spacing: 8) {
@@ -123,6 +132,7 @@ struct AgentDock: View {
         }
         .clipShape(shape)
         .animation(RelayMotion.enter, value: dimmed)
+        .animation(RelayMotion.enter, value: commands.isEmpty)
     }
 
     enum ReplayFace { case cancel, preparing, stop, play, replay }

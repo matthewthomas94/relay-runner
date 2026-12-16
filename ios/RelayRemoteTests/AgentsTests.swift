@@ -868,3 +868,33 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(LaunchOptions(arguments: ["--agents-sample=holding"]).agentsSample, "holding")
     }
 }
+
+/// The chat's `/` and `$` menu reads the draft as the Mac's chat does.
+final class CommandMenuTests: XCTestCase {
+    private let commands = [
+        CommandEntry(trigger: "/", name: "compact", detail: "Clear history but keep a summary"),
+        CommandEntry(trigger: "/", name: "context", detail: "Show context usage"),
+        CommandEntry(trigger: "/", name: "figma:figma-use", detail: ""),
+        CommandEntry(trigger: "$", name: "figma-use", detail: ""),
+    ]
+
+    func testASlashOnlyStartsTheMessageAndADollarCanBeAnyWord() throws {
+        XCTAssertEqual(CommandQuery(draft: "/co")?.prefix, "co")
+        XCTAssertEqual(CommandQuery(draft: "/")?.prefix, "")
+        XCTAssertNil(CommandQuery(draft: "look in /Users"), "a path mid-message is not a command")
+        XCTAssertNil(CommandQuery(draft: "/compact "), "the name is finished")
+        XCTAssertNil(CommandQuery(draft: ""))
+        XCTAssertEqual(CommandQuery(draft: "use $fig")?.trigger, "$")
+    }
+
+    func testMatchesStartWithTheNameThenContainItAndCompleteTheWord() throws {
+        let slash = try XCTUnwrap(CommandQuery(draft: "/co"))
+        XCTAssertEqual(slash.matches(in: commands).map(\.name), ["compact", "context"])
+        XCTAssertEqual(try XCTUnwrap(CommandQuery(draft: "/figma")).matches(in: commands).map(\.invocation),
+                       ["/figma:figma-use"], "only the trigger typed")
+        XCTAssertEqual(try XCTUnwrap(CommandQuery(draft: "/use")).matches(in: commands).map(\.name), ["figma:figma-use"])
+        XCTAssertEqual(slash.complete("/co", with: commands[1]), "/context ")
+        let dollar = try XCTUnwrap(CommandQuery(draft: "please use $fi"))
+        XCTAssertEqual(dollar.complete("please use $fi", with: commands[3]), "please use $figma-use ")
+    }
+}

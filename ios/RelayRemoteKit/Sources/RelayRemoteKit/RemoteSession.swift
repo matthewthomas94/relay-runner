@@ -163,6 +163,9 @@ public final class RemoteSession {
     /// RR-617: what each link card in the chat shows, by URL. The Mac fetches
     /// every preview; the phone never contacts the linked site.
     public private(set) var linkPreviews: [String: LinkPreviewState] = [:]
+    /// The commands and skills each agent's CLI takes, by slug, for the chat's
+    /// `/` and `$` menu, as the Mac lists them (`requestCommands(agent:)`).
+    public private(set) var commandLists: [String: [CommandEntry]] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -196,6 +199,8 @@ public final class RemoteSession {
     /// RR-617: links asked for while no channel was established; sent once one is.
     @ObservationIgnored private var linkPreviewsWanted: [String] = []
     @ObservationIgnored private var linkPreviewTimeouts: [String: Task<Void, Never>] = [:]
+    /// When each agent's command list was last asked for.
+    @ObservationIgnored private var commandListAskedAt: [String: Double] = [:]
     @ObservationIgnored private let configuration: SessionConfiguration
     @ObservationIgnored private let transport: RemoteTransport
     @ObservationIgnored private let endpoints: EndpointProvider
@@ -394,6 +399,23 @@ public final class RemoteSession {
         let wanted = linkPreviewsWanted
         linkPreviewsWanted.removeAll()
         for key in wanted where linkPreviews[key] == .loading { sendLinkPreviewRequest(key, on: connection) }
+    }
+
+    // MARK: Command menu
+
+    /// A list asked for this recently is not asked for again, so skills added
+    /// on the Mac show up within this long.
+    public static let commandListFreshFor: Double = 30
+
+    /// Asks the Mac for `agent`'s commands and skills, unless it was asked
+    /// within `commandListFreshFor` or no channel is established; the answer
+    /// lands in `commandLists`.
+    public func requestCommands(agent: String) {
+        let now = environment.now()
+        if let asked = commandListAskedAt[agent], now - asked < Self.commandListFreshFor { return }
+        guard let connection, core.isEstablished else { return }
+        commandListAskedAt[agent] = now
+        transmit(.commandListRequest(CommandListRequest(agent: agent)), on: connection)
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -720,6 +742,10 @@ public final class RemoteSession {
             }
             if case .linkPreview(let preview) = frame {
                 receive(preview)
+                continue
+            }
+            if case .commandList(let list) = frame {
+                commandLists[list.agent] = list.commands
                 continue
             }
             // RR-588: chunks are answered here and never recorded; a header
