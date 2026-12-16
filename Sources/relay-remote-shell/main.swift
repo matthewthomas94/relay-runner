@@ -170,8 +170,9 @@ guard writeAll(sock, identifyLine) else {
 /// goes there too; the app's `media` and `media_chunk` frames come back on
 /// the control socket and are interleaved with the bridge's speech below.
 /// RR-617: the phone's `link_preview_request` too; the app fetches the page.
+/// And `command_list_request`: the app lists the agent's commands and skills.
 let appCommandTypes: Set<String> = ["session_command", "workspace_command", "settings_command", "media_ack",
-                                    "link_preview_request"]
+                                    "link_preview_request", "command_list_request"]
 
 /// The app's session-control socket beside the bridge, opened by the first
 /// app command so its replies always follow the bridge's `welcome`.

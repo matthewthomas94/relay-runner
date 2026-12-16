@@ -144,6 +144,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 - RR-532 adds [agent addressing and per-agent state](#agents), the [Workspace feed](#workspace-feed) and [settings](#settings). Every addition is an optional field or a new frame type, so protocol version 1 is unchanged and a peer that sends none of them behaves exactly as before.
 - RR-588 adds [media from agents](#media-from-agents): `media`, `media_chunk` and `media_ack`, new frame types only, so protocol version 1 is unchanged.
 - RR-617 adds [snippets and link cards](#snippets-and-link-cards): a `snippet` media kind with an optional `language`, and the `link_preview_request` and `link_preview` frame types, so protocol version 1 is unchanged.
+- The command menu (2026-12-16) adds the `command_list_request` and `command_list` frame types, so protocol version 1 is unchanged. The phone sends `command_list_request` (`agent`, a slug) when the user starts typing `/` at the start of a message or a `$` word, at most every 30 seconds per agent, and the Mac answers `command_list`: `agent` and `commands`, each `trigger` (`/` or `$`), `name` and `detail` (at most 120 characters), from the same catalog its own chat lists (`AgentChatCommandCatalog`), cut from the end to fit one line. Neither carries a `seq` or is replayed, and neither reaches the voice bridge, so the Rust twin has no copy of them. A Mac built before it answers `unknown_type` from an attached bridge, or not at all, and the phone shows no menu.
 
 ### Which side serves each command
 
@@ -155,6 +156,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
 | `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked |
 | `link_preview_request` (RR-617) | App, `RelaySessionControl.swift` with `RelayLinkPreview.swift` | `link_preview` |
+| `command_list_request` | App, `RelaySessionControl.swift` with `AgentChatCommands.swift` | `command_list` |
 
 The app serves the Workspace and settings because it owns the project registry, the boards and the configuration; the bridge sees none of them. `relay-remote-shell` sends all three app commands to the session-control socket, opening it beside an attached bridge on the first one, and answers `app_unavailable` when the app is not running. None of them carries a `seq` or is replayed; `client_id` is checked as a UUID. On a session-control channel the app also ignores `utterance` and `control` frames, as it always has: there is no bridge to take them.
 

@@ -24,6 +24,7 @@ struct AgentsTabView: View {
                 AgentsScreen(state: sample.state, draft: sample.draft)
                     .environment(\.mediaSource, sample.mediaSource)
                     .environment(\.linkPreviewSource, sample.linkPreviewSource)
+                    .environment(\.commandSource, sample.commandSource)
                     .environment(\.snippetsStartExpanded, sample == .snippetExpanded)
             }
         } else {
@@ -66,6 +67,9 @@ private struct LiveAgentsScreen: View {
             .environment(\.linkPreviewSource, LinkPreviewSource(state: { session.linkPreviews[$0] },
                                                                  imageURL: { session.linkPreviewImageURL($0) },
                                                                  request: { session.requestLinkPreview($0) }))
+            // The `/` and `$` menu lists the commands and skills the Mac reports.
+            .environment(\.commandSource, CommandSource(commands: { session.commandLists[$0] },
+                                                         request: { session.requestCommands(agent: $0) }))
             // RR-559: this screen is where the user talks, so the speech model
             // loads when it comes up, and again when the composer takes focus.
             .onAppear { model.isVoiceSurfaceShown = true }

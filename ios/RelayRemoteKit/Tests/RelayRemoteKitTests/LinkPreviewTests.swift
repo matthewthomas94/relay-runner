@@ -40,6 +40,32 @@ final class LinkPreviewTests: XCTestCase {
         XCTAssertNil(LinkPreviewCache(directory: directory).entries[link])
     }
 
+    /// The chat's `/` and `$` menu: the Mac's list for an agent is asked for
+    /// once a channel is up, not again while it is fresh, and kept by agent.
+    func testTheSessionAsksTheMacForAnAgentsCommands() async throws {
+        let transport = FakeTransport(mac: FakeMac())
+        let session = Fixtures.session(transport: transport, clock: TestClock(),
+                                       linkPreviewCache: LinkPreviewCache(directory: directory))
+        session.requestCommands(agent: "sky")
+        session.start()
+        await eventually { session.state == .connected }
+        let connection = try XCTUnwrap(transport.lastConnection)
+        func requests() -> [String] {
+            connection.sentFrames.compactMap { if case .commandListRequest(let request) = $0 { return request.agent } else { return nil } }
+        }
+        XCTAssertEqual(requests(), [], "not asked while no channel was up")
+        session.requestCommands(agent: "sky")
+        session.requestCommands(agent: "sky")
+        session.requestCommands(agent: "puck")
+        await eventually { requests() == ["sky", "puck"] }
+        connection.deliver(.commandList(CommandList(agent: "sky", commands: [
+            CommandEntry(trigger: "/", name: "context", detail: "Show context usage"),
+        ])))
+        await eventually { session.commandLists["sky"]?.first?.name == "context" }
+        XCTAssertNil(session.commandLists["puck"])
+        session.stop()
+    }
+
     func testTheSessionAsksTheMacOnceAndNeverForAPrivateLink() async throws {
         let transport = FakeTransport(mac: FakeMac())
         let session = Fixtures.session(transport: transport, clock: TestClock(),

@@ -5238,9 +5238,22 @@ final class AppState {
             RelayAppCommands(host: relayAppCommandHost(), session: control, remote: RelayRemoteController.shared,
                              media: media)
         }
+        // The phone's `/` and `$` menu lists what the Mac's chat does.
+        let commandCatalog: @Sendable (String) async -> [CommandEntry] = { [weak self] slug in
+            guard let agent = SessionAgent(rawValue: slug) else { return [] }
+            let place = await MainActor.run { [weak self] () -> (GeneralConfig.AgentProvider, String?)? in
+                guard let self else { return nil }
+                let directory = self.liveContextID(of: agent).flatMap { self.sessionRegistry.sessions[$0]?.workingDirectory }
+                return (self.config.general.provider, directory ?? self.embeddedTerminal.workingDirectory)
+            }
+            guard let place else { return [] }
+            return AgentChatCommandCatalog.commands(provider: place.0, workingDirectory: place.1).map {
+                CommandEntry(trigger: String($0.trigger), name: $0.name, detail: $0.detail)
+            }
+        }
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
-            linkPreviews: .shared)
+            linkPreviews: .shared, commandCatalog: commandCatalog)
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl

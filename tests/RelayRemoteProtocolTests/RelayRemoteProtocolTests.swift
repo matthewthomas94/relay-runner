@@ -452,6 +452,34 @@ final class RelayRemoteProtocolTests: XCTestCase {
         }
     }
 
+    /// The phone asks for an agent's commands and the Mac answers with as
+    /// many as fit one line.
+    func testCommandListFramesRoundTripAndFitOneLine() throws {
+        let request = Frame.commandListRequest(CommandListRequest(agent: "sky"))
+        let requestLine = try FrameCodec.encode(request)
+        XCTAssertEqual(String(decoding: requestLine, as: UTF8.self), #"{"agent":"sky","type":"command_list_request"}"# + "\n")
+        XCTAssertEqual(try FrameCodec.decode(requestLine), request)
+        XCTAssertEqual(request.direction, .phoneToMac)
+
+        let list = Frame.commandList(CommandList(agent: "sky", commands: [
+            CommandEntry(trigger: "/", name: "compact", detail: "Clear history but keep a summary"),
+            CommandEntry(trigger: "$", name: "figma-use", detail: ""),
+        ]))
+        let listLine = try FrameCodec.encode(list)
+        XCTAssertEqual(try FrameCodec.decode(listLine), list)
+        XCTAssertEqual(list.direction, .macToPhone)
+        XCTAssertThrowsError(try FrameCodec.encode(.commandList(CommandList(agent: "sky", commands: [
+            CommandEntry(trigger: "@", name: "README.md", detail: ""),
+        ]))))
+
+        let many = (0..<2000).map { CommandEntry(trigger: "/", name: "skill-\($0)", detail: String(repeating: "d", count: 200)) }
+        let fitted = CommandList.fitting(agent: "sky", many)
+        XCTAssertGreaterThan(fitted.commands.count, 100)
+        XCTAssertLessThan(fitted.commands.count, many.count)
+        XCTAssertEqual(fitted.commands.first?.name, "skill-0", "the first ones are kept")
+        XCTAssertNoThrow(try FrameCodec.encode(.commandList(fitted)))
+    }
+
     /// RR-617: only written-out `http(s)` links get cards, at most three, once each.
     func testWebLinksAreFoundInText() {
         let text = """

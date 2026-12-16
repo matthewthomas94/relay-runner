@@ -609,6 +609,36 @@ final class RelayRemoteMediaTests: XCTestCase {
         XCTAssertTrue(local.isPlain)
         XCTAssertEqual(fetched.items, [link], "localhost is never fetched")
     }
+
+    // MARK: Command menu (user, 2026-12-16)
+
+    /// The phone's `command_list_request` is answered with the agent's
+    /// commands, as the chat's `/` and `$` menu lists them.
+    func testACommandListRequestIsAnsweredOnTheControlSocket() async throws {
+        let asked = LockedList()
+        let control = RelaySessionControl(host: RelaySessionControlHost(
+            projects: { [] }, snapshot: { .init() }, start: { _, _ in false }, stop: {}, message: { nil }))
+        let path = directory.appendingPathComponent("c.sock").path
+        let server = RelaySessionControlServer(
+            control: control,
+            commandCatalog: { agent in
+                asked.append(agent)
+                return [CommandEntry(trigger: "/", name: "compact", detail: "Clear history but keep a summary"),
+                        CommandEntry(trigger: "/", name: "figma:figma-use", detail: String(repeating: "x", count: 300))]
+            },
+            path: path, bridgePath: directory.appendingPathComponent("b.sock").path, tickInterval: 0.05)
+        try server.start()
+        defer { server.stop() }
+        let phone = try PhoneClient(path: path)
+        phone.send(raw: #"{"device_id":"phone-1","type":"identify"}"#)
+        phone.send(.commandListRequest(CommandListRequest(agent: "isabella")))
+        guard case .commandList(let list) = try await phone.next({ if case .commandList = $0 { true } else { false } })
+        else { return XCTFail("expected a command list") }
+        XCTAssertEqual(list.agent, "isabella")
+        XCTAssertEqual(list.commands.map(\.invocation), ["/compact", "/figma:figma-use"])
+        XCTAssertEqual(list.commands[1].detail.count, CommandEntry.maxDetail, "long details are cut")
+        XCTAssertEqual(asked.items, ["isabella"])
+    }
 }
 
 private extension Result where Success == [String: Any], Failure == RelayAppCommandError {

@@ -42,6 +42,7 @@ struct AgentsScreen: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.openURL) private var openURL
+    @Environment(\.commandSource) private var commandSource
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// How far the dock sits above the tab bar (Figma Final 21).
@@ -119,7 +120,7 @@ struct AgentsScreen: View {
     /// starts until the message is sent, otherwise the draft.
     private var dockTextKey: String {
         let text = state.isTalking || !state.transcript.isEmpty ? "t" + state.transcript : "d" + draft
-        return text + attachments.map(\.id.uuidString).joined()
+        return text + attachments.map(\.id.uuidString).joined() + commandMatches.map(\.invocation).joined()
     }
 
     private var isOffline: Bool { state.reachability != .reachable }
@@ -164,6 +165,10 @@ struct AgentsScreen: View {
                   canMessage: !state.isStarting && !state.notRunning,
                   drawsGlass: !hostsPanels,
                   attachments: attachments,
+                  commands: commandMatches,
+                  onPickCommand: { command in
+                      if let query = CommandQuery(draft: draft) { draft = query.complete(draft, with: command) }
+                  },
                   onAttach: { source in
                       switch source {
                       case .paste: paste()
@@ -181,6 +186,19 @@ struct AgentsScreen: View {
             .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 10,
                           matching: .images)
             .onChange(of: photoItems) { _, items in importPhotos(items) }
+            // The Mac's list is asked for when a command starts being typed.
+            .onChange(of: CommandQuery(draft: draft) != nil) { _, typing in
+                if typing { commandSource.request(state.selected) }
+            }
+    }
+
+    /// The commands matching what is typed after `/` or `$`, while typing,
+    /// not talking, for a running agent.
+    private var commandMatches: [CommandEntry] {
+        guard !state.isTalking, state.transcript.isEmpty, !state.notRunning,
+              let query = CommandQuery(draft: draft),
+              let commands = commandSource.commands(state.selected) else { return [] }
+        return query.matches(in: commands)
     }
 
     private var header: some View {

@@ -284,6 +284,66 @@ public struct LinkPreview: Codable, Equatable, Sendable {
     public var isPlain: Bool { title == nil && image == nil }
 }
 
+// MARK: - Command menu (user, 2026-12-16)
+
+/// The phone asks for the commands and skills an agent's CLI takes, to list
+/// them as the user types `/` or `$`, as the Mac's chat does. The Mac answers
+/// with `command_list`. Like `link_preview_request`, it never reaches the
+/// voice bridge, so the Rust twin has no copy of it.
+public struct CommandListRequest: Codable, Equatable, Sendable {
+    /// The agent's slug.
+    public var agent: String
+
+    public init(agent: String) {
+        self.agent = agent
+    }
+}
+
+/// One command or skill inside `command_list` (not a frame).
+public struct CommandEntry: Codable, Equatable, Sendable {
+    /// `/` or `$`.
+    public var trigger: String
+    /// The name after the trigger, such as `compact` or `figma:figma-use`.
+    public var name: String
+    /// One line on what it does; may be empty.
+    public var detail: String
+
+    /// The most characters of `detail` the Mac sends.
+    public static let maxDetail = 120
+
+    public init(trigger: String, name: String, detail: String) {
+        self.trigger = trigger
+        self.name = name
+        self.detail = detail
+    }
+
+    public var invocation: String { trigger + name }
+}
+
+/// The Mac's answer to `command_list_request`: the agent's commands and
+/// skills, built-ins first, as many as fit one line.
+public struct CommandList: Codable, Equatable, Sendable {
+    public var agent: String
+    public var commands: [CommandEntry]
+
+    public init(agent: String, commands: [CommandEntry]) {
+        self.agent = agent
+        self.commands = commands
+    }
+
+    /// `commands` with each detail cut to `CommandEntry.maxDetail` and the
+    /// list cut from the end until its frame fits `maxLineBytes`.
+    public static func fitting(agent: String, _ commands: [CommandEntry]) -> CommandList {
+        var list = CommandList(agent: agent, commands: commands.map {
+            CommandEntry(trigger: $0.trigger, name: $0.name, detail: String($0.detail.prefix(CommandEntry.maxDetail)))
+        })
+        while !list.commands.isEmpty, (try? FrameCodec.encode(.commandList(list))) == nil {
+            list.commands.removeLast(max(1, list.commands.count / 10))
+        }
+        return list
+    }
+}
+
 public struct Control: Codable, Equatable, Sendable {
     public var clientId: String
     public var action: ControlAction
@@ -830,6 +890,8 @@ public enum Frame: Equatable, Sendable {
     case mediaAck(MediaAck)
     case linkPreviewRequest(LinkPreviewRequest)
     case linkPreview(LinkPreview)
+    case commandListRequest(CommandListRequest)
+    case commandList(CommandList)
 
     public var typeName: String {
         switch self {
@@ -861,13 +923,15 @@ public enum Frame: Equatable, Sendable {
         case .mediaAck: return "media_ack"
         case .linkPreviewRequest: return "link_preview_request"
         case .linkPreview: return "link_preview"
+        case .commandListRequest: return "command_list_request"
+        case .commandList: return "command_list"
         }
     }
 
     public var direction: FrameDirection {
         switch self {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
-             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest: return .phoneToMac
+             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -936,6 +1000,8 @@ extension Frame: Codable {
         case .mediaAck(let f): try f.encode(to: encoder)
         case .linkPreviewRequest(let f): try f.encode(to: encoder)
         case .linkPreview(let f): try f.encode(to: encoder)
+        case .commandListRequest(let f): try f.encode(to: encoder)
+        case .commandList(let f): try f.encode(to: encoder)
         }
     }
 
@@ -971,6 +1037,8 @@ extension Frame: Codable {
         case "media_ack": self = .mediaAck(try MediaAck(from: decoder))
         case "link_preview_request": self = .linkPreviewRequest(try LinkPreviewRequest(from: decoder))
         case "link_preview": self = .linkPreview(try LinkPreview(from: decoder))
+        case "command_list_request": self = .commandListRequest(try CommandListRequest(from: decoder))
+        case "command_list": self = .commandList(try CommandList(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

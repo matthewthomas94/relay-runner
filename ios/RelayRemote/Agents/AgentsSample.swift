@@ -17,6 +17,8 @@ enum AgentsSample: String, CaseIterable {
     case snippet
     case snippetExpanded = "snippet-expanded"
     case linkCard = "link-card"
+    /// The `/` menu over a typed `/co`.
+    case commandMenu = "command-menu"
 
     @MainActor
     var state: AgentsScreenState {
@@ -76,7 +78,7 @@ enum AgentsSample: String, CaseIterable {
             voice.isTalking = true
             voice.transcript = "Could you add a dark mode preview to the trail card as well"
         case .playing: voice.playingSeq = 13
-        case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard: break
+        case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard, .commandMenu: break
         }
         return voice
     }
@@ -138,7 +140,20 @@ enum AgentsSample: String, CaseIterable {
                                  imageWidth: preview.imageWidth, imageHeight: preview.imageHeight)
     }
 
+    /// The Mac's list for the sample's `/` menu.
+    var commandSource: CommandSource {
+        CommandSource(commands: { _ in [
+            CommandEntry(trigger: "/", name: "compact", detail: "Clear conversation history but keep a summary in context"),
+            CommandEntry(trigger: "/", name: "config", detail: "Open config panel"),
+            CommandEntry(trigger: "/", name: "context", detail: "Visualize current context usage as a colored grid"),
+            CommandEntry(trigger: "/", name: "copy", detail: "Copy Claude's last response to clipboard"),
+            CommandEntry(trigger: "/", name: "cost", detail: "Show the total cost and duration of the current session"),
+            CommandEntry(trigger: "/", name: "code-review", detail: "Review the current diff for correctness bugs"),
+        ] })
+    }
+
     var draft: String {
+        if self == .commandMenu { return "/co" }
         guard self == .longDraft else { return "" }
         return "Could you add a dark mode preview to the trail card as well, then check that the list, the map and the trip summary all line up with the designs before you run the tests again"
     }

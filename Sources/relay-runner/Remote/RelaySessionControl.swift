@@ -327,6 +327,9 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let media: RelayRemoteMedia?
     /// RR-617: the previews the phone asks for with `link_preview_request`.
     private let linkPreviews: RelayLinkPreviews?
+    /// The commands and skills an agent takes, by slug, for the phone's
+    /// `command_list_request`.
+    private let commandCatalog: (@Sendable (String) async -> [CommandEntry])?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -342,13 +345,15 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// the phone; this server offers them to each phone connection.
     /// RR-617: `linkPreviews` answers the phone's `link_preview_request`.
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
-         media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil, path: String = defaultSocketPath,
+         media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
+         commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil, path: String = defaultSocketPath,
          bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
         self.commands = commands
         self.workspace = workspace
         self.media = media
         self.linkPreviews = linkPreviews
+        self.commandCatalog = commandCatalog
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -462,6 +467,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
                 receiveMediaAck(line, from: client)
             } else if client.role == .remote, object?["type"] as? String == "link_preview_request" {
                 serveLinkPreview(line, to: client)
+            } else if client.role == .remote, object?["type"] as? String == "command_list_request" {
+                serveCommandList(line, to: client)
             } else if isAppCommand {
                 perform(object ?? [:], for: client)
             } else if client.role == .remote, object?["type"] as? String == "workspace_command",
@@ -556,6 +563,24 @@ final class RelaySessionControlServer: @unchecked Sendable {
         Task { [self] in
             let preview = await previews?.preview(for: request.url) ?? LinkPreview(url: request.url)
             let line = try? FrameCodec.encode(.linkPreview(preview))
+            queue.async { [self] in
+                guard clients[ObjectIdentifier(client)] === client, let line else { return }
+                write([line], to: client)
+            }
+        }
+    }
+
+    /// Answers the phone's `command_list_request` with the agent's commands
+    /// and skills, as many as fit one line; none when the Mac cannot list them.
+    private func serveCommandList(_ line: Data, to client: Client) {
+        guard case .commandListRequest(let request)? = try? FrameCodec.decode(line) else {
+            let reply = try? FrameCodec.encode(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
+            return write([reply].compactMap { $0 }, to: client)
+        }
+        let catalog = commandCatalog
+        Task { [self] in
+            let commands = await catalog?(request.agent) ?? []
+            let line = try? FrameCodec.encode(.commandList(.fitting(agent: request.agent, commands)))
             queue.async { [self] in
                 guard clients[ObjectIdentifier(client)] === client, let line else { return }
                 write([line], to: client)

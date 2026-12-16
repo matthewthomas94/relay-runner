@@ -105,6 +105,13 @@ public enum FrameCodec {
             if let image = f.image, image.utf8.count > (RelayRemoteProtocol.maxLinkPreviewImageBytes + 2) / 3 * 4 {
                 throw FrameError.invalidField("image")
             }
+        case .commandListRequest(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+        case .commandList(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+            guard f.commands.allSatisfy({ ["/", "$"].contains($0.trigger) && !$0.name.isEmpty }) else {
+                throw FrameError.invalidField("commands")
+            }
         default: break
         }
     }
