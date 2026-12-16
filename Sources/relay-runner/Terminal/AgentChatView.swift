@@ -1106,8 +1106,8 @@ private struct AgentChatModePill: View {
 }
 
 /// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
-/// with the share of the 5-hour usage limit used; its dots run down the
-/// listening beam's warm palette, white through peach and orange to dark red.
+/// with the share of the 5-hour usage limit used; its dots run white,
+/// yellow, orange, red, then dark red.
 struct AgentChatFiveHourLimit: View {
     let used: Double
     let resetsAt: Date?
@@ -1148,16 +1148,22 @@ struct AgentChatLimitRing: View {
         return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
     }
 
-    /// The warm palette step of dot `index`: white for the first, dark red
-    /// for the last, solid steps only, as every dot-matrix dot is.
+    /// The ring's colours, first dot to last: white, yellow, orange, red and
+    /// dark red (user, 2026-12-16: yellow instead of peach). Orange, red and
+    /// dark red are the listening beam's warm steps; the palette has no yellow.
+    static let stops: [SIMD3<Double>] = {
+        let warm = DotMatrixStyle.Palette.warm.steps
+        return [warm[7], SIMD3(1, 0xC6 / 255.0, 0x33 / 255.0), warm[4], warm[3], warm[2]]
+    }()
+
+    /// The stop of dot `index`, solid steps only, as every dot-matrix dot is.
     static func step(_ index: Int) -> Int {
-        let brightest = 7, darkest = 2
         let t = Double(index) / Double(dots - 1)
-        return brightest - Int((t * Double(brightest - darkest)).rounded())
+        return Int((t * Double(stops.count - 1)).rounded())
     }
 
     static func color(_ index: Int) -> Color {
-        let c = DotMatrixStyle.Palette.warm.steps[step(index)]
+        let c = stops[step(index)]
         return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
     }
 

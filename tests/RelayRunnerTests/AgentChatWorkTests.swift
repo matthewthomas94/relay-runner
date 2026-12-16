@@ -207,10 +207,14 @@ final class AgentChatWorkTests: XCTestCase {
     }
 
     func testLimitRingFillsClockwiseFromWhiteToDarkRed() {
-        XCTAssertEqual(AgentChatLimitRing.step(0), 7, "white first")
-        XCTAssertEqual(AgentChatLimitRing.step(AgentChatLimitRing.dots - 1), 2, "dark red last")
+        let warm = DotMatrixStyle.Palette.warm.steps
+        XCTAssertEqual(AgentChatLimitRing.stops.first, warm[7], "white first")
+        XCTAssertEqual(AgentChatLimitRing.stops.last, warm[2], "dark red last")
+        XCTAssertFalse(AgentChatLimitRing.stops.contains(warm[5]), "no peach")
+        XCTAssertFalse(AgentChatLimitRing.stops.contains(warm[6]), "no pale peach")
         let steps = (0..<AgentChatLimitRing.dots).map(AgentChatLimitRing.step)
-        XCTAssertEqual(steps, steps.sorted(by: >), "it only darkens")
+        XCTAssertEqual(steps, steps.sorted(), "it only moves on")
+        XCTAssertEqual(Set(steps).count, AgentChatLimitRing.stops.count, "every colour shows")
         XCTAssertEqual(AgentChatLimitRing.lit(0), 0)
         XCTAssertEqual(AgentChatLimitRing.lit(1), 1, "any use shows")
         XCTAssertEqual(AgentChatLimitRing.lit(50), 6)
