@@ -215,7 +215,9 @@ final class AgentChatWorkTests: XCTestCase {
         XCTAssertEqual(AgentChatLimitRing.lit(1), 1, "any use shows")
         XCTAssertEqual(AgentChatLimitRing.lit(50), 6)
         XCTAssertEqual(AgentChatLimitRing.lit(100), AgentChatLimitRing.dots)
-        XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 20, "small enough for the footer")
+        XCTAssertLessThanOrEqual(AgentChatLimitRing.size, 24, "fits the footer row")
+        let gap = 2 * AgentChatLimitRing.radius * sin(CGFloat.pi / CGFloat(AgentChatLimitRing.dots))
+        XCTAssertEqual(gap, DotMatrixStyle.pitch, accuracy: 0.001, "neighbours one glyph pitch apart")
         // The user: the same dots as the notch glyph and the working orb.
         XCTAssertEqual(AgentChatLimitRing.dotRadius * 2, SkeletonLoaderView.dotDiameter)
         XCTAssertEqual(AgentChatLimitRing.dotRadius, ParticleFieldRenderer.OrbFit.preview.dotRadius)

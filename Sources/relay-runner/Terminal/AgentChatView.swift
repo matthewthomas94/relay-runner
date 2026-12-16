@@ -1135,10 +1135,12 @@ struct AgentChatLimitRing: View {
     let used: Double
 
     static let dots = 12
-    static let radius: CGFloat = 7.5
     /// The notch glyph's and the working orb's dot: 3 pt.
     static let dotRadius = DotMatrixStyle.dotRadius
-    static let size = (radius + dotRadius) * 2
+    /// Wide enough that neighbouring dots sit one glyph pitch (5 pt) apart,
+    /// as the glyph's do, instead of crowding into a smaller circle.
+    static let radius: CGFloat = DotMatrixStyle.pitch / (2 * sin(CGFloat.pi / CGFloat(dots)))
+    static let size = ((radius + dotRadius) * 2).rounded(.up)
 
     /// Dots lit for a share used: any use lights the first.
     static func lit(_ used: Double) -> Int {
@@ -1159,8 +1161,11 @@ struct AgentChatLimitRing: View {
         return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
     }
 
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         let lit = Self.lit(used)
+        let scale = max(1, displayScale)
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = Self.dotRadius
@@ -1170,8 +1175,11 @@ struct AgentChatLimitRing: View {
                 let angle: CGFloat = turn * 2 * CGFloat.pi - CGFloat.pi / 2
                 let x: CGFloat = center.x + Self.radius * cos(angle)
                 let y: CGFloat = center.y + Self.radius * sin(angle)
-                let point = CGPoint(x: x, y: y)
-                let dot = Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
+                // On whole screen pixels, like the glyph's dots, so each one
+                // draws as a crisp full-size dot instead of a blurred smaller one.
+                let left: CGFloat = ((x - r) * scale).rounded() / scale
+                let top: CGFloat = ((y - r) * scale).rounded() / scale
+                let dot = Path(ellipseIn: CGRect(x: left, y: top, width: r * 2, height: r * 2))
                 context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
             }
         }
