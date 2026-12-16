@@ -1106,8 +1106,8 @@ private struct AgentChatModePill: View {
 }
 
 /// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
-/// with the share of the 5-hour usage limit used; its dots run white,
-/// yellow, orange, red, then dark red.
+/// with the share of the 5-hour usage limit used; the whole ring turns from
+/// white to yellow, orange, red and dark red as the share grows.
 struct AgentChatFiveHourLimit: View {
     let used: Double
     let resetsAt: Date?
@@ -1148,22 +1148,25 @@ struct AgentChatLimitRing: View {
         return min(dots, max(1, Int((used / 100 * Double(dots)).rounded())))
     }
 
-    /// The ring's colours, first dot to last: white, yellow, orange, red and
-    /// dark red (user, 2026-12-16: yellow instead of peach). Orange, red and
-    /// dark red are the listening beam's warm steps; the palette has no yellow.
+    /// The ring's colours as use grows: white, yellow, orange, red and dark
+    /// red. Orange, red and dark red are the listening beam's warm steps; the
+    /// palette has no yellow.
     static let stops: [SIMD3<Double>] = {
         let warm = DotMatrixStyle.Palette.warm.steps
         return [warm[7], SIMD3(1, 0xC6 / 255.0, 0x33 / 255.0), warm[4], warm[3], warm[2]]
     }()
 
-    /// The stop of dot `index`, solid steps only, as every dot-matrix dot is.
-    static func step(_ index: Int) -> Int {
-        let t = Double(index) / Double(dots - 1)
-        return Int((t * Double(stops.count - 1)).rounded())
+    /// The share used where each colour after white takes over.
+    static let thresholds: [Double] = [25, 50, 75, 90]
+
+    /// Every lit dot shares one colour, picked by the share used (user,
+    /// 2026-12-16): the whole ring turns yellow at 25%, and so on.
+    static func stage(_ used: Double) -> Int {
+        thresholds.filter { used >= $0 }.count
     }
 
-    static func color(_ index: Int) -> Color {
-        let c = stops[step(index)]
+    static func color(_ used: Double) -> Color {
+        let c = stops[stage(used)]
         return Color(.sRGB, red: c.x, green: c.y, blue: c.z, opacity: 1)
     }
 
@@ -1171,6 +1174,7 @@ struct AgentChatLimitRing: View {
 
     var body: some View {
         let lit = Self.lit(used)
+        let litColor = Self.color(used)
         let scale = max(1, displayScale)
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -1186,7 +1190,7 @@ struct AgentChatLimitRing: View {
                 let left: CGFloat = ((x - r) * scale).rounded() / scale
                 let top: CGFloat = ((y - r) * scale).rounded() / scale
                 let dot = Path(ellipseIn: CGRect(x: left, y: top, width: r * 2, height: r * 2))
-                context.fill(dot, with: .color(index < lit ? Self.color(index) : Self.unlit))
+                context.fill(dot, with: .color(index < lit ? litColor : Self.unlit))
             }
         }
         .frame(width: Self.size, height: Self.size)
