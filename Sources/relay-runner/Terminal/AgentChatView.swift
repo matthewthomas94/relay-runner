@@ -1105,7 +1105,7 @@ private struct AgentChatModePill: View {
     static let hoverFill = GraphicalTheme.neutral5.opacity(BoardDarkSurfaceStyle.actionOpacity)
 }
 
-/// "5HR" and a small dot-matrix ring that fills, clockwise from the top,
+/// "5hr" and a small dot-matrix ring that fills, clockwise from the top,
 /// with the share of the 5-hour usage limit used; the whole ring turns from
 /// white to yellow, orange, red and dark red as the share grows.
 struct AgentChatFiveHourLimit: View {
@@ -1114,7 +1114,7 @@ struct AgentChatFiveHourLimit: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Text("5HR")
+            Text("5hr")
                 .font(AppTypography.font(.caption))
                 .foregroundStyle(ProgramBoardStyle.mutedText)
             AgentChatLimitRing(used: used)
