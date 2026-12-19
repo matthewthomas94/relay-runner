@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent orb · 3D draft</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #c8c8c8;
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif; }
+  body { display: grid; grid-template-rows: 1fr auto; overflow: hidden; }
+  #stage { position: relative; min-height: 0; overflow: hidden; }
+  #c { display: block; position: absolute; left: 0; top: 0; }
+  .target { position: absolute; padding: 6px 12px; border-radius: 999px; border: 1px solid #2a2a2a;
+    background: #0b0b0b; color: #969696; cursor: pointer; user-select: none;
+    transition: color .15s, border-color .15s, transform .15s; }
+  .target:hover { color: #fff; border-color: #6b6b6b; }
+  .target:active { transform: scale(.96); }
+  .target.on { color: #fff; border-color: #c8c8c8; }
+  #t1 { left: 6%; top: 12%; } #t2 { right: 6%; top: 12%; }
+  #t3 { left: 6%; bottom: 14%; } #t4 { right: 6%; bottom: 14%; }
+  #t5 { left: 50%; top: 4%; transform: translateX(-50%); }
+  #t5:active { transform: translateX(-50%) scale(.96); }
+  #caption { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); color: #969696;
+    font-size: 14px; letter-spacing: .01em; transition: opacity .2s; white-space: nowrap; }
+  #tiles { position: absolute; inset: 0; display: none; place-content: center; padding: 12px;
+    grid-template-columns: repeat(var(--cols, 4), var(--tile, 148px)); gap: 10px; }
+  .tile { border-radius: 14px; border: 1px solid #1c1c1c; background: #070707; padding: 8px 8px 10px;
+    transition: border-color .15s, background .15s; }
+  .tile:hover { border-color: #474747; background: #0b0b0b; }
+  .tile canvas { display: block; width: 100%; aspect-ratio: 1; }
+  .tile .name { color: #c8c8c8; margin-top: 4px; font-size: 12px; }
+  .tile .what { color: #6b6b6b; font-size: 11px; }
+  body.tiles #c, body.tiles .target, body.tiles #caption { display: none; }
+  body.tiles #tiles { display: grid; }
+  .bar { padding: 8px 10px 10px; border-top: 1px solid #141414; }
+  .heads { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; }
+  .head i { font-style: normal; color: #6b6b6b; margin-left: 6px; }
+  .head::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 7px; vertical-align: 2px;
+    border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg);
+    transition: transform .2s; }
+  .head.open { color: #fff; border-color: #6b6b6b; }
+  .head.open::after { transform: rotate(-135deg); vertical-align: -1px; }
+  .panel { display: none; padding-top: 8px; }
+  .panel.open { display: flex; flex-direction: column; gap: 6px; animation: drop .18s ease-out; }
+  @keyframes drop { from { opacity: 0; transform: translateY(4px); } }
+  .panel .group { justify-content: center; }
+  .group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .group > span { color: #6b6b6b; margin-right: 4px; font-size: 12px; }
+  button { font: inherit; font-size: 12px; color: #969696; background: #0b0b0b; border: 1px solid #2a2a2a; border-radius: 8px;
+    padding: 5px 9px; cursor: pointer; transition: color .15s, border-color .15s, background .15s; }
+  button:hover { color: #fff; border-color: #6b6b6b; }
+  button:active { transform: scale(.97); }
+  button.on { color: #000; background: #c8c8c8; border-color: #c8c8c8; }
+  button.play { color: #000; background: #fff; border-color: #fff; }
+  .target { font-size: 12px; padding: 4px 10px; }
+  input[type=range] { width: 100px; accent-color: #c8c8c8; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div class="target" id="t1" data-x="-1" data-y="0.55">Terminal</div>
+  <div class="target" id="t2" data-x="1" data-y="0.55">Browser</div>
+  <div class="target" id="t3" data-x="-1" data-y="-0.6">Notes</div>
+  <div class="target" id="t4" data-x="1" data-y="-0.6">Phone</div>
+  <div class="target" id="t5" data-x="0" data-y="1">Look up here</div>
+  <div id="caption">Sky is standing by</div>
+  <div id="tiles"></div>
+</div>
+<div class="bar">
+  <div class="heads">
+    <button id="demo" class="play">&#9654; Play a turn</button>
+    <button class="head" data-p="p-state">State<i>Standing by</i></button>
+    <button class="head" data-p="p-moments">Moments</button>
+    <button class="head" data-p="p-work">Work</button>
+    <button class="head" data-p="p-view">View</button>
+  </div>
+  <div class="panel" id="p-state">
+    <div class="group" id="base">
+      <button data-v="idle" class="on">Standing by</button>
+      <button data-v="listening">Listening</button>
+      <button data-v="thinking">Thinking</button>
+      <button data-v="working">Working</button>
+      <button data-v="responding">Responding</button>
+    </div>
+  </div>
+  <div class="panel" id="p-moments">
+    <div class="group">
+      <button data-r="heard">Heard you</button>
+      <button data-r="question">Asks you</button>
+      <button data-r="permission">Permission</button>
+      <button data-r="done">Done</button>
+      <button data-r="nod">Nod</button>
+      <button data-r="shake">Shake</button>
+      <button id="turn">Turn around</button>
+    </div>
+  </div>
+  <div class="panel" id="p-work">
+    <div class="group">
+      <button data-r="command">Run command</button>
+      <button data-r="read">Read files</button>
+      <button data-r="edit">Edit files</button>
+      <button data-r="search">Search code</button>
+      <button data-r="web">Search web</button>
+      <button data-r="fetch">Fetch page</button>
+      <button data-r="agent">Ask an agent</button>
+      <button data-r="compact">Compact</button>
+      <button data-r="ticket">Ticket updated</button>
+      <button data-r="dispatch">Dispatch worker</button>
+      <button data-r="failed">Tool failed</button>
+    </div>
+  </div>
+  <div class="panel" id="p-view">
+    <div class="group" id="view"><span>Show</span>
+      <button data-v="stage" class="on">Agent view</button>
+      <button data-v="tiles">Settings tiles</button>
+      <button data-v="flat">Current app</button>
+    </div>
+    <div class="group" id="mode"><span>Gaze</span>
+      <button data-v="wander" class="on">Look around</button>
+      <button data-v="cursor">Follow cursor</button>
+      <button data-v="still">Face me</button>
+    </div>
+    <div class="group"><span>Size</span><input id="size" type="range" min="0.5" max="1.4" step="0.01" value="1"></div>
+  </div>
+</div>
+<script>
+"use strict";
+// ---- The app's dot matrix (DotMatrixStyle): 3 pt dots on a 5 pt grid, 8 steps, Bayer dither.
+const PITCH = 5, RADIUS = 1.5;
+const PAL = {
+  grey: [0x000000, 0x141414, 0x2A2A2A, 0x474747, 0x6B6B6B, 0x969696, 0xC8C8C8, 0xFFFFFF],
+  warm: [0x000000, 0x300402, 0x920C05, 0xF41509, 0xF2700C, 0xF6A05D, 0xFCDBC2, 0xFFFFFF],
+  blue: [0x000000, 0x09032E, 0x1A0A8B, 0x2B11E8, 0x432BEB, 0x7260F0, 0xCAC4FA, 0xFFFFFF],
+};
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+const CUT = [0.1, 0.25, 0.4, 0.56, 0.66, 0.76, 0.88];
+function step(level, c, r) {
+  if (level < 0) return 0;
+  const d = level + (BAYER[(r & 3) * 4 + (c & 3)] / 16 - 0.47) * 0.1;
+  for (let i = 0; i < 7; i++) if (d < CUT[i]) return i;
+  return 7;
+}
+function dhash(x, y, z) {
+  let h = Math.imul(x, 374761393);
+  h = (h + Math.imul(y, 668265263)) | 0;
+  h = (h + Math.imul(z, 982451653)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+// The orb's motion per state (AgentOrb.swift): speed, stretch, wander, spread, palette, cap.
+const ACT = {
+  responding: [2.8, 2.0, 1.5, 1.05, "blue", 1.04],
+  listening: [2.4, 1.6, 1.1, 0.95, "warm", 0.96],
+  standingBy: [1.8, 1.2, 1.2, 1.0, "grey", 0.86],
+};
+const FRAY = [0.05, 0.24], REACH = 1.12;
+function keeps(d, c, r) {
+  if (d >= FRAY[1]) return true;
+  if (d <= FRAY[0]) return false;
+  const t = (d - FRAY[0]) / (FRAY[1] - FRAY[0]), ch = t * t * (3 - 2 * t);
+  return dhash(c, r, 7) < ch * ch;
+}
+
+// ---- The body: the orb's three lobes, now 3D ellipsoids.
+function lobes(ph, m, point) {
+  const [, sm, w, sp] = m;
+  const st = Math.sin(ph * 0.72) * 0.10 * sm, curl = Math.sin(ph * 0.53) * 0.055 * w;
+  const L = [
+    [-0.27 * sp + curl, -0.15 * sp + Math.sin(ph * 0.61) * 0.055 * w, 0.08 + Math.sin(ph * 0.49) * 0.05 * w,
+      0.64 + st, 0.59 / (1 + st), 0.60],
+    [0.26 * sp - curl, 0.28 * sp + Math.sin(ph * 0.47) * 0.055 * w, -0.14 + Math.sin(ph * 0.39) * 0.05 * w,
+      0.54 - st * 0.4, 0.57 + Math.sin(ph * 0.58) * 0.045 * sm, 0.54],
+    [0.20 * sp + Math.sin(ph * 0.43) * 0.065 * w, -0.26 * sp - curl * 0.5, 0.06 + Math.sin(ph * 0.57) * 0.05 * w,
+      0.50 + Math.sin(ph * 0.67) * 0.035 * sm, 0.47 + st * 0.4, 0.50],
+  ];
+  // Fatter lobes than the flat orb, same travel, so it reads as one blob.
+  for (const l of L) { l[3] *= GROW; l[4] *= GROW; l[5] *= GROW; }
+  // Centre the body on its lobes so it pivots about itself.
+  let cx = 0, cy = 0, cz = 0;
+  for (const l of L) { cx += l[0] / 3; cy += l[1] / 3; cz += l[2] / 3; }
+  for (const l of L) { l[0] -= cx; l[1] -= cy; l[2] -= cz; }
+  return L;
+}
+function field(L, x, y, z) {
+  let f = 0;
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i], dx = (x - l[0]) / l[3], dy = (y - l[1]) / l[4], dz = (z - l[2]) / l[5];
+    f += (l[6] ?? 1) * Math.exp(-2 * (dx * dx + dy * dy + dz * dz));
+  }
+  return f;
+}
+function grad(L, x, y, z) {
+  let gx = 0, gy = 0, gz = 0;
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i], dx = (x - l[0]), dy = (y - l[1]), dz = (z - l[2]);
+    const ax = dx / l[3], ay = dy / l[4], az = dz / l[5];
+    const e = (l[6] ?? 1) * Math.exp(-2 * (ax * ax + ay * ay + az * az)) * -4;
+    gx += e * dx / (l[3] * l[3]); gy += e * dy / (l[4] * l[4]); gz += e * dz / (l[5] * l[5]);
+  }
+  return [gx, gy, gz];
+}
+// body -> world rotation R = Rz(roll) * Ry(yaw) * Rx(pitch); we need R^T for rays.
+function rot(yaw, pitch, roll) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const Ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], Rx = [[1, 0, 0], [0, cp, -sp], [0, sp, cp]];
+  const Rz = [[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]];
+  const mul = (A, B) => A.map((r, i) => [0, 1, 2].map(j => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  return mul(Rz, mul(Ry, Rx));
+}
+const T = 0.30;  // surface level of the field
+const GROW = 1.4; // lobe radii vs the flat orb
+
+
+// ---- One agent: motion, a head on springs, a state it holds and moments it plays.
+const CH = ["yaw", "pitch", "roll", "point", "lean", "scale", "spread", "glow"];
+const DEF = { yaw: 0, pitch: 0, roll: 0, point: 0, lean: 0, scale: 1, spread: 1, glow: 1 };
+const K = { yaw: 55, pitch: 60, roll: 40, point: 70, lean: 30, scale: 45, spread: 40, glow: 30 };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const set = (o, k, v, e) => { o[k] += (v - o[k]) * e; };
+// A voice's loudness: syllables inside phrases with pauses (stands in for the mic or TTS level).
+function speech(t) {
+  if (Math.sin(t * 1.3) + 0.6 * Math.sin(t * 0.71 + 2) < -0.55) return 0;
+  const syl = Math.max(0, Math.sin(t * 2 * Math.PI * 3.4 + Math.sin(t * 2.1) * 2));
+  return syl * (0.55 + 0.45 * Math.sin(t * 0.9 + 1) ** 2);
+}
+
+const STATE_LABEL = { idle: "is standing by", listening: "is listening", thinking: "is thinking",
+  working: "is working", responding: "is speaking" };
+const STATE_ACT = { listening: "listening", responding: "responding" };
+
+// States the agent holds: (t since it began, targets o, fast offsets add, agent).
+const STATES = {
+  idle() {},
+  listening(t, o, add, a) {
+    // Faces you, leans in, tilts with interest, nods along, brightens with your voice.
+    const fy = a.cg ? a.cg.yaw : 0.08 * Math.sin(t * 0.4), fp = a.cg ? a.cg.pitch : 0.05;
+    o.yaw = fy; o.pitch = fp; o.roll = 0.10 * Math.sin(t * 0.5) + 0.06; o.point = 0; o.lean = 0;
+    o.scale = 1.05; o.glow = 1 + 0.45 * a.amp;
+    const c = (t % 2.7) / 2.7;
+    if (c > 0.72) add.pitch += 0.14 * Math.sin((c - 0.72) / 0.28 * Math.PI);
+    if (!a.cg && t % 7.3 > 6.4) { o.yaw = fy + 0.42; o.pitch = fp - 0.12; }  // a glance aside, taking it in
+  },
+  thinking(t, o, add, a) {
+    // Looks up and away, turns it over slowly, gathers itself in.
+    o.yaw = -0.45 + 0.1 * Math.sin(t * 0.6); o.pitch = -0.32 + 0.05 * Math.sin(t * 0.8);
+    o.roll = 0.12 * Math.sin(t * 0.45); o.point = 0; o.lean = 0;
+    o.spread = 0.9; o.scale = 0.98; o.glow = 0.85 + 0.12 * Math.sin(t * 2.4);
+  },
+  working(t, o, add, a) {
+    // Between tools: faces forward, busy, a little down.
+    o.yaw = 0.05 * Math.sin(t * 0.7); o.pitch = 0.1; o.roll = 0; o.point = 0; o.lean = 0;
+  },
+  responding(t, o, add, a) {
+    // Talks to you: gentle sweeps, nods on stressed syllables, brightens as it speaks.
+    const fy = a.cg ? a.cg.yaw : 0.16 * Math.sin(t * 0.7), fp = a.cg ? a.cg.pitch : 0;
+    o.yaw = fy; o.pitch = fp; o.roll = 0.06 * Math.sin(t * 0.9); o.point = 0; o.lean = 0;
+    add.pitch += 0.10 * a.amp * Math.sin(t * 7.5);
+    add.yaw += 0.04 * a.amp * Math.sin(t * 5.1);
+    o.glow = 1 + 0.5 * a.amp; o.scale = 1 + 0.035 * a.amp;
+    if (!a.cg && t % 6.1 > 5.3) { o.yaw = 0.5; o.pitch = -0.3; }  // recalling something
+  },
+};
+
+// Moments it plays: duration, what the working row would say, and the motion
+// (t seconds in, u = t/dur, targets o, offsets add, e = ease in/out, agent).
+const MOMENTS = {
+  heard: [0.8, "heard you", (t, u, o, add, e) => {
+    set(o, "yaw", 0, e); set(o, "pitch", 0, e); add.pitch += 0.17 * Math.sin(u * 4 * Math.PI) * e; set(o, "glow", 1.35, e); }],
+  nod: [0.9, null, (t, u, o, add, e) => { add.pitch += Math.sin(t * 15) * 0.32 * e; }],
+  shake: [0.9, null, (t, u, o, add, e) => { add.yaw += Math.sin(t * 13) * 0.42 * e; }],
+  question: [2.6, "has a question", (t, u, o, add, e) => {
+    set(o, "yaw", 0.12, e); set(o, "pitch", -0.06, e); set(o, "roll", 0.28, e); set(o, "scale", 1.05, e);
+    set(o, "glow", 1.15, e); add.pitch += 0.03 * Math.sin(t * 3) * e; }],
+  permission: [3.2, "needs your permission", (t, u, o, add, e) => {
+    set(o, "yaw", 0, e); set(o, "pitch", -0.14, e); set(o, "roll", -0.16, e); set(o, "scale", 1.04, e);
+    set(o, "glow", 1 + 0.3 * (0.5 + 0.5 * Math.sin(t * 4.5)), e); }],
+  done: [1.3, "is done", (t, u, o, add, e) => {
+    set(o, "yaw", 0, e); set(o, "pitch", 0, e); set(o, "roll", 0, e);
+    add.pitch += 0.22 * Math.sin(Math.min(1, u * 1.6) * Math.PI) * e;
+    set(o, "glow", 1.15, e); set(o, "scale", 1 + 0.04 * Math.sin(u * Math.PI), e); }],
+  command: [3.2, "is running a command", (t, u, o, add, e) => {
+    // Turns to the terminal, leans and reaches into it, ticks along while it runs.
+    set(o, "yaw", 0.95, e); set(o, "pitch", 0.12, e); set(o, "roll", -0.08, e);
+    set(o, "point", 0.6, e); set(o, "lean", 0.6, e); o.k = 1.6;
+    add.pitch += 0.035 * Math.sin(t * 11) * e; set(o, "glow", 1.05, e); }],
+  read: [3.2, "is reading files", (t, u, o, add, e) => {
+    // Eyes down, sweeping line by line.
+    const f = (t % 0.95) / 0.95, scan = f < 0.82 ? -0.4 + 0.8 * (f / 0.82) : 0.4 - 0.8 * ((f - 0.82) / 0.18);
+    set(o, "pitch", 0.36, e); set(o, "yaw", scan, e); set(o, "roll", 0.04, e); o.k = 1.4; }],
+  edit: [3.2, "is editing files", (t, u, o, add, e) => {
+    // Head down over the keys, small quick taps.
+    set(o, "pitch", 0.42, e); set(o, "yaw", 0.12, e); set(o, "point", 0.25, e);
+    add.pitch += 0.022 * Math.sin(t * 23) * e; add.roll += 0.03 * Math.sin(t * 17) * e; set(o, "glow", 1.05, e); }],
+  search: [2.8, "is searching the code", (t, u, o, add, e) => {
+    // Darting glances, hunting for something.
+    const i = Math.floor(t / 0.36);
+    set(o, "yaw", (dhash(i, 1, 99) - 0.5) * 1.7, e); set(o, "pitch", (dhash(i, 2, 99) - 0.5) * 0.6 + 0.08, e);
+    set(o, "roll", (dhash(i, 3, 99) - 0.5) * 0.12, e); o.k = 2.2; }],
+  web: [3.2, "is searching the web", (t, u, o, add, e) => {
+    // Looks up and out into the distance, sweeping across.
+    set(o, "pitch", -0.42, e); set(o, "yaw", -0.6 + 1.2 * u, e); set(o, "roll", 0.05, e);
+    set(o, "scale", 0.97, e); set(o, "glow", 0.92, e); }],
+  fetch: [2.6, "is reading a web page", (t, u, o, add, e) => {
+    set(o, "pitch", -0.25, e); set(o, "yaw", 0.55, e); set(o, "point", 0.35, e); set(o, "scale", 0.98, e);
+    add.yaw += 0.05 * Math.sin(t * 4) * e; }],
+  agent: [3.2, "is working with an agent", (t, u, o, add, e) => {
+    // Turns to its colleague on the other side and talks it through.
+    set(o, "yaw", -1.0, e); set(o, "pitch", 0.05, e); set(o, "roll", 0.12, e);
+    add.pitch += 0.08 * Math.sin(t * 5.5) * e; set(o, "glow", 1.1, e); }],
+  compact: [2.6, "is compacting the conversation", (t, u, o, add, e) => {
+    // Squeezes in tight, bright, with a twist, then lets go.
+    const s = Math.sin(u * Math.PI);
+    set(o, "yaw", 0, e); set(o, "pitch", 0, e);
+    o.spread = 1 - 0.45 * s; o.scale = 1 - 0.18 * s; o.glow = 1 + 0.5 * s;
+    add.roll += 0.25 * Math.sin(u * Math.PI * 2) * e; }],
+  ticket: [1.3, "updated a ticket", (t, u, o, add, e) => {
+    // Looks down at the board and taps it: noted.
+    set(o, "pitch", 0.32, e); set(o, "yaw", 0.1, e); set(o, "point", 0.45, e);
+    add.pitch += 0.12 * Math.sin(u * Math.PI * 2) * e; }],
+  dispatch: [1.9, "is dispatching a worker", (t, u, o, add, e) => {
+    // Winds back, then throws it off to the side.
+    if (u < 0.35) { set(o, "yaw", -0.55, e); set(o, "lean", -0.5, e); set(o, "scale", 0.94, e); set(o, "pitch", -0.05, e); }
+    else if (u < 0.7) { set(o, "yaw", 0.95, e); set(o, "point", 1, e); set(o, "lean", 0.9, e);
+      set(o, "scale", 1.06, e); set(o, "glow", 1.45, e); o.k = 2.6; }
+    else { set(o, "yaw", 0.6, e); set(o, "point", 0.5, e); set(o, "lean", 0.4, e); } }],
+  failed: [1.1, "hit an error", (t, u, o, add, e) => {
+    // A short wince: shakes it off, dims, droops.
+    add.yaw += 0.28 * Math.sin(t * 17) * e; set(o, "glow", 0.65, e); set(o, "scale", 0.95, e); set(o, "pitch", 0.12, e); }],
+};
+
+class Agent {
+  constructor(name, seed) {
+    this.name = name; this.seed = seed; this.phase = seed * 7.3;
+    this.motion = ACT.standingBy.slice(); this.motionTo = ACT.standingBy.slice();
+    this.P = {}; for (const k of CH) this.P[k] = { x: DEF[k], v: 0 };
+    this.goal = { yaw: 0, pitch: 0, roll: 0, point: 0, lean: 0 };
+    this.state = "idle"; this.stateT0 = 0; this.moment = null; this.amp = 0;
+    this.gaze = "wander"; this.cursor = null; this.cg = null; this.turned = 0;
+    this.nextGlance = 0; this.pointUntil = 0; this.add = { yaw: 0, pitch: 0, roll: 0 };
+  }
+  setState(s, now) {
+    this.state = s; this.stateT0 = now;
+    this.motionTo = ACT[STATE_ACT[s] || "standingBy"].slice();
+  }
+  play(name, now) { const [dur, label, fn] = MOMENTS[name]; this.moment = { name, t0: now, dur, label, fn }; }
+  label() {
+    if (this.moment && this.moment.label) return `${this.name} ${this.moment.label}`;
+    return `${this.name} ${STATE_LABEL[this.state]}`;
+  }
+  gazeGoals(now) {
+    if (now < this.pointUntil) return;
+    this.goal.point = 0; this.goal.lean = 0;
+    if (this.cg) { this.goal.yaw = this.cg.yaw; this.goal.pitch = this.cg.pitch; this.goal.roll = -this.cg.yaw * 0.12; }
+    else if (this.gaze === "still") { this.goal.yaw = 0; this.goal.pitch = 0; this.goal.roll = 0; }
+    else if (this.gaze === "wander" && now > this.nextGlance) {
+      if (Math.random() < 0.3) { this.goal.yaw = 0; this.goal.pitch = 0; this.goal.roll = 0; }
+      else { this.goal.yaw = rnd(-1.15, 1.15); this.goal.pitch = rnd(-0.45, 0.4); this.goal.roll = -this.goal.yaw * 0.07 + rnd(-0.05, 0.05); }
+      this.nextGlance = now + rnd(1.1, 3.0);
+    }
+  }
+  update(now, dt) {
+    for (let i = 0; i < 4; i++) this.motion[i] += (this.motionTo[i] - this.motion[i]) * Math.min(1, dt * 2.5);
+    this.motion[4] = this.motionTo[4]; this.motion[5] += (this.motionTo[5] - this.motion[5]) * Math.min(1, dt * 2.5);
+    this.phase += this.motion[0] * dt;
+    // Cursor gaze: dx, dy are the cursor's offset from the orb, in orb half-widths.
+    this.cg = (this.gaze === "cursor" && this.cursor)
+      ? { yaw: Math.atan2(this.cursor.dx, 1.4), pitch: Math.atan2(this.cursor.dy, 1.8) } : null;
+    this.gazeGoals(now);
+    const o = { yaw: this.goal.yaw + this.turned, pitch: this.goal.pitch, roll: this.goal.roll,
+      point: this.goal.point, lean: this.goal.lean, scale: 1, spread: 1, glow: 1, k: 1 };
+    const add = { yaw: 0, pitch: 0, roll: 0 };
+    const talking = this.state === "listening" || this.state === "responding";
+    const target = talking ? speech(now * (this.state === "listening" ? 1 : 1.13) + this.seed * 13) : 0;
+    this.amp += (target - this.amp) * Math.min(1, dt * 14);
+    STATES[this.state](now - this.stateT0, o, add, this);
+    if (this.hover) { o.scale *= 1.04; o.glow *= 1.08; }
+    if (this.moment) {
+      const m = this.moment, t = now - m.t0;
+      if (t > m.dur) this.moment = null;
+      else m.fn(t, t / m.dur, o, add, Math.min(sstep(0, 0.22, t), sstep(0, 0.32, m.dur - t)), this);
+    }
+    for (const k of CH) {
+      const p = this.P[k], kk = K[k] * o.k, d = 2 * Math.sqrt(kk) * 0.9;
+      p.v += (kk * (o[k] - p.x) - d * p.v) * dt; p.x += p.v * dt;
+    }
+    this.add = add;
+  }
+  view() {
+    const P = this.P;
+    return { yaw: P.yaw.x + this.add.yaw, pitch: P.pitch.x + this.add.pitch, roll: P.roll.x + this.add.roll,
+      point: Math.max(0, P.point.x), lean: P.lean.x, scale: P.scale.x, spread: P.spread.x, glow: P.glow.x };
+  }
+}
+
+function render3D(a, W, H, cols, rows, scale, ox, oy) {
+  const v = a.view(), cap = a.motion[5];
+  // Focus (when it looks hard at something): the whole orb draws in a touch and
+  // its face brightens. Nothing pulls out of the body.
+  const m = a.motion.slice(); m[3] *= v.spread * (1 - 0.07 * v.point);
+  scale *= v.scale;
+  const L = lobes(a.phase, m, v.point);
+  const R = rot(v.yaw, v.pitch, v.roll);
+  // world -> body is R^T. Ray direction world (0,0,-1) -> body: row 2 of R, negated.
+  const db = [-R[2][0], -R[2][1], -R[2][2]];
+  // Light from the viewer's upper left, in body space.
+  let lw = [-0.45, 0.55, 0.75]; const ln = Math.hypot(...lw); lw = lw.map(x => x / ln);
+  const lb = [R[0][0] * lw[0] + R[1][0] * lw[1] + R[2][0] * lw[2],
+              R[0][1] * lw[0] + R[1][1] * lw[1] + R[2][1] * lw[2],
+              R[0][2] * lw[0] + R[1][2] * lw[1] + R[2][2] * lw[2]];
+  // The face: where the body's +z axis leaves the surface.
+  let face = [0, 0, 0.5];
+  for (let z = 2.0; z > -0.2; z -= 0.02) { if (field(L, 0, 0, z) > T) { face = [0, 0, z]; break; } }
+  const bound = 1.75, out = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const px = ox + c * PITCH, py = oy + r * PITCH;
+      const wx = (px - W / 2) / scale - v.lean * 0.12, wy = -(py - H / 2) / scale;
+      if (wx * wx + wy * wy > bound * bound) continue;
+      const o = [R[0][0] * wx + R[1][0] * wy + R[2][0] * 2,
+                 R[0][1] * wx + R[1][1] * wy + R[2][1] * 2,
+                 R[0][2] * wx + R[1][2] * wy + R[2][2] * 2];
+      const t0 = 2 - Math.sqrt(Math.max(0, bound * bound - wx * wx - wy * wy)), t1 = 4 - t0;
+      const N = 30, dt = (t1 - t0) / N;
+      let maxF = 0, hit = -1, prevT = t0;
+      for (let i = 0; i <= N; i++) {
+        const t = t0 + i * dt;
+        const f = field(L, o[0] + db[0] * t, o[1] + db[1] * t, o[2] + db[2] * t);
+        if (f > maxF) maxF = f;
+        if (f > T) {
+          let lo = prevT, hi = t;
+          for (let k = 0; k < 5; k++) {
+            const mid = (lo + hi) / 2;
+            if (field(L, o[0] + db[0] * mid, o[1] + db[1] * mid, o[2] + db[2] * mid) > T) hi = mid; else lo = mid;
+          }
+          hit = hi; break;
+        }
+        prevT = t;
+      }
+      let level;
+      if (hit < 0) {
+        // The orb's frayed edge: sparse dim dots where the body almost reaches.
+        if (!keeps(maxF / T * 0.24, c, r)) continue;
+        level = 0.12;
+      } else {
+        const p = [o[0] + db[0] * hit, o[1] + db[1] * hit, o[2] + db[2] * hit];
+        const g = grad(L, p[0], p[1], p[2]);
+        const gl = Math.hypot(g[0], g[1], g[2]) || 1;
+        const n = [-g[0] / gl, -g[1] / gl, -g[2] / gl];
+        const lam = Math.max(0, n[0] * lb[0] + n[1] * lb[1] + n[2] * lb[2]);
+        const toEye = Math.max(0, -(n[0] * db[0] + n[1] * db[1] + n[2] * db[2]));
+        const fx = p[0] - face[0], fy = p[1] - face[1], fz = p[2] - face[2];
+        const fd = fx * fx + fy * fy + fz * fz;
+        const faceT = 0.7 * Math.exp(-fd / (2 * 0.34 * 0.34)) + 0.3 * Math.exp(-fd / (2 * 0.7 * 0.7));
+        level = 0.12 + 0.38 * lam * (0.55 + 0.45 * toEye) + 0.56 * faceT * v.glow * (1 + 0.12 * v.point);
+        if (toEye < 0.18 && !keeps(0.05 + toEye, c, r)) continue;
+        level = Math.min(cap * 1.08, level * cap / 0.86);
+      }
+      const s = step(level, c, r);
+      if (s > 0) out.push(px, py, s);
+    }
+  }
+  return out;
+}
+
+function renderFlat(a, W, H, cols, rows, scale, ox, oy) {
+  // The current app orb (AgentOrb.grid), for comparison.
+  const [, sm, w, sp, , cap] = a.motion, ph = a.phase;
+  const st = Math.sin(ph * 0.72) * 0.10 * sm, curl = Math.sin(ph * 0.53) * 0.055 * w;
+  const L = [
+    [-0.27 * sp + curl, -0.15 * sp + Math.sin(ph * 0.61) * 0.055 * w, 0.64 + st, 0.59 / (1 + st)],
+    [0.26 * sp - curl, 0.28 * sp + Math.sin(ph * 0.47) * 0.055 * w, 0.54 - st * 0.4, 0.57 + Math.sin(ph * 0.58) * 0.045 * sm],
+    [0.20 * sp + Math.sin(ph * 0.43) * 0.065 * w, -0.26 * sp - curl * 0.5, 0.50 + Math.sin(ph * 0.67) * 0.035 * sm, 0.47 + st * 0.4],
+  ];
+  const left = Math.min(...L.map(l => l[0] - l[2] * REACH)), right = Math.max(...L.map(l => l[0] + l[2] * REACH));
+  const bot = Math.min(...L.map(l => l[1] - l[3] * REACH)), top = Math.max(...L.map(l => l[1] + l[3] * REACH));
+  const out = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const px = ox + c * PITCH, py = oy + r * PITCH;
+    const nx = (px - W / 2) / scale + (left + right) / 2, ny = -(py - H / 2) / scale + (bot + top) / 2;
+    let d = 0;
+    for (const l of L) { const a = (nx - l[0]) / l[2], b = (ny - l[1]) / l[3]; d += Math.exp(-2 * (a * a + b * b)); }
+    if (!keeps(d, c, r)) continue;
+    const level = 0.12 + (cap - 0.12) * Math.pow(Math.max(0, Math.min(1, (d - 0.035) / 1.75)), 1.1);
+    const s = step(level, c, r);
+    if (s > 0) out.push(px, py, s);
+  }
+  return out;
+}
+
+
+function paint(ctx, dots, pal, W, H, dpr) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const paths = Array.from({ length: 8 }, () => new Path2D());
+  for (let i = 0; i < dots.length; i += 3) {
+    const p = paths[dots[i + 2]]; p.moveTo(dots[i] + RADIUS, dots[i + 1]); p.arc(dots[i], dots[i + 1], RADIUS, 0, Math.PI * 2);
+  }
+  for (let s = 1; s < 8; s++) { ctx.fillStyle = "#" + PAL[pal][s].toString(16).padStart(6, "0"); ctx.fill(paths[s]); }
+}
+function grid(W, H) {
+  const cols = Math.floor(W / PITCH), rows = Math.floor(H / PITCH);
+  return [cols, rows, (W - (cols - 1) * PITCH) / 2, (H - (rows - 1) * PITCH) / 2];
+}
+
+// ---- The main agent view
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const sky = new Agent("Sky", 0);
+let view = "stage", sizeK = 1, pointer = null, W = 0, H = 0, dpr = 1;
+const caption = document.getElementById("caption");
+function resize() {
+  const st = document.getElementById("stage").getBoundingClientRect();
+  W = Math.floor(st.width); H = Math.floor(st.height); dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  if (typeof layoutTiles === "function" && tiles) layoutTiles();
+}
+var tiles = null;
+addEventListener("resize", resize);
+
+// ---- Settings tiles: each agent tracks the cursor while it hovers over its tile.
+const tilesEl = document.getElementById("tiles");
+let TILE = 148;
+function layoutTiles() {
+  // Four across when there's room, else two by two; as big as fits.
+  const gap = 10, pad = 24, label = 46;
+  const four = Math.min((W - pad - 3 * gap) / 4 - 16, H - pad - label - 16);
+  const two = Math.min((W - pad - gap) / 2 - 16, (H - pad - gap) / 2 - label - 16);
+  const cols = four >= two ? 4 : 2;
+  TILE = Math.max(60, Math.min(200, Math.floor(Math.max(four, two))));
+  tilesEl.style.setProperty("--cols", cols); tilesEl.style.setProperty("--tile", (TILE + 16) + "px");
+  for (const t of tiles || []) { t.c.width = TILE * dpr; t.c.height = TILE * dpr; }
+}
+tiles = [["Puck", 1, "Standing by"], ["Isabella", 2, "Standing by"], ["George", 3, "Standing by"], ["Sky", 4, "Standing by"]]
+  .map(([name, seed, what]) => {
+    const el = document.createElement("div"); el.className = "tile";
+    el.innerHTML = `<canvas></canvas><div class="name">${name}</div><div class="what">${what}</div>`;
+    tilesEl.appendChild(el);
+    const c = el.querySelector("canvas");
+    const a = new Agent(name, seed); a.gaze = "still";
+    el.addEventListener("pointerenter", () => { a.gaze = "cursor"; a.hover = true; });
+    el.addEventListener("pointerleave", () => { a.gaze = "still"; a.hover = false; a.cursor = null; });
+    return { el, c, ctx: c.getContext("2d"), a };
+  });
+
+resize();
+let simOffset = 0, frozen = false;
+const clock = () => performance.now() / 1000 + simOffset;
+let last = clock();
+function frame() {
+  const now = clock(), dt = Math.min(0.05, now - last); last = now;
+  if (view !== "tiles") {
+    if (pointer) {
+      const r = cv.getBoundingClientRect(), half = Math.min(W, H) * 0.31 * sizeK;
+      sky.cursor = { dx: (pointer.x - r.left - W / 2) / half / 2.2, dy: (pointer.y - r.top - H / 2) / half / 2.2 };
+    }
+    if (!frozen) sky.update(now, dt);
+    const side = Math.min(W, H) * 0.62 * sizeK, [cols, rows, ox, oy] = grid(W, H);
+    const dots = view === "flat" ? renderFlat(sky, W, H, cols, rows, side / 2.6, ox, oy)
+                                 : render3D(sky, W, H, cols, rows, side / 2.9, ox, oy);
+    paint(ctx, dots, sky.motion[4], W, H, dpr);
+    const text = sky.label();
+    if (caption.textContent !== text) caption.textContent = text;
+  } else {
+    for (const t of tiles) {
+      if (t.a.gaze === "cursor" && pointer) {
+        const r = t.c.getBoundingClientRect();
+        t.a.cursor = { dx: (pointer.x - r.left - r.width / 2) / (r.width / 2) * 1.3,
+                       dy: (pointer.y - r.top - r.height / 2) / (r.height / 2) * 1.3 };
+      }
+      t.a.update(now, dt);
+      const [cols, rows, ox, oy] = grid(TILE, TILE);
+      paint(t.ctx, render3D(t.a, TILE, TILE, cols, rows, TILE * 0.95 / 2.9, ox, oy), t.a.motion[4], TILE, TILE, dpr);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// Fixed pose for stills: ?yaw=0.8&pitch=-0.2&point=1, or ?moment=compact&at=1.2
+const Q = new URLSearchParams(location.search);
+if (Q.has("yaw") || Q.has("pitch")) {
+  sky.gaze = "fixed";
+  sky.goal.yaw = sky.P.yaw.x = +(Q.get("yaw") || 0); sky.goal.pitch = sky.P.pitch.x = +(Q.get("pitch") || 0);
+  sky.goal.point = sky.P.point.x = +(Q.get("point") || 0);
+  sky.gazeGoals = () => {};
+}
+if (Q.get("view")) view = Q.get("view");
+// Stills for checking: ?state=listening&sim=2 or ?moment=dispatch&sim=0.9 runs that many seconds, then holds.
+if (Q.get("state")) sky.setState(Q.get("state"), clock());
+if (Q.get("moment")) { sky.gaze = "still"; sky.play(Q.get("moment"), clock()); }
+if (Q.has("sim")) {
+  for (let i = 0; i < +Q.get("sim") * 60; i++) { simOffset += 1 / 60; sky.update(clock(), 1 / 60); }
+  frozen = true;
+}
+if (Q.has("bench")) {
+  const t0 = performance.now();
+  for (let i = 0; i < 30; i++) { sky.phase += 0.05; sky.P.yaw.x = i * 0.1; const [c, r, ox, oy] = grid(W, H); render3D(sky, W, H, c, r, Math.min(W, H) * 0.62 / 2.9, ox, oy); }
+  document.title = "bench " + ((performance.now() - t0) / 30).toFixed(1) + " ms";
+}
+document.body.classList.toggle("tiles", view === "tiles");
+requestAnimationFrame(frame);
+
+// ---- Controls
+const now = clock;
+function radio(id, set) {
+  const g = document.getElementById(id);
+  g.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+    g.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); set(b.dataset.v);
+  }));
+}
+const STATE_NAME = { idle: "Standing by", listening: "Listening", thinking: "Thinking", working: "Working", responding: "Responding" };
+function showState(s) {
+  document.querySelectorAll("#base button").forEach(b => b.classList.toggle("on", b.dataset.v === s));
+  document.querySelector('[data-p="p-state"] i').textContent = STATE_NAME[s];
+}
+// One panel open at a time; click its heading again to close it.
+document.querySelectorAll(".head").forEach(h => h.addEventListener("click", () => {
+  const open = !h.classList.contains("open");
+  document.querySelectorAll(".head").forEach(x => x.classList.remove("open"));
+  document.querySelectorAll(".panel").forEach(x => x.classList.remove("open"));
+  if (open) { h.classList.add("open"); document.getElementById(h.dataset.p).classList.add("open"); }
+  requestAnimationFrame(resize);
+}));
+radio("base", v => { stopDemo(); sky.setState(v, now()); showState(v); });
+radio("mode", v => { sky.gaze = v; sky.nextGlance = 0; sky.pointUntil = 0; });
+radio("view", v => { view = v; document.body.classList.toggle("tiles", v === "tiles"); });
+document.querySelectorAll("[data-r]").forEach(b => b.addEventListener("click", () => sky.play(b.dataset.r, now())));
+document.getElementById("turn").addEventListener("click", e => {
+  sky.turned = sky.turned ? 0 : Math.PI; e.currentTarget.classList.toggle("on", !!sky.turned);
+  sky.pointUntil = 0; sky.nextGlance = 0;
+});
+document.getElementById("size").addEventListener("input", e => { sizeK = +e.target.value; });
+document.querySelectorAll(".target").forEach(el => el.addEventListener("click", () => {
+  const x = +el.dataset.x, y = +el.dataset.y;
+  document.querySelectorAll(".target").forEach(t => t.classList.toggle("on", t === el));
+  sky.turned = 0; document.getElementById("turn").classList.remove("on");
+  sky.goal.yaw = Math.atan2(x, 0.55); sky.goal.pitch = -Math.atan2(y, 1.6); sky.goal.roll = -x * 0.1;
+  sky.goal.point = 1; sky.goal.lean = x; sky.pointUntil = now() + 2.2;
+  setTimeout(() => el.classList.remove("on"), 2200);
+}));
+addEventListener("pointermove", e => { pointer = { x: e.clientX, y: e.clientY }; });
+
+// A whole voice turn: you speak, it hears you, thinks, works through tools, answers.
+let demoTimers = [];
+function stopDemo() { demoTimers.forEach(clearTimeout); demoTimers = []; }
+document.getElementById("demo").addEventListener("click", () => {
+  stopDemo();
+  const steps = [
+    [0, () => { sky.setState("listening", now()); showState("listening"); }],
+    [3.6, () => sky.play("heard", now())],
+    [4.3, () => { sky.setState("thinking", now()); showState("thinking"); }],
+    [5.8, () => { sky.setState("working", now()); showState("working"); sky.play("read", now()); }],
+    [9.0, () => sky.play("search", now())],
+    [11.8, () => sky.play("command", now())],
+    [15.0, () => sky.play("edit", now())],
+    [18.2, () => sky.play("ticket", now())],
+    [19.5, () => sky.play("dispatch", now())],
+    [21.4, () => { sky.setState("responding", now()); showState("responding"); }],
+    [27.5, () => { sky.setState("idle", now()); showState("idle"); sky.play("done", now()); }],
+  ];
+  for (const [t, fn] of steps) demoTimers.push(setTimeout(fn, t * 1000));
+});
+if (Q.get("open")) document.querySelector(`[data-p="${Q.get("open")}"]`).click();
+</script>
+</body>
+</html>
