@@ -58,7 +58,8 @@ struct AgentPrompt: Equatable {
         /// the folder-trust check.
         case picker(AgentPickerPrompt)
         /// RR-641: a Claude Code panel or menu, such as `/mcp`, `/model` or
-        /// `/status`, that the chat drives as a live card.
+        /// `/status`, that the chat drives as a live card; RR-643: Codex's
+        /// slash-command views, such as `/model` or `/permissions`, too.
         case panel(AgentPanel)
     }
 
@@ -101,6 +102,9 @@ struct AgentPrompt: Equatable {
                 ?? AgentPickerReader(screen: screen, marker: "❯").prompt(style: .claude)
         case .codex:
             return CodexPromptReader(screen: screen).prompt()
+                ?? CodexPanelReader(screen: screen).panel().map {
+                    AgentPrompt(style: .codex, kind: .panel($0), fingerprint: CodexPanelReader.fingerprint)
+                }
                 ?? AgentPickerReader(screen: screen, marker: "›").prompt(style: .codex)
         }
     }

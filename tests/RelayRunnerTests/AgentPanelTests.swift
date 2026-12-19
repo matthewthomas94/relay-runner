@@ -310,7 +310,7 @@ final class AgentPanelTests: XCTestCase {
         odd.rows[footer] = "  Press n when you are done"
         XCTAssertNil(AgentPrompt.parse(odd, style: .claude))
         XCTAssertNotNil(AgentChatCommandOutput.claudePanel(odd.rows))
-        // Codex keeps its snapshot path: no panel reader runs for it.
+        // A Claude Code panel is not a Codex one (RR-643 reads Codex's own).
         XCTAssertNil(AgentPrompt.parse(F.mcp, style: .codex))
     }
 
