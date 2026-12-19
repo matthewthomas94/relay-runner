@@ -219,6 +219,232 @@ final class AudioCaptureSilentInputTests: XCTestCase {
     }
 }
 
+/// RR-647: a silent Bluetooth input is switched to the built-in input and back
+/// once, through an injected default-input seam.
+final class BluetoothInputSwitchTests: XCTestCase {
+    private let airPods = AudioInputRoute(deviceID: 101, sampleRate: 24_000, channelCount: 1)
+    private let usb = AudioInputRoute(deviceID: 303, sampleRate: 48_000, channelCount: 1)
+    private let builtIn: AudioObjectID = 77
+    private let silence = [Float](repeating: 0, count: 16_000 * 2)
+    private let sound = [Float](repeating: 0.01, count: 1_600)
+
+    private var backend: SampleFeedingBackend!
+    private var monitor: SilentInputMonitor!
+    private var switcher: FakeInputSwitcher!
+    private var lifecycle: AudioCaptureLifecycle!
+    private var recording = false
+    private var notices: [SilentInputNotice?] = []
+    private var interruptions: [AudioCaptureInterruption] = []
+    private var recoveries: [AudioCaptureRecovery] = []
+    private var logs: [String] = []
+
+    private func makeLifecycle(
+        results: [Result<AudioInputRoute, Error>],
+        bluetooth: Set<AudioObjectID> = [101],
+        builtIn: AudioObjectID? = 77,
+        defaultInput: AudioObjectID = 101
+    ) {
+        backend = SampleFeedingBackend(results: results)
+        monitor = SilentInputMonitor()
+        switcher = FakeInputSwitcher(bluetooth: bluetooth, builtIn: builtIn, defaultInput: defaultInput)
+        recording = false
+        notices = []
+        interruptions = []
+        recoveries = []
+        logs = []
+        lifecycle = AudioCaptureLifecycle(
+            backend: backend,
+            routeMonitor: monitor,
+            recoveryDelay: 60,
+            deviceName: { [77: "MacBook Pro Microphone", 101: "AirPods Pro"][$0] },
+            log: { [unowned self] in logs.append($0) },
+            inputSwitcher: switcher,
+            inputSwitchHold: 60,
+            sampleHandler: { _ in },
+            isRecording: { [unowned self] in recording }
+        )
+        lifecycle.onSilentInputNotice = { [unowned self] in notices.append($0) }
+        lifecycle.onWillReconfigure = { [unowned self] in interruptions.append($0) }
+        lifecycle.onRecovery = { [unowned self] in recoveries.append($0) }
+    }
+
+    private func feed(_ samples: [Float]) {
+        backend.deliver(samples)
+        lifecycle.drainForTesting()
+        lifecycle.drainForTesting()
+    }
+
+    /// Silence during a recording, then the debounced recovery starts the switch.
+    private func startSwitch() throws {
+        _ = try lifecycle.start()
+        recording = true
+        feed(silence)
+        lifecycle.performPendingRecoveryForTesting()
+        recording = false
+    }
+
+    func testSilentBluetoothInputSwitchesToTheBuiltInInputAndBackOnce() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)])
+        try startSwitch()
+
+        XCTAssertEqual(interruptions.map(\.reasons), [["silent-bluetooth-input"]])
+        XCTAssertEqual(switcher.sets, [builtIn], "capture stays closed on the built-in default")
+        XCTAssertEqual(backend.startCount, 1)
+        XCTAssertFalse(backend.isCapturing)
+
+        lifecycle.completeInputSwitchForTesting()
+        XCTAssertEqual(switcher.sets, [builtIn, 101])
+        XCTAssertEqual(switcher.defaultInput(), 101)
+        XCTAssertEqual(backend.startCount, 2, "one rebuild after the switch")
+        XCTAssertEqual(recoveries.map(\.route), [airPods])
+
+        // The rebuilt input is checked even with no recording running.
+        feed(sound)
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(switcher.sets.count, 2)
+        XCTAssertTrue(logs.contains { $0.contains("Silent Bluetooth input detected") && $0.contains("device=77") })
+        XCTAssertTrue(logs.contains { $0.contains("default input back to device=101 \"AirPods Pro\"") && $0.contains("restore=ok") })
+        XCTAssertTrue(logs.contains { $0.contains("Input recovered from silence after Bluetooth input switch") })
+    }
+
+    func testPersistentSilenceAfterTheSwitchShowsTheNoticeOnce() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)])
+        try startSwitch()
+        lifecycle.completeInputSwitchForTesting()
+
+        feed(silence)
+        XCTAssertEqual(notices, [SilentInputNotice(deviceID: 101, deviceName: "AirPods Pro")])
+        recording = true
+        feed(silence)
+        XCTAssertEqual(notices.count, 1)
+        XCTAssertEqual(switcher.sets, [builtIn, 101], "switched once only")
+        XCTAssertEqual(backend.startCount, 2)
+        XCTAssertTrue(logs.contains { $0.contains("persists after Bluetooth input switch") })
+    }
+
+    func testTheOriginalDefaultIsRestoredWhenTheRebuildFails() throws {
+        makeLifecycle(results: [.success(airPods), .failure(AudioCaptureFailure.engineStart("boom"))])
+        try startSwitch()
+        lifecycle.completeInputSwitchForTesting()
+
+        XCTAssertEqual(switcher.sets, [builtIn, 101])
+        XCTAssertEqual(switcher.defaultInput(), 101)
+        XCTAssertEqual(recoveries.map(\.error), [.engineStart("boom")])
+        XCTAssertTrue(logs.contains { $0.contains("capture rebuild failed") })
+    }
+
+    func testStoppingDuringTheSwitchRestoresTheOriginalDefault() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)])
+        try startSwitch()
+        lifecycle.stop()
+
+        XCTAssertEqual(switcher.sets, [builtIn, 101])
+        XCTAssertEqual(backend.startCount, 1, "a stopped lifecycle does not rebuild")
+        lifecycle.completeInputSwitchForTesting()
+        XCTAssertEqual(switcher.sets.count, 2)
+    }
+
+    func testTheSwitchsOwnNotificationsCauseNoSecondSwitchOrReset() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods), .success(airPods)])
+        try startSwitch()
+
+        // During the hold.
+        monitor.emitChange(to: builtIn)
+        lifecycle.drainForTesting()
+        lifecycle.completeInputSwitchForTesting()
+        // After it: one current, one late echo naming the built-in input.
+        monitor.emitChange(to: 101)
+        monitor.emitChange(to: builtIn)
+        lifecycle.drainForTesting()
+        lifecycle.performPendingRecoveryForTesting()
+
+        XCTAssertEqual(interruptions.count, 1)
+        XCTAssertEqual(backend.startCount, 2)
+        XCTAssertEqual(notices, [])
+
+        // The silence state survived: persistent silence goes to the notice.
+        feed(silence)
+        XCTAssertEqual(notices, [SilentInputNotice(deviceID: 101, deviceName: "AirPods Pro")])
+        XCTAssertEqual(switcher.sets, [builtIn, 101])
+    }
+
+    func testAUserChoiceOfTheBuiltInInputLaterIsStillFollowed() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods), .success(usb)])
+        try startSwitch()
+        lifecycle.completeInputSwitchForTesting()
+
+        _ = switcher.setDefaultInput(builtIn)
+        monitor.emitChange(to: builtIn)
+        lifecycle.drainForTesting()
+        XCTAssertEqual(interruptions.map(\.reasons).last, ["system-default-input"])
+    }
+
+    func testANonBluetoothInputGetsThePlainRebuild() throws {
+        makeLifecycle(results: [.success(usb), .success(usb)], bluetooth: [101], defaultInput: 303)
+        try startSwitch()
+
+        XCTAssertEqual(interruptions.map(\.reasons), [["silent-input"]])
+        XCTAssertEqual(switcher.sets, [])
+        XCTAssertEqual(backend.startCount, 2)
+        feed(silence)
+        XCTAssertEqual(notices, [SilentInputNotice(deviceID: 303, deviceName: nil)])
+    }
+
+    func testAMissingBuiltInInputGetsThePlainRebuild() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)], builtIn: nil)
+        try startSwitch()
+
+        XCTAssertEqual(interruptions.map(\.reasons), [["silent-input"]])
+        XCTAssertEqual(switcher.sets, [])
+        XCTAssertEqual(backend.startCount, 2)
+    }
+
+    func testABluetoothInputThatIsNotTheDefaultGetsThePlainRebuild() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)], defaultInput: 303)
+        try startSwitch()
+
+        XCTAssertEqual(interruptions.map(\.reasons), [["silent-input"]])
+        XCTAssertEqual(switcher.sets, [])
+    }
+
+    func testAFailedSwitchToTheBuiltInInputFallsBackToTheRebuild() throws {
+        makeLifecycle(results: [.success(airPods), .success(airPods)])
+        switcher.failingDevices = [builtIn]
+        try startSwitch()
+
+        XCTAssertEqual(switcher.defaultInput(), 101)
+        XCTAssertEqual(backend.startCount, 2)
+        XCTAssertTrue(logs.contains { $0.contains("Bluetooth input switch failed") })
+        feed(silence)
+        XCTAssertEqual(notices.count, 1)
+    }
+}
+
+private final class FakeInputSwitcher: AudioInputSwitching {
+    private let bluetooth: Set<AudioObjectID>
+    private let builtIn: AudioObjectID?
+    private var current: AudioObjectID?
+    var failingDevices: Set<AudioObjectID> = []
+    private(set) var sets: [AudioObjectID] = []
+
+    init(bluetooth: Set<AudioObjectID>, builtIn: AudioObjectID?, defaultInput: AudioObjectID) {
+        self.bluetooth = bluetooth
+        self.builtIn = builtIn
+        current = defaultInput
+    }
+
+    func isBluetooth(_ deviceID: AudioObjectID) -> Bool { bluetooth.contains(deviceID) }
+    func builtInInput() -> AudioObjectID? { builtIn }
+    func defaultInput() -> AudioObjectID? { current }
+
+    func setDefaultInput(_ deviceID: AudioObjectID) -> OSStatus {
+        guard !failingDevices.contains(deviceID) else { return -1 }
+        sets.append(deviceID)
+        current = deviceID
+        return noErr
+    }
+}
+
 private final class SampleFeedingBackend: AudioCaptureBackend {
     var onConfigurationChange: ((String) -> Void)?
     private var results: [Result<AudioInputRoute, Error>]
@@ -236,6 +462,8 @@ private final class SampleFeedingBackend: AudioCaptureBackend {
         handler = sampleHandler
         return route
     }
+
+    var isCapturing: Bool { handler != nil }
 
     func stop() {
         handler = nil

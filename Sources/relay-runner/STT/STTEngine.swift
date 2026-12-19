@@ -42,6 +42,7 @@ struct STTEngineDependencies {
         makeCapture: { sampleHandler, isRecording in
             AudioCaptureLifecycle(
                 backend: SystemDefaultAudioCaptureBackend(levelMeter: .voice),
+                inputSwitcher: CoreAudioInputSwitcher(),
                 sampleHandler: sampleHandler,
                 isRecording: isRecording
             )
