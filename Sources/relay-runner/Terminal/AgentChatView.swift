@@ -233,7 +233,7 @@ struct AgentChatPanel: View {
                 } else if isWorking {
                     AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
                                         activity: model.activity(agent),
-                                        orbPhase: Double(agent.order) * 2.3) { model.stop(agent) }
+                                        orbPhase: Double(agent.order) * 2.3, agent: agent) { model.stop(agent) }
                         .transition(.relayElement)
                 }
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
@@ -939,6 +939,8 @@ struct AgentChatWorkingRow: View {
     var activity: String = "working"
     /// Where this agent's orb starts in its cycle, as on its card.
     var orbPhase: Double = 0
+    /// RR-648: the agent whose tools and moments the orb plays.
+    var agent: SessionAgent? = nil
     /// RR-639: what the row says instead of "… is working".
     var text: String? = nil
     var stop: (() -> Void)? = {}
@@ -949,7 +951,7 @@ struct AgentChatWorkingRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion)
+            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion, agent: agent)
                 .frame(width: Self.orbSize.width, height: Self.orbSize.height)
                 .accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -988,13 +990,15 @@ struct AgentChatWorkingRow: View {
     }
 }
 
-/// The agent's card orb in miniature, thinking, for the working row.
+/// The agent's card orb in miniature, thinking, for the working row. RR-648:
+/// it plays the agent's tools and moments as its card does.
 struct AgentChatWorkingOrb: NSViewRepresentable {
     let phase: Double
     let reduceMotion: Bool
+    var agent: SessionAgent? = nil
 
     func makeNSView(context: Context) -> SettingsAgentParticleHostView {
-        SettingsAgentParticleHostView(phase: phase, fit: .preview)
+        SettingsAgentParticleHostView(phase: phase, fit: .preview, agent: agent)
     }
 
     func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {

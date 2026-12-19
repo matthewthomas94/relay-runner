@@ -459,9 +459,11 @@ final class SettingsAgentCardTests: XCTestCase {
             let maxX = try XCTUnwrap(pixels.map(\.x).max())
             let minY = try XCTUnwrap(pixels.map(\.y).min())
             let maxY = try XCTUnwrap(pixels.map(\.y).max())
-            XCTAssertEqual(Double(minX + maxX) / 2, size.width / 2, accuracy: 8)
-            XCTAssertEqual(Double(minY + maxY) / 2, size.height / 2, accuracy: 8)
-            XCTAssertGreaterThan(Double(maxX - minX), size.width * 0.72)
+            // RR-648: the 3D body is lit from the upper left and its shadowed
+            // edge frays away, so its silhouette sits a little off centre.
+            XCTAssertEqual(Double(minX + maxX) / 2, size.width / 2, accuracy: size.width * 0.04)
+            XCTAssertEqual(Double(minY + maxY) / 2, size.height / 2, accuracy: size.width * 0.04)
+            XCTAssertGreaterThan(Double(maxX - minX), size.width * 0.6)
             XCTAssertLessThan(Double(maxX - minX), size.width * 0.95)
             XCTAssertLessThan(Double(maxY), size.height - 120)
             // A standing-by agent is greyscale, light at its core and dark at its edge.
@@ -498,8 +500,9 @@ final class SettingsAgentCardTests: XCTestCase {
         let width = Double(image.width), height = Double(image.height)
         let minX = try XCTUnwrap(pixels.map(\.x).min()), maxX = try XCTUnwrap(pixels.map(\.x).max())
         let minY = try XCTUnwrap(pixels.map(\.y).min()), maxY = try XCTUnwrap(pixels.map(\.y).max())
-        XCTAssertEqual(Double(minX + maxX) / 2, width / 2, accuracy: 4)
-        XCTAssertEqual(Double(minY + maxY) / 2, height / 2, accuracy: 4)
+        // Within a dot of the centre: the lit body's silhouette is not symmetric (RR-648).
+        XCTAssertEqual(Double(minX + maxX) / 2, width / 2, accuracy: 6)
+        XCTAssertEqual(Double(minY + maxY) / 2, height / 2, accuracy: 6)
         XCTAssertGreaterThan(Double(maxY - minY), height * 0.6, "it fills the row's height")
         XCTAssertTrue(pixels.allSatisfy { max($0.r, $0.g, $0.b) - min($0.r, $0.g, $0.b) <= 3 })
         XCTAssertEqual(ParticleFieldRenderer.OrbFit.preview.dotRadius, DotMatrixStyle.dotRadius)
@@ -559,8 +562,10 @@ final class SettingsAgentCardTests: XCTestCase {
             // Half the vertical reserve stays free above and below the orb.
             XCTAssertGreaterThan(minY, 75)
             XCTAssertLessThan(maxY, 608)
-            XCTAssertEqual(Double(minX + maxX) / 2, 240, accuracy: 16)
-            XCTAssertEqual(Double(minY + maxY) / 2, 341.5, accuracy: 16)
+            // RR-648: the body turns as it glances around, so its lit
+            // silhouette wanders a little about the centre.
+            XCTAssertEqual(Double(minX + maxX) / 2, 240, accuracy: 36)
+            XCTAssertEqual(Double(minY + maxY) / 2, 341.5, accuracy: 36)
             var quadrants = [Double](repeating: 0, count: 4)
             for pixel in pixels {
                 quadrants[(pixel.x < 240 ? 0 : 1) + (pixel.y < 342 ? 0 : 2)] += 1
@@ -576,7 +581,9 @@ final class SettingsAgentCardTests: XCTestCase {
     }
 
     /// The orb is twice the size it was in a Workspace card: its faint edge
-    /// spans the card's width where the old fit left it at half of that.
+    /// spans most of the card's width where the old fit left it at half of
+    /// that. RR-648: the 3D body fills about as much of its square as the
+    /// approved draft's Settings tiles.
     func testOrbFillsAWorkspaceGridCard() throws {
         let size = CGSize(width: 207, height: 330)
         let host = NSView(frame: CGRect(origin: .zero, size: size))
@@ -588,7 +595,7 @@ final class SettingsAgentCardTests: XCTestCase {
         defer { renderer.transition(to: nil) }
         let pixels = try pixelSamples(XCTUnwrap(renderer.renderedParticleImage))
         let width = try XCTUnwrap(pixels.map(\.x).max()) - XCTUnwrap(pixels.map(\.x).min())
-        XCTAssertGreaterThan(Double(width), size.width * 0.72)
+        XCTAssertGreaterThan(Double(width), size.width * 0.6)
         XCTAssertLessThan(Double(width), size.width - 24)
         // Clear of the name and picker along the card's top edge.
         let top = SettingsAgentCardLayout.contentInset + SharedActionButtonMetrics.controlHeight
