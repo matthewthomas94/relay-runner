@@ -243,8 +243,18 @@ struct AgentBrowserPaneWidth: PreferenceKey {
     }
 }
 
+/// The pane divider's x in the agent panel while the browser shows beside
+/// the chat; the browser's tab in the strip rises from it.
+struct AgentBrowserDividerX: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// Back, forward, reload, the address and open-in-browser: the browser's
-/// raised tab at the end of the agent tab strip, drawn as an agent's tab is
+/// raised tab in the agent tab strip, from the pane divider, drawn as an agent's tab is
 /// (user, 2026-12-19). The address narrows first, with the pane's width and
 /// when the strip is short of room, and goes before any button does.
 struct AgentBrowserTab: View {

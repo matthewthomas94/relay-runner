@@ -34,8 +34,13 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The browser pane's width while one shows under the strip; its
-    /// controls' tab then ends the strip (user, 2026-12-19).
+    /// controls' tab then rises from the pane divider (user, 2026-12-19).
     @State private var browserPaneWidth: CGFloat?
+    /// The pane divider's x while the browser shows beside the chat.
+    @State private var browserDividerX: CGFloat?
+    /// How far the agent tabs and "+" reach, so the browser's tab never
+    /// runs into them.
+    @State private var agentTabsWidth: CGFloat = 0
 
     private var contentTop: CGFloat {
         tabs.isEmpty ? 0 : WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
@@ -45,26 +50,34 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         VStack(spacing: 0) {
             if !tabs.isEmpty {
                 HStack(spacing: WorkspaceTerminalLayout.tabGap) {
-                    ForEach(tabs) { tab in
-                        WorkspaceSessionTab(
-                            tab: tab,
-                            state: tabStates[tab.agent],
-                            selected: tab.id == selectedID,
-                            select: { select(tab.id) },
-                            close: { close(tab.id) }
-                        )
-                        .anchorPreference(key: TerminalTabBounds.self, value: .bounds) { [tab.id: $0] }
-                        .transition(.relayElement)
+                    HStack(spacing: WorkspaceTerminalLayout.tabGap) {
+                        ForEach(tabs) { tab in
+                            WorkspaceSessionTab(
+                                tab: tab,
+                                state: tabStates[tab.agent],
+                                selected: tab.id == selectedID,
+                                select: { select(tab.id) },
+                                close: { close(tab.id) }
+                            )
+                            .anchorPreference(key: TerminalTabBounds.self, value: .bounds) { [tab.id: $0] }
+                            .transition(.relayElement)
+                        }
+                        WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
+                                              isMenuPresented: addMenuRequested, add: add)
                     }
-                    WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
-                                          isMenuPresented: addMenuRequested, add: add)
-                    // Room for both tabs' shoulders where the strip is short.
-                    Spacer(minLength: 2 * WorkspaceTerminalLayout.shoulderRadius - 2 * WorkspaceTerminalLayout.tabGap)
-                    if let browserPaneWidth {
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentTabsWidth = $0 }
+                    Spacer(minLength: 0)
+                }
+                .overlay(alignment: .leading) {
+                    if let browserPaneWidth, let browserDividerX {
+                        // The tab's edge lines up with the divider, clear of
+                        // the agent tabs and both tabs' shoulders.
                         AgentBrowserTab(paneWidth: browserPaneWidth)
                             .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
                                 [WorkspaceTerminalLayout.browserTabID: $0]
                             }
+                            .offset(x: max(browserDividerX - WorkspaceTerminalLayout.horizontalPadding,
+                                           agentTabsWidth + 2 * WorkspaceTerminalLayout.shoulderRadius))
                     }
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
@@ -92,6 +105,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
         .onPreferenceChange(AgentBrowserPaneWidth.self) { browserPaneWidth = $0 }
+        .onPreferenceChange(AgentBrowserDividerX.self) { browserDividerX = $0 }
     }
 }
 
