@@ -4738,7 +4738,9 @@ struct WorkspaceTerminalPanel: View {
                     hidesInput: hidesInput
                 )
             } browser: {
-                AgentBrowserPane()
+                // RR-651: each agent's pane shows its own orb.
+                let agent = appState.terminalPanelAgent
+                AgentBrowserPane(agent: agent) { appState.agentOrbActivity(agent, now: $0) }
             }
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)

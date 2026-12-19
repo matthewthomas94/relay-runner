@@ -34,6 +34,16 @@ extension AppState {
         AgentBrowser.shared.open(url)
     }
 
+    /// RR-651: how `agent`'s orb in the browser pane moves, by its Settings
+    /// card's rules; the chat's cues refine it on every frame.
+    func agentOrbActivity(_ agent: SessionAgent, now: Date) -> ParticleFieldRenderer.OrbActivity {
+        guard let status = agentStatuses.first(where: { $0.agent == agent }) else { return .stopped }
+        return SettingsAgentPresentation.activity(
+            status, state: stateMachine.state,
+            hasWorkingProgress: stateMachine.currentWorkingProgress(now: now) != nil
+        )
+    }
+
     /// The agent waits on its terminal, which shows on the right until it is
     /// answered: give it the keys.
     func showTerminalForAnswer() {
