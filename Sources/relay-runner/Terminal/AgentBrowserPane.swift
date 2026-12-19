@@ -6,11 +6,18 @@ import WebKit
 /// the terminal, for artifacts, links and pages an agent made. One web view
 /// serves every agent, so a page stays open across tabs and switches, and it
 /// keeps the default website data store, so a sign-in lasts.
+///
+/// RR-651: with no page, the pane shows its agent's orb. In the web view's
+/// history the orb is `about:blank`: the first entry when nothing is
+/// restored, and the entry a cleared address adds, so back and forward
+/// treat it as the starting page.
 @MainActor
 @Observable
 final class AgentBrowser: NSObject {
     static let shared = AgentBrowser()
     static let lastURLKey = "agentBrowserLastURL"
+    /// RR-651: the history entry that stands for the agent's orb.
+    nonisolated static let agentPage = URL(string: "about:blank")!
 
     private(set) var url: URL?
     private(set) var title = ""
@@ -19,7 +26,12 @@ final class AgentBrowser: NSObject {
     private(set) var isLoading = false
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored private var defaults: UserDefaults = .standard
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
+    }
 
     /// Made on first use, so the app pays for WebKit only once the pane shows.
     @ObservationIgnored lazy var webView: WKWebView = {
@@ -36,9 +48,9 @@ final class AgentBrowser: NSObject {
             view.observe(\.canGoForward) { [weak self] view, _ in MainActor.assumeIsolated { self?.sync(view) } },
             view.observe(\.isLoading) { [weak self] view, _ in MainActor.assumeIsolated { self?.sync(view) } },
         ]
-        if let last = defaults.string(forKey: Self.lastURLKey).flatMap(URL.init(string:)) {
-            load(last, in: view)
-        }
+        // RR-651: a page open before stays; otherwise the orb is the first
+        // entry, so back from the first page returns to it.
+        load(defaults.string(forKey: Self.lastURLKey).flatMap(URL.init(string:)) ?? Self.agentPage, in: view)
         return view
     }()
 
@@ -48,9 +60,21 @@ final class AgentBrowser: NSObject {
         return ["http", "https"].contains(url.scheme?.lowercased() ?? "")
     }
 
-    /// What the address field reads: a web address as typed, a file by path.
-    var address: String {
-        guard let url else { return "" }
+    /// RR-651: whether the pane shows the agent's orb: no page has opened,
+    /// or the history is on the orb's entry.
+    var showsAgent: Bool { Self.showsAgent(url) }
+
+    nonisolated static func showsAgent(_ url: URL?) -> Bool {
+        guard let url else { return true }
+        return url == agentPage
+    }
+
+    /// What the address field reads: a web address as typed, a file by path,
+    /// and nothing while the orb shows.
+    var address: String { Self.address(url) }
+
+    nonisolated static func address(_ url: URL?) -> String {
+        guard let url, !showsAgent(url) else { return "" }
         return url.isFileURL ? url.path : url.absoluteString
     }
 
@@ -59,11 +83,19 @@ final class AgentBrowser: NSObject {
     }
 
     /// Typed text: an address, with https added when it has no scheme, or a
-    /// file path.
+    /// file path. RR-651: an empty address brings the agent back.
     func open(typed text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return showAgent() }
         guard let url = Self.url(typed: trimmed) else { return }
         open(url)
+    }
+
+    /// RR-651: the orb in place of the page, as a new history entry, so back
+    /// returns to the page. The page itself unloads.
+    func showAgent() {
+        guard !showsAgent else { return }
+        open(Self.agentPage)
     }
 
     nonisolated static func url(typed text: String) -> URL? {
@@ -85,7 +117,7 @@ final class AgentBrowser: NSObject {
     }
 
     func openInDefaultBrowser() {
-        guard let url else { return }
+        guard let url, !showsAgent else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -103,7 +135,12 @@ final class AgentBrowser: NSObject {
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
         isLoading = view.isLoading
-        if let url = view.url { defaults.set(url.absoluteString, forKey: Self.lastURLKey) }
+        // RR-651: only a page is restored; the orb is where a launch starts.
+        if Self.showsAgent(view.url) {
+            if view.url != nil { defaults.removeObject(forKey: Self.lastURLKey) }
+        } else if let url = view.url {
+            defaults.set(url.absoluteString, forKey: Self.lastURLKey)
+        }
     }
 }
 
@@ -150,11 +187,17 @@ enum AgentBrowserTabLayout {
 }
 
 /// The pane: a raised tab holding back, forward, reload, the address and
-/// open-in-browser, over the page, which fills the rest (RR-650).
+/// open-in-browser, over the page, which fills the rest (RR-650). RR-651:
+/// with no page, the agent's live orb fills it on black.
 struct AgentBrowserPane: View {
     @Bindable var browser: AgentBrowser = .shared
+    /// RR-651: the agent whose pane this is, and whose orb shows without a page.
+    let agent: SessionAgent
+    /// RR-651: what the agent is doing, read as its Settings card reads it.
+    var orbActivity: (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }
     @State private var typed = ""
     @FocusState private var addressFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -191,7 +234,7 @@ struct AgentBrowserPane: View {
             AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
             AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
                                hint: browser.isLoading ? "Stop loading" : "Reload",
-                               enabled: browser.url != nil) { browser.reload() }
+                               enabled: !browser.showsAgent) { browser.reload() }
             if let addressWidth {
                 TextField("Address or file path", text: $typed)
                     .textFieldStyle(.plain)
@@ -207,7 +250,7 @@ struct AgentBrowserPane: View {
                     .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
                     .accessibilityLabel("Address")
             }
-            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: browser.url != nil) {
+            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
                 browser.openInDefaultBrowser()
             }
         }
@@ -218,11 +261,18 @@ struct AgentBrowserPane: View {
     private var page: some View {
         ZStack {
             AgentBrowserWebView(browser: browser)
-                .opacity(browser.url == nil ? 0 : 1)
-            if browser.url == nil {
-                Text("Links you open in the chat show here.")
-                    .font(AppTypography.font(.caption))
-                    .foregroundStyle(ProgramBoardStyle.mutedText)
+                .opacity(browser.showsAgent ? 0 : 1)
+                .allowsHitTesting(!browser.showsAgent)
+            if browser.showsAgent {
+                // RR-651: mounted only while it shows, so a page stops it;
+                // the orb pauses itself in a hidden or covered window.
+                Color.black
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    AgentBrowserOrb(agent: agent, activity: orbActivity(context.date), reduceMotion: reduceMotion)
+                }
+                .id(agent)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -256,6 +306,26 @@ private struct AgentBrowserButton: View {
         .animation(RelayMotion.hover, value: isHovered)
         .notchHint(hint)
         .accessibilityLabel(hint)
+    }
+}
+
+/// RR-651: the agent's card orb, large: the same renderer, cues and cursor
+/// tracking, fitted as the draft's large orb.
+struct AgentBrowserOrb: NSViewRepresentable {
+    let agent: SessionAgent
+    let activity: ParticleFieldRenderer.OrbActivity
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> SettingsAgentParticleHostView {
+        SettingsAgentParticleHostView(phase: Double(agent.order) * 2.3, fit: .pane, agent: agent, tracksCursor: true)
+    }
+
+    func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
+        nsView.update(theme: .idle, activity: activity, reduceMotion: reduceMotion)
+    }
+
+    static func dismantleNSView(_ nsView: SettingsAgentParticleHostView, coordinator: ()) {
+        nsView.stop()
     }
 }
 

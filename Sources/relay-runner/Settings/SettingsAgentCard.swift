@@ -543,14 +543,13 @@ final class SettingsAgentParticleHostView: NSView {
     }
 
     /// The cursor's offset from the orb's centre in orb half-widths, y down,
-    /// ×1.3 as in the draft's Settings tiles, so a corner of the card turns
-    /// the head well toward it.
+    /// times the fit's gain: ×1.3 on a card, as in the draft's Settings
+    /// tiles, so a corner of the card turns the head well toward it.
     static func cursorOffset(_ point: CGPoint, in size: CGSize, fit: ParticleFieldRenderer.OrbFit,
                              flipped: Bool = false) -> (dx: Double, dy: Double) {
-        let side = min(max(1, size.width - fit.horizontalReserve), max(1, size.height - fit.verticalReserve))
-        let half = Double(side) / 2
-        let dx = Double(point.x - size.width / 2) / half * 1.3
-        let dy = Double(point.y - size.height / 2) / half * 1.3
+        let half = Double(fit.side(in: size)) / 2
+        let dx = Double(point.x - size.width / 2) / half * fit.cursorGain
+        let dy = Double(point.y - size.height / 2) / half * fit.cursorGain
         return (dx, flipped ? dy : -dy)
     }
 

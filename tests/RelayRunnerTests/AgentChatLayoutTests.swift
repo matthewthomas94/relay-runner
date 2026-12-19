@@ -427,7 +427,7 @@ final class AgentChatLayoutTests: XCTestCase {
             } terminal: { hidesInput in
                 TerminalSample(view: terminal, hidesInput: hidesInput)
             } browser: {
-                AgentBrowserPane()
+                AgentBrowserPane(agent: .puck)
             }
         }
         .frame(width: width, height: height)

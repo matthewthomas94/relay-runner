@@ -211,9 +211,28 @@ final class ParticleFieldRenderer {
         /// The chat's working row: the same orb, its dots full size, filling
         /// its small frame, so it shows fewer of them (user, 2026-12-15).
         static let preview = OrbFit(dotScale: 1, horizontalReserve: 0, verticalReserve: 0)
+        /// RR-651: the Agents browser with no page: the draft's large orb,
+        /// 0.62 of the pane's shorter side, turning to the cursor as there.
+        /// The march costs as the orb's area, so its side stops at 440 points:
+        /// about 6 ms of CPU a frame with -O, against 14 ms at 620 (2026-12-19).
+        static let pane = OrbFit(dotScale: 1, horizontalReserve: 0, verticalReserve: 0, share: 0.62,
+                                 maxSide: 440, cursorGain: 1 / 2.2)
+
+        /// RR-651: the share of the free square the orb is fitted into.
+        var share: CGFloat = 1
+        /// RR-651: the largest square the orb is fitted into.
+        var maxSide: CGFloat = .infinity
+        /// RR-651: how far the cursor turns the orb, per orb half-width it
+        /// lies from the centre (×1.3 on a card, as the draft's tiles).
+        var cursorGain: Double = 1.3
 
         var pitch: CGFloat { DotMatrixStyle.pitch * dotScale }
         var dotRadius: CGFloat { DotMatrixStyle.dotRadius * dotScale }
+
+        /// The side of the square the orb is fitted into in a view this size.
+        func side(in size: CGSize) -> CGFloat {
+            min(min(max(1, size.width - horizontalReserve), max(1, size.height - verticalReserve)) * share, maxSide)
+        }
     }
 
     init(coverage: Coverage = .lowerScreen, orbFit: OrbFit = .card) {
@@ -620,8 +639,7 @@ final class ParticleFieldRenderer {
     /// The frame to draw at `time` on the orb's cells; nil before they exist.
     private func orbDraw(at time: CFTimeInterval) -> OrbDraw? {
         guard let cells = cellGrid, !cellContexts.isEmpty, fieldSize.width > 0, fieldSize.height > 0 else { return nil }
-        let side = min(max(1, fieldSize.width - orbFit.horizontalReserve),
-                       max(1, fieldSize.height - orbFit.verticalReserve))
+        let side = orbFit.side(in: fieldSize)
         let grid = AgentOrbGrid(columns: cells.cols, rows: cells.rows, pitch: Double(DotMatrixStyle.pitch),
                                 originX: cells.originX, originY: cells.originY,
                                 centreX: Double(fieldSize.width) / 2, centreY: Double(fieldSize.height) / 2,
