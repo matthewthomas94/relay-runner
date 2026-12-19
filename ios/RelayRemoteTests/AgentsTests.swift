@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import RelayAgentOrb
 import RelayRemoteKit
 import RelayRemoteProtocol
 import SwiftUI
@@ -388,7 +389,7 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(waiting.waiting?.skipping, [6])
         XCTAssertEqual(waiting.feed.map(\.text), ["George one", "George two"],
                        "every waiting reply shows in the chat as a bubble at once")
-        XCTAssertEqual(waiting.orb, .idle)
+        XCTAssertEqual(waiting.orb.state, .idle)
         let glyphs = Dictionary(uniqueKeysWithValues: waiting.tabs.map { ($0.slug, $0.glyph) })
         XCTAssertEqual(glyphs["puck"], .playing, "an agent with a reply waiting shows the purple glyph, as on the Mac")
         XCTAssertEqual(glyphs["george"], .playing)
@@ -400,16 +401,19 @@ final class AgentsTests: XCTestCase {
         XCTAssertNil(playingPuck.waiting)
         XCTAssertEqual(playingPuck.tabs.first { $0.slug == "puck" }?.glyph, .playing)
         XCTAssertTrue(playingPuck.tabs.first { $0.slug == "puck" }?.marked == true)
-        XCTAssertEqual(playingPuck.orb, .idle, "the header follows only the selected agent")
+        XCTAssertEqual(playingPuck.orb.state, .idle, "the header follows only the selected agent")
+        XCTAssertEqual(playingPuck.orbVoice, .none)
 
         let playingGeorge = AgentsScreenState(agents: agents, voice: VoiceSnapshot(playingSeq: 7), talkMode: .hold)
-        XCTAssertEqual(playingGeorge.orb, .playing)
+        XCTAssertEqual(playingGeorge.orb.state, .responding)
+        XCTAssertEqual(playingGeorge.orbVoice, .speech, "the phone plays the reply")
         XCTAssertEqual(playingGeorge.speakingSeq, 7)
         XCTAssertEqual(playingGeorge.feed.map(\.text), ["George one", "George two"])
 
         let talking = AgentsScreenState(agents: agents, voice: VoiceSnapshot(isTalking: true, transcript: "Hi"),
                                         talkMode: .toggle)
-        XCTAssertEqual(talking.orb, .listening)
+        XCTAssertEqual(talking.orb.state, .listening)
+        XCTAssertEqual(talking.orbVoice, .microphone, "the phone is the voice input")
         XCTAssertEqual(talking.tabs.first { $0.slug == "george" }?.glyph, .listening)
         XCTAssertEqual(talking.transcript, "Hi")
     }

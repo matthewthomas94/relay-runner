@@ -1,5 +1,6 @@
 import Foundation
 import RelayAgentOrb
+import RelayRemoteProtocol
 
 /// RR-648: what drives each agent's orb, from the chat and the Mac's voice.
 /// The chat model posts here as it files events; every orb of that agent
@@ -9,11 +10,15 @@ final class AgentOrbCues {
     static let shared = AgentOrbCues()
 
     private(set) var cues: [SessionAgent: AgentOrbCue] = [:]
+    /// RR-649: a cue changed, so the phone's orbs hear of it at once rather
+    /// than on the next once-a-second `session_state`.
+    var onChange: (() -> Void)?
 
     func cue(_ agent: SessionAgent) -> AgentOrbCue { cues[agent] ?? AgentOrbCue() }
 
     func post(_ moment: AgentOrbMoment, to agent: SessionAgent) {
         cues[agent, default: AgentOrbCue()].post(moment)
+        onChange?()
     }
 
     func set(state: AgentOrbState?, hold: AgentOrbMoment?, for agent: SessionAgent) {
@@ -22,6 +27,22 @@ final class AgentOrbCues {
         cue.state = state
         cue.hold = hold
         cues[agent] = cue
+        onChange?()
+    }
+
+    /// RR-649: each agent's cue as `session_state.agents` carries it to the phone.
+    func remoteStatuses() -> [SessionAgent: AgentOrbStatus] {
+        cues.compactMapValues(\.remoteStatus)
+    }
+}
+
+extension AgentOrbCue {
+    /// RR-649: the cue for the phone: its state, held moment and newest
+    /// pulse. Nil until the chat has given it a state.
+    var remoteStatus: AgentOrbStatus? {
+        guard let state else { return nil }
+        return AgentOrbStatus(state: state.rawValue, hold: hold?.rawValue,
+                              moment: pulses.last?.moment.rawValue, pulse: pulses.last?.serial)
     }
 }
 

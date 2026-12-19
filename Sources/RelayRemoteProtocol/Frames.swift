@@ -953,14 +953,43 @@ public struct AgentStatus: Codable, Equatable, Sendable {
     /// one of `RelayRemoteProtocol.workStyles`. A phone can change it with
     /// `settings_command` (`agent` and `work_style`).
     public var workStyle: String?
+    /// RR-649: what the Mac's agent orb is doing for this agent, so the
+    /// phone's orb plays the same states and moments; absent from an older Mac.
+    public var orb: AgentOrbStatus?
 
     public init(agent: String, running: Bool, state: AgentActivity, workingOn: String? = nil,
-                workStyle: String? = nil) {
+                workStyle: String? = nil, orb: AgentOrbStatus? = nil) {
         self.agent = agent
         self.running = running
         self.state = state
         self.workingOn = workingOn
         self.workStyle = workStyle
+        self.orb = orb
+    }
+}
+
+/// RR-649: one agent's orb cue as the Mac's chat maps it (RR-648's
+/// `AgentOrbCue`), inside `session_state.agents` (not a frame). The values
+/// are `AgentOrbState` and `AgentOrbMoment` raw values; a phone ignores
+/// one it does not know.
+public struct AgentOrbStatus: Codable, Equatable, Sendable {
+    /// The state the orb holds: `stopped`, `idle`, `listening`, `thinking`,
+    /// `working` or `responding`.
+    public var state: String
+    /// A moment held while something lasts: a running tool, a waiting
+    /// permission or question.
+    public var hold: String?
+    /// The newest one-shot moment, and its serial, which rises by one for
+    /// each moment the Mac posts for the agent. A phone plays a moment when
+    /// the serial changes, never the one it first sees.
+    public var moment: String?
+    public var pulse: Int?
+
+    public init(state: String, hold: String? = nil, moment: String? = nil, pulse: Int? = nil) {
+        self.state = state
+        self.hold = hold
+        self.moment = moment
+        self.pulse = pulse
     }
 }
 

@@ -450,6 +450,7 @@ final class AppState {
     private var actionsBus: ActionsConfirmBus?
     /// RR-456: lets a paired phone list projects and start or stop a session.
     @ObservationIgnored private var sessionControlServer: RelaySessionControlServer?
+    @ObservationIgnored private var orbStatePushScheduled = false
     /// RR-534: the session control the phone's commands reach, for agents the bridge asks to start.
     @ObservationIgnored private var remoteSessionControl: RelaySessionControl?
     /// RR-563: a started session's greeting held until the phone reattaches.
@@ -5277,6 +5278,8 @@ final class AppState {
             try sessionControl.start()
             sessionControlServer = sessionControl
             remoteSessionControl = control
+            // RR-649: an orb's tool, moment or state reaches the phone at once.
+            AgentOrbCues.shared.onChange = { [weak self] in self?.scheduleOrbStatePush() }
         } catch {
             NSLog("[AppState] Relay Remote session control unavailable: \(error)")
         }
@@ -6299,6 +6302,7 @@ final class AppState {
         for card in cards where card.work?.state == SettingsAgentWorkBlock.currentState {
             activity.workingOn[card.agent] = card.work?.description
         }
+        activity.orbs = AgentOrbCues.shared.remoteStatuses()
         return activity
     }
 
@@ -6365,6 +6369,18 @@ final class AppState {
             return
         }
         if let previous { remoteStartFocusRestore = (agent, previous) }
+    }
+
+    /// RR-649: one `session_state` push for the orb cues that changed in
+    /// this pass of the run loop, however many did.
+    private func scheduleOrbStatePush() {
+        guard !orbStatePushScheduled else { return }
+        orbStatePushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.orbStatePushScheduled = false
+            self.sessionControlServer?.pushChangedState()
+        }
     }
 
     /// RR-534: an agent started for a phone message is ready: the phone sees

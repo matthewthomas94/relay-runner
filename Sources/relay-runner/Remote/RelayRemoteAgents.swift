@@ -38,7 +38,7 @@ enum RelayRemoteAgents {
             }
             let workingOn = session == nil ? nil : activity.workingOn[agent]
             return AgentStatus(agent: agent.slug, running: session != nil, state: state, workingOn: workingOn,
-                               workStyle: agents[agent].workStyle.rawValue)
+                               workStyle: agents[agent].workStyle.rawValue, orb: activity.orbs[agent])
         }
     }
 

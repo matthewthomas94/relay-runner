@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = E8279C08E9F7781342F5DA3E /* RelayRemoteKit */; };
 		E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */; };
+		C0DE564900000000000000B1 /* RelayAgentOrb in Frameworks */ = {isa = PBXBuildFile; productRef = C0DE564900000000000000B2 /* RelayAgentOrb */; };
 		C0DE558A0000000000000001 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = C0DE558A0000000000000002 /* FluidAudio */; };
 		C0DE557A00000000000000A2 /* RelayRemoteControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C0DE557A00000000000000A1 /* RelayRemoteControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -108,6 +109,7 @@
 			files = (
 				4A6431B1828B6DD5490EF8EC /* RelayRemoteKit in Frameworks */,
 				E7F5770AB4D162348E498FAB /* RelayRemoteProtocol in Frameworks */,
+				C0DE564900000000000000B1 /* RelayAgentOrb in Frameworks */,
 				C0DE558A0000000000000001 /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -189,6 +191,7 @@
 			packageProductDependencies = (
 				E8279C08E9F7781342F5DA3E /* RelayRemoteKit */,
 				D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */,
+				C0DE564900000000000000B2 /* RelayAgentOrb */,
 				C0DE558A0000000000000002 /* FluidAudio */,
 			);
 			productName = RelayRemote;
@@ -650,6 +653,10 @@
 		D1A6F79C5957F1F8E470EBF2 /* RelayRemoteProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RelayRemoteProtocol;
+		};
+		C0DE564900000000000000B2 /* RelayAgentOrb */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RelayAgentOrb;
 		};
 		E8279C08E9F7781342F5DA3E /* RelayRemoteKit */ = {
 			isa = XCSwiftPackageProductDependency;

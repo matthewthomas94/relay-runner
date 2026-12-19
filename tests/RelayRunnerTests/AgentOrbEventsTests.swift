@@ -259,3 +259,25 @@ private final class SilentChatLink: AgentChatLinking {
     func send(_ frame: Frame) -> Bool { true }
     func close() {}
 }
+
+/// RR-649
+extension AgentOrbEventsTests {
+    /// RR-649: the cue the phone is sent: its state, held moment and newest
+    /// pulse; a change reaches the phone at once.
+    func testCuesReachThePhoneAsTheyChange() {
+        let cues = AgentOrbCues()
+        var changes = 0
+        cues.onChange = { changes += 1 }
+        XCTAssertNil(cues.cue(.george).remoteStatus, "no state yet")
+        cues.set(state: .working, hold: .read, for: .george)
+        cues.set(state: .working, hold: .read, for: .george)
+        XCTAssertEqual(changes, 1, "an unchanged cue is not pushed")
+        XCTAssertEqual(cues.remoteStatuses()[.george], AgentOrbStatus(state: "working", hold: "read"))
+        cues.post(.done, to: .george)
+        cues.post(.failed, to: .george)
+        XCTAssertEqual(changes, 3)
+        XCTAssertEqual(cues.remoteStatuses()[.george],
+                       AgentOrbStatus(state: "working", hold: "read", moment: "failed", pulse: 2))
+        XCTAssertNil(cues.remoteStatuses()[.puck])
+    }
+}
