@@ -502,6 +502,101 @@ final class RelayRemoteProtocolTests: XCTestCase {
         }
     }
 
+    /// RR-644: the Mac's prompt cards and the phone's answers round-trip with
+    /// snake_case keys, name their agent, carry no seq, and fail closed.
+    func testPromptCardFramesRoundTrip() throws {
+        let card = Frame.promptCard(PromptCard(
+            agent: "sky", cardId: "c1", kind: .question, title: "Tests", message: "Which suite should I run first?",
+            tabs: [PromptCardTab(title: "Tests", done: false)], activeTab: 0,
+            rows: [PromptCardRow(label: "Chat model", note: "the fastest", mark: "1"),
+                   PromptCardRow(label: "Chat view", mark: "2")],
+            highlighted: 0, field: PromptCardField(placeholder: "Type your own answer", action: "other"),
+            actions: [PromptCardAction(id: "chat", title: "Chat about this instead")]))
+        let line = try FrameCodec.encode(card)
+        let text = String(decoding: line, as: UTF8.self)
+        for key in [#""type":"prompt_card""#, #""card_id":"c1""#, #""card_version":1"#, #""active_tab":0"#,
+                    #""kind":"question""#] {
+            XCTAssertTrue(text.contains(key), key)
+        }
+        XCTAssertEqual(try FrameCodec.decode(line), card)
+        XCTAssertEqual(card.direction, .macToPhone)
+        XCTAssertEqual(card.agent, "sky")
+        XCTAssertNil(card.seq)
+
+        let panel = Frame.promptCard(PromptCard(
+            agent: "puck", cardId: "c2", kind: .panel, title: "Effort", tabs: [PromptCardTab(title: "Status")],
+            activeTab: 0, tabsSelectable: true, rows: [PromptCardRow(label: "relay-actions", mark: "✔")],
+            chooser: PromptCardChooser(options: ["Low", "High"], selected: 1, captions: ["Faster", "Smarter"]),
+            blocks: [PromptCardBlock(type: "heading", text: "Local"), PromptCardBlock(type: "row", index: 0),
+                     PromptCardBlock(type: "control", text: "◐ Medium effort",
+                                     actions: [PromptCardAction(id: "control.0.0", title: "←")])],
+            actions: [PromptCardAction(id: "key.0", title: "Close")], sending: true, notice: "Busy"))
+        XCTAssertEqual(try FrameCodec.decode(try FrameCodec.encode(panel)), panel)
+
+        let clear = Frame.promptCardClear(PromptCardClear(agent: "sky", cardId: "c1"))
+        XCTAssertEqual(String(decoding: try FrameCodec.encode(clear), as: UTF8.self),
+                       #"{"agent":"sky","card_id":"c1","type":"prompt_card_clear"}"# + "\n")
+        XCTAssertEqual(clear.direction, .macToPhone)
+
+        let answer = Frame.promptAnswer(PromptAnswer(agent: "sky", cardId: "c1", action: "other", text: "Unit tests"))
+        XCTAssertEqual(String(decoding: try FrameCodec.encode(answer), as: UTF8.self),
+                       #"{"action":"other","agent":"sky","card_id":"c1","text":"Unit tests","type":"prompt_answer"}"# + "\n")
+        XCTAssertEqual(answer.direction, .phoneToMac)
+        let row = Frame.promptAnswer(PromptAnswer(agent: "sky", cardId: "c1", row: 2))
+        XCTAssertEqual(try FrameCodec.decode(try FrameCodec.encode(row)), row)
+
+        let result = Frame.promptAnswerResult(PromptAnswerResult(agent: "sky", cardId: "c1", accepted: false,
+                                                                 reason: "This changed on the Mac."))
+        XCTAssertEqual(try FrameCodec.decode(try FrameCodec.encode(result)), result)
+        XCTAssertEqual(result.direction, .macToPhone)
+
+        // Unknown keys are ignored, so a later Mac can add fields.
+        XCTAssertEqual(try FrameCodec.decode(Data(#"{"agent":"sky","card_id":"c1","extra":1,"type":"prompt_card_clear"}"#.utf8)),
+                       clear)
+        // An answer names exactly one thing, and a card its rows in range.
+        for bad in [PromptAnswer(agent: "sky", cardId: "c1"),
+                    PromptAnswer(agent: "sky", cardId: "c1", action: "allow", row: 0),
+                    PromptAnswer(agent: "sky", cardId: "", action: "allow"),
+                    PromptAnswer(agent: "sky", cardId: "c1", row: -1)] {
+            XCTAssertThrowsError(try FrameCodec.encode(.promptAnswer(bad)))
+        }
+        XCTAssertThrowsError(try FrameCodec.encode(.promptCard(PromptCard(
+            agent: "sky", cardId: "c1", kind: .picker, title: "x", rows: [], highlighted: 0))))
+        XCTAssertThrowsError(try FrameCodec.encode(.promptCard(PromptCard(
+            agent: "sky", cardId: "c1", kind: .panel, title: "x", blocks: [PromptCardBlock(type: "row", index: 3)]))))
+    }
+
+    /// RR-644: an older codec, which knows none of the card frames, reports
+    /// them as `unknown_type` (the phone logs and ignores the line), and an
+    /// unknown card kind from a later Mac fails decoding rather than drawing.
+    func testPromptCardFramesAreUnknownToOlderCodecs() throws {
+        for type in ["prompt_card_v2", "prompt_card_clear_v2"] {
+            XCTAssertThrowsError(try FrameCodec.decode(Data(#"{"agent":"sky","card_id":"c1","type":"\#(type)"}"#.utf8))) {
+                XCTAssertEqual(($0 as? FrameError)?.code, "unknown_type")
+            }
+        }
+        let later = #"{"actions":[],"agent":"sky","card_id":"c1","card_version":1,"kind":"form","rows":[],"title":"x","type":"prompt_card"}"#
+        XCTAssertThrowsError(try FrameCodec.decode(Data(later.utf8))) {
+            XCTAssertEqual(($0 as? FrameError)?.code, "invalid_field")
+        }
+    }
+
+    /// RR-644: a card too long for one line is cut to fit, rows from the end.
+    func testPromptCardFitsOneLine() throws {
+        let rows = (0..<600).map { PromptCardRow(label: "Row \($0) " + String(repeating: "x", count: 300)) }
+        let card = PromptCard(agent: "sky", cardId: "c1", kind: .panel, title: "Big", rows: rows, highlighted: 599,
+                              blocks: rows.indices.map { PromptCardBlock(type: "row", index: $0) })
+        XCTAssertThrowsError(try FrameCodec.encode(.promptCard(card)))
+        let fitted = card.fitting()
+        XCTAssertNoThrow(try FrameCodec.encode(.promptCard(fitted)))
+        XCTAssertLessThan(fitted.rows.count, rows.count)
+        XCTAssertEqual(fitted.blocks?.count, fitted.rows.count)
+        XCTAssertNil(fitted.highlighted)
+        let long = PromptCard(agent: "sky", cardId: "c1", kind: .permission, title: "Run",
+                              subject: String(repeating: "y", count: 10_000))
+        XCTAssertEqual(long.fitting().subject?.count, PromptCard.maxSubject)
+    }
+
     /// RR-617: only written-out `http(s)` links get cards, at most three, once each.
     func testWebLinksAreFoundInText() {
         let text = """

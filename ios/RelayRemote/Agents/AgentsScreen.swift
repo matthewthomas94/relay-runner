@@ -43,6 +43,7 @@ struct AgentsScreen: View {
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.openURL) private var openURL
     @Environment(\.commandSource) private var commandSource
+    @Environment(\.promptCardSource) private var promptCardSource
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// How far the dock sits above the tab bar (Figma Final 21).
@@ -78,7 +79,8 @@ struct AgentsScreen: View {
                         .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 } else {
                     AgentChatFeed(name: state.name, messages: state.feed, speakingSeq: state.speakingSeq,
-                                  waitingSeq: state.waiting?.seq)
+                                  waitingSeq: state.waiting?.seq, promptCard: promptCardSource.card(state.selected),
+                                  answerPrompt: promptCardSource.answer)
                     .id(state.selected)
                     .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 }

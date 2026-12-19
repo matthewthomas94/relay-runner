@@ -12,6 +12,10 @@ struct AgentChatFeed: View {
     /// The reply the dock's Play will play (Queue mode): a Border Beam in
     /// the playback purple runs round its edge (user, 2026-11-28).
     var waitingSeq: Int?
+    /// RR-644: the card the Mac's chat shows for this agent, at the foot of
+    /// the chat, and how its answers go to the Mac.
+    var promptCard: PromptCardModel?
+    var answerPrompt: (PromptAnswer) -> Bool = { _ in false }
     /// RR-561: how many of the oldest messages are not laid out yet. A long
     /// chat's 200 rows take about 300 ms to lay out, and switching to its
     /// agent, coming back to the Agents tab and the launch all waited for
@@ -46,11 +50,14 @@ struct AgentChatFeed: View {
     /// each time the chat comes to rest scrolled up (user, 2026-12-15).
     static let page = 20
 
-    init(name: String, messages: [ChatMessage], speakingSeq: Int? = nil, waitingSeq: Int? = nil) {
+    init(name: String, messages: [ChatMessage], speakingSeq: Int? = nil, waitingSeq: Int? = nil,
+         promptCard: PromptCardModel? = nil, answerPrompt: @escaping (PromptAnswer) -> Bool = { _ in false }) {
         self.name = name
         self.messages = messages
         self.speakingSeq = speakingSeq
         self.waitingSeq = waitingSeq
+        self.promptCard = promptCard
+        self.answerPrompt = answerPrompt
         _held = State(initialValue: max(0, messages.count - Self.page))
     }
 
@@ -102,6 +109,16 @@ struct AgentChatFeed: View {
                                 .combined(with: .offset(y: 32)),
                             removal: .opacity))
                 }
+                // RR-644: rises in like a message; answered on either device, it fades away.
+                if let promptCard {
+                    PromptCardView(model: promptCard, agentName: name, answer: answerPrompt)
+                        .transition(.asymmetric(
+                            insertion: .modifier(active: RelayHiddenModifier(hidden: 1),
+                                                 identity: RelayHiddenModifier(hidden: 0))
+                                .combined(with: .offset(y: 32)),
+                            removal: .modifier(active: RelayHiddenModifier(hidden: 1),
+                                               identity: RelayHiddenModifier(hidden: 0))))
+                }
             }
             .padding(.horizontal, RelayMetrics.screenMargin)
             .padding(.top, Self.topFade)
@@ -112,6 +129,7 @@ struct AgentChatFeed: View {
             // the chat appears are its first value and stay still.
             .animation(Self.entrance(scenePhase), value: Self.entranceKey(messages))
             .animation(RelayMotion.enter, value: speakingSeq)
+            .animation(Self.entrance(scenePhase), value: promptCard != nil)
         }
         .scrollIndicators(.hidden)
         .defaultScrollAnchor(.bottom)
