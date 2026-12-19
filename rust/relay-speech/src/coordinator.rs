@@ -30,6 +30,8 @@ pub const REPLAY_HISTORY_LIMIT: usize = 32;
 /// Event-log names for where an intent was realized (RR-424).
 const LOCAL_SINK: &str = "kokoro";
 const REMOTE_SINK: &str = "relay-remote";
+/// Why the Mac stops speaking when a phone takes over speech.
+const REMOTE_HANDOFF: &str = "remote_handoff";
 const MESSENGER_TIMING_STAGES: [&str; 6] = [
     "user_turn_received",
     "messenger_submitted",
@@ -567,7 +569,7 @@ impl SpeechCoordinator {
             let mut st = self.lock();
             st.remote_mirrors.remove(&device_id);
             st.remote_sinks.remove(&device_id);
-            st.remote_sinks.insert(device_id.clone(), sink);
+            st.remote_sinks.insert(device_id.clone(), sink.clone());
         }
         self.write(json_record(&[
             ("event", "remote_sink_attached".into()),
@@ -575,6 +577,13 @@ impl SpeechCoordinator {
             ("sink", REMOTE_SINK.into()),
             ("device_id", device_id.into()),
         ]));
+        let stop_local = {
+            let mut st = self.lock();
+            self.hand_off_local_locked(&mut st, &sink)
+        };
+        if stop_local {
+            self.worker.stop_playback(REMOTE_HANDOFF);
+        }
     }
 
     pub fn detach_remote_sink(&self, device_id: &str, reason: &str) {
@@ -1623,6 +1632,70 @@ impl SpeechCoordinator {
             }
         }
         active
+    }
+
+    /// A phone that takes over speech takes the Mac's queue with it: speech
+    /// still playing on the Mac would pull shared Bluetooth headphones back
+    /// from the phone. The reply that is playing and the queued replies go to
+    /// the phone from their start; status speech is dropped. A stopped queue
+    /// stays held on the Mac. Returns whether
+    /// the Mac's current attempt must stop.
+    fn hand_off_local_locked(&self, st: &mut State, sink: &Arc<dyn RemoteDevice>) -> bool {
+        if st.speech_stopped {
+            return false;
+        }
+        let mut heads: Vec<Arc<SpeechIntent>> = Vec::new();
+        for id in [
+            st.playing_id.clone(),
+            st.committed_id.clone(),
+            st.play_dispatched_id.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(intent) = intent_for(st, Some(&id))
+                && !heads.iter().any(|head| head.utterance_id == id)
+            {
+                heads.push(intent);
+            }
+        }
+        let stop_local = !heads.is_empty();
+        if stop_local {
+            st.playing_id = None;
+            st.committed_id = None;
+            clear_play_request(st, false);
+        }
+        let queued = std::mem::take(&mut st.backlog);
+        for intent in heads.iter().chain(&queued) {
+            // The Mac attempt's late cancellation must not requeue it.
+            retire_locked(st, intent, REMOTE_HANDOFF);
+            let moves = is_queued_reply_kind(&intent.kind)
+                && intent.replay_of.is_none()
+                && self.fresh(st, intent);
+            if !moves {
+                self.diagnostic(
+                    "replaced",
+                    intent,
+                    &[("replaced_by", REMOTE_HANDOFF.into())],
+                );
+                continue;
+            }
+            // A new utterance id, as for a requeue, so a late event from the
+            // Mac attempt is never mistaken for the phone's.
+            let mut copy = (**intent).clone();
+            copy.utterance_id = intent::support_uuid();
+            let copy = Arc::new(copy);
+            self.diagnostic(
+                "remote_handoff",
+                intent,
+                &[
+                    ("handed_off_as", copy.utterance_id.clone().into()),
+                    ("device_id", sink.device_id().into()),
+                ],
+            );
+            self.submit_remote_locked(st, sink.clone(), copy, Instant::now());
+        }
+        stop_local
     }
 
     fn detach_remote_locked(&self, st: &mut State, device_id: &str, reason: &str) {
