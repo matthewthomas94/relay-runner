@@ -834,8 +834,13 @@ struct AgentChatRow: View, Equatable {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
-                    .equatable()
+                if let report = message.report {
+                    AgentChatCommandReportView(report: report, workingDirectory: workingDirectory)
+                        .equatable()
+                } else {
+                    AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
+                        .equatable()
+                }
             }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -1224,7 +1229,7 @@ struct AgentChatLimitRing: View {
         .animation(nil, value: lit)
     }
 
-    private static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
+    static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
 }
 
 private struct AgentChatJumpButton: View {
@@ -1438,7 +1443,7 @@ struct AgentChatMarkdownView: View, Equatable {
 
 /// A fenced block: monospaced, wrapped at the bubble's width so the chat
 /// never scrolls sideways, with its own copy button.
-private struct AgentChatCodeBlock: View {
+struct AgentChatCodeBlock: View {
     let text: String
     @State private var copied = false
 
@@ -1477,7 +1482,7 @@ private struct AgentChatCodeBlock: View {
 }
 
 /// A Markdown table as a grid whose cells wrap, so it fits any bubble width.
-private struct AgentChatTable: View {
+struct AgentChatTable: View {
     let header: [String]
     let rows: [[String]]
     let context: AgentChatMarkdown.LinkContext

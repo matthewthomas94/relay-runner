@@ -102,10 +102,13 @@ struct AgentChatTranscript: Equatable {
             message.isAcknowledgement = true
             append(message)
         case .commandOutput(let text, let date):
-            // Shown as the terminal shows it, in fixed-width type.
+            // RR-642: drawn as its parts when the chat knows the output;
+            // otherwise as the terminal shows it, in fixed-width type.
             let block = "```\n\(text)\n```"
             guard messages.last?.text != block else { return false }
-            append(AgentChatMessage(role: .agent, text: block, date: date))
+            var message = AgentChatMessage(role: .agent, text: block, date: date)
+            message.report = AgentChatCommandReport.parse(text)
+            append(message)
         case .question(let text, let date):
             // Not a reply: it has no `isFullMessage`, so the turn's final
             // message is filed after it and never over it.
