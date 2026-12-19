@@ -705,8 +705,8 @@ final class SkeletonLoaderView: NSView {
             style: .fill
         ))
 
-        // Each agent card: the name at the top-left, the Work style picker
-        // under the orb, and the orb.
+        // Each agent card: the name centred at the top, the Work style picker
+        // at the bottom, and the orb.
         for card in panels.dropFirst(2) {
             let content = SettingsAgentCardLayout.contentFrames(
                 cardSize: card.size, textHeight: 12,
@@ -716,7 +716,7 @@ final class SkeletonLoaderView: NSView {
             bones.append(SkeletonBone(rect: picker, radius: SharedActionButtonMetrics.cornerRadius, style: .outline))
             let name = content.text.offsetBy(dx: card.minX, dy: card.minY)
             bones.append(SkeletonBone(
-                rect: CGRect(x: name.minX, y: name.minY, width: min(72, name.width), height: name.height),
+                rect: CGRect(x: name.midX - min(72, name.width) / 2, y: name.minY, width: min(72, name.width), height: name.height),
                 radius: 6,
                 style: .fill
             ))
