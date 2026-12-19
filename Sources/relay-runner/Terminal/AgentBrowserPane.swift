@@ -153,10 +153,10 @@ extension AgentBrowser: WKUIDelegate {
     }
 }
 
-/// The browser tab's measures (RR-650). The controls sit in a raised tab like
-/// the agent name tabs, so the page takes the whole pane under it. The tab is
-/// laid out from the pane's width, so it follows the split divider; the
-/// address narrows first and goes before any button does.
+/// The browser tab's measures (RR-650). The controls sit in a raised tab in
+/// the agent tab strip, so the page takes the whole pane. The tab is laid out
+/// from the pane's width, so it follows the split divider and stays over the
+/// pane; the address narrows first and goes before any button does.
 enum AgentBrowserTabLayout {
     /// The page's rounded frame, as before the tab.
     static let pageCornerRadius: CGFloat = 12
@@ -171,7 +171,6 @@ enum AgentBrowserTabLayout {
     static var sideInset: CGFloat { pageCornerRadius + WorkspaceTerminalLayout.shoulderRadius }
     /// Back, forward, reload and open-in-browser, inside the tab's padding.
     static var buttonsWidth: CGFloat { 2 * padding + 4 * buttonSize + 3 * spacing }
-    static var contentTop: CGFloat { WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap }
 
     /// The address field's width in a pane this wide, or nil when only the
     /// buttons fit.
@@ -186,76 +185,30 @@ enum AgentBrowserTabLayout {
     }
 }
 
-/// The pane: a raised tab holding back, forward, reload, the address and
-/// open-in-browser, over the page, which fills the rest (RR-650). RR-651:
-/// with no page, the agent's live orb fills it on black.
+/// The pane: the page, or with no page the agent's live orb on black
+/// (RR-651). Its controls are a raised tab in the agent tab strip over it
+/// (user, 2026-12-19), so the pane reports its width for that tab.
 struct AgentBrowserPane: View {
     @Bindable var browser: AgentBrowser = .shared
     /// RR-651: the agent whose pane this is, and whose orb shows without a page.
     let agent: SessionAgent
     /// RR-651: what the agent is doing, read as its Settings card reads it.
     var orbActivity: (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }
-    @State private var typed = ""
-    @FocusState private var addressFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        GeometryReader { proxy in
-            let addressWidth = AgentBrowserTabLayout.addressWidth(paneWidth: proxy.size.width)
-            let tabFrame = CGRect(x: AgentBrowserTabLayout.sideInset, y: 0,
-                                  width: AgentBrowserTabLayout.tabWidth(paneWidth: proxy.size.width),
-                                  height: WorkspaceTerminalLayout.tabHeight)
-            let outline = WorkspaceTerminalOutline(tabFrame: tabFrame, contentTop: AgentBrowserTabLayout.contentTop,
-                                                   cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
-            VStack(alignment: .leading, spacing: 0) {
-                controls(addressWidth: addressWidth)
-                    .frame(width: tabFrame.width, height: tabFrame.height)
-                    .padding(.leading, tabFrame.minX)
-                    .padding(.bottom, WorkspaceTerminalLayout.tabGap)
-                page
-            }
+        page
             .overlay {
-                // The tab and the page's frame share one outline, as an agent
-                // tab and its panel do.
-                outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
+                    .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
                     .allowsHitTesting(false)
             }
-        }
-        .onAppear { typed = browser.address }
-        .onChange(of: browser.url) { _, _ in
-            if !addressFocused { typed = browser.address }
-        }
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func controls(addressWidth: CGFloat?) -> some View {
-        HStack(spacing: AgentBrowserTabLayout.spacing) {
-            AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
-            AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
-            AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
-                               hint: browser.isLoading ? "Stop loading" : "Reload",
-                               enabled: !browser.showsAgent) { browser.reload() }
-            if let addressWidth {
-                TextField("Address or file path", text: $typed)
-                    .textFieldStyle(.plain)
-                    .font(AppTypography.font(.menuTab))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .focused($addressFocused)
-                    .onSubmit {
-                        browser.open(typed: typed)
-                        addressFocused = false
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(width: addressWidth, height: AgentBrowserTabLayout.buttonSize)
-                    .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
-                    .accessibilityLabel("Address")
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: AgentBrowserPaneWidth.self, value: proxy.size.width)
+                }
             }
-            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
-                browser.openInDefaultBrowser()
-            }
-        }
-        .padding(.horizontal, AgentBrowserTabLayout.padding)
-        .foregroundStyle(ProgramBoardStyle.primaryText)
+            .environment(\.colorScheme, .dark)
     }
 
     private var page: some View {
@@ -277,6 +230,66 @@ struct AgentBrowserPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius))
+    }
+}
+
+/// The browser pane's width while it shows; nil while it does not, so the
+/// tab strip shows the browser's tab only beside a browser.
+struct AgentBrowserPaneWidth: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// Back, forward, reload, the address and open-in-browser: the browser's
+/// raised tab at the end of the agent tab strip, drawn as an agent's tab is
+/// (user, 2026-12-19). The address narrows first, with the pane's width and
+/// when the strip is short of room, and goes before any button does.
+struct AgentBrowserTab: View {
+    @Bindable var browser: AgentBrowser = .shared
+    /// The browser pane's width, which the split divider sets.
+    let paneWidth: CGFloat
+    @State private var typed = ""
+    @FocusState private var addressFocused: Bool
+
+    var body: some View {
+        HStack(spacing: AgentBrowserTabLayout.spacing) {
+            AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
+            AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
+            AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
+                               hint: browser.isLoading ? "Stop loading" : "Reload",
+                               enabled: !browser.showsAgent) { browser.reload() }
+            if let addressWidth = AgentBrowserTabLayout.addressWidth(paneWidth: paneWidth) {
+                TextField("Address or file path", text: $typed)
+                    .textFieldStyle(.plain)
+                    .font(AppTypography.font(.menuTab))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                    .focused($addressFocused)
+                    .onSubmit {
+                        browser.open(typed: typed)
+                        addressFocused = false
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 0, idealWidth: addressWidth, maxWidth: addressWidth)
+                    .frame(height: AgentBrowserTabLayout.buttonSize)
+                    .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
+                    .accessibilityLabel("Address")
+            }
+            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
+                browser.openInDefaultBrowser()
+            }
+        }
+        .padding(.horizontal, AgentBrowserTabLayout.padding)
+        .frame(height: WorkspaceTerminalLayout.tabHeight)
+        .foregroundStyle(ProgramBoardStyle.primaryText)
+        .onAppear { typed = browser.address }
+        .onChange(of: browser.url) { _, _ in
+            if !addressFocused { typed = browser.address }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Browser")
     }
 }
 
