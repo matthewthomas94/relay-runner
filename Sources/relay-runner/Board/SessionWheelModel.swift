@@ -174,9 +174,10 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// Settings' outer arc: half intensity, then Remote mode, Keep Awake and voice autoplay.
+/// Settings' outer arc, read from its far end: Remote mode, voice autoplay,
+/// Keep Awake, then the intensity slider over the other half.
 enum SessionWheelSettingsControl: Int, CaseIterable {
-    case intensity = 0, remoteMode = 3, keepAwake = 4, autoPlay = 5
+    case intensity = 0, keepAwake = 3, autoPlay = 4, remoteMode = 5
 
     static let subdivisionCount = 6
     init(subdivision: Int) { self = Self(rawValue: subdivision) ?? .intensity }

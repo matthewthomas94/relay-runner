@@ -352,6 +352,10 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// RR-588: `media` is the outbox of images, GIFs and videos agents send
     /// the phone; this server offers them to each phone connection.
     /// RR-617: `linkPreviews` answers the phone's `link_preview_request`.
+    /// A phone connected here turned Remote mode on (in its `hello` or a
+    /// `remote_mode` frame). Called on the main queue. Set before `start()`.
+    var onRemoteModeOn: (() -> Void)?
+
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
          media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
          commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
@@ -494,7 +498,12 @@ final class RelaySessionControlServer: @unchecked Sendable {
             let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
             let isAppCommand = object?["type"] as? String == "app_command"
             if client.role == .undecided { client.role = isAppCommand ? .app : .remote }
-            if client.role == .remote, let mode = Self.remoteMode(in: object) { client.remoteMode = mode }
+            if client.role == .remote, let mode = Self.remoteMode(in: object) {
+                if mode, client.remoteMode != true, let onRemoteModeOn {
+                    DispatchQueue.main.async { onRemoteModeOn() }
+                }
+                client.remoteMode = mode
+            }
             if client.role == .remote, object?["type"] as? String == "identify", object?["command"] == nil,
                let device = object?["device_id"] as? String, !device.isEmpty {
                 client.deviceID = device
