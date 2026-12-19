@@ -209,6 +209,20 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertTrue(frame(.none, now).dots.isEmpty, "gone once eased out")
     }
 
+    /// A reply that ends while the app is away (the canvas holds still) leaves
+    /// no beam behind: the first frame after the gap draws it gone.
+    func testVoiceBeamIsGoneAfterAHeldGap() {
+        let engine = VoiceBeamEngine()
+        let size = CGSize(width: 370, height: 180)
+        var now = 0.0
+        for _ in 0..<30 { now += 1.0 / 30; _ = engine.frame(state: .playing, micLevel: nil, size: size, cornerRadius: 0, now: now, reduceMotion: false) }
+        XCTAssertEqual(engine.playing, 1, accuracy: 1e-9)
+        now += 5
+        let after = engine.frame(state: .none, micLevel: nil, size: size, cornerRadius: 0, now: now, reduceMotion: false)
+        XCTAssertTrue(after.dots.isEmpty, "gone after the gap")
+        XCTAssertEqual(engine.playing, 0)
+    }
+
     /// While listening the beam follows the microphone, rising faster than
     /// it falls, and its ripple moves on.
     func testVoiceBeamFollowsTheMicrophone() {

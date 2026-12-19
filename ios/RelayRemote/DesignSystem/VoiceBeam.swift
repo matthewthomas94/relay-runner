@@ -27,6 +27,7 @@ struct VoiceBeam: View {
     @State private var fading = false
     @Environment(\.micLevel) private var meter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         FrameCanvas(fps: Self.fps, paused: reduceMotion || (state == .none && !fading)) {
@@ -38,12 +39,19 @@ struct VoiceBeam: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: state) {
-            guard state == .none else { return }
+        // The canvas holds still while the app is inactive, so a reply that ends
+        // meanwhile has not eased out yet: coming back restarts the fade.
+        .task(id: FadeKey(state: state, active: scenePhase == .active)) {
+            guard state == .none, scenePhase == .active else { return }
             fading = true
             try? await Task.sleep(for: .seconds(VoiceBeamEngine.fadeDuration + 0.3))
             if !Task.isCancelled { fading = false }
         }
+    }
+
+    private struct FadeKey: Equatable {
+        let state: AppGlowState
+        let active: Bool
     }
 }
 
@@ -51,6 +59,8 @@ struct VoiceBeam: View {
 /// palette's beam has risen, the smoothed level and the ripple's phase.
 final class VoiceBeamEngine {
     static let fadeDuration: TimeInterval = 0.6
+    /// A pause between frames this long means the drawing was held, not slow.
+    static let gapReset: TimeInterval = 0.5
 
     struct Frame {
         let dots: [DotMatrix.Dot]
@@ -75,7 +85,9 @@ final class VoiceBeamEngine {
         self.start = start
         let elapsed = last.map { max(0, now - $0) } ?? 0
         last = now
-        let ease = reduceMotion ? 1 : min(0.1, elapsed) / Self.fadeDuration
+        // After a gap (the canvas held still while the app was away) the beam
+        // is where its state says, rather than easing from a stale frame.
+        let ease = reduceMotion || elapsed > Self.gapReset ? 1 : min(0.1, elapsed) / Self.fadeDuration
         listening = DotMatrix.clamp(listening + (state == .listening ? ease : -ease))
         playing = DotMatrix.clamp(playing + (state == .playing ? ease : -ease))
         let t = now - start
