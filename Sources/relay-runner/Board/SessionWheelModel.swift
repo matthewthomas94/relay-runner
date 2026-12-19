@@ -174,27 +174,62 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// Settings' outer arc: two thirds intensity, then Keep Awake and voice autoplay.
+/// Settings' outer arc: half intensity, then Remote mode, Keep Awake and voice autoplay.
 enum SessionWheelSettingsControl: Int, CaseIterable {
-    case intensity = 0, keepAwake = 4, autoPlay = 5
+    case intensity = 0, remoteMode = 3, keepAwake = 4, autoPlay = 5
 
     static let subdivisionCount = 6
     init(subdivision: Int) { self = Self(rawValue: subdivision) ?? .intensity }
-    var span: Int { self == .intensity ? 4 : 1 }
+    var span: Int { self == .intensity ? 3 : 1 }
 
     /// One or two short words that fit under Settings.
     var caption: String {
         switch self {
         case .intensity: return "Particles"
+        case .remoteMode: return "Remote"
         case .keepAwake: return "Keep awake"
         case .autoPlay: return "Autoplay"
         }
     }
 }
 
+/// RR-645: the connected phone's Remote mode, which the Settings submenu shows
+/// and asks the phone to change. It changes only when the phone confirms.
+enum SessionWheelRemoteMode: Equatable {
+    /// No phone is connected.
+    case unavailable
+    case off, on
+
+    /// The VoiceOver name: what a click does.
+    var actionTitle: String {
+        switch self {
+        case .unavailable: return "Remote mode"
+        case .off: return "Turn on Remote mode"
+        case .on: return "Turn off Remote mode"
+        }
+    }
+
+    /// The notch hover descriptor, three words at most.
+    var hoverAction: String {
+        switch self {
+        case .unavailable: return "No phone connected"
+        case .off: return "Turn on Remote"
+        case .on: return "Turn off Remote"
+        }
+    }
+
+    var accessibilityHint: String {
+        switch self {
+        case .unavailable: return "Connect Relay Remote on your iPhone to use Remote mode"
+        case .off: return "Voice moves to your iPhone"
+        case .on: return "Voice moves back to your Mac"
+        }
+    }
+}
+
 /// Maps the curved slider to `awareness.glow_intensity`. Angles use `SessionWheelGeometry.angle(at:)`,
 /// so they already have the wheel's rotation taken out: the slider's high end is at the slice's
-/// clockwise start and its low end meets Keep Awake.
+/// clockwise start and its low end meets Remote mode.
 enum SessionWheelIntensity {
     static let range: ClosedRange<Double> = 0.1...1.0
     static let step = 0.05
@@ -202,7 +237,13 @@ enum SessionWheelIntensity {
     /// Keep the thumb clear of the rounded ends.
     static let inset = (SessionWheelGeometry.segmentGap / 2 + 3) / SessionWheelGeometry.actionRadius
     static var maxAngle: CGFloat { CGFloat(slot) * SessionWheelGeometry.sliceAngle + inset }
-    static var minAngle: CGFloat { CGFloat(slot) * SessionWheelGeometry.sliceAngle + SessionWheelGeometry.sliceAngle * 2 / 3 - inset }
+    /// RR-645: the slider spans three of the six subdivisions.
+    static var lowEnd: CGFloat {
+        let control = SessionWheelSettingsControl.intensity
+        return CGFloat(slot) * SessionWheelGeometry.sliceAngle
+            + SessionWheelGeometry.sliceAngle * CGFloat(control.span) / CGFloat(SessionWheelSettingsControl.subdivisionCount)
+    }
+    static var minAngle: CGFloat { lowEnd - inset }
 
     static func quantized(_ value: Double) -> Double {
         let clamped = min(max(value, range.lowerBound), range.upperBound)
@@ -471,6 +512,7 @@ final class SessionWheelModel {
     /// RR-614: whether the Workspace has a project a new ticket could go in.
     var canCreateTicket = true
     var keepAwake: KeepAwakeState = .off
+    var remoteMode: SessionWheelRemoteMode = .unavailable
     var autoPlay = false
     var autoPlayActionTitle: String { autoPlay ? "Turn off voice autoplay" : "Turn on voice autoplay" }
     /// A slider drag pins hover so the submenu stays open wherever the pointer travels.
@@ -566,6 +608,7 @@ final class SessionWheelModel {
             switch control {
             case .intensity:
                 return particleFieldEnabled ? "Adjust particle intensity" : "Particles turned off"
+            case .remoteMode: return remoteMode.hoverAction
             case .keepAwake: return keepAwake.hoverAction
             case .autoPlay: return autoPlay ? "Turn off autoplay" : "Turn on autoplay"
             }

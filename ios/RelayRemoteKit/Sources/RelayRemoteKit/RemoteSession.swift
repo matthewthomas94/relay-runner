@@ -186,6 +186,10 @@ public final class RemoteSession {
     /// duplicate (`welcome`, `accepted`, `error` and `pong` included). The app
     /// feeds these to its speech playback queue.
     public var onInbound: ((Frame) -> Void)?
+    /// RR-645: the Mac's session wheel asked for Remote mode on or off. The
+    /// app changes its switch, as if the user had, which keeps the preference;
+    /// the session then answers the Mac with `remote_mode`.
+    public var onRemoteModeRequest: ((Bool) -> Void)?
     private var ackOutbox: [Ack] = []
     /// Files on their way to the Mac, by upload id.
     @ObservationIgnored private var uploads: [String: UploadJob] = [:]
@@ -613,6 +617,17 @@ public final class RemoteSession {
         transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: enabled)))
     }
 
+    /// RR-645: applies the Mac's Remote mode request and answers with the
+    /// switch as it is now, also when it was already so, on the channel the
+    /// request came on: a bridge, or the app's own socket when no session runs.
+    /// The switch is set first, so the app's change sends nothing more.
+    private func answer(_ request: RemoteModeRequest, on connection: RemoteConnection) {
+        core.remoteMode = request.enabled
+        onRemoteModeRequest?(request.enabled)
+        log("remote mode set by the Mac: \(request.enabled ? "on" : "off")")
+        transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: core.remoteMode)), on: connection)
+    }
+
     /// Acknowledges a Mac frame. While the channel is down the ack waits in a
     /// bounded outbox so a reply that finished playing during a reconnect is
     /// still recorded as played.
@@ -746,6 +761,10 @@ public final class RemoteSession {
             }
             if case .commandList(let list) = frame {
                 commandLists[list.agent] = list.commands
+                continue
+            }
+            if case .remoteModeRequest(let request) = frame {
+                answer(request, on: connection)
                 continue
             }
             // RR-588: chunks are answered here and never recorded; a header

@@ -480,6 +480,28 @@ final class RelayRemoteProtocolTests: XCTestCase {
         XCTAssertNoThrow(try FrameCodec.encode(.commandList(fitted)))
     }
 
+    /// RR-645: the Mac asks the phone for Remote mode on or off. It carries no
+    /// seq and no agent; a codec that does not know the type refuses it as
+    /// `unknown_type`, which an older phone logs and skips.
+    func testRemoteModeRequestRoundTripsAndIsUnknownToOlderCodecs() throws {
+        for enabled in [true, false] {
+            let request = Frame.remoteModeRequest(RemoteModeRequest(enabled: enabled))
+            let line = try FrameCodec.encode(request)
+            XCTAssertEqual(String(decoding: line, as: UTF8.self), #"{"enabled":\#(enabled),"type":"remote_mode_request"}"# + "\n")
+            XCTAssertEqual(try FrameCodec.decode(line), request)
+            XCTAssertEqual(request.typeName, "remote_mode_request")
+            XCTAssertEqual(request.direction, .macToPhone)
+            XCTAssertNil(request.seq)
+            XCTAssertNil(request.agent)
+        }
+        XCTAssertEqual(try FrameCodec.decode(Data(#"{"enabled":true,"extra":1,"type":"remote_mode_request"}"#.utf8)),
+                       .remoteModeRequest(RemoteModeRequest(enabled: true)), "Unknown keys are ignored")
+        XCTAssertThrowsError(try FrameCodec.decode(Data(#"{"type":"remote_mode_request"}"#.utf8)))
+        XCTAssertThrowsError(try FrameCodec.decode(Data(#"{"enabled":true,"type":"remote_mode_request_v2"}"#.utf8))) {
+            XCTAssertEqual(($0 as? FrameError)?.code, "unknown_type")
+        }
+    }
+
     /// RR-617: only written-out `http(s)` links get cards, at most three, once each.
     func testWebLinksAreFoundInText() {
         let text = """

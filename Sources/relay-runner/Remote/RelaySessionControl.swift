@@ -308,13 +308,16 @@ final class RelaySessionControlServer: @unchecked Sendable {
         /// that media is offered to.
         var deviceID: String?
         var media = RelayRemoteMediaTransfer()
+        /// RR-645: when it connected, so the newest phone is known.
+        let order: Int
         /// Bytes the socket could not take yet, sent before anything newer.
         var output = Data()
         var flushScheduled = false
 
-        init(fd: Int32, source: DispatchSourceRead) {
+        init(fd: Int32, source: DispatchSourceRead, order: Int) {
             self.fd = fd
             self.source = source
+            self.order = order
         }
     }
 
@@ -336,6 +339,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private var listenSource: DispatchSourceRead?
     private var timer: DispatchSourceTimer?
     private var clients: [ObjectIdentifier: Client] = [:]
+    private var acceptedClients = 0
     private var workspacePollInFlight = false
     private var lastWorkspacePoll = Date.distantPast
 
@@ -383,6 +387,31 @@ final class RelaySessionControlServer: @unchecked Sendable {
         queue.sync { clients.values.contains { $0.remoteMode == true } }
     }
 
+    /// RR-645: the phones connected here, oldest first, each with the Remote
+    /// mode its own connection reported. That is nil beside a bridge, which
+    /// hears the phone's `hello` and `remote_mode` instead.
+    var connectedPhones: [RelayRemotePhone] {
+        queue.sync {
+            phones.sorted { $0.order < $1.order }
+                .compactMap { client in client.deviceID.map { RelayRemotePhone(deviceID: $0, remoteMode: client.remoteMode) } }
+        }
+    }
+
+    /// RR-645: asks a connected phone to turn Remote mode on or off. The phone
+    /// answers with `remote_mode`, on this socket or through its bridge.
+    /// False when that phone is not connected.
+    @discardableResult
+    func requestRemoteMode(_ enabled: Bool, deviceID: String) -> Bool {
+        queue.sync {
+            guard let phone = phones.filter({ $0.deviceID == deviceID }).max(by: { $0.order < $1.order }),
+                  let line = try? FrameCodec.encode(.remoteModeRequest(RemoteModeRequest(enabled: enabled))) else {
+                return false
+            }
+            write([line], to: phone)
+            return true
+        }
+    }
+
     /// `hello` carries the mode (absent means on, as the bridge reads it);
     /// a `remote_mode` frame changes it.
     static func remoteMode(in object: [String: Any]?) -> Bool? {
@@ -419,7 +448,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
         Self.configure(fd)
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        let client = Client(fd: fd, source: source)
+        acceptedClients += 1
+        let client = Client(fd: fd, source: source, order: acceptedClients)
         source.setEventHandler { [weak self, weak client] in
             if let client { self?.read(client) }
         }

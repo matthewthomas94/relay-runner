@@ -71,7 +71,8 @@ final class SessionWheelHaptics {
         if let control = model.hoveredSettingsControl {
             // The whole slider is one target, so crossing its subdivisions stays silent.
             let enabled = control == .intensity ? model.particleFieldEnabled
-                : control == .keepAwake ? !model.keepAwake.isPending : true
+                : control == .keepAwake ? !model.keepAwake.isPending
+                : control == .remoteMode ? model.remoteMode != .unavailable : true
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
                                            outerRadius: geometry.actionOuterRadius,
                                            subdivision: control.rawValue, span: control.span,
