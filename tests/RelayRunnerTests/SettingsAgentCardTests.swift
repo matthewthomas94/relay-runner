@@ -179,40 +179,104 @@ final class SettingsAgentCardTests: XCTestCase {
         XCTAssertTrue(refusal.contains("Call set_working_on again now with three or four words"), refusal)
     }
 
-    /// RR-528: the block sits at the card's bottom-left, in line with the name
-    /// and as far from the bottom and trailing edges, below the orb, in the
-    /// Settings window's cards and the Workspace's.
-    func testWorkBlockFrameInWindowAndWorkspaceCards() throws {
+    /// RR-652: the grey line names the agent; with no work it is the name alone.
+    func testWorkBlockLabelNamesTheAgent() {
+        XCTAssertEqual(SettingsAgentWorkBlock(state: SettingsAgentWorkBlock.lastState, description: "Ring layout")
+            .label(name: "George"), "George last worked on")
+        XCTAssertEqual(SettingsAgentWorkBlock(state: SettingsAgentWorkBlock.currentState, description: "Ring layout")
+            .label(name: "Sky"), "Sky currently working on")
+        let work = SettingsAgentWorkBlock(state: SettingsAgentWorkBlock.currentState, description: "Settings dividers")
+        XCTAssertEqual(SettingsAgentWorkBlockView(name: "Sky", block: work).label, "Sky currently working on")
+        XCTAssertEqual(SettingsAgentWorkBlockView(name: "Puck", block: nil).label, "Puck")
+        // Two lines with work, one without.
+        let two = NSHostingView(rootView: SettingsAgentWorkBlockView(name: "Sky", block: work)).fittingSize.height
+        let one = NSHostingView(rootView: SettingsAgentWorkBlockView(name: "Puck", block: nil)).fittingSize.height
+        XCTAssertGreaterThan(two, one + GraphicalTheme.textXS)
+    }
+
+    /// RR-652: in the Settings window's cards and the Workspace's, the work
+    /// block sits at the top-left, inset from the top, leading and trailing
+    /// edges and clear of the orb; the picker is centred under the orb with
+    /// as much room above it as below it.
+    func testCardContentInWindowAndWorkspaceCards() throws {
         let block = NSHostingView(rootView: SettingsAgentWorkBlockView(
+            name: "Isabella",
             block: SettingsAgentWorkBlock(state: "Currently working on", description: "Settings dropdown dividers")
         ))
         let blockHeight = block.fittingSize.height
         XCTAssertGreaterThan(blockHeight, GraphicalTheme.textXS * 2 + SettingsAgentCardLayout.workBlockLineSpacing)
+        let pickerSize = NSHostingView(rootView: SettingsAgentWorkStylePicker(
+            agent: .isabella, style: .orchestrated, onSelect: { _ in }
+        )).fittingSize
+        XCTAssertEqual(pickerSize.height, SharedActionButtonMetrics.controlHeight)
+        let inset = SettingsAgentCardLayout.contentInset
 
         let window = SettingsAgentCardLayout.gridFrames(
             in: CGSize(width: SettingsAgentCardLayout.windowWidth, height: 640), spacing: SettingsAgentCardLayout.spacing
         )[0].size
-        let workspace = SettingsAgentCardLayout.gridFrames(
-            in: CGSize(width: SettingsAgentCardLayout.width(availableWidth: 1672), height: BoardSurfaceLayout.columnHeight),
-            spacing: BoardSurfaceLayout.columnSpacing
-        )[0].size
-        for card in [window, workspace] {
-            let frame = SettingsAgentCardLayout.workBlockFrame(cardSize: card, blockHeight: blockHeight)
-            let name = SettingsAgentCardLayout.contentFrames(
-                cardSize: card, textSize: CGSize(width: 60, height: 22), pickerSize: CGSize(width: 90, height: 28)
-            ).text
-            let inset = SettingsAgentCardLayout.contentInset
-            XCTAssertEqual(frame.minX, name.minX, "\(card)")
-            XCTAssertEqual(card.height - frame.maxY, inset, accuracy: 0.001, "\(card)")
-            XCTAssertEqual(card.width - frame.maxX, inset, accuracy: 0.001, "\(card)")
-            XCTAssertEqual(frame.height, blockHeight)
-            XCTAssertLessThanOrEqual(SettingsAgentCardLayout.orbBottom(cardSize: card), frame.minY, "\(card)")
+        let workspaces = [1000.0, 1672.0].map { available in
+            SettingsAgentCardLayout.gridFrames(
+                in: CGSize(width: SettingsAgentCardLayout.width(availableWidth: available),
+                           height: BoardSurfaceLayout.columnHeight),
+                spacing: BoardSurfaceLayout.columnSpacing
+            )[0].size
         }
-        // The orb also stays clear of the block on a short or narrow card.
-        for card in [CGSize(width: 236, height: 220), CGSize(width: 106, height: 500), CGSize(width: 233, height: 332)] {
-            let frame = SettingsAgentCardLayout.workBlockFrame(cardSize: card, blockHeight: blockHeight)
-            XCTAssertLessThanOrEqual(SettingsAgentCardLayout.orbBottom(cardSize: card), frame.minY, "\(card)")
+        for card in [window] + workspaces {
+            let content = SettingsAgentCardLayout.contentFrames(
+                cardSize: card, textHeight: blockHeight, pickerSize: pickerSize
+            )
+            let orbBottom = SettingsAgentCardLayout.orbBottom(cardSize: card)
+            let orbTop = card.height - orbBottom
+            XCTAssertEqual(content.text.minX, inset, "\(card)")
+            XCTAssertEqual(content.text.minY, inset, "\(card)")
+            XCTAssertEqual(card.width - content.text.maxX, inset, accuracy: 0.001, "\(card)")
+            XCTAssertEqual(content.text.height, blockHeight)
+            XCTAssertLessThanOrEqual(content.text.maxY, orbTop, "\(card)")
+            // Kept to the card's inner width, as before, when the style's title is long.
+            XCTAssertEqual(content.picker.width, min(pickerSize.width, card.width - inset * 2), "\(card)")
+            XCTAssertEqual(content.picker.height, pickerSize.height)
+            XCTAssertEqual(content.picker.midX, card.width / 2, accuracy: 0.001, "\(card)")
+            XCTAssertEqual(content.picker.minY - orbBottom, card.height - content.picker.maxY, accuracy: 0.001, "\(card)")
+            XCTAssertGreaterThan(content.picker.minY, orbBottom, "\(card)")
         }
+        // The same layout in both columns of a grid.
+        let frames = SettingsAgentCardLayout.gridFrames(in: CGSize(width: 480, height: 900), spacing: 12)
+        let layouts = frames.map {
+            SettingsAgentCardLayout.contentFrames(cardSize: $0.size, textHeight: blockHeight, pickerSize: pickerSize)
+        }
+        XCTAssertTrue(layouts.allSatisfy { $0.text == layouts[0].text && $0.picker == layouts[0].picker })
+        // Narrower than the picker, the picker stays inside the card.
+        let narrow = SettingsAgentCardLayout.contentFrames(
+            cardSize: CGSize(width: 100, height: 300), textHeight: blockHeight,
+            pickerSize: CGSize(width: 120, height: pickerSize.height)
+        )
+        XCTAssertEqual(narrow.picker.minX, inset)
+        XCTAssertEqual(narrow.picker.maxX, 100 - inset)
+
+        // A long description truncates on one line inside the block's width.
+        let long = NSHostingController(rootView: SettingsAgentWorkBlockView(
+            name: "Isabella",
+            block: SettingsAgentWorkBlock(state: "Currently working on", description: String(repeating: "Dividers ", count: 12))
+        ))
+        let width = window.width - inset * 2
+        let fitted = long.sizeThatFits(in: CGSize(width: width, height: 1_000))
+        XCTAssertLessThanOrEqual(fitted.width, width)
+        XCTAssertEqual(fitted.height, blockHeight, accuracy: 0.5)
+
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Sources/relay-runner/Settings/SettingsAgentCard.swift"),
+            encoding: .utf8
+        )
+        let cardSource = try XCTUnwrap(source.components(separatedBy: "struct SettingsAgentCard: View {").dropFirst().first)
+            .components(separatedBy: "private struct SettingsAgentCardContentLayout").first ?? ""
+        XCTAssertFalse(cardSource.contains("presentation.status, style"), "the status is not shown as text")
+        XCTAssertFalse(cardSource.contains(".appTitle"), "no separate name title")
+        XCTAssertTrue(cardSource.contains("SettingsAgentWorkBlockView(name: presentation.name, block: presentation.work)"))
+        XCTAssertTrue(cardSource.contains(".accessibilityElement(children: .contain)"))
+        XCTAssertTrue(cardSource.contains(".accessibilityLabel(presentation.name)"))
+        XCTAssertTrue(cardSource.contains(".accessibilityValue(presentation.status)"))
     }
 
     func testSubtitleDescribesForegroundStateWithoutWorkerActivity() {
@@ -340,56 +404,6 @@ final class SettingsAgentCardTests: XCTestCase {
             XCTAssertEqual(frames[2].minY - frames[0].maxY, spacing, accuracy: 0.001)
             XCTAssertTrue(frames.allSatisfy { $0.size == frames[0].size })
         }
-    }
-
-    /// RR-522: every card, in either column, puts the name at the left and
-    /// the picker at the top-right, the name centred on the picker's height,
-    /// and truncates the name before it reaches the picker. No status line.
-    func testCardContentIsLeftNameCentredOnTheTopRightPicker() throws {
-        let inset = SettingsAgentCardLayout.contentInset
-        let frames = SettingsAgentCardLayout.gridFrames(in: CGSize(width: 480, height: 900), spacing: 12)
-        let pickerSize = CGSize(width: 120, height: SharedActionButtonMetrics.controlHeight)
-        var relative: [CGRect] = []
-        for card in frames {
-            for textWidth in [40.0, 400.0] as [CGFloat] {
-                let content = SettingsAgentCardLayout.contentFrames(
-                    cardSize: card.size,
-                    textSize: CGSize(width: textWidth, height: 22),
-                    pickerSize: pickerSize
-                )
-                XCTAssertEqual(content.text.minX, inset)
-                XCTAssertEqual(content.picker.minY, inset)
-                XCTAssertEqual(content.text.midY, content.picker.midY)
-                XCTAssertEqual(content.text.height, 22)
-                XCTAssertEqual(content.picker.maxX, card.width - inset)
-                XCTAssertEqual(content.picker.size, pickerSize)
-                XCTAssertLessThanOrEqual(content.text.maxX, content.picker.minX - SettingsAgentCardLayout.contentGap)
-                if textWidth == 400 { relative.append(content.text.union(content.picker)) }
-            }
-        }
-        XCTAssertTrue(relative.allSatisfy { $0 == relative[0] }, "the same layout in both columns")
-        // Narrower than the picker, the picker stays inside the card.
-        let narrow = SettingsAgentCardLayout.contentFrames(
-            cardSize: CGSize(width: 100, height: 300), textSize: CGSize(width: 60, height: 40), pickerSize: pickerSize
-        )
-        XCTAssertEqual(narrow.picker.minX, inset)
-        XCTAssertEqual(narrow.text.width, 0)
-
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Sources/relay-runner/Settings/SettingsAgentCard.swift"),
-            encoding: .utf8
-        )
-        let card = try XCTUnwrap(source.components(separatedBy: "struct SettingsAgentCard: View {").dropFirst().first)
-            .components(separatedBy: "private struct SettingsAgentCardContentLayout").first ?? ""
-        XCTAssertFalse(card.contains(".center"), "the name and the picker are not centred horizontally")
-        XCTAssertFalse(card.contains("presentation.status, style"), "the status is not shown as text")
-        XCTAssertFalse(card.contains("VStack"))
-        XCTAssertTrue(card.contains(".multilineTextAlignment(.leading)"))
-        XCTAssertTrue(card.contains(".accessibilityElement(children: .contain)"))
-        XCTAssertTrue(card.contains(".accessibilityLabel(presentation.name)"))
-        XCTAssertTrue(card.contains(".accessibilityValue(presentation.status)"))
     }
 
     /// RR-522: the picker is built like the Workspace's Add project control
@@ -597,7 +611,7 @@ final class SettingsAgentCardTests: XCTestCase {
         let width = try XCTUnwrap(pixels.map(\.x).max()) - XCTUnwrap(pixels.map(\.x).min())
         XCTAssertGreaterThan(Double(width), size.width * 0.6)
         XCTAssertLessThan(Double(width), size.width - 24)
-        // Clear of the name and picker along the card's top edge.
+        // Clear of the work block along the card's top edge.
         let top = SettingsAgentCardLayout.contentInset + SharedActionButtonMetrics.controlHeight
         XCTAssertLessThan(Double(try XCTUnwrap(pixels.map(\.y).max())), size.height - top)
     }
