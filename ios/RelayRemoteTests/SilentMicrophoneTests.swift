@@ -29,6 +29,19 @@ final class SilentMicrophoneTests: XCTestCase {
         XCTAssertTrue(input.isRunning, "capture is running again, not left stopped")
     }
 
+    /// The build 14 crash: `installTap` on a bus that still has a tap (or in
+    /// a stale format during an AirPods handoff) raised an Objective-C
+    /// exception that ended the app. The real input now takes any old tap off
+    /// first and uses the node's own format.
+    func testTheRealInputSurvivesASecondTapOnTheSameBus() throws {
+        let input = EngineAudioInput()
+        let format = input.format
+        try XCTSkipIf(format.channelCount == 0, "no microphone input on this machine")
+        input.installTap(format: format) { _, _ in }
+        input.installTap(format: headset) { _, _ in }
+        input.removeTap()
+    }
+
     func testARouteChangeWhileIdleChangesNothing() {
         let input = FakeSpeechInput(format: wide)
         _ = SpeechRecognizer(preference: { .apple }, input: input)
