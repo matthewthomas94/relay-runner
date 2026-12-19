@@ -89,6 +89,9 @@ struct AgentChatMessage: Codable, Equatable, Identifiable {
     /// The agent's tool calls in a row of its turn, as one row that grows
     /// while it works. Such a row is a status row with no `status`.
     var tools: [AgentChatToolStep]?
+    /// RR-642: a printed command output the chat recognised, drawn as its
+    /// parts; `text` keeps the output as printed, for copying.
+    var report: AgentChatCommandReport?
 
     /// RR-634: the meta line under a message of the user's: where it came
     /// from and when, or "Waiting to send" until its agent takes it.
