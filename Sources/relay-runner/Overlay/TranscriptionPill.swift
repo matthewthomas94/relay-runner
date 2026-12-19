@@ -45,7 +45,10 @@ final class TranscriptionPill: NSView {
     /// Clips bodyLabel to maxBodyHeight so long TTS responses don't grow the
     /// pill into a wall of text. When the label exceeds the container, the
     /// label is animated upward inside the container (teleprompter-style).
-    private let bodyContainer = NSView()
+    /// Flipped, so the label hangs from the container's top: while the pill
+    /// grows, the top line rides up with the title and the new line appears
+    /// at the bottom, instead of the top line being clipped and revealed.
+    private let bodyContainer = TopAnchoredView()
     /// Fades the clipped body edges so overflowing text dissolves instead
     /// of ending on a hard line.
     private let bodyFadeMask = CAGradientLayer()
@@ -734,7 +737,7 @@ final class TranscriptionPill: NSView {
             // the reader left it.
             let continuedY = min(0, max(
                 initialLabelY,
-                bodyLabel.frame.origin.y - (bodyContentHeight - bodyLabel.frame.height)
+                bodyLabelBottomY - (bodyContentHeight - bodyLabel.frame.height)
             ))
             let preservedY: CGFloat
             if isSttPinToBottom {
@@ -747,7 +750,9 @@ final class TranscriptionPill: NSView {
             } else {
                 preservedY = initialLabelY
             }
-            let labelFrame = NSRect(x: 0, y: preservedY, width: contentWidth, height: bodyContentHeight)
+            // `preservedY` counts up from the container's bottom; the container is flipped.
+            let labelFrame = NSRect(x: 0, y: bodyVisibleHeight - preservedY - bodyContentHeight,
+                                    width: contentWidth, height: bodyContentHeight)
 
             if bodyContainer.isHidden {
                 bodyContainer.frame = containerFrame
@@ -801,7 +806,7 @@ final class TranscriptionPill: NSView {
     /// the reader has scrolled past the start, the bottom while text remains.
     func updateBodyEdgeFade(containerSize: NSSize? = nil) {
         let bounds = containerSize.map { NSRect(origin: .zero, size: $0) } ?? bodyContainer.bounds
-        let labelY = bodyLabel.frame.origin.y
+        let labelY = bounds.height - bodyLabel.frame.maxY
         let overflow = bodyLabel.frame.height - bounds.height
         let edges = (
             top: overflow > 0.5 && labelY > bounds.height - bodyLabel.frame.height + 0.5,
@@ -811,9 +816,9 @@ final class TranscriptionPill: NSView {
         CATransaction.setDisableActions(true)
         bodyFadeMask.frame = bounds
         let fraction = bounds.height > 0 ? min(0.45, Self.bodyFadeHeight / bounds.height) : 0
-        // CAGradientLayer runs top (0) to bottom (1) in its unit space.
-        bodyFadeMask.startPoint = CGPoint(x: 0.5, y: 1)
-        bodyFadeMask.endPoint = CGPoint(x: 0.5, y: 0)
+        // Colours run top to bottom; the flipped container puts unit y 0 at the top.
+        bodyFadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        bodyFadeMask.endPoint = CGPoint(x: 0.5, y: 1)
         bodyFadeMask.locations = [0, NSNumber(value: Double(fraction)),
                                   NSNumber(value: Double(1 - fraction)), 1]
         if edges != bodyEdgeFade {
@@ -843,9 +848,8 @@ final class TranscriptionPill: NSView {
         let scrollSpeed: CGFloat = 25  // px/sec
         let pauseSeconds: TimeInterval = 1.0
         let tickInterval: TimeInterval = 1.0 / 60
-        let pixelsPerTick = scrollSpeed * CGFloat(tickInterval)
 
-        let initialY = bodyLabel.frame.origin.y
+        let initialY = bodyLabelBottomY
         guard initialY < targetY else { return }
 
         // Mark which body text the active scroll is animating, so a re-layout
@@ -862,18 +866,22 @@ final class TranscriptionPill: NSView {
             // Use .common runloop mode so the timer keeps firing during
             // NSAnimationContext-driven layout passes (which run on the
             // default mode and would otherwise stall the scroll).
+            // Step by the time that really passed, so a late tick on a busy
+            // main thread catches up instead of stuttering.
+            var lastTick = CACurrentMediaTime()
             let timer = Timer(timeInterval: tickInterval, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
-                let currentY = self.bodyLabel.frame.origin.y
+                let currentY = self.bodyLabelBottomY
                 if currentY >= targetY {
                     timer.invalidate()
                     self.bodyScrollTimer = nil
                     self.scrolledBodyText = nil
                     return
                 }
-                var newFrame = self.bodyLabel.frame
-                newFrame.origin.y = min(currentY + pixelsPerTick, targetY)
-                self.bodyLabel.frame = newFrame
+                let now = CACurrentMediaTime()
+                let step = scrollSpeed * CGFloat(min(now - lastTick, 0.1))
+                lastTick = now
+                self.bodyLabelBottomY = min(currentY + step, targetY)
                 self.updateBodyEdgeFade()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -913,7 +921,7 @@ final class TranscriptionPill: NSView {
         // get a consistent "positive delta = reveal later content" interpretation.
         let minY = bodyVisibleHeight - bodyContentHeight
         let maxY: CGFloat = 0
-        let currentY = bodyLabel.frame.origin.y
+        let currentY = bodyLabelBottomY
         let lineHeight = bodyLabel.font.map {
             ceil($0.ascender - $0.descender + $0.leading)
         } ?? 16
@@ -925,9 +933,7 @@ final class TranscriptionPill: NSView {
         )
         let newY = max(minY, min(maxY, currentY + delta))
         if newY != currentY {
-            var f = bodyLabel.frame
-            f.origin.y = newY
-            bodyLabel.frame = f
+            bodyLabelBottomY = newY
             updateBodyEdgeFade()
         }
     }
@@ -1003,4 +1009,16 @@ final class TranscriptionPill: NSView {
     private var currentMaxBodyHeight: CGFloat {
         maxBodyHeight
     }
+
+    /// The body label's bottom measured up from the container's bottom: 0
+    /// shows the end of the text, negative values show earlier lines.
+    private var bodyLabelBottomY: CGFloat {
+        get { bodyContainer.bounds.height - bodyLabel.frame.maxY }
+        set { bodyLabel.frame.origin.y = bodyContainer.bounds.height - newValue - bodyLabel.frame.height }
+    }
+}
+
+/// A clipping view whose subviews hang from its top edge.
+private final class TopAnchoredView: NSView {
+    override var isFlipped: Bool { true }
 }
