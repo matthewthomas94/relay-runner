@@ -154,9 +154,9 @@ extension AgentBrowser: WKUIDelegate {
 }
 
 /// The browser tab's measures (RR-650). The controls sit in a raised tab in
-/// the agent tab strip, so the page takes the whole pane. The tab is laid out
-/// from the pane's width, so it follows the split divider and stays over the
-/// pane; the address narrows first and goes before any button does.
+/// the agent tab strip, from the pane divider to the panel's end, so the page
+/// takes the whole pane. The address fills the tab and goes before any
+/// button does.
 enum AgentBrowserTabLayout {
     /// The page's rounded frame, as before the tab.
     static let pageCornerRadius: CGFloat = 12
@@ -165,29 +165,18 @@ enum AgentBrowserTabLayout {
     static let spacing: CGFloat = 4
     static let padding: CGFloat = 6
     static let minAddressWidth: CGFloat = 96
-    static let maxAddressWidth: CGFloat = 360
-    /// The tab's distance from each side of the pane: clear of the page's
-    /// corner and of the shoulder that flows the tab into it.
-    static var sideInset: CGFloat { pageCornerRadius + WorkspaceTerminalLayout.shoulderRadius }
     /// Back, forward, reload and open-in-browser, inside the tab's padding.
     static var buttonsWidth: CGFloat { 2 * padding + 4 * buttonSize + 3 * spacing }
 
-    /// The address field's width in a pane this wide, or nil when only the
-    /// buttons fit.
-    static func addressWidth(paneWidth: CGFloat) -> CGFloat? {
-        let room = paneWidth - 2 * sideInset - buttonsWidth - spacing
-        guard room >= minAddressWidth else { return nil }
-        return min(room, maxAddressWidth)
-    }
-
-    static func tabWidth(paneWidth: CGFloat) -> CGFloat {
-        buttonsWidth + (addressWidth(paneWidth: paneWidth).map { $0 + spacing } ?? 0)
+    /// Whether a tab this wide has room for the address beside the buttons.
+    static func showsAddress(tabWidth: CGFloat) -> Bool {
+        tabWidth - buttonsWidth - spacing >= minAddressWidth
     }
 }
 
 /// The pane: the page, or with no page the agent's live orb on black
 /// (RR-651). Its controls are a raised tab in the agent tab strip over it
-/// (user, 2026-12-19), so the pane reports its width for that tab.
+/// (user, 2026-12-19).
 struct AgentBrowserPane: View {
     @Bindable var browser: AgentBrowser = .shared
     /// RR-651: the agent whose pane this is, and whose orb shows without a page.
@@ -202,11 +191,6 @@ struct AgentBrowserPane: View {
                 RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
                     .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
                     .allowsHitTesting(false)
-            }
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: AgentBrowserPaneWidth.self, value: proxy.size.width)
-                }
             }
             .environment(\.colorScheme, .dark)
     }
@@ -233,16 +217,6 @@ struct AgentBrowserPane: View {
     }
 }
 
-/// The browser pane's width while it shows; nil while it does not, so the
-/// tab strip shows the browser's tab only beside a browser.
-struct AgentBrowserPaneWidth: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        value = nextValue() ?? value
-    }
-}
-
 /// The pane divider's x in the agent panel while the browser shows beside
 /// the chat; the browser's tab in the strip rises from it.
 struct AgentBrowserDividerX: PreferenceKey {
@@ -254,13 +228,13 @@ struct AgentBrowserDividerX: PreferenceKey {
 }
 
 /// Back, forward, reload, the address and open-in-browser: the browser's
-/// raised tab in the agent tab strip, from the pane divider, drawn as an agent's tab is
-/// (user, 2026-12-19). The address narrows first, with the pane's width and
-/// when the strip is short of room, and goes before any button does.
+/// raised tab in the agent tab strip, from the pane divider to the panel's
+/// end, drawn as an agent's tab is (user, 2026-12-19). The address fills the
+/// tab and goes before any button does.
 struct AgentBrowserTab: View {
     @Bindable var browser: AgentBrowser = .shared
-    /// The browser pane's width, which the split divider sets.
-    let paneWidth: CGFloat
+    /// The tab's width, which the split divider sets.
+    let width: CGFloat
     @State private var typed = ""
     @FocusState private var addressFocused: Bool
 
@@ -271,7 +245,7 @@ struct AgentBrowserTab: View {
             AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
                                hint: browser.isLoading ? "Stop loading" : "Reload",
                                enabled: !browser.showsAgent) { browser.reload() }
-            if let addressWidth = AgentBrowserTabLayout.addressWidth(paneWidth: paneWidth) {
+            if AgentBrowserTabLayout.showsAddress(tabWidth: width) {
                 TextField("Address or file path", text: $typed)
                     .textFieldStyle(.plain)
                     .font(AppTypography.font(.menuTab))
@@ -282,10 +256,12 @@ struct AgentBrowserTab: View {
                         addressFocused = false
                     }
                     .padding(.horizontal, 10)
-                    .frame(minWidth: 0, idealWidth: addressWidth, maxWidth: addressWidth)
+                    .frame(maxWidth: .infinity)
                     .frame(height: AgentBrowserTabLayout.buttonSize)
                     .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
                     .accessibilityLabel("Address")
+            } else {
+                Spacer(minLength: 0)
             }
             AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
                 browser.openInDefaultBrowser()

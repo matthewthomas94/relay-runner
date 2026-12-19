@@ -33,10 +33,9 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var tabStates: [SessionAgent: AgentChatScreenState.Tab] = [:]
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The browser pane's width while one shows under the strip; its
-    /// controls' tab then rises from the pane divider (user, 2026-12-19).
-    @State private var browserPaneWidth: CGFloat?
-    /// The pane divider's x while the browser shows beside the chat.
+    /// The pane divider's x while the browser shows beside the chat; the
+    /// browser's controls tab then runs from it to the panel's end (user,
+    /// 2026-12-19).
     @State private var browserDividerX: CGFloat?
     /// How far the agent tabs and "+" reach, so the browser's tab never
     /// runs into them.
@@ -68,16 +67,21 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentTabsWidth = $0 }
                     Spacer(minLength: 0)
                 }
-                .overlay(alignment: .leading) {
-                    if let browserPaneWidth, let browserDividerX {
-                        // The tab's edge lines up with the divider, clear of
-                        // the agent tabs and both tabs' shoulders.
-                        AgentBrowserTab(paneWidth: browserPaneWidth)
-                            .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
-                                [WorkspaceTerminalLayout.browserTabID: $0]
-                            }
-                            .offset(x: max(browserDividerX - WorkspaceTerminalLayout.horizontalPadding,
-                                           agentTabsWidth + 2 * WorkspaceTerminalLayout.shoulderRadius))
+                .overlay {
+                    if let browserDividerX {
+                        GeometryReader { strip in
+                            // From the divider, clear of the agent tabs and
+                            // both tabs' shoulders, to the panel's end.
+                            let x = max(browserDividerX - WorkspaceTerminalLayout.horizontalPadding,
+                                        agentTabsWidth + 2 * WorkspaceTerminalLayout.shoulderRadius)
+                            let width = strip.size.width + WorkspaceTerminalLayout.horizontalPadding - x
+                            AgentBrowserTab(width: width)
+                                .frame(width: width)
+                                .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
+                                    [WorkspaceTerminalLayout.browserTabID: $0]
+                                }
+                                .offset(x: x)
+                        }
                     }
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
@@ -104,7 +108,6 @@ struct WorkspaceTerminalSurface<Content: View>: View {
             .allowsHitTesting(false)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
-        .onPreferenceChange(AgentBrowserPaneWidth.self) { browserPaneWidth = $0 }
         .onPreferenceChange(AgentBrowserDividerX.self) { browserDividerX = $0 }
     }
 }
@@ -122,8 +125,9 @@ private struct TerminalTabBounds: PreferenceKey {
 struct WorkspaceTerminalOutline: Shape {
     var tabFrame: CGRect
     let contentTop: CGFloat
-    /// The browser's tab at the strip's end, which also rises out of the
-    /// panel (user, 2026-12-19); it follows the pane, so it is not animated.
+    /// The browser's tab, which also rises out of the panel; it runs to the
+    /// panel's end, so its top right corner is the panel's (user,
+    /// 2026-12-19). It follows the divider, so it is not animated.
     var trailingTabFrame: CGRect? = nil
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
@@ -143,10 +147,13 @@ struct WorkspaceTerminalOutline: Shape {
         path.move(to: CGPoint(x: bounds.minX, y: top + radius))
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: top), tangent2End: CGPoint(x: bounds.minX + radius, y: top), radius: radius)
         var previousRight = -CGFloat.infinity
+        var reachedEnd = false
         for frame in [tabFrame, trailingTabFrame ?? .zero].sorted(by: { $0.minX < $1.minX }) {
+            // A tab that runs to the panel's end takes the panel's corner.
+            let toEnd = frame.width > 0 && frame.maxX >= bounds.maxX
             // Each tab rises clear of the panel's corners and of the tab before it.
             let left = max(bounds.minX + radius + shoulder, frame.minX + 0.5, previousRight + 2 * shoulder)
-            let right = min(bounds.maxX - radius - shoulder, frame.maxX - 0.5)
+            let right = toEnd ? bounds.maxX : min(bounds.maxX - radius - shoulder, frame.maxX - 0.5)
             guard contentTop > 0, right - left > cap * 2 else { continue }
             previousRight = right
             path.addLine(to: CGPoint(x: left - shoulder, y: top))
@@ -155,11 +162,17 @@ struct WorkspaceTerminalOutline: Shape {
             path.addArc(tangent1End: CGPoint(x: left, y: bounds.minY), tangent2End: CGPoint(x: left + cap, y: bounds.minY), radius: cap)
             path.addLine(to: CGPoint(x: right - cap, y: bounds.minY))
             path.addArc(tangent1End: CGPoint(x: right, y: bounds.minY), tangent2End: CGPoint(x: right, y: bounds.minY + cap), radius: cap)
+            if toEnd {
+                reachedEnd = true
+                break
+            }
             path.addLine(to: CGPoint(x: right, y: top - shoulder))
             path.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: right + shoulder, y: top), radius: shoulder)
         }
-        path.addLine(to: CGPoint(x: bounds.maxX - radius, y: top))
-        path.addArc(tangent1End: CGPoint(x: bounds.maxX, y: top), tangent2End: CGPoint(x: bounds.maxX, y: top + radius), radius: radius)
+        if !reachedEnd {
+            path.addLine(to: CGPoint(x: bounds.maxX - radius, y: top))
+            path.addArc(tangent1End: CGPoint(x: bounds.maxX, y: top), tangent2End: CGPoint(x: bounds.maxX, y: top + radius), radius: radius)
+        }
         path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY - radius))
         path.addArc(tangent1End: CGPoint(x: bounds.maxX, y: bounds.maxY), tangent2End: CGPoint(x: bounds.maxX - radius, y: bounds.maxY), radius: radius)
         path.addLine(to: CGPoint(x: bounds.minX + radius, y: bounds.maxY))
