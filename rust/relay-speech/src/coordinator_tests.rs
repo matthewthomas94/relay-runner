@@ -2544,6 +2544,47 @@ fn remote_detach_returns_unacknowledged_replies_to_the_mac_queue() {
     assert_eq!(device.frames().len(), 3);
 }
 
+/// A phone that takes over speech stops the Mac mid-reply: Mac playback would
+/// pull shared Bluetooth headphones back from the phone. The playing reply and
+/// the queued replies go to the phone in order; status speech is dropped.
+#[test]
+fn remote_sink_takes_over_the_mac_reply_and_queue() {
+    let h = Harness::new();
+    let playing = h.speak("Reply playing on the Mac.");
+    let queued = h.speak("Queued reply.");
+    let command = h.command();
+    let status = h.accept(progress("Still checking.", &command));
+    assert_eq!(h.start_head(), playing);
+
+    let device = sink(&h, "device-1");
+
+    assert_eq!(h.worker.stops(), ["remote_handoff"]);
+    assert_eq!(
+        device.texts(),
+        ["Reply playing on the Mac.", "Queued reply."]
+    );
+    assert!(h.queue().is_empty());
+    assert_eq!(h.depth(), 2);
+    // The Mac attempt's cancellation neither requeues it nor plays the next.
+    assert!(h.ended(&playing).requeued_as.is_none());
+    assert_eq!(h.worker.enqueued(), [playing.as_str()]);
+    assert!(h.events(&queued).is_empty() && h.events(&status).is_empty());
+}
+
+/// A stopped Mac queue stays held when a phone attaches.
+#[test]
+fn remote_sink_leaves_a_stopped_mac_queue_held() {
+    let h = Harness::new();
+    let held = h.speak("Held reply.");
+    h.start_head();
+    h.coordinator.stop();
+
+    let device = sink(&h, "device-1");
+
+    assert!(device.frames().is_empty());
+    assert_eq!(h.queue(), [held]);
+}
+
 /// `remote_routable`: "A sink that is not routable is detached."
 #[test]
 fn remote_sink_that_is_not_routable_is_detached() {
