@@ -113,6 +113,26 @@ final class RelayRemoteProtocolTests: XCTestCase {
         XCTAssertNil(plain.runningAgents)
     }
 
+    /// RR-649: an agent's orb cue rides in its `agents` entry, and an entry
+    /// without one, from an older Mac, still decodes.
+    func testAgentOrbCueRoundTrips() throws {
+        let orb = AgentOrbStatus(state: "working", hold: "command", moment: "done", pulse: 12)
+        let frame = Frame.sessionState(SessionState(appRunning: true, session: .ready, agents: [
+            AgentStatus(agent: "puck", running: true, state: .working, orb: orb),
+            AgentStatus(agent: "sky", running: false, state: .off),
+        ]))
+        let line = try FrameCodec.encode(frame)
+        let text = String(decoding: line, as: UTF8.self)
+        XCTAssertTrue(text.contains(#"{"agent":"puck","orb":{"hold":"command","moment":"done","pulse":12,"state":"working"},"running":true,"state":"working"}"#), text)
+        XCTAssertTrue(text.contains(#"{"agent":"sky","running":false,"state":"off"}"#), text)
+        XCTAssertEqual(try FrameCodec.decode(line), frame)
+        let older = #"{"type":"session_state","app_running":true,"session":"ready","agents":[{"agent":"puck","running":true,"state":"ready","orb":{"state":"idle"}}]}"#
+        guard case .sessionState(let state) = try FrameCodec.decode(Data(older.utf8)) else {
+            return XCTFail("expected session_state")
+        }
+        XCTAssertEqual(state.agents?.first?.orb, AgentOrbStatus(state: "idle"))
+    }
+
     /// RR-532: agent addressing, per-agent state, the Workspace feed and
     /// settings round-trip byte for byte, as the Rust twin reads them.
     func testExtendedFrameVectorsRoundTripByteForByte() throws {

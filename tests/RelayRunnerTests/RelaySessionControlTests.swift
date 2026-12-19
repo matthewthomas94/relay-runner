@@ -451,6 +451,20 @@ final class RelaySessionControlTests: XCTestCase {
         XCTAssertEqual(agents.map(\.workingOn), [nil, nil, nil, "Settings review"])
     }
 
+    /// RR-649: each agent's orb cue goes to the phone in its `agents` entry.
+    func testEachAgentCarriesItsOrbCue() throws {
+        let command = AgentOrbStatus(state: "working", hold: "command", moment: "command", pulse: 4)
+        fake.snapshot = .init(live: [.init(projectID: "p-relay", name: "relay-runner", agent: .puck)],
+                              activeAgent: .puck,
+                              activity: .init(working: [.puck],
+                                              orbs: [.puck: command, .sky: AgentOrbStatus(state: "stopped")]))
+        control.bridgeAccepting = true
+        let agents = try XCTUnwrap(control.state().agents)
+        XCTAssertEqual(agents.map(\.orb), [command, nil, nil, AgentOrbStatus(state: "stopped")])
+        let line = String(decoding: try FrameCodec.encode(.sessionState(control.state())), as: UTF8.self)
+        XCTAssertTrue(line.contains(#""orb":{"hold":"command","moment":"command","pulse":4,"state":"working"}"#), line)
+    }
+
     /// RR-534: with a session running, a named agent and no project starts
     /// beside it in the running project, as the Mac's "+" does.
     func testANamedAgentWithoutAProjectStartsBesideTheRunningSession() throws {

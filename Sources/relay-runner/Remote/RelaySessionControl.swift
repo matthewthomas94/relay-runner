@@ -35,6 +35,8 @@ struct RelaySessionControlHost {
         var working: Set<SessionAgent> = []
         /// The card's "Currently working on" description, per agent.
         var workingOn: [SessionAgent: String] = [:]
+        /// RR-649: each agent's orb cue, so the phone's orb plays what the Mac's does.
+        var orbs: [SessionAgent: AgentOrbStatus] = [:]
     }
 
     struct Snapshot: Equatable {

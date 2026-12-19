@@ -1,9 +1,10 @@
 #if DEBUG
+import RelayAgentOrb
 import SwiftUI
 
 /// The pages of the reference gallery, each one screen tall for screenshots.
 enum GalleryPage: String, CaseIterable, Identifiable {
-    case type, controls, modal, glyphs, orbs, listening, playback
+    case type, controls, modal, glyphs, orbs, moments, listening, playback
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum GalleryPage: String, CaseIterable, Identifiable {
         case .modal: return "Modal"
         case .glyphs: return "Glyph"
         case .orbs: return "Orb"
+        case .moments: return "Moments"
         case .listening: return "Listening"
         case .playback: return "Playback"
         }
@@ -50,6 +52,7 @@ struct DesignGalleryView: View {
                 case .modal: ModalPage()
                 case .glyphs: GlyphsPage()
                 case .orbs: OrbsPage()
+                case .moments: OrbMomentsPage()
                 case .listening: FieldPage(style: .listening, reveal: $reveal)
                 case .playback: FieldPage(style: .playback, reveal: $reveal)
                 }
@@ -256,17 +259,56 @@ private struct GlyphsPage: View {
     }
 }
 
+/// RR-649: the orb in each of its states, and in the Agents header's size.
 private struct OrbsPage: View {
     var body: some View {
-        VStack(spacing: 20) {
-            ForEach(Array(AgentOrbState.allCases.enumerated()), id: \.offset) { index, state in
-                VStack(spacing: 4) {
-                    AgentOrb(state: state, phase: Double(index) * 2.1)
-                    Text(state.rawValue.capitalized).relayTextStyle(.cardTitle)
+        VStack(spacing: 16) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                ForEach(Array(AgentOrbState.allCases.enumerated()), id: \.offset) { index, state in
+                    OrbTile(cue: AgentOrbCue(state: state), label: state.rawValue.capitalized,
+                            phase: Double(index + 1) * 2.3)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 8) {
+                ForEach(Array(AgentOrbState.allCases.enumerated()), id: \.offset) { index, state in
+                    AgentOrb(state: state, phase: Double(index + 1) * 2.3, frameSize: AgentOrb.headerSize)
                 }
             }
         }
-        .padding(.top, 24)
+        .padding(.top, 16)
+        .padding(.horizontal, 16)
+    }
+}
+
+/// RR-649: moments, each held so it repeats, over the state it plays in.
+private struct OrbMomentsPage: View {
+    static let moments: [(state: AgentOrbState, moment: AgentOrbMoment)] = [
+        (.working, .command), (.working, .read), (.working, .edit), (.working, .search),
+        (.thinking, .question), (.idle, .permission), (.idle, .done), (.working, .dispatch),
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            ForEach(Array(Self.moments.enumerated()), id: \.offset) { index, item in
+                OrbTile(cue: AgentOrbCue(state: item.state, hold: item.moment),
+                        label: item.moment.rawValue.capitalized, phase: Double(index + 1) * 2.3)
+            }
+        }
+        .padding(.top, 16)
+        .padding(.horizontal, 16)
+    }
+}
+
+private struct OrbTile: View {
+    let cue: AgentOrbCue
+    let label: String
+    let phase: Double
+
+    var body: some View {
+        VStack(spacing: 2) {
+            AgentOrb(cue: cue, phase: phase)
+            Text(label).relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import RelayAgentOrb
 
 /// What the Talk control does with a touch in each talk mode (RR-540). Hold:
 /// touching starts and letting go sends. Toggle: one tap starts and the next
@@ -58,7 +59,10 @@ struct AgentsScreenState: Equatable {
     var tabs: [Tab]
     var selected: String
     var name: String
-    var orb: AgentOrbState
+    /// RR-649: the selected agent's orb: the Mac's cue, the phone's voice on top.
+    var orb: AgentOrbCue
+    /// The voice the orb follows: the phone's microphone or its playback.
+    var orbVoice: AgentOrbVoice
     /// The line under the name: what the agent is doing right now.
     var status: String
     /// The selected agent's work style, for the header's switch; nil hides it
@@ -99,7 +103,8 @@ struct AgentsScreenState: Equatable {
         }
         self.selected = selected
         name = AgentsModel.name(selected)
-        orb = talking != nil ? .listening : playing == selected ? .playing : .idle
+        orb = agents.orbCue(for: selected, talking: talking, playing: playing)
+        orbVoice = talking == selected ? .microphone : playing == selected ? .speech : .none
         status = Self.status(glyph: agents.glyph(for: selected, talking: talking, playing: playing),
                              workingOn: agents.workingOn[selected],
                              replyWaiting: waitingAgents.contains(selected),

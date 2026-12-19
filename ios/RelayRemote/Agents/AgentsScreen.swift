@@ -205,7 +205,10 @@ struct AgentsScreen: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            AgentOrb(state: state.orb, frameSize: AgentOrb.headerSize)
+            AgentOrb(cue: state.orb, voice: state.orbVoice, phase: AgentsModel.orbPhase(state.selected),
+                     frameSize: AgentOrb.headerSize)
+                // RR-649: each agent's orb is its own, with its own glances and moments.
+                .id(state.selected)
             // The name and status swap with the chat, the old ones gone first.
             ZStack(alignment: .leading) {
                 VStack(alignment: .leading, spacing: 0) {
