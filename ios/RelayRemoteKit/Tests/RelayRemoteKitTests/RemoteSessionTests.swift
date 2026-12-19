@@ -495,6 +495,44 @@ final class RemoteSessionSpeechPlumbingTests: XCTestCase {
         session.stop()
     }
 
+    /// RR-645: the Mac's wheel asks for Remote mode; the session tells the app,
+    /// then answers with `remote_mode`, also when nothing changed and also on
+    /// the app's own socket with no session running. An unknown frame type
+    /// before it is only logged.
+    func testRemoteModeRequestIsAppliedAndAnsweredOnEveryChannel() async throws {
+        for sessionRunning in [true, false] {
+            let mac = FakeMac()
+            mac.sessionRunning = sessionRunning
+            let transport = FakeTransport(mac: mac)
+            let session = Fixtures.session(transport: transport, clock: TestClock())
+            var asked: [Bool] = []
+            session.onRemoteModeRequest = { asked.append($0) }
+            session.start()
+            await eventually { session.state == (sessionRunning ? .connected : .connectedToApp) }
+            let connection = try XCTUnwrap(transport.lastConnection)
+            func answers() -> [Bool] {
+                connection.sentFrames.compactMap { if case .remoteMode(let mode) = $0 { mode.enabled } else { nil } }
+            }
+            connection.deliver(line: #"{"enabled":true,"type":"remote_mode_request_from_the_future"}"#)
+            connection.deliver(.remoteModeRequest(RemoteModeRequest(enabled: false)))
+            await eventually { answers() == [false] }
+            XCTAssertEqual(asked, [false])
+            XCTAssertFalse(session.remoteMode)
+
+            connection.deliver(.remoteModeRequest(RemoteModeRequest(enabled: false)))
+            await eventually { answers() == [false, false] }
+            XCTAssertEqual(asked, [false, false], "Answered even when already off, so the Mac catches up")
+            session.setRemoteMode(false)
+            XCTAssertEqual(answers(), [false, false], "The app's own change sends nothing more")
+
+            session.stop()
+            session.start()
+            await eventually { mac.hellos.count == 2 || !sessionRunning }
+            if sessionRunning { XCTAssertEqual(mac.hellos.last?.remoteMode, false, "The next hello carries it") }
+            session.stop()
+        }
+    }
+
     func testRemoteModePreferenceDefaultsOnAndPersists() throws {
         let suite = "RemoteModePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

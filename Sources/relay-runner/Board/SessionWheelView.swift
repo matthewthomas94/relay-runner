@@ -13,6 +13,7 @@ struct SessionWheelView: View {
     var finishIntensity: (CGPoint) -> Void = { _ in }
     var stepIntensity: (Int) -> Void = { _ in }
     var performKeepAwake: () -> Void = {}
+    var performRemoteMode: () -> Void = {}
     var performAutoPlay: () -> Void = {}
     var presentation = SessionWheelPresentation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,6 +114,7 @@ struct SessionWheelView: View {
                               menu.shortcut(at: index) == .settings, frame.progress > 0 {
                         ZStack {
                             intensitySlider
+                            remoteModeButton
                             keepAwakeButton
                             autoPlayButton
                         }
@@ -229,7 +231,7 @@ struct SessionWheelView: View {
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
             : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
-            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Keep Awake and voice autoplay."
+            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Remote mode, Keep Awake and voice autoplay."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
             selectSlot(index, false)
@@ -250,6 +252,9 @@ struct SessionWheelView: View {
                 }
             }
             if shortcut == .settings {
+                if model.remoteMode != .unavailable {
+                    Button(model.remoteMode.actionTitle) { performRemoteMode() }
+                }
                 if !model.keepAwake.isPending {
                     Button(model.keepAwake.actionTitle) { performKeepAwake() }
                 }
@@ -331,7 +336,7 @@ struct SessionWheelView: View {
         // Slider angles are the wheel's own (`angle(at:)`), rotation taken out.
         let thumb = SessionWheelIntensity.angle(for: value)
         let highEnd = CGFloat(slot) * geometry.sliceAngle
-        let lowEnd = highEnd + geometry.sliceAngle * 2 / 3
+        let lowEnd = SessionWheelIntensity.lowEnd
         // The value sits in the larger side of the thumb, so the two never overlap.
         let edge = geometry.segmentGap / geometry.actionRadius
         let labelAngle = value >= 0.55 ? (thumb + lowEnd - edge) / 2 : (thumb + highEnd + edge) / 2
@@ -394,6 +399,21 @@ struct SessionWheelView: View {
             @unknown default: break
             }
         }
+    }
+
+    /// RR-645: the phone's Remote mode, orange while on; dimmed with no phone.
+    private var remoteModeButton: some View {
+        let mode = model.remoteMode
+        return submenuButton(index: SessionWheelSettingsControl.remoteMode.rawValue, slot: SessionWheelIntensity.slot,
+                             title: mode.actionTitle, help: mode.accessibilityHint,
+                             symbol: .smartphone, enabled: mode != .unavailable,
+                             hovered: model.hoveredSettingsControl == .remoteMode,
+                             destructive: false, isOn: mode == .on,
+                             subdivisions: SessionWheelSettingsControl.subdivisionCount) {
+            guard model.isHoveringSettings else { return }
+            performRemoteMode()
+        }
+        .accessibilityValue(mode == .unavailable ? "No phone connected" : mode == .on ? "On" : "Off")
     }
 
     private var keepAwakeButton: some View {

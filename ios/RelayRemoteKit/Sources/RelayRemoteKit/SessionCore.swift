@@ -266,10 +266,11 @@ public struct SessionCore: Sendable {
              .settingsCommand, .fileUpload:
             break
         case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview,
-             .commandListRequest, .commandList:
+             .commandListRequest, .commandList, .remoteModeRequest:
             // `RemoteSession` answers its uploads and the Mac's media (RR-588)
-            // and keeps the link previews (RR-617) and command lists itself; the
-            // core keeps no state for them.
+            // and keeps the link previews (RR-617) and command lists itself, and
+            // answers the Mac's Remote mode requests (RR-645); the core keeps no
+            // state for them.
             break
         }
         return reaction

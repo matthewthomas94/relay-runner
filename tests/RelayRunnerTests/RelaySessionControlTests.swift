@@ -580,6 +580,74 @@ final class RelaySessionControlTests: XCTestCase {
         XCTAssertFalse(server.phoneInRemoteMode, "a closed connection no longer counts")
     }
 
+    /// RR-645: the wheel's request reaches the named phone as
+    /// `remote_mode_request`, and only the phone's `remote_mode` answer changes
+    /// what the Mac reports for it.
+    func testRemoteModeRequestReachesTheNamedPhoneAndItsAnswerUpdatesIt() async throws {
+        let directory = "/tmp/rsm-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/c.sock"
+        let server = RelaySessionControlServer(control: control, path: path, bridgePath: directory + "/b.sock",
+                                               tickInterval: 0.05)
+        try server.start()
+        defer { server.stop() }
+        XCTAssertEqual(server.connectedPhones, [])
+        XCTAssertFalse(server.requestRemoteMode(true, deviceID: "phone-1"), "No phone connected")
+
+        // An app client and a `status` probe are not phones.
+        let app = try SocketClient(path: path)
+        app.send(#"{"type":"app_command","id":"1","command":"app_status"}"#)
+        let status = try SocketClient(path: path)
+        status.send(#"{"command":"status","device_id":"phone-9","type":"identify"}"#)
+        _ = try await status.frame()
+
+        let older = try SocketClient(path: path)
+        older.send(#"{"device_id":"phone-2","type":"identify"}"#)
+        _ = try await older.frame()
+        let phone = try SocketClient(path: path)
+        phone.send(#"{"device_id":"phone-1","type":"identify"}"#)
+        _ = try await phone.frame()
+        phone.send(#"{"app_version":"0.1","device_id":"phone-1","device_name":"iPhone","protocol":1,"remote_mode":false,"type":"hello"}"#)
+        phone.send(#"{"type":"ping","t":1}"#)
+        while true { if case .pong = try await phone.frame() { break } }
+        XCTAssertEqual(server.connectedPhones, [RelayRemotePhone(deviceID: "phone-2", remoteMode: nil),
+                                                RelayRemotePhone(deviceID: "phone-1", remoteMode: false)])
+
+        XCTAssertTrue(server.requestRemoteMode(true, deviceID: "phone-1"))
+        var request: RemoteModeRequest?
+        while request == nil { if case .remoteModeRequest(let frame) = try await phone.frame() { request = frame } }
+        XCTAssertEqual(request, RemoteModeRequest(enabled: true))
+        XCTAssertEqual(server.connectedPhones.last?.remoteMode, false, "Unchanged until the phone answers")
+
+        phone.send(#"{"client_id":"5b0e6c1e-8a0a-4a49-9a35-4b4c2f1f7a10","enabled":true,"type":"remote_mode"}"#)
+        phone.send(#"{"type":"ping","t":2}"#)
+        while true { if case .pong = try await phone.frame() { break } }
+        XCTAssertEqual(server.connectedPhones.last, RelayRemotePhone(deviceID: "phone-1", remoteMode: true))
+
+        older.send(#"{"type":"ping","t":3}"#)
+        while true {
+            let frame = try await older.frame()
+            XCTAssertNotEqual(frame.typeName, "remote_mode_request", "Only the named phone is asked")
+            if case .pong = frame { break }
+        }
+    }
+
+    /// RR-645: the tile follows the active device, else the newest phone, and
+    /// reads its mode from its own connection, else from the bridge.
+    func testRemoteModeTargetPrefersTheActiveDeviceThenTheNewestPhone() {
+        let phones = [RelayRemotePhone(deviceID: "a", remoteMode: nil), RelayRemotePhone(deviceID: "b", remoteMode: false)]
+        XCTAssertNil(RelayRemoteModeTarget.resolve(phones: [], activeDeviceID: "a", bridgeMode: { _ in true }))
+        XCTAssertEqual(RelayRemoteModeTarget.resolve(phones: phones, activeDeviceID: nil, bridgeMode: { _ in true }),
+                       RelayRemoteModeTarget(deviceID: "b", isOn: false), "Its own connection wins over the bridge")
+        XCTAssertEqual(RelayRemoteModeTarget.resolve(phones: phones, activeDeviceID: "a", bridgeMode: { $0 == "a" ? true : nil }),
+                       RelayRemoteModeTarget(deviceID: "a", isOn: true), "Beside a bridge, the bridge's report")
+        XCTAssertEqual(RelayRemoteModeTarget.resolve(phones: phones, activeDeviceID: "gone", bridgeMode: { _ in nil }),
+                       RelayRemoteModeTarget(deviceID: "b", isOn: false), "A stale active device falls back to the newest")
+        XCTAssertEqual(RelayRemoteModeTarget.resolve(phones: [phones[0]], activeDeviceID: nil, bridgeMode: { _ in nil }),
+                       RelayRemoteModeTarget(deviceID: "a", isOn: false), "Unknown reads off until the phone answers")
+    }
+
     /// RR-535: a `workspace_command` is answered from the feed, then the phone is
     /// pushed a fresh `workspace_state` when the board changes, once for a burst.
     func testWorkspaceCommandIsAnsweredThenPushedWhenTheBoardChanges() async throws {

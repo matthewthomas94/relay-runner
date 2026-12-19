@@ -511,6 +511,13 @@ final class AppModel {
         return true
     }
 
+    /// RR-645: the Mac's session wheel turns Remote mode on or off as the
+    /// switch in Settings does, so the choice is kept; the session answers the
+    /// Mac with `remote_mode`.
+    func obeyRemoteModeRequests(from session: RemoteSession) {
+        session.onRemoteModeRequest = { [weak self] enabled in self?.remoteMode = enabled }
+    }
+
     private func activate(_ mac: PairedMac, transport: RemoteTransport = SSHTransport(),
                           endpoints: EndpointProvider? = nil) {
         guard let deviceKey else { return }
@@ -535,6 +542,7 @@ final class AppModel {
         // Each reply is filed under its agent's chat before it plays, and a
         // spoken request goes to the selected agent like a typed one.
         agents.session = session
+        obeyRemoteModeRequests(from: session)
         session.onInbound = { [weak self] frame in
             guard let self else { return }
             agents.receive(frame)

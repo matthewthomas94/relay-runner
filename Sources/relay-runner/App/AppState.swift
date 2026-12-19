@@ -1263,6 +1263,10 @@ final class AppState {
         }
         sessionWheel.previewParticles = { [weak self] in self?.overlayController?.setParticlePreview($0) }
         sessionWheel.keepAwakeAction = { [weak self] in self?.keepAwake.toggle() ?? false }
+        sessionWheel.remoteModeAction = { [weak self] enabled in
+            guard let self, let target = self.remoteModeTarget else { return false }
+            return self.sessionControlServer?.requestRemoteMode(enabled, deviceID: target.deviceID) ?? false
+        }
         sessionWheel.autoPlayAction = { [weak self] in
             guard let self else { return false }
             var next = self.config
@@ -3848,6 +3852,7 @@ final class AppState {
     private func refreshSessionWheel(_ model: SessionWheelModel) {
         model.notePhase = meetingNoteSnapshot.phase
         model.keepAwake = keepAwake.state
+        model.remoteMode = remoteModeTarget.map { $0.isOn ? .on : .off } ?? .unavailable
         model.autoPlay = config.tts.auto_play
         model.particleFieldEnabled = config.awareness.screen_glow
         model.canCreateTicket = programBoardOverlay.canCreateTicket
@@ -3871,6 +3876,14 @@ final class AppState {
     }
 
     static let wheelSessionID = "pm-session"
+
+    /// RR-645: the phone the wheel's Remote mode tile shows: the active device
+    /// when it is connected, else the newest; nil with no phone connected.
+    private var remoteModeTarget: RelayRemoteModeTarget? {
+        guard let server = sessionControlServer else { return nil }
+        return .resolve(phones: server.connectedPhones, activeDeviceID: remoteDeviceSession.activeDeviceID,
+                        bridgeMode: remoteDeviceSession.remoteMode(of:))
+    }
 
     /// RR-521: the wheel's only start, switch and stop paths. A start resumes
     /// the agent's conversation and makes it active without opening

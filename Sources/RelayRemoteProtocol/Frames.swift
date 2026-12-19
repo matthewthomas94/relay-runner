@@ -369,6 +369,18 @@ public struct RemoteMode: Codable, Equatable, Sendable {
     }
 }
 
+/// RR-645: the Mac asks the phone to turn its Remote mode switch on or off,
+/// from the session wheel. The phone changes the switch as if the user had,
+/// keeps it, and answers with `remote_mode`, which is what the Mac shows. A
+/// phone built before it logs the unknown type and changes nothing.
+public struct RemoteModeRequest: Codable, Equatable, Sendable {
+    public var enabled: Bool
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+}
+
 /// What a `session_command` asks Relay Runner on the Mac to do (RR-456).
 public enum SessionAction: String, Codable, Sendable {
     case listProjects = "list_projects"
@@ -892,6 +904,7 @@ public enum Frame: Equatable, Sendable {
     case linkPreview(LinkPreview)
     case commandListRequest(CommandListRequest)
     case commandList(CommandList)
+    case remoteModeRequest(RemoteModeRequest)
 
     public var typeName: String {
         switch self {
@@ -925,6 +938,7 @@ public enum Frame: Equatable, Sendable {
         case .linkPreview: return "link_preview"
         case .commandListRequest: return "command_list_request"
         case .commandList: return "command_list"
+        case .remoteModeRequest: return "remote_mode_request"
         }
     }
 
@@ -1002,6 +1016,7 @@ extension Frame: Codable {
         case .linkPreview(let f): try f.encode(to: encoder)
         case .commandListRequest(let f): try f.encode(to: encoder)
         case .commandList(let f): try f.encode(to: encoder)
+        case .remoteModeRequest(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1039,6 +1054,7 @@ extension Frame: Codable {
         case "link_preview": self = .linkPreview(try LinkPreview(from: decoder))
         case "command_list_request": self = .commandListRequest(try CommandListRequest(from: decoder))
         case "command_list": self = .commandList(try CommandList(from: decoder))
+        case "remote_mode_request": self = .remoteModeRequest(try RemoteModeRequest(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }
