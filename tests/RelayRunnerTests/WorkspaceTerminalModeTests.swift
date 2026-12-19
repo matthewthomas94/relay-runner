@@ -97,6 +97,20 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertEqual(source?.contains("SettingsSegmentedPicker("), false, "The Terminal | Browser switch is gone")
     }
 
+    /// The browser's tab sits at the strip's end, beside the agents' tabs,
+    /// and the panel rises into it as into the selected agent's (user, 2026-12-19).
+    func testTheOutlineAlsoRisesIntoTheBrowserTabAtTheStripsEnd() {
+        let contentTop = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
+        let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
+        let browserTab = CGRect(x: 800, y: 0, width: 364, height: 40)
+        let path = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: contentTop, trailingTabFrame: browserTab)
+            .path(in: CGRect(x: 0, y: 0, width: 1200, height: 600))
+        XCTAssertTrue(path.contains(CGPoint(x: agentTab.midX, y: 20)))
+        XCTAssertTrue(path.contains(CGPoint(x: browserTab.midX, y: 20)))
+        XCTAssertFalse(path.contains(CGPoint(x: 500, y: 20)), "Nothing rises between the two tabs")
+        XCTAssertTrue(path.contains(CGPoint(x: 600, y: 300)))
+    }
+
     private static var surfaceSource: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/relay-runner/Terminal/WorkspaceTerminalSurface.swift")

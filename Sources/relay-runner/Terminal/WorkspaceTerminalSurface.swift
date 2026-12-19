@@ -8,6 +8,8 @@ enum WorkspaceTerminalLayout {
     static let addButtonCornerRadius: CGFloat = GraphicalTheme.radiusXS
     static let shoulderRadius = tabCornerRadius + tabGap
     static let horizontalPadding = BoardDarkSurfaceStyle.columnCornerRadius + shoulderRadius
+    /// The browser's tab in the strip's bounds, beside the agents' tab ids.
+    static let browserTabID = "browser-tab"
 }
 
 /// The Workspace terminal's panel. RR-469/RR-519/RR-523: while a session runs,
@@ -31,6 +33,9 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     var tabStates: [SessionAgent: AgentChatScreenState.Tab] = [:]
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The browser pane's width while one shows under the strip; its
+    /// controls' tab then ends the strip (user, 2026-12-19).
+    @State private var browserPaneWidth: CGFloat?
 
     private var contentTop: CGFloat {
         tabs.isEmpty ? 0 : WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
@@ -53,7 +58,14 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     }
                     WorkspaceAddTabButton(unavailableReason: addUnavailableReason, agents: addableAgents,
                                           isMenuPresented: addMenuRequested, add: add)
-                    Spacer(minLength: 0)
+                    // Room for both tabs' shoulders where the strip is short.
+                    Spacer(minLength: 2 * WorkspaceTerminalLayout.shoulderRadius - 2 * WorkspaceTerminalLayout.tabGap)
+                    if let browserPaneWidth {
+                        AgentBrowserTab(paneWidth: browserPaneWidth)
+                            .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
+                                [WorkspaceTerminalLayout.browserTabID: $0]
+                            }
+                    }
                 }
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
                 .padding(.horizontal, WorkspaceTerminalLayout.horizontalPadding)
@@ -64,7 +76,8 @@ struct WorkspaceTerminalSurface<Content: View>: View {
         .backgroundPreferenceValue(TerminalTabBounds.self) { anchors in
             GeometryReader { proxy in
                 let frame = selectedID.flatMap { anchors[$0] }.map { proxy[$0] } ?? .zero
-                let outline = WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop)
+                let browserTab = anchors[WorkspaceTerminalLayout.browserTabID].map { proxy[$0] }
+                let outline = WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop, trailingTabFrame: browserTab)
                 outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
@@ -78,6 +91,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
             .allowsHitTesting(false)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
+        .onPreferenceChange(AgentBrowserPaneWidth.self) { browserPaneWidth = $0 }
     }
 }
 
@@ -94,8 +108,9 @@ private struct TerminalTabBounds: PreferenceKey {
 struct WorkspaceTerminalOutline: Shape {
     var tabFrame: CGRect
     let contentTop: CGFloat
-    /// The surface's corners: the panel's, or the browser page's (RR-650).
-    var cornerRadius: CGFloat = BoardDarkSurfaceStyle.columnCornerRadius
+    /// The browser's tab at the strip's end, which also rises out of the
+    /// panel (user, 2026-12-19); it follows the pane, so it is not animated.
+    var trailingTabFrame: CGRect? = nil
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(tabFrame.minX, tabFrame.width) }
@@ -105,17 +120,21 @@ struct WorkspaceTerminalOutline: Shape {
     func path(in rect: CGRect) -> Path {
         let bounds = rect.insetBy(dx: 0.5, dy: 0.5)
         let top = bounds.minY + contentTop
-        let radius = cornerRadius - 0.5
+        let radius = BoardDarkSurfaceStyle.columnCornerRadius - 0.5
         // Stroke centers sit half a point inside each surface. The concave
         // shoulder shares its center with the adjacent tab's convex corner.
         let shoulder = WorkspaceTerminalLayout.shoulderRadius + 0.5
         let cap = WorkspaceTerminalLayout.tabCornerRadius - 0.5
-        let left = max(bounds.minX + radius + shoulder, tabFrame.minX + 0.5)
-        let right = min(bounds.maxX - radius - shoulder, tabFrame.maxX - 0.5)
         var path = Path()
         path.move(to: CGPoint(x: bounds.minX, y: top + radius))
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: top), tangent2End: CGPoint(x: bounds.minX + radius, y: top), radius: radius)
-        if contentTop > 0, right - left > cap * 2 {
+        var previousRight = -CGFloat.infinity
+        for frame in [tabFrame, trailingTabFrame ?? .zero].sorted(by: { $0.minX < $1.minX }) {
+            // Each tab rises clear of the panel's corners and of the tab before it.
+            let left = max(bounds.minX + radius + shoulder, frame.minX + 0.5, previousRight + 2 * shoulder)
+            let right = min(bounds.maxX - radius - shoulder, frame.maxX - 0.5)
+            guard contentTop > 0, right - left > cap * 2 else { continue }
+            previousRight = right
             path.addLine(to: CGPoint(x: left - shoulder, y: top))
             path.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left, y: top - shoulder), radius: shoulder)
             path.addLine(to: CGPoint(x: left, y: bounds.minY + cap))
