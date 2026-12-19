@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RelayAgentOrb
 import RelayRemoteProtocol
 
 /// RR-556: one agent's chat rows and the rules that file an event into them.
@@ -325,6 +326,8 @@ final class AgentChatModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     @ObservationIgnored private var panelDrivers: [SessionAgent: AgentPanelDriver] = [:]
+    /// RR-648: where the agents' orbs read what they are doing.
+    @ObservationIgnored var orbCues = AgentOrbCues.shared
 
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
@@ -676,6 +679,7 @@ final class AgentChatModel {
         }
         updateWorking()
         updateAgentStates(agentStateSource())
+        updateOrbCues(live: live)
         if commandAgents.count > 400 {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
@@ -953,6 +957,25 @@ final class AgentChatModel {
         var transcript = transcripts[agent] ?? AgentChatTranscript()
         guard transcript.apply(event) else { return }
         commit(transcript, for: agent)
+        if let moment = AgentOrbEvents.moment(for: event) { orbCues.post(moment, to: agent) }
+    }
+
+    /// RR-648: each agent's orb state and held moment, from its session,
+    /// its turn, its prompt card and the Mac's voice.
+    private func updateOrbCues(live: Set<SessionAgent>) {
+        let voice = agentStates.voice
+        for agent in SessionAgent.allCases {
+            let messages = messages(agent)
+            let state = AgentOrbEvents.state(
+                running: live.contains(agent),
+                listening: voice.talking == agent,
+                speaking: voice.playing == agent || voice.preparing == agent,
+                working: working.contains(agent),
+                toolsThisTurn: AgentOrbEvents.toolsThisTurn(messages)
+            )
+            let hold = live.contains(agent) ? AgentOrbEvents.hold(card: promptCards[agent], messages: messages) : nil
+            orbCues.set(state: state, hold: hold, for: agent)
+        }
     }
 
     private func report(_ text: String, to agent: SessionAgent) {

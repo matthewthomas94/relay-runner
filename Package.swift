@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS("18.0")],
     products: [
         .library(name: "RelayRemoteProtocol", targets: ["RelayRemoteProtocol"]),
+        // RR-648: the 3D agent orb's renderer and behaviour, shared with Relay Remote (RR-649).
+        .library(name: "RelayAgentOrb", targets: ["RelayAgentOrb"]),
     ],
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", revision: "0b1f46289fe27d95b5e66ad8be46e64f5ee02ae7"),
@@ -17,6 +19,10 @@ let package = Package(
         .target(
             name: "RelayRemoteProtocol",
             path: "Sources/RelayRemoteProtocol"
+        ),
+        .target(
+            name: "RelayAgentOrb",
+            path: "Sources/RelayAgentOrb"
         ),
         .target(
             name: "RelayPowerHelperProtocol",
@@ -33,6 +39,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "TOMLKit", package: "TOMLKit"),
+                .target(name: "RelayAgentOrb"),
                 .target(name: "RelayPowerHelperProtocol"),
                 .target(name: "RelayRemoteProtocol"),
                 .target(name: "TrueWhisper"),
@@ -77,6 +84,11 @@ let package = Package(
             path: "tests/RelayRemoteShellTests"
         ),
         .testTarget(
+            name: "RelayAgentOrbTests",
+            dependencies: [.target(name: "RelayAgentOrb")],
+            path: "tests/RelayAgentOrbTests"
+        ),
+        .testTarget(
             name: "RelayRemoteProtocolTests",
             dependencies: [.target(name: "RelayRemoteProtocol")],
             path: "tests/RelayRemoteProtocolTests",
@@ -93,6 +105,7 @@ let package = Package(
                 .target(name: "relay-power-helper"),
                 .target(name: "relay-remote-shell"),
                 .target(name: "relay-vision-mcp"),
+                .target(name: "RelayAgentOrb"),
                 .target(name: "RelayRemoteProtocol"),
                 .target(name: "TrueWhisper"),
             ],

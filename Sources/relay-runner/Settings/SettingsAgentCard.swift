@@ -1,4 +1,5 @@
 import AppKit
+import RelayAgentOrb
 import SwiftUI
 
 /// RR-522: one agent's card in Settings: its name and its work style. The
@@ -184,7 +185,7 @@ enum SettingsAgentCardLayout {
     }
 
     /// The bottom of the orb, which is centred in the card and as large as
-    /// the card's width or height allows (`ParticleFieldRenderer.buildOrbGrid`).
+    /// the card's width or height allows (`ParticleFieldRenderer.drawOrb`).
     /// Half its height reserve lies below it, clear of the work block.
     static func orbBottom(cardSize: CGSize) -> CGFloat {
         let orb = min(
@@ -278,7 +279,9 @@ struct SettingsAgentCard: View {
                 theme: theme,
                 activity: presentation.activity,
                 phase: Double(presentation.agent.order) * 2.3,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                agent: presentation.agent,
+                tracksCursor: true
             )
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -479,9 +482,13 @@ private struct SettingsAgentParticleView: NSViewRepresentable {
     /// Where this agent's orb starts in its cycle, so the four do not move in step.
     let phase: Double
     let reduceMotion: Bool
+    /// RR-648: the agent whose chat and voice drive the orb.
+    var agent: SessionAgent? = nil
+    /// RR-648: the orb turns to the cursor while it is over the card.
+    var tracksCursor = false
 
     func makeNSView(context: Context) -> SettingsAgentParticleHostView {
-        SettingsAgentParticleHostView(phase: phase)
+        SettingsAgentParticleHostView(phase: phase, agent: agent, tracksCursor: tracksCursor)
     }
 
     func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
@@ -499,13 +506,20 @@ final class SettingsAgentParticleHostView: NSView {
     private var theme: ParticleFieldRenderer.Theme = .idle
     private var reduceMotion = false
     private(set) var showsField = false
+    private let fit: ParticleFieldRenderer.OrbFit
+    private let tracksCursor: Bool
+    private var cursorArea: NSTrackingArea?
 
-    init(phase: Double = 0, fit: ParticleFieldRenderer.OrbFit = .card) {
+    init(phase: Double = 0, fit: ParticleFieldRenderer.OrbFit = .card, agent: SessionAgent? = nil,
+         tracksCursor: Bool = false, cues: AgentOrbCues = .shared) {
         renderer = ParticleFieldRenderer(coverage: .agentOrb, orbFit: fit)
+        self.fit = fit
+        self.tracksCursor = tracksCursor
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
         renderer.attach(to: self)
+        if let agent { renderer.orbCueSource = { cues.cue(agent) } }
         renderer.setOrbPhase(phase)
         // The card's white core is opaque; overlay intensity applies to the screen field.
         renderer.setIntensity(1)
@@ -541,6 +555,42 @@ final class SettingsAgentParticleHostView: NSView {
     override func viewDidUnhide() { super.viewDidUnhide(); refreshVisibility() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // MARK: Cursor (RR-648)
+
+    /// The tracking area reports the pointer over the card without taking
+    /// clicks, which still go to the card's controls.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracksCursor else { return }
+        if let cursorArea { removeTrackingArea(cursorArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways,
+                                                          .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        cursorArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { followCursor(event) }
+    override func mouseMoved(with event: NSEvent) { followCursor(event) }
+    override func mouseExited(with event: NSEvent) { renderer.clearOrbCursor() }
+
+    private func followCursor(_ event: NSEvent) {
+        guard tracksCursor else { return }
+        let offset = Self.cursorOffset(convert(event.locationInWindow, from: nil), in: bounds.size, fit: fit)
+        renderer.setOrbCursor(dx: offset.dx, dy: offset.dy)
+    }
+
+    /// The cursor's offset from the orb's centre in orb half-widths, y down,
+    /// ×1.3 as in the draft's Settings tiles, so a corner of the card turns
+    /// the head well toward it.
+    static func cursorOffset(_ point: CGPoint, in size: CGSize, fit: ParticleFieldRenderer.OrbFit,
+                             flipped: Bool = false) -> (dx: Double, dy: Double) {
+        let side = min(max(1, size.width - fit.horizontalReserve), max(1, size.height - fit.verticalReserve))
+        let half = Double(side) / 2
+        let dx = Double(point.x - size.width / 2) / half * 1.3
+        let dy = Double(point.y - size.height / 2) / half * 1.3
+        return (dx, flipped ? dy : -dy)
+    }
+
     func update(
         theme: ParticleFieldRenderer.Theme,
         activity: ParticleFieldRenderer.OrbActivity = .standingBy,
@@ -560,8 +610,11 @@ final class SettingsAgentParticleHostView: NSView {
     }
 
     private func refreshVisibility() {
+        // RR-648: a window another covers draws nothing either. One on no
+        // screen has no occlusion to report.
         let visible = window?.isVisible == true
             && window?.isMiniaturized == false
+            && (window?.occlusionState.contains(.visible) == true || window?.screen == nil)
             && !isHiddenOrHasHiddenAncestor
         renderer.transition(to: visible ? theme : nil, reduceMotion: reduceMotion)
         guard visible != showsField else { return }
@@ -581,4 +634,6 @@ final class SettingsAgentParticleHostView: NSView {
     }
 
     var isAnimationRunning: Bool { renderer.isAnimationRunning }
+    /// The renderer, for tests.
+    var orbRenderer: ParticleFieldRenderer { renderer }
 }
