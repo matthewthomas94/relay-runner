@@ -260,7 +260,10 @@ struct AgentsScreen: View {
     private var banner: RelayBanner? {
         switch state.reachability {
         case .reachable:
-            return nil
+            // RR-646: text only, no buttons; the fix is in Control Center.
+            return state.microphoneNotice.map {
+                RelayBanner(icon: .mic, title: $0.title, message: $0.message, isError: true)
+            }
         case .unreachable:
             return RelayBanner(icon: .wifiOff, title: "Mac unreachable", message: "Check Wi-Fi or Tailscale.",
                                isError: true, action: .init(title: "Retry", perform: actions.retry),

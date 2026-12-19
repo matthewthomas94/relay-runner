@@ -2,6 +2,7 @@ import AVFAudio
 import AudioToolbox
 import CoreAudio
 import Foundation
+import RelayRemoteProtocol
 
 struct AudioInputRoute: Equatable, Sendable {
     let deviceID: AudioObjectID
@@ -62,6 +63,21 @@ struct AudioCaptureRecovery: Equatable, Sendable {
     let error: AudioCaptureFailure?
 }
 
+/// RR-646: the open input delivers only digital silence, even after one
+/// rebuild. Shown in the notch until real input arrives or the device changes.
+struct SilentInputNotice: Equatable, Sendable {
+    let deviceID: AudioObjectID
+    let deviceName: String?
+
+    var title: String {
+        "No sound from \(deviceName ?? "the microphone")"
+    }
+
+    var body: String {
+        "Choose it again as the output in Sound settings, or switch microphones."
+    }
+}
+
 /// Owns every mutation of the live capture graph on one serial queue. Default-input
 /// and captured-device notifications only request a debounced rebuild; they never
 /// start or stop capture directly.
@@ -72,26 +88,52 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
     private let recoveryDelay: TimeInterval
     private let sampleHandler: ([Float]) -> Void
     private let isRecording: () -> Bool
+    private let deviceName: (AudioObjectID) -> String?
+    private let log: (String) -> Void
 
     private var running = false
     private var currentRoute: AudioInputRoute?
     private var recoveryWorkItem: DispatchWorkItem?
     private var recoveryBurstStart = DispatchTime.now()
     private var pendingReasons: Set<String> = []
+    /// RR-646: bumped at each backend start, so silence events from an
+    /// earlier capture are ignored.
+    private var captureGeneration: UInt64 = 0
+    private var silence = SilentInputState()
 
     var onWillReconfigure: ((AudioCaptureInterruption) -> Void)?
     var onRecovery: ((AudioCaptureRecovery) -> Void)?
+    /// RR-646: a notice to show, or nil to clear the one shown. Called on the
+    /// lifecycle queue.
+    var onSilentInputNotice: ((SilentInputNotice?) -> Void)?
+
+    /// What the lifecycle has done about digital silence on one device. Kept
+    /// across stops, so a dictation that closes the microphone does not earn
+    /// the same device another rebuild or a repeated notice.
+    private struct SilentInputState {
+        var deviceID: AudioObjectID?
+        var rebuilt = false
+        var noticeShown = false
+    }
+
+    /// The capture's samples are 16 kHz mono (`SystemDefaultAudioCaptureBackend`).
+    static let deliveredSampleRate = 16_000.0
+    static let silentInputReason = "silent-input"
 
     init(
         backend: AudioCaptureBackend = SystemDefaultAudioCaptureBackend(),
         routeMonitor: DefaultAudioInputMonitoring = CoreAudioDefaultInputMonitor(),
         recoveryDelay: TimeInterval = 0.5,
+        deviceName: @escaping (AudioObjectID) -> String? = audioDeviceName,
+        log: @escaping (String) -> Void = RelayUnifiedLog.sink(category: "AudioCapture"),
         sampleHandler: @escaping ([Float]) -> Void,
         isRecording: @escaping () -> Bool
     ) {
         self.backend = backend
         self.routeMonitor = routeMonitor
         self.recoveryDelay = recoveryDelay
+        self.deviceName = deviceName
+        self.log = log
         self.sampleHandler = sampleHandler
         self.isRecording = isRecording
 
@@ -129,12 +171,13 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
             }
 
             do {
-                let route = try backend.start(sampleHandler: sampleHandler)
+                let route = try startBackend(verifyingSilence: false)
                 currentRoute = route
                 return route
             } catch let error as AudioCaptureFailure {
                 backend.stop()
                 currentRoute = nil
+                noteSilentInputDevice(nil)
                 onRecovery?(AudioCaptureRecovery(
                     previousRoute: nil,
                     route: nil,
@@ -214,7 +257,9 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         backend.stop()
 
         do {
-            let route = try backend.start(sampleHandler: sampleHandler)
+            // A rebuild for silence alone checks the rebuilt input whether
+            // or not a recording is still running: the rebuild ended it.
+            let route = try startBackend(verifyingSilence: reasons == [Self.silentInputReason])
             currentRoute = route
             onRecovery?(AudioCaptureRecovery(
                 previousRoute: previousRoute,
@@ -224,6 +269,7 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
             ))
         } catch let error as AudioCaptureFailure {
             currentRoute = nil
+            noteSilentInputDevice(nil)
             onRecovery?(AudioCaptureRecovery(
                 previousRoute: previousRoute,
                 route: nil,
@@ -232,6 +278,7 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
             ))
         } catch {
             currentRoute = nil
+            noteSilentInputDevice(nil)
             onRecovery?(AudioCaptureRecovery(
                 previousRoute: previousRoute,
                 route: nil,
@@ -239,6 +286,104 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
                 error: .engineStart(error.localizedDescription)
             ))
         }
+    }
+
+    // MARK: - Digital silence (RR-646)
+
+    /// Starts the backend with the sample handler wrapped in a silence check.
+    /// The check runs on the backend's delivery thread, never the HAL IO
+    /// thread, and posts to the lifecycle queue only for the capture's first
+    /// sound, a reported silence, and the sound that ends it. Silence is
+    /// reported during a recording or dictation, or straight after a rebuild
+    /// for silence (`verifyingSilence`). Lifecycle queue only.
+    private func startBackend(verifyingSilence: Bool) throws -> AudioInputRoute {
+        captureGeneration &+= 1
+        let generation = captureGeneration
+        let handler = sampleHandler
+        let isRecording = self.isRecording
+        var detector = SilentInputDetector(sampleRate: Self.deliveredSampleRate)
+        var heardSound = false
+        var reported = false
+        // Checking a rebuild ends with the first sound it brings.
+        var verifying = verifyingSilence
+        let route = try backend.start { [weak self] samples in
+            let silentBefore = detector.silentSamples
+            _ = detector.observe(samples)
+            if detector.silentSamples < samples.count, !heardSound || reported {
+                // Real input: the first of this capture, or the end of a reported silence.
+                let wasReported = reported
+                heardSound = true
+                reported = false
+                verifying = false
+                self?.queue.async {
+                    self?.silentInputRecovered(
+                        generation: generation,
+                        seconds: Double(silentBefore) / Self.deliveredSampleRate,
+                        wasReported: wasReported
+                    )
+                }
+            }
+            if detector.isSilent, !reported, verifying || isRecording() {
+                reported = true
+                let seconds = detector.silentSeconds
+                self?.queue.async {
+                    self?.silentInputDetected(generation: generation, seconds: seconds)
+                }
+            }
+            handler(samples)
+        }
+        noteSilentInputDevice(route.deviceID)
+        return route
+    }
+
+    /// A device other than the one silence was tracked for starts afresh,
+    /// and any notice about the old one is cleared.
+    private func noteSilentInputDevice(_ deviceID: AudioObjectID?) {
+        guard silence.deviceID != deviceID else { return }
+        let hadNotice = silence.noticeShown
+        silence = SilentInputState(deviceID: deviceID)
+        if hadNotice {
+            log("[AudioCapture] Silent input notice cleared: device changed to \(deviceID.map(String.init) ?? "none")")
+            onSilentInputNotice?(nil)
+        }
+    }
+
+    private func silentInputDetected(generation: UInt64, seconds: Double) {
+        guard running, generation == captureGeneration, let route = currentRoute,
+              silence.deviceID == route.deviceID, !silence.noticeShown
+        else { return }
+        let detail = "device=\(route.deviceID) rate=\(route.sampleRate)Hz " +
+            "silent=\(String(format: "%.1f", seconds))s"
+        if !silence.rebuilt {
+            silence.rebuilt = true
+            log("[AudioCapture] Silent input detected; rebuilding capture once. \(detail)")
+            requestRecovery(reason: Self.silentInputReason)
+        } else {
+            silence.noticeShown = true
+            log("[AudioCapture] Silent input persists after rebuild; showing notice. \(detail)")
+            onSilentInputNotice?(SilentInputNotice(deviceID: route.deviceID, deviceName: deviceName(route.deviceID)))
+        }
+    }
+
+    private func silentInputRecovered(generation: UInt64, seconds: Double, wasReported: Bool) {
+        guard running, generation == captureGeneration, let route = currentRoute,
+              silence.deviceID == route.deviceID
+        else { return }
+        let hadNotice = silence.noticeShown
+        let wasRebuilt = silence.rebuilt
+        silence.rebuilt = false
+        silence.noticeShown = false
+        guard wasReported || hadNotice || wasRebuilt else { return }
+        log(
+            "[AudioCapture] Input recovered from silence. device=\(route.deviceID) " +
+            "rate=\(route.sampleRate)Hz silent=\(String(format: "%.1f", seconds))s"
+        )
+        if hadNotice { onSilentInputNotice?(nil) }
+    }
+
+    /// Waits until every silence event already posted has been handled.
+    func drainForTesting() {
+        queue.sync {}
     }
 
     /// Deterministic seam for focused lifecycle tests. Production recovery uses
@@ -758,6 +903,22 @@ private func readAudioProperty<Value>(
     return withUnsafeMutablePointer(to: &value) {
         AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, $0)
     } == noErr
+}
+
+/// RR-646: the device's name as Sound settings shows it, for the silent-input notice.
+func audioDeviceName(_ deviceID: AudioObjectID) -> String? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioObjectPropertyName,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var name: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    let status = withUnsafeMutablePointer(to: &name) {
+        AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, $0)
+    }
+    guard status == noErr, let value = name?.takeRetainedValue() as String?, !value.isEmpty else { return nil }
+    return value
 }
 
 private func systemDefaultInputDeviceID() throws -> AudioObjectID {

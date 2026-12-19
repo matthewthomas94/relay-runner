@@ -282,6 +282,8 @@ final class AppState {
     }
     @ObservationIgnored private var pendingContextSelection: AssistantSessionContext?
     @ObservationIgnored private var pendingContextSelectionShowsTerminal = true
+    /// RR-646: the silent-microphone notice the notch was last given.
+    @ObservationIgnored private var shownSilentInputNotice: SilentInputNotice?
     /// The brief notch outcome of a session wheel switch.
     @ObservationIgnored private var sessionSwitchNotice: SessionSwitchNotice?
     @ObservationIgnored private var sessionSwitchNoticeExpiry: DispatchWorkItem?
@@ -5547,6 +5549,7 @@ final class AppState {
                     dictating: dictating
                 )
             }
+            self.syncSilentInputNotice(engine.silentInputNotice, recording: nowRecording || dictating)
             self.wasRecording = nowRecording
             self.syncNotchActivitySurface()
         }
@@ -5563,6 +5566,22 @@ final class AppState {
         onboardingActive: Bool
     ) -> Bool {
         hasActiveSession || isRecording || sessionPromptShown || onboardingActive
+    }
+
+    /// RR-646: shows the silent-microphone notice in the notch once the
+    /// recording it arrived during has ended, so the recording's own pill
+    /// does not replace it, and takes it down when the engine clears it.
+    private func syncSilentInputNotice(_ notice: SilentInputNotice?, recording: Bool) {
+        guard notice != shownSilentInputNotice else { return }
+        if let notice {
+            guard !recording else { return }
+            stateMachine.showProgramStatus(title: notice.title, body: notice.body)
+        } else if let shown = shownSilentInputNotice,
+                  case .programStatus(let title, let body) = stateMachine.state,
+                  title == shown.title, body == shown.body {
+            stateMachine.dismissProgramStatus()
+        }
+        shownSilentInputNotice = notice
     }
 
     /// Starts or pauses the 20 Hz timer to match what is running now.

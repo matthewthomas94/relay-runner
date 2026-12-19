@@ -31,6 +31,8 @@ struct VoiceSnapshot: Equatable {
     var waitingSeqs: [Int] = []
     /// A replay or reply is on its way but its audio has not started.
     var isPreparing = false
+    /// RR-646: the microphone delivers only digital silence.
+    var microphoneNotice: SilentMicrophoneNotice?
 }
 
 /// Everything the Agents screen draws, derived from the per-agent model and
@@ -81,6 +83,8 @@ struct AgentsScreenState: Equatable {
     var isTalking: Bool
     var transcript: String
     var talkMode: TalkMode
+    /// RR-646: shown as a banner while the microphone sends only silence.
+    var microphoneNotice: SilentMicrophoneNotice?
 
     @MainActor
     init(agents: AgentsModel, voice: VoiceSnapshot, talkMode: TalkMode) {
@@ -118,6 +122,7 @@ struct AgentsScreenState: Equatable {
         isTalking = voice.isTalking
         transcript = voice.transcript
         self.talkMode = talkMode
+        microphoneNotice = voice.microphoneNotice
     }
 
     /// Talking and playback first, then an agent still starting up (it can't

@@ -543,6 +543,34 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(controls.map(\.agent), ["sky", "sky"])
     }
 
+    /// RR-646: the silent-microphone notice shows once per input, as a banner
+    /// in the Agents chat, and goes when real input arrives or the input changes.
+    func testSilentMicrophoneNoticeShowsOnceAndClears() async throws {
+        let agents = model()
+        let (session, _) = try await connect(agents)
+        let voice = VoiceController(session: session)
+        let airPods = SilentMicrophoneNotice.Input(name: "AirPods Pro", uid: "airpods", type: "BluetoothHFP")
+        let builtIn = SilentMicrophoneNotice.Input(name: "iPhone Microphone", uid: "built-in", type: "MicrophoneBuiltIn")
+
+        voice.silentInputChanged(true, input: airPods)
+        XCTAssertEqual(voice.microphoneNotice?.title, "No sound from AirPods Pro")
+        voice.silentInputChanged(true, input: builtIn)
+        XCTAssertEqual(voice.microphoneNotice?.inputName, "AirPods Pro", "not repeated at the next press")
+        voice.clearMicrophoneNoticeIfInputChanged("airpods")
+        XCTAssertNotNil(voice.microphoneNotice, "the same input keeps it")
+
+        let state = AgentsScreenState(agents: agents, voice: VoiceSnapshot(microphoneNotice: voice.microphoneNotice),
+                                      talkMode: .hold)
+        XCTAssertEqual(state.microphoneNotice?.title, "No sound from AirPods Pro")
+
+        voice.silentInputChanged(false, input: airPods)
+        XCTAssertNil(voice.microphoneNotice, "real input clears it")
+
+        voice.silentInputChanged(true, input: airPods)
+        voice.clearMicrophoneNoticeIfInputChanged("built-in")
+        XCTAssertNil(voice.microphoneNotice, "another input clears it")
+    }
+
     func testAutoPlayWaitsAfterLeavingUntilAReplyIsPlayedByHand() async throws {
         let agents = model()
         let (session, _) = try await connect(agents)
