@@ -194,10 +194,9 @@ final class SettingsAgentCardTests: XCTestCase {
         XCTAssertGreaterThan(two, one + GraphicalTheme.textXS)
     }
 
-    /// RR-652: in the Settings window's cards and the Workspace's, the work
-    /// block sits at the top-left, inset from the top, leading and trailing
-    /// edges and clear of the orb; the picker is centred under the orb with
-    /// as much room above it as below it.
+    /// In the Settings window's cards and the Workspace's, the work block
+    /// spans the top, 24 points down and inset from each side, clear of the
+    /// orb; the picker is centred 24 points above the bottom edge.
     func testCardContentInWindowAndWorkspaceCards() throws {
         let block = NSHostingView(rootView: SettingsAgentWorkBlockView(
             name: "Isabella",
@@ -228,7 +227,7 @@ final class SettingsAgentCardTests: XCTestCase {
             let orbBottom = SettingsAgentCardLayout.orbBottom(cardSize: card)
             let orbTop = card.height - orbBottom
             XCTAssertEqual(content.text.minX, inset, "\(card)")
-            XCTAssertEqual(content.text.minY, inset, "\(card)")
+            XCTAssertEqual(content.text.minY, SettingsAgentCardLayout.edgeInset, "\(card)")
             XCTAssertEqual(card.width - content.text.maxX, inset, accuracy: 0.001, "\(card)")
             XCTAssertEqual(content.text.height, blockHeight)
             XCTAssertLessThanOrEqual(content.text.maxY, orbTop, "\(card)")
@@ -236,8 +235,8 @@ final class SettingsAgentCardTests: XCTestCase {
             XCTAssertEqual(content.picker.width, min(pickerSize.width, card.width - inset * 2), "\(card)")
             XCTAssertEqual(content.picker.height, pickerSize.height)
             XCTAssertEqual(content.picker.midX, card.width / 2, accuracy: 0.001, "\(card)")
-            XCTAssertEqual(content.picker.minY - orbBottom, card.height - content.picker.maxY, accuracy: 0.001, "\(card)")
-            XCTAssertGreaterThan(content.picker.minY, orbBottom, "\(card)")
+            XCTAssertEqual(card.height - content.picker.maxY, SettingsAgentCardLayout.edgeInset, accuracy: 0.001, "\(card)")
+            XCTAssertGreaterThan(content.picker.minY, orbBottom - pickerSize.height, "\(card)")
         }
         // The same layout in both columns of a grid.
         let frames = SettingsAgentCardLayout.gridFrames(in: CGSize(width: 480, height: 900), spacing: 12)
@@ -372,13 +371,16 @@ final class SettingsAgentCardTests: XCTestCase {
     }
 
     func testCardSizingMatchesDesignAndKeepsNarrowSettingsUsable() {
-        XCTAssertEqual(SettingsAgentCardLayout.width(availableWidth: 1680), 480)
-        XCTAssertEqual(SettingsAgentCardLayout.width(availableWidth: 2400), 480)
+        XCTAssertEqual(SettingsAgentCardLayout.width(availableWidth: 1680), 580)
+        XCTAssertEqual(SettingsAgentCardLayout.width(availableWidth: 2400), 580)
+        // The design's 1456-point row gives the 502-point agent column.
+        XCTAssertEqual(SettingsAgentCardLayout.width(availableWidth: 1456), 502, accuracy: 1)
         let cardWidth = SettingsAgentCardLayout.width(availableWidth: 1000)
-        XCTAssertGreaterThanOrEqual(cardWidth, 220)
-        XCTAssertGreaterThan(1000 - cardWidth - SettingsAgentCardLayout.spacing - 190, 500)
+        XCTAssertGreaterThanOrEqual(cardWidth, 266)
+        // The settings panel is narrower than it was beside the wider cards, but still usable.
+        XCTAssertGreaterThan(1000 - cardWidth - SettingsAgentCardLayout.spacing - 190, 440)
         XCTAssertEqual(SettingsAgentCardLayout.frameWidth(inWindow: true, availableWidth: 1000), 280)
-        XCTAssertEqual(SettingsAgentCardLayout.frameWidth(inWindow: false, availableWidth: 1680), 480)
+        XCTAssertEqual(SettingsAgentCardLayout.frameWidth(inWindow: false, availableWidth: 1680), 580)
     }
 
     /// RR-522: the two-by-two grid fills exactly the frame the single card

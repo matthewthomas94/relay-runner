@@ -157,12 +157,18 @@ enum SettingsAgentCardLayout {
     static let cornerRadius: CGFloat = BoardDarkSurfaceStyle.columnCornerRadius
     /// The Settings window's agent column.
     static let windowWidth: CGFloat = 280
-    /// The same inset from a card's top, leading and trailing edges.
+    /// The work block's inset from a card's leading and trailing edges.
     static let contentInset: CGFloat = GraphicalTheme.spaceS
+    /// The work block's inset from the card's top, and the picker's from its bottom.
+    static let edgeInset: CGFloat = 24
     static let cardsPerRow = 2
 
+    /// The Workspace agent column at its widest. The Settings design gives
+    /// the cards more width than the panel beside them (Figma, Dec 2026).
+    static let maxWidth: CGFloat = 580
+
     static func width(availableWidth: CGFloat) -> CGFloat {
-        min(480, max(220, (availableWidth - spacing) * 480 / 1672))
+        min(maxWidth, max(266, (availableWidth - spacing) * maxWidth / 1672))
     }
 
     /// The agent column's width: fixed in the Settings window, scaled in the Workspace.
@@ -201,22 +207,21 @@ enum SettingsAgentCardLayout {
     /// Between the work block's state line and description.
     static let workBlockLineSpacing: CGFloat = 2
 
-    /// RR-652, inside every card, whichever column: the work block at the
-    /// top-left, inset from the top, leading and trailing edges, truncating
-    /// before the trailing inset; and the picker centred under the orb, with
-    /// as much room above it as below it. The picker keeps its width while it fits.
+    /// Inside every card, whichever column: the work block across the top,
+    /// `edgeInset` from the top and `contentInset` from each side, truncating
+    /// before the trailing inset; and the picker centred `edgeInset` above the
+    /// bottom edge. The picker keeps its width while it fits.
     static func contentFrames(
         cardSize: CGSize,
         textHeight: CGFloat,
         pickerSize: CGSize
     ) -> (text: CGRect, picker: CGRect) {
         let inner = max(0, cardSize.width - contentInset * 2)
-        let text = CGRect(x: contentInset, y: contentInset, width: inner, height: textHeight)
+        let text = CGRect(x: contentInset, y: edgeInset, width: inner, height: textHeight)
         let pickerWidth = min(pickerSize.width, inner)
-        let midY = (orbBottom(cardSize: cardSize) + cardSize.height) / 2
         let picker = CGRect(
             x: (cardSize.width - pickerWidth) / 2,
-            y: midY - pickerSize.height / 2,
+            y: cardSize.height - edgeInset - pickerSize.height,
             width: pickerWidth,
             height: pickerSize.height
         )
@@ -321,10 +326,10 @@ private struct SettingsAgentCardContentLayout: Layout {
     }
 }
 
-/// RR-652: the grey line naming the agent and its state, above the agent's
-/// description, one left-aligned line each. With no work yet the grey line
-/// is the name alone, which VoiceOver already reads as the card's label;
-/// otherwise VoiceOver reads the two lines together as part of the card.
+/// The white title naming the agent and its state, above the agent's grey
+/// description, one centred line each. With no work yet the title is the
+/// name alone, which VoiceOver already reads as the card's label; otherwise
+/// VoiceOver reads the two lines together as part of the card.
 struct SettingsAgentWorkBlockView: View {
     let name: String
     let block: SettingsAgentWorkBlock?
@@ -332,23 +337,24 @@ struct SettingsAgentWorkBlockView: View {
     var label: String { block?.label(name: name) ?? name }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsAgentCardLayout.workBlockLineSpacing) {
-            RelaySwap(label, style: .text, alignment: .leading) { label in
+        VStack(alignment: .center, spacing: SettingsAgentCardLayout.workBlockLineSpacing) {
+            RelaySwap(label, style: .text, alignment: .center) { label in
                 Text(label)
-                    .foregroundStyle(SettingsSurfaceColor.secondaryText)
+                    .font(AppTypography.font(.body))
+                    .foregroundStyle(SettingsSurfaceColor.primaryText)
             }
             if let block {
-                RelaySwap(block.description, style: .text, alignment: .leading) { description in
+                RelaySwap(block.description, style: .text, alignment: .center) { description in
                     Text(description)
-                        .foregroundStyle(SettingsSurfaceColor.primaryText)
+                        .font(AppTypography.font(.caption))
+                        .foregroundStyle(SettingsSurfaceColor.secondaryText)
                 }
             }
         }
-        .font(AppTypography.font(.caption))
         .lineLimit(1)
         .truncationMode(.tail)
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, alignment: .center)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(block.map { "\(label) \($0.description)" } ?? name)
