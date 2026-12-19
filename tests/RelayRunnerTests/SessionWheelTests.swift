@@ -1006,7 +1006,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(model.submenuSlot, slot, "Hover continues across the gap")
         XCTAssertNil(model.hoveredSettingsControl)
         for (index, control) in [(0, SessionWheelSettingsControl.intensity), (1, .intensity), (2, .intensity),
-                                 (3, .remoteMode), (4, .keepAwake), (5, .autoPlay)] {
+                                 (3, .remoteMode), (4, .autoPlay), (5, .keepAwake)] {
             model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
                                               offset: geometry.actionOffset(index, subdivisions: 6)))
             XCTAssertEqual(model.hoveredSettingsControl, control)
@@ -1118,13 +1118,13 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(hint(slot: settings), "Open settings tab", "The parent alone, not its Autoplay control")
         XCTAssertEqual(hint(slot: settings, radius: geometry.wheelRadius + 4), "Open settings tab", "The gap keeps the parent")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(5, subdivisions: 6)), "Turn on autoplay")
+                            offset: geometry.actionOffset(4, subdivisions: 6)), "Turn on autoplay")
         model.autoPlay = true
         XCTAssertEqual(model.hoverDescriptor(at: geometry.position(slot: settings, radius: geometry.actionRadius,
-                                                                   offset: geometry.actionOffset(5, subdivisions: 6))),
+                                                                   offset: geometry.actionOffset(4, subdivisions: 6))),
                        "Turn off autoplay")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(4, subdivisions: 6)), "Keep Mac awake")
+                            offset: geometry.actionOffset(5, subdivisions: 6)), "Keep Mac awake")
         // RR-645: Remote mode, beside Keep Awake, says what a click does, or why it cannot.
         let remote = geometry.position(slot: settings, radius: geometry.actionRadius,
                                        offset: geometry.actionOffset(3, subdivisions: 6))

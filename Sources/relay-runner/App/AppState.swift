@@ -440,7 +440,9 @@ final class AppState {
         )
         session.onChange = { [weak self] in
             guard let self else { return }
+            let wasRemote = self.remoteStatusLabel != nil
             self.remoteStatusLabel = self.remoteDeviceSession.statusLabel
+            if !wasRemote, self.remoteStatusLabel != nil { self.keepAwakeForRemoteMode() }
             self.syncNotchActivitySurface()
         }
         return session
@@ -1265,7 +1267,9 @@ final class AppState {
         sessionWheel.keepAwakeAction = { [weak self] in self?.keepAwake.toggle() ?? false }
         sessionWheel.remoteModeAction = { [weak self] enabled in
             guard let self, let target = self.remoteModeTarget else { return false }
-            return self.sessionControlServer?.requestRemoteMode(enabled, deviceID: target.deviceID) ?? false
+            let sent = self.sessionControlServer?.requestRemoteMode(enabled, deviceID: target.deviceID) ?? false
+            if sent, enabled { self.keepAwakeForRemoteMode() }
+            return sent
         }
         sessionWheel.autoPlayAction = { [weak self] in
             guard let self else { return false }
@@ -3877,6 +3881,16 @@ final class AppState {
 
     static let wheelSessionID = "pm-session"
 
+    /// Remote mode always turns Keep Awake on, so the Mac stays reachable while
+    /// the user is away from it. Turning Remote mode off leaves Keep Awake as it
+    /// is: only the user turns it off.
+    func keepAwakeForRemoteMode() {
+        switch keepAwake.state {
+        case .off, .failed: keepAwake.toggle()
+        default: break
+        }
+    }
+
     /// RR-645: the phone the wheel's Remote mode tile shows: the active device
     /// when it is connected, else the newest; nil with no phone connected.
     private var remoteModeTarget: RelayRemoteModeTarget? {
@@ -5267,6 +5281,7 @@ final class AppState {
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
             linkPreviews: .shared, commandCatalog: commandCatalog)
+        sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl

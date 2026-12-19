@@ -122,9 +122,9 @@ final class SessionWheelHapticsTests: XCTestCase {
         XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6)),
                        .action(slot: settings, index: 3))
         model.keepAwake = .enabling
-        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)))
-        XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)),
-                       .action(slot: settings, index: 5), "Auto-play is independent of Keep Awake approval")
+        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)))
+        XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)),
+                       .action(slot: settings, index: 4), "Auto-play is independent of Keep Awake approval")
         model.particleFieldEnabled = false
         XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
 

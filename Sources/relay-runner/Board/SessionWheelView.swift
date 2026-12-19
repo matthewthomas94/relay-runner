@@ -231,7 +231,7 @@ struct SessionWheelView: View {
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
             : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
-            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Remote mode, Keep Awake and voice autoplay."
+            : shortcut == .settings ? "Open Settings. Move outward for particle intensity, Remote mode, voice autoplay and Keep Awake."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
             selectSlot(index, false)

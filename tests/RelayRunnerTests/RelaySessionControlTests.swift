@@ -580,6 +580,39 @@ final class RelaySessionControlTests: XCTestCase {
         XCTAssertFalse(server.phoneInRemoteMode, "a closed connection no longer counts")
     }
 
+    /// Remote mode turning on (not off, not repeated) tells the app, which
+    /// turns Keep Awake on.
+    func testRemoteModeTurningOnNotifiesTheAppOnce() async throws {
+        let directory = "/tmp/rso-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/c.sock"
+        let server = RelaySessionControlServer(control: control, path: path, bridgePath: directory + "/b.sock",
+                                               tickInterval: 0.05)
+        var turnedOn = 0
+        server.onRemoteModeOn = { turnedOn += 1 }
+        try server.start()
+        defer { server.stop() }
+
+        let phone = try SocketClient(path: path)
+        phone.send(#"{"device_id":"phone-1","type":"identify"}"#)
+        _ = try await phone.frame()
+        phone.send(#"{"app_version":"0.1","device_id":"phone-1","device_name":"iPhone","protocol":1,"remote_mode":false,"type":"hello"}"#)
+        phone.send(#"{"type":"ping","t":1}"#)
+        while true { if case .pong = try await phone.frame() { break } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(turnedOn, 0, "Off is not reported")
+
+        phone.send(#"{"client_id":"c-1","enabled":true,"type":"remote_mode"}"#)
+        phone.send(#"{"client_id":"c-1","enabled":true,"type":"remote_mode"}"#)
+        phone.send(#"{"type":"ping","t":2}"#)
+        while true { if case .pong = try await phone.frame() { break } }
+        let deadline = Date().addingTimeInterval(2)
+        while turnedOn == 0, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(turnedOn, 1, "Reported once when it turns on")
+    }
+
     /// RR-645: the wheel's request reaches the named phone as
     /// `remote_mode_request`, and only the phone's `remote_mode` answer changes
     /// what the Mac reports for it.
