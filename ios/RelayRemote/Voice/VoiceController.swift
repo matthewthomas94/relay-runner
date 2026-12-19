@@ -60,6 +60,9 @@ final class VoiceController {
         }
     }
     private(set) var lastProblem: String?
+    /// RR-646: the microphone delivers only digital silence. Shown in the
+    /// Agents chat until real input arrives or the input changes, once per input.
+    private(set) var microphoneNotice: SilentMicrophoneNotice?
     var readiness: SpeechRecognizer.Readiness { recognizer.readiness }
     /// True while the audio session is active, that is while recording or playing.
     var isAudioActive: Bool { audio.isActive }
@@ -124,6 +127,8 @@ final class VoiceController {
         session.resumeCeiling = { [weak self] in self?.queue.resumeCeiling }
         recognizer.onTranscript = { [weak self] text in self?.transcript = text }
         recognizer.onVoiceLevel = { [weak self] level in self?.micLevel.update(level) }
+        recognizer.onSilentInput = { [weak self] silent in self?.silentInputChanged(silent) }
+        recognizer.onCaptureLost = { [weak self] in self?.captureLost() }
         audio.onInterruption = { [weak self] interruption in self?.interrupted(interruption) }
         audio.onRouteLost = { [weak self] in self?.routeLost() }
         Task { await recognizer.prepare(prompting: false) }
@@ -377,6 +382,7 @@ final class VoiceController {
         do {
             if !recording { try await audio.startRecording() }
             try await recognizer.startUtterance()
+            clearMicrophoneNoticeIfInputChanged(SilentMicrophoneNotice.currentInput()?.uid)
             utteranceOpen = true
             utteranceAgent = requestedAgent
             transcript = ""
@@ -487,6 +493,36 @@ final class VoiceController {
         }
     }
 
+    // MARK: - Silent microphone (RR-646)
+
+    func silentInputChanged(_ silent: Bool, input: SilentMicrophoneNotice.Input? = SilentMicrophoneNotice.currentInput()) {
+        if silent {
+            guard microphoneNotice == nil else { return }
+            microphoneNotice = SilentMicrophoneNotice(inputName: input?.name, inputUID: input?.uid)
+            LifecycleLog.note("silent microphone: input \(input?.type ?? "none") "
+                              + "rate \(Int(AVAudioSession.sharedInstance().sampleRate)) Hz "
+                              + "silent \(SilentInputDetector.defaultSeconds) s")
+        } else if microphoneNotice != nil {
+            microphoneNotice = nil
+            LifecycleLog.note("silent microphone recovered: input \(input?.type ?? "none")")
+        }
+    }
+
+    /// A notice about another input than the one now in use goes away.
+    func clearMicrophoneNoticeIfInputChanged(_ uid: String?) {
+        guard let notice = microphoneNotice, notice.inputUID != uid else { return }
+        microphoneNotice = nil
+        LifecycleLog.note("silent microphone notice cleared: input changed")
+    }
+
+    /// The route changed mid-utterance and the microphone could not restart.
+    private func captureLost() {
+        guard utteranceOpen else { return }
+        lastProblem = "The microphone stopped when the audio route changed."
+        isListening = false
+        Task { await closeUtterance(send: false) }
+    }
+
     private func routeLost() {
         if isPlayingInBackground {
             // RR-568: headphones or a car went away. As iOS players do, stop,
@@ -547,6 +583,28 @@ final class VoiceController {
         case .microphoneDenied: return "Allow microphone access in Settings to speak to your Mac."
         case .failed: return "The speech model could not be installed."
         case .ready: return ""
+        }
+    }
+}
+
+/// RR-646: what the Agents chat says about a microphone that delivers only
+/// digital silence (Bluetooth headsets in headset mode have done this).
+struct SilentMicrophoneNotice: Equatable {
+    struct Input: Equatable {
+        let name: String
+        let uid: String
+        let type: String
+    }
+
+    let inputName: String?
+    let inputUID: String?
+
+    var title: String { "No sound from \(inputName ?? "the microphone")" }
+    var message: String { "Choose it again as the audio output in Control Center, or switch microphones." }
+
+    static func currentInput() -> Input? {
+        AVAudioSession.sharedInstance().currentRoute.inputs.first.map {
+            Input(name: $0.portName, uid: $0.uid, type: $0.portType.rawValue)
         }
     }
 }

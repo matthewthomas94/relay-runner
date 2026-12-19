@@ -88,6 +88,8 @@ final class STTEngine: @unchecked Sendable {
         /// RR-640: dictation from the other record key, typed at the cursor.
         var isFieldDictating: Bool = false
         var fieldDictatedText: String? = nil
+        /// RR-646: the microphone delivers only digital silence.
+        var silentInputNotice: SilentInputNotice? = nil
     }
 
     @ObservationIgnored private let publishedLock = NSLock()
@@ -162,6 +164,11 @@ final class STTEngine: @unchecked Sendable {
     var statusMessage: String {
         get { readPublished(\.statusMessage, \.statusMessage) }
         set { writePublished(\.statusMessage, \.statusMessage, newValue) }
+    }
+    /// RR-646: shown in the notch until real input arrives or the device changes.
+    var silentInputNotice: SilentInputNotice? {
+        get { readPublished(\.silentInputNotice, \.silentInputNotice) }
+        set { writePublished(\.silentInputNotice, \.silentInputNotice, newValue) }
     }
     var recordingStartedSerial: Int {
         get { readPublished(\.recordingStartedSerial, \.recordingStartedSerial) }
@@ -494,6 +501,9 @@ final class STTEngine: @unchecked Sendable {
         }
         audioCapture.onRecovery = { [weak self] recovery in
             self?.captureDidRecover(recovery)
+        }
+        audioCapture.onSilentInputNotice = { [weak self] notice in
+            self?.silentInputNotice = notice
         }
         do {
             guard try markModelReadyAndApplyOwnership() else { return }
@@ -902,6 +912,7 @@ final class STTEngine: @unchecked Sendable {
         partialTranscription = ""
         abandonDictation()
         statusMessage = ""
+        silentInputNotice = nil
         resetRecordingBuffer()
         gesture.reset()
         dependencies.log("[STTEngine] Stopped.")
