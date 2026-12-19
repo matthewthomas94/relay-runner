@@ -39,6 +39,16 @@ protocol AudioCaptureBackend: AnyObject {
     func stop()
 }
 
+/// RR-647: reads and changes the system-default input, so a silent Bluetooth
+/// microphone can be made to drop and re-establish its headset link.
+protocol AudioInputSwitching: AnyObject {
+    func isBluetooth(_ deviceID: AudioObjectID) -> Bool
+    /// A built-in input device, or nil when the Mac has none.
+    func builtInInput() -> AudioObjectID?
+    func defaultInput() -> AudioObjectID?
+    func setDefaultInput(_ deviceID: AudioObjectID) -> OSStatus
+}
+
 protocol DefaultAudioInputMonitoring: AnyObject {
     /// Receives the new system-default input, or nil when it cannot be read.
     var onDefaultInputChanged: ((AudioObjectID?) -> Void)? { get set }
@@ -90,6 +100,8 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
     private let isRecording: () -> Bool
     private let deviceName: (AudioObjectID) -> String?
     private let log: (String) -> Void
+    private let inputSwitcher: AudioInputSwitching?
+    private let inputSwitchHold: TimeInterval
 
     private var running = false
     private var currentRoute: AudioInputRoute?
@@ -100,6 +112,12 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
     /// earlier capture are ignored.
     private var captureGeneration: UInt64 = 0
     private var silence = SilentInputState()
+    /// RR-647: the Bluetooth input switch in progress, if any.
+    private var inputSwitch: InputSwitch?
+    private var inputSwitchWorkItem: DispatchWorkItem?
+    /// The built-in input the last switch went through. A later notification
+    /// naming it while it is no longer the default is that switch's echo.
+    private var switchedThroughInput: AudioObjectID?
 
     var onWillReconfigure: ((AudioCaptureInterruption) -> Void)?
     var onRecovery: ((AudioCaptureRecovery) -> Void)?
@@ -114,11 +132,23 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         var deviceID: AudioObjectID?
         var rebuilt = false
         var noticeShown = false
+        /// RR-647: the rebuild was a switch to the built-in input and back.
+        var switchedInput = false
+    }
+
+    /// RR-647: capture is stopped and the default input is the built-in one
+    /// until the switch finishes and restores `original`.
+    private struct InputSwitch {
+        let original: AudioObjectID
+        let previousRoute: AudioInputRoute
+        let reasons: Set<String>
+        let started: DispatchTime
     }
 
     /// The capture's samples are 16 kHz mono (`SystemDefaultAudioCaptureBackend`).
     static let deliveredSampleRate = 16_000.0
     static let silentInputReason = "silent-input"
+    static let silentBluetoothInputReason = "silent-bluetooth-input"
 
     init(
         backend: AudioCaptureBackend = SystemDefaultAudioCaptureBackend(),
@@ -126,6 +156,8 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         recoveryDelay: TimeInterval = 0.5,
         deviceName: @escaping (AudioObjectID) -> String? = audioDeviceName,
         log: @escaping (String) -> Void = RelayUnifiedLog.sink(category: "AudioCapture"),
+        inputSwitcher: AudioInputSwitching? = nil,
+        inputSwitchHold: TimeInterval = 1.0,
         sampleHandler: @escaping ([Float]) -> Void,
         isRecording: @escaping () -> Bool
     ) {
@@ -134,6 +166,8 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         self.recoveryDelay = recoveryDelay
         self.deviceName = deviceName
         self.log = log
+        self.inputSwitcher = inputSwitcher
+        self.inputSwitchHold = inputSwitchHold
         self.sampleHandler = sampleHandler
         self.isRecording = isRecording
 
@@ -198,6 +232,7 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         queue.sync {
             guard running else { return }
             running = false
+            finishInputSwitch(restartCapture: false)
             recoveryWorkItem?.cancel()
             recoveryWorkItem = nil
             pendingReasons.removeAll()
@@ -210,9 +245,16 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
     private func requestRecovery(reason: String, defaultInput: AudioObjectID? = nil) {
         queue.async { [weak self] in
             guard let self, self.running else { return }
+            // RR-647: the switch's own default-input changes, and anything else
+            // while it holds capture closed, are left to the rebuild it ends with.
+            if self.inputSwitch != nil { return }
             // A default-input notification that still names the captured device
             // does not affect capture.
             if let defaultInput, defaultInput == self.currentRoute?.deviceID { return }
+            // A late notification of the switch to the built-in input, which
+            // is no longer the default.
+            if let defaultInput, defaultInput == self.switchedThroughInput,
+               self.inputSwitcher?.defaultInput() != defaultInput { return }
             self.pendingReasons.insert(reason)
 
             let now = DispatchTime.now()
@@ -256,10 +298,23 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         let previousRoute = currentRoute
         backend.stop()
 
+        if reasons == [Self.silentBluetoothInputReason], let previousRoute,
+           beginInputSwitch(previousRoute: previousRoute, reasons: reasons) {
+            return
+        }
+        // A rebuild for silence alone checks the rebuilt input whether
+        // or not a recording is still running: the rebuild ended it.
+        rebuildCapture(
+            previousRoute: previousRoute,
+            reasons: reasons,
+            verifyingSilence: reasons == [Self.silentInputReason] || reasons == [Self.silentBluetoothInputReason]
+        )
+    }
+
+    /// Starts the backend afresh after a stop and reports the outcome.
+    private func rebuildCapture(previousRoute: AudioInputRoute?, reasons: Set<String>, verifyingSilence: Bool) {
         do {
-            // A rebuild for silence alone checks the rebuilt input whether
-            // or not a recording is still running: the rebuild ended it.
-            let route = try startBackend(verifyingSilence: reasons == [Self.silentInputReason])
+            let route = try startBackend(verifyingSilence: verifyingSilence)
             currentRoute = route
             onRecovery?(AudioCaptureRecovery(
                 previousRoute: previousRoute,
@@ -356,11 +411,20 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
             "silent=\(String(format: "%.1f", seconds))s"
         if !silence.rebuilt {
             silence.rebuilt = true
-            log("[AudioCapture] Silent input detected; rebuilding capture once. \(detail)")
-            requestRecovery(reason: Self.silentInputReason)
+            if let builtIn = bluetoothSwitchTarget(for: route.deviceID) {
+                log(
+                    "[AudioCapture] Silent Bluetooth input detected; switching the default input to " +
+                    "\(describe(builtIn)) and back once. \(detail)"
+                )
+                requestRecovery(reason: Self.silentBluetoothInputReason)
+            } else {
+                log("[AudioCapture] Silent input detected; rebuilding capture once. \(detail)")
+                requestRecovery(reason: Self.silentInputReason)
+            }
         } else {
             silence.noticeShown = true
-            log("[AudioCapture] Silent input persists after rebuild; showing notice. \(detail)")
+            let after = silence.switchedInput ? "Bluetooth input switch" : "rebuild"
+            log("[AudioCapture] Silent input persists after \(after); showing notice. \(detail)")
             onSilentInputNotice?(SilentInputNotice(deviceID: route.deviceID, deviceName: deviceName(route.deviceID)))
         }
     }
@@ -371,14 +435,111 @@ final class AudioCaptureLifecycle: @unchecked Sendable {
         else { return }
         let hadNotice = silence.noticeShown
         let wasRebuilt = silence.rebuilt
+        let wasSwitched = silence.switchedInput
         silence.rebuilt = false
         silence.noticeShown = false
+        silence.switchedInput = false
         guard wasReported || hadNotice || wasRebuilt else { return }
         log(
-            "[AudioCapture] Input recovered from silence. device=\(route.deviceID) " +
+            "[AudioCapture] Input recovered from silence\(wasSwitched ? " after Bluetooth input switch" : ""). " +
+            "device=\(route.deviceID) " +
             "rate=\(route.sampleRate)Hz silent=\(String(format: "%.1f", seconds))s"
         )
         if hadNotice { onSilentInputNotice?(nil) }
+    }
+
+    // MARK: - Bluetooth input switch (RR-647)
+
+    /// The built-in input to switch a silent Bluetooth `deviceID` through, or
+    /// nil when it is not Bluetooth, not the system default, or the Mac has no
+    /// other built-in input.
+    private func bluetoothSwitchTarget(for deviceID: AudioObjectID) -> AudioObjectID? {
+        guard let inputSwitcher, inputSwitcher.isBluetooth(deviceID),
+              inputSwitcher.defaultInput() == deviceID,
+              let builtIn = inputSwitcher.builtInInput(), builtIn != deviceID
+        else { return nil }
+        return builtIn
+    }
+
+    /// Capture is already stopped. Makes the built-in input the default and
+    /// keeps the Bluetooth input closed for `inputSwitchHold`, so the headset
+    /// drops its audio link. Returns false, having changed nothing, when the
+    /// switch does not apply or the built-in input cannot be selected.
+    private func beginInputSwitch(previousRoute: AudioInputRoute, reasons: Set<String>) -> Bool {
+        let original = previousRoute.deviceID
+        guard let inputSwitcher, let builtIn = bluetoothSwitchTarget(for: original) else { return false }
+        let status = inputSwitcher.setDefaultInput(builtIn)
+        guard status == noErr else {
+            log(
+                "[AudioCapture] Bluetooth input switch failed: could not select \(describe(builtIn)) " +
+                "(status \(status)); rebuilding capture instead."
+            )
+            restoreDefaultInput(original)
+            return false
+        }
+        log(
+            "[AudioCapture] Bluetooth input switch: default input \(describe(original)) -> " +
+            "\(describe(builtIn)); holding for \(String(format: "%.1f", inputSwitchHold))s."
+        )
+        switchedThroughInput = builtIn
+        silence.switchedInput = true
+        inputSwitch = InputSwitch(
+            original: original,
+            previousRoute: previousRoute,
+            reasons: reasons,
+            started: .now()
+        )
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.finishInputSwitch(restartCapture: true)
+        }
+        inputSwitchWorkItem = workItem
+        queue.asyncAfter(deadline: .now() + inputSwitchHold, execute: workItem)
+        return true
+    }
+
+    /// Restores the original default input, then rebuilds and checks capture
+    /// unless the lifecycle is stopping. Does nothing without a switch.
+    private func finishInputSwitch(restartCapture: Bool) {
+        guard let pending = inputSwitch else { return }
+        inputSwitch = nil
+        inputSwitchWorkItem?.cancel()
+        inputSwitchWorkItem = nil
+        let held = Double(DispatchTime.now().uptimeNanoseconds - pending.started.uptimeNanoseconds) / 1e9
+        let restored = restoreDefaultInput(pending.original)
+        log(
+            "[AudioCapture] Bluetooth input switch: default input back to \(describe(pending.original)) " +
+            "after \(String(format: "%.2f", held))s; restore=\(restored ? "ok" : "failed")."
+        )
+        guard restartCapture, running else { return }
+        rebuildCapture(previousRoute: pending.previousRoute, reasons: pending.reasons, verifyingSilence: true)
+        if let route = currentRoute {
+            log("[AudioCapture] Bluetooth input switch: capture rebuilt on \(describe(route.deviceID)); checking for sound.")
+        } else {
+            log("[AudioCapture] Bluetooth input switch: capture rebuild failed.")
+        }
+    }
+
+    /// Makes `deviceID` the default input again if it is not; true once it is.
+    @discardableResult
+    private func restoreDefaultInput(_ deviceID: AudioObjectID) -> Bool {
+        guard let inputSwitcher else { return false }
+        if inputSwitcher.defaultInput() == deviceID { return true }
+        let status = inputSwitcher.setDefaultInput(deviceID)
+        if status != noErr {
+            log("[AudioCapture] Could not restore the default input \(describe(deviceID)) (status \(status)).")
+        }
+        return status == noErr
+    }
+
+    private func describe(_ deviceID: AudioObjectID) -> String {
+        "device=\(deviceID) \"\(deviceName(deviceID) ?? "unknown")\""
+    }
+
+    /// Finishes a pending Bluetooth input switch now instead of after its hold.
+    func completeInputSwitchForTesting() {
+        queue.sync {
+            finishInputSwitch(restartCapture: true)
+        }
     }
 
     /// Waits until every silence event already posted has been handled.
@@ -942,6 +1103,65 @@ private func systemDefaultInputDeviceID() throws -> AudioObjectID {
         throw AudioCaptureFailure.noInput
     }
     return deviceID
+}
+
+/// RR-647: the system-default input through Core Audio.
+final class CoreAudioInputSwitcher: AudioInputSwitching {
+    func isBluetooth(_ deviceID: AudioObjectID) -> Bool {
+        var transport: UInt32 = 0
+        guard readAudioProperty(deviceID, kAudioDevicePropertyTransportType, into: &transport) else { return false }
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    func builtInInput() -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
+        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &devices) == noErr else { return nil }
+        return devices.first { deviceID in
+            var transport: UInt32 = 0
+            return readAudioProperty(deviceID, kAudioDevicePropertyTransportType, into: &transport)
+                && transport == kAudioDeviceTransportTypeBuiltIn
+                && Self.hasInputStreams(deviceID)
+        }
+    }
+
+    func defaultInput() -> AudioObjectID? {
+        try? systemDefaultInputDeviceID()
+    }
+
+    func setDefaultInput(_ deviceID: AudioObjectID) -> OSStatus {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value = deviceID
+        return AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<AudioObjectID>.size),
+            &value
+        )
+    }
+
+    private static func hasInputStreams(_ deviceID: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &size) == noErr && size > 0
+    }
 }
 
 final class CoreAudioDefaultInputMonitor: DefaultAudioInputMonitoring {
