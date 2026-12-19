@@ -580,8 +580,17 @@ final class EngineAudioInput: SpeechAudioInput, @unchecked Sendable {
 
     var format: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
 
+    /// `installTap` raises an Objective-C exception, which ends the app, when
+    /// a tap is already on the bus or its format does not match the hardware.
+    /// Both happen while AirPods move between the Mac and the phone: the node
+    /// can report the old route's format until the engine resets. So any old
+    /// tap comes off first, and the tap takes the node's own format; the
+    /// buffers carry their real format, which `TapState` follows. A mismatch
+    /// then fails `start()`, which throws instead of crashing.
     func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: format, block: block)
+        let node = engine.inputNode
+        node.removeTap(onBus: 0)
+        node.installTap(onBus: 0, bufferSize: 2048, format: nil, block: block)
     }
 
     func removeTap() { engine.inputNode.removeTap(onBus: 0) }
