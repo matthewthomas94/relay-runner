@@ -112,17 +112,17 @@ final class SessionWheelHapticsTests: XCTestCase {
         }
 
         _ = target(slot: settings)
-        for (index, expected) in [(0, 0), (1, 0), (2, 0), (4, 4), (5, 5)] {
+        for (index, expected) in [(0, 0), (1, 0), (2, 0), (3, 3), (4, 4)] {
             XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(index, subdivisions: 6)),
                            .action(slot: settings, index: expected), "The slider is one target across its subdivisions")
         }
         // RR-645: Remote mode is silent with no phone connected.
-        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6)))
-        model.remoteMode = .off
-        XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6)),
-                       .action(slot: settings, index: 3))
-        model.keepAwake = .enabling
         XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)))
+        model.remoteMode = .off
+        XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)),
+                       .action(slot: settings, index: 5))
+        model.keepAwake = .enabling
+        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6)))
         XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)),
                        .action(slot: settings, index: 4), "Auto-play is independent of Keep Awake approval")
         model.particleFieldEnabled = false

@@ -1006,7 +1006,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(model.submenuSlot, slot, "Hover continues across the gap")
         XCTAssertNil(model.hoveredSettingsControl)
         for (index, control) in [(0, SessionWheelSettingsControl.intensity), (1, .intensity), (2, .intensity),
-                                 (3, .remoteMode), (4, .autoPlay), (5, .keepAwake)] {
+                                 (3, .keepAwake), (4, .autoPlay), (5, .remoteMode)] {
             model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
                                               offset: geometry.actionOffset(index, subdivisions: 6)))
             XCTAssertEqual(model.hoveredSettingsControl, control)
@@ -1028,7 +1028,7 @@ final class SessionWheelTests: XCTestCase {
         }
         XCTAssertFalse(shape.path(in: bounds).contains(
             geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6))),
-            "Remote mode has its own cell")
+            "Keep Awake has its own cell")
 
         model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
         model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius))
@@ -1124,12 +1124,12 @@ final class SessionWheelTests: XCTestCase {
                                                                    offset: geometry.actionOffset(4, subdivisions: 6))),
                        "Turn off autoplay")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(5, subdivisions: 6)), "Keep Mac awake")
+                            offset: geometry.actionOffset(3, subdivisions: 6)), "Keep Mac awake")
         // RR-645: Remote mode, beside Keep Awake, says what a click does, or why it cannot.
         let remote = geometry.position(slot: settings, radius: geometry.actionRadius,
-                                       offset: geometry.actionOffset(3, subdivisions: 6))
+                                       offset: geometry.actionOffset(5, subdivisions: 6))
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(3, subdivisions: 6)), "No phone connected")
+                            offset: geometry.actionOffset(5, subdivisions: 6)), "No phone connected")
         model.remoteMode = .off
         XCTAssertEqual(model.hoverDescriptor(at: remote), "Turn on Remote")
         model.remoteMode = .on
@@ -1278,7 +1278,7 @@ final class SessionWheelTests: XCTestCase {
         let slot = SessionWheelShortcut.settings.rawValue
         let slider = geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0))
         let keepAwake = geometry.position(slot: slot, radius: geometry.actionRadius,
-                                         offset: geometry.actionOffset(4, subdivisions: 6))
+                                         offset: geometry.actionOffset(3, subdivisions: 6))
         let session = geometry.position(slot: sessionSlot, radius: 119)
         func hover(_ point: CGPoint?) {
             if let point { controller.model.hover(at: point) } else { controller.model.clearHover() }
