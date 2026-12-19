@@ -31,6 +31,29 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertNil(AgentBrowser.url(typed: ""))
     }
 
+    /// RR-650: the controls' tab is laid out from the pane's width, which the
+    /// divider sets, so it never overflows the pane; the address narrows first
+    /// and goes before any button does.
+    func testTheBrowserTabFollowsThePaneWidthAndDropsTheAddressFirst() {
+        typealias Tab = AgentBrowserTabLayout
+        // The browser's width in the right pane, inside the split's padding.
+        let narrowest = AgentPanelLayout.minPaneWidth - 4 - 2 * (AgentPanelLayout.inset - 4)
+        XCTAssertNil(Tab.addressWidth(paneWidth: narrowest), "The narrowest pane keeps the buttons only")
+        XCTAssertEqual(Tab.tabWidth(paneWidth: narrowest), Tab.buttonsWidth)
+        var last: CGFloat = 0
+        for width in stride(from: narrowest, through: 2400, by: 7) {
+            let tab = Tab.tabWidth(paneWidth: width)
+            XCTAssertLessThanOrEqual(tab + 2 * Tab.sideInset, width, "Overflows at \(width)")
+            XCTAssertGreaterThanOrEqual(tab, last, "Shrinks as the pane widens at \(width)")
+            last = tab
+            if let address = Tab.addressWidth(paneWidth: width) {
+                XCTAssertGreaterThanOrEqual(address, Tab.minAddressWidth)
+                XCTAssertLessThanOrEqual(address, Tab.maxAddressWidth)
+            }
+        }
+        XCTAssertEqual(Tab.addressWidth(paneWidth: 2400), Tab.maxAddressWidth)
+    }
+
     // MARK: Shortcut
 
     func testCommandJIsNoLongerOurs() {
