@@ -10,7 +10,7 @@ struct SettingsAgentPresentation: Equatable {
     let activity: ParticleFieldRenderer.OrbActivity
     let workStyle: ProjectWorkStyle
     let isActive: Bool
-    /// The state and description at the card's bottom-left. Nil before the
+    /// The state and description at the card's top-left. Nil before the
     /// agent's first session.
     var work: SettingsAgentWorkBlock? = nil
 
@@ -136,7 +136,7 @@ struct SettingsAgentWorkDescription: Equatable {
     var setAt: Date? = nil
 }
 
-/// The two lines at a card's bottom-left: the app's state line above the
+/// The two lines at a card's top-left: the app's state line above the
 /// agent's description.
 struct SettingsAgentWorkBlock: Equatable {
     static let currentState = "Currently working on"
@@ -144,6 +144,11 @@ struct SettingsAgentWorkBlock: Equatable {
 
     let state: String
     let description: String
+
+    /// RR-652: the grey line names the agent: "George last worked on".
+    func label(name: String) -> String {
+        name + " " + state.prefix(1).lowercased() + state.dropFirst()
+    }
 }
 
 enum SettingsAgentCardLayout {
@@ -154,8 +159,6 @@ enum SettingsAgentCardLayout {
     static let windowWidth: CGFloat = 280
     /// The same inset from a card's top, leading and trailing edges.
     static let contentInset: CGFloat = GraphicalTheme.spaceS
-    /// The least room kept between the name and the Work style picker.
-    static let contentGap: CGFloat = GraphicalTheme.spaceXS
     static let cardsPerRow = 2
 
     static func width(availableWidth: CGFloat) -> CGFloat {
@@ -186,7 +189,7 @@ enum SettingsAgentCardLayout {
 
     /// The bottom of the orb, which is centred in the card and as large as
     /// the card's width or height allows (`ParticleFieldRenderer.drawOrb`).
-    /// Half its height reserve lies below it, clear of the work block.
+    /// Half its height reserve lies below it, where the Work style picker sits.
     static func orbBottom(cardSize: CGSize) -> CGFloat {
         let orb = min(
             max(1, cardSize.width - 24),
@@ -198,39 +201,24 @@ enum SettingsAgentCardLayout {
     /// Between the work block's state line and description.
     static let workBlockLineSpacing: CGFloat = 2
 
-    /// The work block at the card's bottom-left: in line with the name, and
-    /// as far from the bottom and trailing edges as the name is from the leading one.
-    static func workBlockFrame(cardSize: CGSize, blockHeight: CGFloat) -> CGRect {
-        CGRect(
-            x: contentInset,
-            y: cardSize.height - contentInset - blockHeight,
-            width: max(0, cardSize.width - contentInset * 2),
-            height: blockHeight
-        )
-    }
-
-    /// Inside every card, whichever column: the name at the left and the
-    /// picker at the top-right, the name centred on the picker's height. The
-    /// picker keeps its width while it fits; the name truncates before reaching it.
+    /// RR-652, inside every card, whichever column: the work block at the
+    /// top-left, inset from the top, leading and trailing edges, truncating
+    /// before the trailing inset; and the picker centred under the orb, with
+    /// as much room above it as below it. The picker keeps its width while it fits.
     static func contentFrames(
         cardSize: CGSize,
-        textSize: CGSize,
+        textHeight: CGFloat,
         pickerSize: CGSize
     ) -> (text: CGRect, picker: CGRect) {
         let inner = max(0, cardSize.width - contentInset * 2)
+        let text = CGRect(x: contentInset, y: contentInset, width: inner, height: textHeight)
         let pickerWidth = min(pickerSize.width, inner)
+        let midY = (orbBottom(cardSize: cardSize) + cardSize.height) / 2
         let picker = CGRect(
-            x: cardSize.width - contentInset - pickerWidth,
-            y: contentInset,
+            x: (cardSize.width - pickerWidth) / 2,
+            y: midY - pickerSize.height / 2,
             width: pickerWidth,
             height: pickerSize.height
-        )
-        let textWidth = max(0, min(textSize.width, picker.minX - contentGap - contentInset))
-        let text = CGRect(
-            x: contentInset,
-            y: picker.midY - textSize.height / 2,
-            width: textWidth,
-            height: textSize.height
         )
         return (text, picker)
     }
@@ -286,23 +274,8 @@ struct SettingsAgentCard: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
 
-            if let work = presentation.work {
-                SettingsAgentWorkBlockLayout {
-                    SettingsAgentWorkBlockView(block: work)
-                }
-            }
-
             SettingsAgentCardContentLayout {
-                RelaySwap(presentation.name, style: .text, alignment: .leading) { name in
-                    Text(name)
-                        .font(AppTypography.font(.appTitle, size: 18))
-                        .tracking(-0.3)
-                        .foregroundStyle(SettingsSurfaceColor.primaryText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(.leading)
-                }
-                .accessibilityHidden(true)
+                SettingsAgentWorkBlockView(name: presentation.name, block: presentation.work)
 
                 SettingsAgentWorkStylePicker(
                     agent: presentation.agent,
@@ -332,9 +305,10 @@ private struct SettingsAgentCardContentLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
+        let textWidth = max(0, bounds.width - SettingsAgentCardLayout.contentInset * 2)
         let frames = SettingsAgentCardLayout.contentFrames(
             cardSize: bounds.size,
-            textSize: subviews[0].sizeThatFits(.unspecified),
+            textHeight: subviews[0].sizeThatFits(ProposedViewSize(width: textWidth, height: nil)).height,
             pickerSize: subviews[1].sizeThatFits(.unspecified)
         )
         for (subview, frame) in zip(subviews, [frames.text, frames.picker]) {
@@ -347,39 +321,27 @@ private struct SettingsAgentCardContentLayout: Layout {
     }
 }
 
-/// Places the work block by `SettingsAgentCardLayout.workBlockFrame`.
-private struct SettingsAgentWorkBlockLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let block = subviews.first else { return }
-        let width = SettingsAgentCardLayout.workBlockFrame(cardSize: bounds.size, blockHeight: 0).width
-        let height = block.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
-        let frame = SettingsAgentCardLayout.workBlockFrame(cardSize: bounds.size, blockHeight: height)
-        block.place(
-            at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: frame.width, height: frame.height)
-        )
-    }
-}
-
-/// The state line and the agent's description, one left-aligned line each.
-/// VoiceOver reads them together as part of the card.
+/// RR-652: the grey line naming the agent and its state, above the agent's
+/// description, one left-aligned line each. With no work yet the grey line
+/// is the name alone, which VoiceOver already reads as the card's label;
+/// otherwise VoiceOver reads the two lines together as part of the card.
 struct SettingsAgentWorkBlockView: View {
-    let block: SettingsAgentWorkBlock
+    let name: String
+    let block: SettingsAgentWorkBlock?
+
+    var label: String { block?.label(name: name) ?? name }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsAgentCardLayout.workBlockLineSpacing) {
-            RelaySwap(block.state, style: .text, alignment: .leading) { state in
-                Text(state)
+            RelaySwap(label, style: .text, alignment: .leading) { label in
+                Text(label)
                     .foregroundStyle(SettingsSurfaceColor.secondaryText)
             }
-            RelaySwap(block.description, style: .text, alignment: .leading) { description in
-                Text(description)
-                    .foregroundStyle(SettingsSurfaceColor.primaryText)
+            if let block {
+                RelaySwap(block.description, style: .text, alignment: .leading) { description in
+                    Text(description)
+                        .foregroundStyle(SettingsSurfaceColor.primaryText)
+                }
             }
         }
         .font(AppTypography.font(.caption))
@@ -389,7 +351,8 @@ struct SettingsAgentWorkBlockView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(block.state) \(block.description)")
+        .accessibilityLabel(block.map { "\(label) \($0.description)" } ?? name)
+        .accessibilityHidden(block == nil)
     }
 }
 
