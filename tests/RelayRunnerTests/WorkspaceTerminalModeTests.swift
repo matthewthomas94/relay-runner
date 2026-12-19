@@ -31,27 +31,14 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertNil(AgentBrowser.url(typed: ""))
     }
 
-    /// RR-650: the controls' tab is laid out from the pane's width, which the
-    /// divider sets, so it never overflows the pane; the address narrows first
-    /// and goes before any button does.
-    func testTheBrowserTabFollowsThePaneWidthAndDropsTheAddressFirst() {
+    /// RR-650: the controls' tab runs from the divider to the panel's end
+    /// (user, 2026-12-19); the address fills it and goes before any button.
+    func testTheBrowserTabDropsTheAddressBeforeAnyButton() {
         typealias Tab = AgentBrowserTabLayout
-        // The browser's width in the right pane, inside the split's padding.
-        let narrowest = AgentPanelLayout.minPaneWidth - 4 - 2 * (AgentPanelLayout.inset - 4)
-        XCTAssertNil(Tab.addressWidth(paneWidth: narrowest), "The narrowest pane keeps the buttons only")
-        XCTAssertEqual(Tab.tabWidth(paneWidth: narrowest), Tab.buttonsWidth)
-        var last: CGFloat = 0
-        for width in stride(from: narrowest, through: 2400, by: 7) {
-            let tab = Tab.tabWidth(paneWidth: width)
-            XCTAssertLessThanOrEqual(tab + 2 * Tab.sideInset, width, "Overflows at \(width)")
-            XCTAssertGreaterThanOrEqual(tab, last, "Shrinks as the pane widens at \(width)")
-            last = tab
-            if let address = Tab.addressWidth(paneWidth: width) {
-                XCTAssertGreaterThanOrEqual(address, Tab.minAddressWidth)
-                XCTAssertLessThanOrEqual(address, Tab.maxAddressWidth)
-            }
-        }
-        XCTAssertEqual(Tab.addressWidth(paneWidth: 2400), Tab.maxAddressWidth)
+        // The narrowest browser pane, from the divider to the panel's end.
+        XCTAssertTrue(Tab.showsAddress(tabWidth: AgentPanelLayout.minPaneWidth + 1))
+        XCTAssertFalse(Tab.showsAddress(tabWidth: Tab.buttonsWidth + Tab.minAddressWidth))
+        XCTAssertTrue(Tab.showsAddress(tabWidth: Tab.buttonsWidth + Tab.spacing + Tab.minAddressWidth))
     }
 
     // MARK: Shortcut
@@ -109,6 +96,14 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertTrue(path.contains(CGPoint(x: browserTab.midX, y: 20)))
         XCTAssertFalse(path.contains(CGPoint(x: 500, y: 20)), "Nothing rises between the two tabs")
         XCTAssertTrue(path.contains(CGPoint(x: 600, y: 300)))
+
+        // Run to the panel's end, the tab takes the panel's top right corner.
+        let toEnd = CGRect(x: 800, y: 0, width: 400, height: 40)
+        let flush = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: contentTop, trailingTabFrame: toEnd)
+            .path(in: CGRect(x: 0, y: 0, width: 1200, height: 600))
+        XCTAssertTrue(flush.contains(CGPoint(x: 1196, y: 20)), "The tab reaches the panel's end")
+        XCTAssertTrue(flush.contains(CGPoint(x: 1196, y: 60)), "No corner between the tab and the panel's side")
+        XCTAssertFalse(flush.contains(CGPoint(x: 500, y: 20)))
     }
 
     private static var surfaceSource: URL {
