@@ -522,34 +522,65 @@ extension RelayTerminalView {
         guard isShowingLatestOutput else { return nil }
         let terminal = getTerminal()
         var rows: [String] = []
-        var inverse: [Int: [Range<Int>]] = [:]
+        // RR-641: inverse, bold, filled and muted runs, in that order.
+        var runs: [[Int: [Range<Int>]]] = Array(repeating: [:], count: 4)
         rows.reserveCapacity(terminal.rows)
         for row in 0..<terminal.rows {
             var text = ""
             var count = 0
-            var start: Int?
+            var starts: [Int?] = [nil, nil, nil, nil]
+            func mark(_ flags: [Bool]) {
+                for (kind, on) in flags.enumerated() {
+                    if on, starts[kind] == nil { starts[kind] = count }
+                    if !on, let begin = starts[kind] {
+                        runs[kind][row, default: []].append(begin..<count)
+                        starts[kind] = nil
+                    }
+                }
+            }
             for col in 0..<terminal.cols {
                 guard let data = terminal.getCharData(col: col, row: row) else {
+                    mark([false, false, false, false])
                     text.append(" ")
                     count += 1
                     continue
                 }
                 if data.width == 0 { continue }
                 let character = terminal.getCharacter(for: data)
-                let reversed = data.attribute.style.contains(.inverse)
-                if reversed, start == nil { start = count }
-                if !reversed, let begin = start {
-                    inverse[row, default: []].append(begin..<count)
-                    start = nil
-                }
+                let attribute = data.attribute
+                mark([attribute.style.contains(.inverse), attribute.style.contains(.bold),
+                      Self.isFilled(attribute.bg), attribute.style.contains(.dim) || Self.isMuted(attribute.fg)])
                 text.append(character == "\0" ? " " : character)
                 count += 1
             }
-            if let begin = start { inverse[row, default: []].append(begin..<count) }
+            mark([false, false, false, false])
             rows.append(text)
         }
         let cursor = terminal.getCursorLocation()
-        return AgentPromptScreen(rows: rows, cursor: .init(col: cursor.x, row: cursor.y), inverse: inverse)
+        return AgentPromptScreen(rows: rows, cursor: .init(col: cursor.x, row: cursor.y), inverse: runs[0],
+                                 bold: runs[1], filled: runs[2], muted: runs[3])
+    }
+
+    /// RR-641: a background of the cell's own, not the terminal's.
+    private static func isFilled(_ color: Attribute.Color) -> Bool {
+        switch color {
+        case .defaultColor, .defaultInvertedColor: return false
+        default: return true
+        }
+    }
+
+    /// RR-641: grey text, which Claude Code uses for what is secondary: a
+    /// true-colour grey, or a grey from the 256-colour palette.
+    private static func isMuted(_ color: Attribute.Color) -> Bool {
+        switch color {
+        case .trueColor(let red, let green, let blue):
+            let (r, g, b) = (Int(red), Int(green), Int(blue))
+            return abs(r - g) <= 8 && abs(g - b) <= 8 && (64...200).contains(r)
+        case .ansi256(let code):
+            return code == 8 || (240...250).contains(code)
+        default:
+            return false
+        }
     }
 
     /// RR-636: keys that answer a provider's prompt, written as the person's

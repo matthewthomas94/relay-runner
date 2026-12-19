@@ -64,6 +64,9 @@ enum AgentPromptPlan {
         case .permission(let permission): return steps(action, permission: permission)
         case .question(let question): return steps(action, question: question)
         case .picker(let picker): return steps(action, picker: picker)
+        // RR-641: a panel card drives the panel through `AgentPanelDriver`;
+        // one that is a single list also answers as a picker.
+        case .panel(let panel): return panel.picker.flatMap { steps(action, picker: $0) }
         }
     }
 

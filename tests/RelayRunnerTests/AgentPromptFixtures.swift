@@ -10,25 +10,31 @@ import Foundation
 /// 086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a), set in a screen the size of
 /// the recorded Claude ones; Codex itself was not run.
 enum AgentPromptFixtures {
-    /// A recorded screen: rows, the cursor, and the inverse runs «».
+    /// A recorded screen: rows, the cursor, and the inverse runs «». RR-641
+    /// adds bold ⟪⟫, filled-background ⟦⟧ and muted ⟮⟯ runs.
     static func screen(_ text: String, cursor: (col: Int, row: Int)) -> AgentPromptScreen {
+        let marks: [(open: Character, close: Character)] = [("«", "»"), ("⟪", "⟫"), ("⟦", "⟧"), ("⟮", "⟯")]
         var rows: [String] = []
-        var inverse: [Int: [Range<Int>]] = [:]
+        var runs: [[Int: [Range<Int>]]] = Array(repeating: [:], count: marks.count)
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             var row = ""
-            var start: Int?
+            var count = 0
+            var starts: [Int?] = Array(repeating: nil, count: marks.count)
             for character in line {
-                switch character {
-                case "«": start = row.count
-                case "»":
-                    if let begin = start { inverse[index, default: []].append(begin..<row.count) }
-                    start = nil
-                default: row.append(character)
+                if let kind = marks.firstIndex(where: { $0.open == character }) {
+                    starts[kind] = count
+                } else if let kind = marks.firstIndex(where: { $0.close == character }) {
+                    if let begin = starts[kind], begin < count { runs[kind][index, default: []].append(begin..<count) }
+                    starts[kind] = nil
+                } else {
+                    row.append(character)
+                    count += 1
                 }
             }
             rows.append(row)
         }
-        return AgentPromptScreen(rows: rows, cursor: .init(col: cursor.col, row: cursor.row), inverse: inverse)
+        return AgentPromptScreen(rows: rows, cursor: .init(col: cursor.col, row: cursor.row), inverse: runs[0],
+                                 bold: runs[1], filled: runs[2], muted: runs[3])
     }
 
     /// A Bash command, the first option highlighted.
