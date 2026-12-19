@@ -94,6 +94,8 @@ private struct TerminalTabBounds: PreferenceKey {
 struct WorkspaceTerminalOutline: Shape {
     var tabFrame: CGRect
     let contentTop: CGFloat
+    /// The surface's corners: the panel's, or the browser page's (RR-650).
+    var cornerRadius: CGFloat = BoardDarkSurfaceStyle.columnCornerRadius
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(tabFrame.minX, tabFrame.width) }
@@ -103,7 +105,7 @@ struct WorkspaceTerminalOutline: Shape {
     func path(in rect: CGRect) -> Path {
         let bounds = rect.insetBy(dx: 0.5, dy: 0.5)
         let top = bounds.minY + contentTop
-        let radius = BoardDarkSurfaceStyle.columnCornerRadius - 0.5
+        let radius = cornerRadius - 0.5
         // Stroke centers sit half a point inside each surface. The concave
         // shoulder shares its center with the adjacent tab's convex corner.
         let shoulder = WorkspaceTerminalLayout.shoulderRadius + 0.5

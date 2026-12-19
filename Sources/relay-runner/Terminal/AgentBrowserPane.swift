@@ -116,50 +116,66 @@ extension AgentBrowser: WKUIDelegate {
     }
 }
 
-/// The pane: back, forward, reload, the address, and the page.
+/// The browser tab's measures (RR-650). The controls sit in a raised tab like
+/// the agent name tabs, so the page takes the whole pane under it. The tab is
+/// laid out from the pane's width, so it follows the split divider; the
+/// address narrows first and goes before any button does.
+enum AgentBrowserTabLayout {
+    /// The page's rounded frame, as before the tab.
+    static let pageCornerRadius: CGFloat = 12
+    /// The agent tab's close button: a 28-point square, 6 points inside the tab.
+    static let buttonSize: CGFloat = 28
+    static let spacing: CGFloat = 4
+    static let padding: CGFloat = 6
+    static let minAddressWidth: CGFloat = 96
+    static let maxAddressWidth: CGFloat = 360
+    /// The tab's distance from each side of the pane: clear of the page's
+    /// corner and of the shoulder that flows the tab into it.
+    static var sideInset: CGFloat { pageCornerRadius + WorkspaceTerminalLayout.shoulderRadius }
+    /// Back, forward, reload and open-in-browser, inside the tab's padding.
+    static var buttonsWidth: CGFloat { 2 * padding + 4 * buttonSize + 3 * spacing }
+    static var contentTop: CGFloat { WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap }
+
+    /// The address field's width in a pane this wide, or nil when only the
+    /// buttons fit.
+    static func addressWidth(paneWidth: CGFloat) -> CGFloat? {
+        let room = paneWidth - 2 * sideInset - buttonsWidth - spacing
+        guard room >= minAddressWidth else { return nil }
+        return min(room, maxAddressWidth)
+    }
+
+    static func tabWidth(paneWidth: CGFloat) -> CGFloat {
+        buttonsWidth + (addressWidth(paneWidth: paneWidth).map { $0 + spacing } ?? 0)
+    }
+}
+
+/// The pane: a raised tab holding back, forward, reload, the address and
+/// open-in-browser, over the page, which fills the rest (RR-650).
 struct AgentBrowserPane: View {
     @Bindable var browser: AgentBrowser = .shared
     @State private var typed = ""
     @FocusState private var addressFocused: Bool
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 6) {
-                AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
-                AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
-                AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
-                                   hint: browser.isLoading ? "Stop loading" : "Reload",
-                                   enabled: browser.url != nil) { browser.reload() }
-                TextField("Address or file path", text: $typed)
-                    .textFieldStyle(.plain)
-                    .font(AppTypography.font(.caption))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .focused($addressFocused)
-                    .onSubmit {
-                        browser.open(typed: typed)
-                        addressFocused = false
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
-                    .accessibilityLabel("Address")
-                AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: browser.url != nil) {
-                    browser.openInDefaultBrowser()
-                }
+        GeometryReader { proxy in
+            let addressWidth = AgentBrowserTabLayout.addressWidth(paneWidth: proxy.size.width)
+            let tabFrame = CGRect(x: AgentBrowserTabLayout.sideInset, y: 0,
+                                  width: AgentBrowserTabLayout.tabWidth(paneWidth: proxy.size.width),
+                                  height: WorkspaceTerminalLayout.tabHeight)
+            let outline = WorkspaceTerminalOutline(tabFrame: tabFrame, contentTop: AgentBrowserTabLayout.contentTop,
+                                                   cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
+            VStack(alignment: .leading, spacing: 0) {
+                controls(addressWidth: addressWidth)
+                    .frame(width: tabFrame.width, height: tabFrame.height)
+                    .padding(.leading, tabFrame.minX)
+                    .padding(.bottom, WorkspaceTerminalLayout.tabGap)
+                page
             }
-            ZStack {
-                AgentBrowserWebView(browser: browser)
-                    .opacity(browser.url == nil ? 0 : 1)
-                if browser.url == nil {
-                    Text("Links you open in the chat show here.")
-                        .font(AppTypography.font(.caption))
-                        .foregroundStyle(ProgramBoardStyle.mutedText)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                // The tab and the page's frame share one outline, as an agent
+                // tab and its panel do.
+                outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                    .allowsHitTesting(false)
             }
         }
         .onAppear { typed = browser.address }
@@ -168,8 +184,53 @@ struct AgentBrowserPane: View {
         }
         .environment(\.colorScheme, .dark)
     }
+
+    private func controls(addressWidth: CGFloat?) -> some View {
+        HStack(spacing: AgentBrowserTabLayout.spacing) {
+            AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
+            AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
+            AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
+                               hint: browser.isLoading ? "Stop loading" : "Reload",
+                               enabled: browser.url != nil) { browser.reload() }
+            if let addressWidth {
+                TextField("Address or file path", text: $typed)
+                    .textFieldStyle(.plain)
+                    .font(AppTypography.font(.menuTab))
+                    .foregroundStyle(ProgramBoardStyle.primaryText)
+                    .focused($addressFocused)
+                    .onSubmit {
+                        browser.open(typed: typed)
+                        addressFocused = false
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(width: addressWidth, height: AgentBrowserTabLayout.buttonSize)
+                    .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
+                    .accessibilityLabel("Address")
+            }
+            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: browser.url != nil) {
+                browser.openInDefaultBrowser()
+            }
+        }
+        .padding(.horizontal, AgentBrowserTabLayout.padding)
+        .foregroundStyle(ProgramBoardStyle.primaryText)
+    }
+
+    private var page: some View {
+        ZStack {
+            AgentBrowserWebView(browser: browser)
+                .opacity(browser.url == nil ? 0 : 1)
+            if browser.url == nil {
+                Text("Links you open in the chat show here.")
+                    .font(AppTypography.font(.caption))
+                    .foregroundStyle(ProgramBoardStyle.mutedText)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius))
+    }
 }
 
+/// A control in the browser tab, drawn as the agent tab's close button.
 private struct AgentBrowserButton: View {
     let icon: LucideIcon
     /// Back is the forward arrow turned round; the icon set has no left arrow.
@@ -177,14 +238,24 @@ private struct AgentBrowserButton: View {
     let hint: String
     let enabled: Bool
     let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) { LucideImage(icon, size: 14).scaleEffect(x: mirrored ? -1 : 1) }
-            .buttonStyle(.secondaryIcon)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.4)
-            .notchHint(hint)
-            .accessibilityLabel(hint)
+        Button(action: action) {
+            LucideImage(icon, size: 14)
+                .scaleEffect(x: mirrored ? -1 : 1)
+                .frame(width: AgentBrowserTabLayout.buttonSize, height: AgentBrowserTabLayout.buttonSize)
+                .background(isHovered && enabled ? BoardDarkSurfaceStyle.cardActiveFill : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint(hint)
+        .accessibilityLabel(hint)
     }
 }
 

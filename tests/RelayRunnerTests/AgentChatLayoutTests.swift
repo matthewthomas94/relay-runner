@@ -283,6 +283,25 @@ final class AgentChatLayoutTests: XCTestCase {
         try export(browser, as: "browser-view")
         browser.close()
 
+        // RR-650: the browser's tab follows the pane at the narrowest split,
+        // the default and the widest panel, and after a drag of the divider.
+        let defaults = UserDefaults.standard
+        let savedFraction = defaults.object(forKey: AgentPanelLayout.fractionKey)
+        defer { defaults.set(savedFraction, forKey: AgentPanelLayout.fractionKey) }
+        for (name, width, fraction) in [("browser-narrow", AgentPanelLayout.splitMinWidth, nil),
+                                        ("browser-medium", wide, nil),
+                                        ("browser-dragged", wide, 0.4),
+                                        ("browser-wide", Self.largestWidth, nil)] as [(String, CGFloat, Double?)] {
+            if let fraction { defaults.set(fraction, forKey: AgentPanelLayout.fractionKey) } else {
+                defaults.removeObject(forKey: AgentPanelLayout.fractionKey)
+            }
+            let window = host(split(mode: .browser, width: width, height: Self.panelHeight, model: sampleModel(),
+                                    terminal: sampleTerminal(.claude)),
+                              size: NSSize(width: width + 24, height: Self.panelHeight + 24))
+            try export(window, as: name)
+            window.close()
+        }
+
         let narrowTerminal = sampleTerminal(.claude)
         let narrow = host(split(mode: .terminal, width: 680, height: Self.panelHeight, model: sampleModel(), terminal: narrowTerminal),
                           size: NSSize(width: 704, height: Self.panelHeight + 24))
