@@ -1059,13 +1059,24 @@ struct AgentChatCommandMenu: View {
     let choose: (AgentChatCommand) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let shape = RoundedRectangle(cornerRadius: AgentPromptCardStyle.cornerRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
                 AgentChatCommandRow(command: command, isSelected: index == selected) { choose(command) }
             }
         }
-        .padding(6)
-        .background(BoardDarkSurfaceBackground(cornerRadius: 12, fill: BoardDarkSurfaceStyle.cardFill, floating: true))
+        .padding(8)
+        // The question card's glass (user, 2026-12-19), over the floating
+        // blur because the list sits on top of the conversation.
+        .background(
+            shape.fill(AgentPromptCardStyle.fill)
+                .background(
+                    LiquidGlassBackdrop(blurRadius: ShellGlassEffectView.floatingBlurRadius)
+                        .overlay(BoardDarkSurfaceStyle.floatingBaseFill)
+                        .clipShape(shape)
+                )
+                .overlay(shape.strokeBorder(AgentPromptCardStyle.stroke, lineWidth: 1))
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
     }
@@ -1092,14 +1103,14 @@ private struct AgentChatCommandRow: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
-                    .opacity(isSelected ? 1 : (isHovered ? 0.6 : 0))
+            .frame(height: 18)
+            // The question card's option row; the highlighted one gets the
+            // brighter rim its panels give the focused row.
+            .modifier(AgentPromptOptionRow(verticalPadding: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isSelected ? 0.5 : (isHovered ? 0.36 : 0)), lineWidth: 1)
             )
-            .contentShape(Rectangle())
         }
         .buttonStyle(.graphicalPress)
         .onHover { isHovered = $0 }
