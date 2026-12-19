@@ -226,7 +226,8 @@ struct AgentChatPanel: View {
                     AgentPromptCardView(
                         card: card, agentName: agent.name, workingDirectory: workingDirectory,
                         act: { model.answerPrompt($0, for: agent) },
-                        setOther: { model.setOtherDraft($0, for: agent) }
+                        setOther: { model.setOtherDraft($0, for: agent) },
+                        actOnPanel: { model.actOnPanel($0, for: agent) }
                     )
                     .transition(.relayElement)
                 } else if isWorking {
@@ -331,6 +332,9 @@ struct AgentChatPanel: View {
         case .picker(let picker):
             guard picker.options.contains(where: { $0.position == digit }) else { return false }
             model.answerPrompt(.choose(digit), for: agent)
+        case .panel:
+            // RR-641: digits are typed, into the panel's field when it has one.
+            return false
         }
         return true
     }
@@ -385,7 +389,7 @@ struct AgentChatPanel: View {
 
     private var messageBox: some View {
         AgentChatTextBox(
-            draft: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
+            draft: Binding(get: { draft }, set: { model.editDraft($0, for: agent) }),
             placeholder: placeholder,
             accessibilityLabel: "Message \(agent.name)",
             isEnabled: canMessage,
@@ -524,6 +528,7 @@ struct AgentChatPanel: View {
     /// Down in an empty box go back through the typed messages, and Escape
     /// interrupts the agent's turn.
     private func commandKey(_ key: KeyEquivalent, _ modifiers: EventModifiers) -> Bool {
+        if let panel = card?.prompt.panel, panelKey(key, modifiers, panel: panel) { return true }
         // Shift-Tab steps Claude Code's permission mode, as in the TUI.
         if key == .tab, modifiers.contains(.shift) {
             guard provider == .claude, canMessage else { return false }
@@ -548,6 +553,28 @@ struct AgentChatPanel: View {
         default:
             return false
         }
+        return true
+    }
+
+    /// RR-641: while a panel card shows, the box's arrows, Tab, Return and
+    /// Esc go to the panel as the terminal's own keys. Left and Right move
+    /// the box's caret while it holds text.
+    private func panelKey(_ key: KeyEquivalent, _ modifiers: EventModifiers, panel: AgentPanel) -> Bool {
+        let keys: [UInt8]
+        switch key {
+        case .upArrow: keys = AgentPromptPlan.up
+        case .downArrow: keys = AgentPromptPlan.down
+        case .leftArrow where draft.isEmpty: keys = AgentPromptPlan.left
+        case .rightArrow where draft.isEmpty: keys = AgentPromptPlan.right
+        case .tab where !modifiers.contains(.shift): keys = [9]
+        case .escape: keys = [27]
+        case .return:
+            if panel.field != nil, !draft.isEmpty { return model.send(to: agent) }
+            model.actOnPanel(.keys(AgentPromptPlan.enter), for: agent)
+            return true
+        default: return false
+        }
+        model.pressPanelKeys(keys, for: agent)
         return true
     }
 

@@ -23,6 +23,8 @@ struct AgentPromptCardView: View {
     var workingDirectory: String?
     let act: (AgentPromptAction) -> Void
     var setOther: (String) -> Void = { _ in }
+    /// RR-641: what the person does on a panel card.
+    var actOnPanel: (AgentPanelAction) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -39,6 +41,9 @@ struct AgentPromptCardView: View {
                 case .picker(let picker):
                     AgentPickerCard(picker: picker, isSending: card.isSending, notice: card.notice, act: act)
                         .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
+                case .panel(let panel):
+                    AgentPanelCard(panel: panel, isSending: card.isSending, notice: card.notice, act: actOnPanel)
+                        .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
                 }
             }
             .padding(.horizontal, 18)
@@ -49,7 +54,8 @@ struct AgentPromptCardView: View {
                     .overlay(RoundedRectangle(cornerRadius: AgentPromptCardStyle.cornerRadius, style: .continuous)
                         .strokeBorder(AgentPromptCardStyle.stroke, lineWidth: 1))
             )
-            Text("\(agentName) · waiting for your answer")
+            Text(card.prompt.panel == nil ? "\(agentName) · waiting for your answer"
+                 : "\(agentName) · \(card.panelTitle ?? card.prompt.panel?.title ?? "panel") is open in the terminal")
                 .font(AppTypography.font(.caption, size: 12))
                 .foregroundStyle(AgentPromptCardStyle.muted)
         }
@@ -393,7 +399,7 @@ private struct AgentPickerCard: View {
     }
 }
 
-private struct AgentPromptCheckbox: View {
+struct AgentPromptCheckbox: View {
     let checked: Bool
 
     var body: some View {
@@ -411,12 +417,15 @@ private struct AgentPromptCheckbox: View {
     }
 }
 
-private struct AgentPromptOptionRow: ViewModifier {
+struct AgentPromptOptionRow: ViewModifier {
+    /// RR-641: panel lists are long, so their rows are shorter.
+    var verticalPadding: CGFloat = 10
+
     func body(content: Content) -> some View {
         content
             .padding(.leading, 12)
             .padding(.trailing, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -428,7 +437,7 @@ private struct AgentPromptOptionRow: ViewModifier {
     }
 }
 
-private struct AgentPromptField: ViewModifier {
+struct AgentPromptField: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 10)
@@ -483,7 +492,7 @@ struct AgentPromptButton: View {
     }
 }
 
-private struct AgentPromptNotice: View {
+struct AgentPromptNotice: View {
     let text: String
 
     var body: some View {
@@ -498,7 +507,7 @@ private struct AgentPromptNotice: View {
 }
 
 /// Buttons in a row that wraps when the card is narrow.
-private struct AgentPromptFlow: Layout {
+struct AgentPromptFlow: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
