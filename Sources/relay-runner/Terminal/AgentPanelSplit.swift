@@ -169,6 +169,8 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                         }
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
+                    // The browser's tab in the strip lines up with the divider.
+                    .preference(key: AgentBrowserDividerX.self, value: arrangement.showsBrowser ? chatWidth : nil)
                 }
                 if let dragChatWidth {
                     Rectangle()
