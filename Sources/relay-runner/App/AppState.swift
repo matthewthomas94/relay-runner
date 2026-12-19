@@ -5266,9 +5266,13 @@ final class AppState {
                 CommandEntry(trigger: String($0.trigger), name: $0.name, detail: $0.detail)
             }
         }
+        // RR-644: the chat's question, approval, picker and panel cards on the phone.
+        let promptCards = AgentPromptRemotePublisher()
+        promptCards.chat = agentChat
+        agentChat.onPromptCardChange = { [weak promptCards] agent, card in promptCards?.update(card, for: agent) }
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
-            linkPreviews: .shared, commandCatalog: commandCatalog)
+            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards)
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl

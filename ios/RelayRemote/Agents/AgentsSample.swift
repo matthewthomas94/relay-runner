@@ -19,6 +19,11 @@ enum AgentsSample: String, CaseIterable {
     case linkCard = "link-card"
     /// The `/` menu over a typed `/co`.
     case commandMenu = "command-menu"
+    /// RR-644: the Mac chat's cards, one of each kind.
+    case cardApproval = "card-approval"
+    case cardQuestion = "card-question"
+    case cardPicker = "card-picker"
+    case cardPanel = "card-panel"
 
     @MainActor
     var state: AgentsScreenState {
@@ -78,7 +83,8 @@ enum AgentsSample: String, CaseIterable {
             voice.isTalking = true
             voice.transcript = "Could you add a dark mode preview to the trail card as well"
         case .playing: voice.playingSeq = 13
-        case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard, .commandMenu: break
+        case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard, .commandMenu,
+             .cardApproval, .cardQuestion, .cardPicker, .cardPanel: break
         }
         return voice
     }
@@ -150,6 +156,62 @@ enum AgentsSample: String, CaseIterable {
             CommandEntry(trigger: "/", name: "cost", detail: "Show the total cost and duration of the current session"),
             CommandEntry(trigger: "/", name: "code-review", detail: "Review the current diff for correctness bugs"),
         ] })
+    }
+
+    // MARK: RR-644 prompt cards
+
+    /// The card the Mac's chat shows for George in each card sample.
+    var promptCard: PromptCard? {
+        switch self {
+        case .cardApproval:
+            return PromptCard(agent: "george", cardId: "sample", kind: .permission, title: "George wants to run a command",
+                              subtitle: "Run the trail list tests", subject: "swift test --filter TrailListTests",
+                              permission: "command",
+                              field: PromptCardField(placeholder: "Or tell George what to do instead", action: "instead"),
+                              actions: [PromptCardAction(id: "allow", title: "Allow", primary: true),
+                                        PromptCardAction(id: "allow_session", title: "Don’t ask again for swift test"),
+                                        PromptCardAction(id: "deny", title: "Deny")])
+        case .cardQuestion:
+            return PromptCard(agent: "george", cardId: "sample", kind: .question, title: "Tests",
+                              message: "Which suite should I run first?",
+                              rows: [PromptCardRow(label: "Trail list", note: "TrailListTests, the fastest", mark: "1"),
+                                     PromptCardRow(label: "Map view", note: "Renders the map panel", mark: "2"),
+                                     PromptCardRow(label: "GPX export", note: "GPXExportTests", mark: "3")],
+                              highlighted: 0,
+                              field: PromptCardField(label: "Something else", placeholder: "Type your own answer",
+                                                     action: "other"),
+                              actions: [PromptCardAction(id: "chat", title: "Chat about this instead")])
+        case .cardPicker:
+            return PromptCard(agent: "george", cardId: "sample", kind: .picker, title: "Trust this folder?",
+                              subtitle: "~/dev/trail-journal",
+                              rows: [PromptCardRow(label: "Yes, I trust this folder"), PromptCardRow(label: "No, exit")],
+                              highlighted: 0, actions: [PromptCardAction(id: "cancel", title: "Close")])
+        case .cardPanel:
+            let rows = [PromptCardRow(label: "Default (recommended)", detail: "Opus 5.5 for up to 50% of usage"),
+                        PromptCardRow(label: "Opus 5.5", detail: "Most capable", current: true),
+                        PromptCardRow(label: "Fable 5.2", detail: "Long tasks"),
+                        PromptCardRow(label: "Sonnet 5.5", detail: "Everyday tasks"),
+                        PromptCardRow(label: "Haiku 5.5", detail: "Fastest")]
+            return PromptCard(agent: "george", cardId: "sample", kind: .panel, title: "Select model",
+                              subtitle: "Switch between Claude models. Applies to this session and future sessions.",
+                              rows: rows, highlighted: 1,
+                              blocks: rows.indices.map { PromptCardBlock(type: "row", index: $0) } + [
+                                PromptCardBlock(type: "rule"),
+                                PromptCardBlock(type: "control", text: "◐ Medium effort (default)",
+                                                actions: [PromptCardAction(id: "control.0.0", title: "←"),
+                                                          PromptCardAction(id: "control.0.1", title: "→")]),
+                              ],
+                              actions: [PromptCardAction(id: "key.0", title: "Use this session only"),
+                                        PromptCardAction(id: "key.1", title: "Save", primary: true),
+                                        PromptCardAction(id: "key.2", title: "Cancel")])
+        default:
+            return nil
+        }
+    }
+
+    var promptCardSource: PromptCardSource {
+        let card = promptCard
+        return PromptCardSource(card: { slug in card.flatMap { $0.agent == slug ? PromptCardModel(card: $0) : nil } })
     }
 
     var draft: String {

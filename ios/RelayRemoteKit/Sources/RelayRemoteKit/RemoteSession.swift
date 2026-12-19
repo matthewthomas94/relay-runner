@@ -166,6 +166,14 @@ public final class RemoteSession {
     /// The commands and skills each agent's CLI takes, by slug, for the chat's
     /// `/` and `$` menu, as the Mac lists them (`requestCommands(agent:)`).
     public private(set) var commandLists: [String: [CommandEntry]] = [:]
+    /// RR-644: the card each agent's Mac chat shows while its provider waits
+    /// on an answer (a question, an approval, a picker or a panel), by slug.
+    public private(set) var promptCards: [String: PromptCard] = [:]
+    /// RR-644: the card the phone's answer went to, by slug, until the Mac
+    /// says whether it took it.
+    public private(set) var promptAnswering: [String: String] = [:]
+    /// RR-644: why the Mac refused the phone's last answer, by slug.
+    public private(set) var promptRefusals: [String: String] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -268,6 +276,7 @@ public final class RemoteSession {
         connection?.close()
         connection = nil
         core.connectionClosed()
+        clearPrompts()
         if case .failed = state { return }
         state = .idle
     }
@@ -420,6 +429,53 @@ public final class RemoteSession {
         guard let connection, core.isEstablished else { return }
         commandListAskedAt[agent] = now
         transmit(.commandListRequest(CommandListRequest(agent: agent)), on: connection)
+    }
+
+    // MARK: Prompt cards (RR-644)
+
+    /// Answers the card the Mac shows for `answer.agent`. False when no
+    /// channel is established, the card is no longer the one showing, or an
+    /// answer to it is still on its way.
+    @discardableResult
+    public func answerPrompt(_ answer: PromptAnswer) -> Bool {
+        guard let connection, core.isEstablished, promptCards[answer.agent]?.cardId == answer.cardId,
+              promptAnswering[answer.agent] == nil,
+              (try? FrameCodec.encode(.promptAnswer(answer))) != nil else { return false }
+        promptAnswering[answer.agent] = answer.cardId
+        promptRefusals[answer.agent] = nil
+        transmit(.promptAnswer(answer), on: connection)
+        return true
+    }
+
+    private func receivePrompt(_ frame: Frame) {
+        switch frame {
+        case .promptCard(let card):
+            // A layout this build would draw wrongly stays on the Mac.
+            guard card.cardVersion <= PromptCard.currentVersion else {
+                log("prompt card ignored: version \(card.cardVersion)")
+                promptCards[card.agent] = nil
+                return
+            }
+            if promptCards[card.agent] != card { promptCards[card.agent] = card }
+        case .promptCardClear(let clear):
+            guard promptCards[clear.agent]?.cardId == clear.cardId else { return }
+            promptCards[clear.agent] = nil
+            promptAnswering[clear.agent] = nil
+            promptRefusals[clear.agent] = nil
+        case .promptAnswerResult(let result):
+            if promptAnswering[result.agent] == result.cardId { promptAnswering[result.agent] = nil }
+            if !result.accepted { promptRefusals[result.agent] = result.reason ?? "The Mac didn't take that answer." }
+        default:
+            break
+        }
+    }
+
+    /// A channel that ends takes its cards with it; the Mac offers the ones
+    /// still showing when the next one is established.
+    private func clearPrompts() {
+        if !promptCards.isEmpty { promptCards = [:] }
+        if !promptAnswering.isEmpty { promptAnswering = [:] }
+        if !promptRefusals.isEmpty { promptRefusals = [:] }
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -767,6 +823,13 @@ public final class RemoteSession {
                 answer(request, on: connection)
                 continue
             }
+            switch frame {
+            case .promptCard, .promptCardClear, .promptAnswerResult:
+                receivePrompt(frame)
+                continue
+            default:
+                break
+            }
             // RR-588: chunks are answered here and never recorded; a header
             // also reaches `onInbound` so the chat can show it.
             if case .mediaChunk = frame {
@@ -915,6 +978,7 @@ public final class RemoteSession {
         connection?.close()
         connection = nil
         core.connectionClosed()
+        clearPrompts()
     }
 
     private func transmit(_ frame: Frame) {

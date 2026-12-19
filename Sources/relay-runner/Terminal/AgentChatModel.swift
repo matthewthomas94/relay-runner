@@ -262,7 +262,17 @@ final class AgentChatModel {
     /// snippet titled with the command (`AppState`).
     @ObservationIgnored var sendToPhone: ((SessionAgent, _ command: String, _ output: String) -> Void)?
     /// RR-636: each agent's prompt waiting on an answer, shown as a card.
-    private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:]
+    private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:] {
+        didSet {
+            guard let onPromptCardChange else { return }
+            for agent in SessionAgent.allCases where oldValue[agent] != promptCards[agent] {
+                onPromptCardChange(agent, promptCards[agent])
+            }
+        }
+    }
+    /// RR-644: told each time an agent's card shows, changes or goes, so the
+    /// Relay Remote phone shows the same card (`AgentPromptRemotePublisher`).
+    @ObservationIgnored var onPromptCardChange: ((SessionAgent, AgentPromptCard?) -> Void)?
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
@@ -940,6 +950,24 @@ final class AgentChatModel {
                       self.promptCards[agent]?.prompt != prompt else { return }
                 self.promptCards[agent]?.prompt = prompt
             }
+        }
+    }
+
+    /// RR-644: an answer from the Relay Remote phone, through the handler
+    /// the same answer on this card takes: its buttons, its "Something else"
+    /// field, or the text box typing into a panel's field then Return.
+    func answerFromPhone(_ resolution: AgentPromptRemote.Resolution, for agent: SessionAgent) {
+        switch resolution {
+        case .prompt(let action, let insteadMessage):
+            answerPrompt(action, for: agent, insteadMessage: insteadMessage)
+        case .other(let text):
+            setOtherDraft(text, for: agent)
+            answerPrompt(.other(text), for: agent)
+        case .panel(let action):
+            actOnPanel(action, for: agent)
+        case .panelText(let text):
+            editDraft(text, for: agent)
+            _ = submitPanel(for: agent)
         }
     }
 

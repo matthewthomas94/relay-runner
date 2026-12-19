@@ -333,6 +333,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// The commands and skills an agent takes, by slug, for the phone's
     /// `command_list_request`.
     private let commandCatalog: (@Sendable (String) async -> [CommandEntry])?
+    /// RR-644: the agents' chat cards, shown on every phone and answered from it.
+    private let promptCards: AgentPromptRemotePublisher?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -350,7 +352,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// RR-617: `linkPreviews` answers the phone's `link_preview_request`.
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
          media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
-         commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil, path: String = defaultSocketPath,
+         commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
+         promptCards: AgentPromptRemotePublisher? = nil, path: String = defaultSocketPath,
          bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
         self.commands = commands
@@ -358,6 +361,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         self.media = media
         self.linkPreviews = linkPreviews
         self.commandCatalog = commandCatalog
+        self.promptCards = promptCards
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -379,6 +383,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
             self.timer = timer
         }
         media?.offer = { [weak self] header in self?.offer(header) ?? 0 }
+        promptCards?.broadcast = { [weak self] frame in self?.broadcast(frame) }
     }
 
     /// RR-563: true while a phone connected here has Remote mode on. A
@@ -499,6 +504,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
                 serveLinkPreview(line, to: client)
             } else if client.role == .remote, object?["type"] as? String == "command_list_request" {
                 serveCommandList(line, to: client)
+            } else if client.role == .remote, object?["type"] as? String == "prompt_answer" {
+                takePromptAnswer(line, from: client)
             } else if isAppCommand {
                 perform(object ?? [:], for: client)
             } else if client.role == .remote, object?["type"] as? String == "workspace_command",
@@ -545,9 +552,43 @@ final class RelaySessionControlServer: @unchecked Sendable {
     }
 
     private func offerPending(to client: Client) {
-        guard let media, client.deviceID != nil else { return }
+        guard client.deviceID != nil else { return }
+        // RR-644: the cards waiting for an answer now.
+        if let promptCards { write(promptCards.currentLines, to: client) }
+        guard let media else { return }
         let lines = media.outbox.pending().compactMap { try? FrameCodec.encode(.media($0)) }
         write(lines, to: client)
+    }
+
+    // MARK: Prompt cards (RR-644)
+
+    /// Sends a card, or its clearing, to every phone connected now.
+    private func broadcast(_ frame: Frame) {
+        guard let line = try? FrameCodec.encode(frame) else { return }
+        queue.async { [self] in
+            for phone in phones { write([line], to: phone) }
+        }
+    }
+
+    /// The phone's answer to a card goes to the chat on the main thread,
+    /// which refuses one for a card that is no longer showing; the phone is
+    /// told either way.
+    private func takePromptAnswer(_ line: Data, from client: Client) {
+        guard let promptCards, case .promptAnswer(let answer)? = try? FrameCodec.decode(line) else {
+            let reply = try? FrameCodec.encode(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
+            return write([reply].compactMap { $0 }, to: client)
+        }
+        DispatchQueue.main.async { [self] in
+            let result = promptCards.answer(answer)
+            if !result.accepted {
+                NSLog("[RelayRemotePrompt] refused an answer for %@: %@", answer.agent, result.reason ?? "")
+            }
+            guard let reply = try? FrameCodec.encode(.promptAnswerResult(result)) else { return }
+            queue.async { [self] in
+                guard clients[ObjectIdentifier(client)] === client else { return }
+                write([reply], to: client)
+            }
+        }
     }
 
     /// The phone's pull, receipt or refusal for an item. Chunks go out only
