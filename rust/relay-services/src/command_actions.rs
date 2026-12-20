@@ -1423,7 +1423,11 @@ fn joined_or_none(values: Option<&Value>) -> String {
 }
 
 /// `_append_work_disposition`.
-fn append_work_disposition(prompt: String, disposition: Option<&Dict>, work_style: Option<&str>) -> String {
+fn append_work_disposition(
+    prompt: String,
+    disposition: Option<&Dict>,
+    work_style: Option<&str>,
+) -> String {
     let Some(disposition) = disposition else {
         return prompt;
     };
@@ -1475,8 +1479,12 @@ fn append_work_disposition(prompt: String, disposition: Option<&Dict>, work_styl
 /// earlier turn named.
 fn work_style_line(style: &str) -> Option<String> {
     let does = match style {
-        "auto" => "Decide per request: small, quick, reversible changes now; large or long work becomes a ticket; ask when unsure",
-        "direct" => "Make changes now in this session; a ticket only when the user asks for tracking, a worker or background work",
+        "auto" => {
+            "Decide per request: small, quick, reversible changes now; large or long work becomes a ticket; ask when unsure"
+        }
+        "direct" => {
+            "Make changes now in this session; a ticket only when the user asks for tracking, a worker or background work"
+        }
         "orchestrated" => "Turn every change request into a ticket for a worker",
         _ => return None,
     };
@@ -2727,15 +2735,29 @@ mod tests {
             format_command_for_agent(&action, Some(&disposition))
         };
         let style_line = |prompt: String| {
-            prompt.lines().find(|line| line.starts_with("- work_style: ")).map(str::to_string)
+            prompt
+                .lines()
+                .find(|line| line.starts_with("- work_style: "))
+                .map(str::to_string)
         };
-        assert!(style_line(prompt("how is it going?")).unwrap().starts_with("- work_style: auto."));
+        assert!(
+            style_line(prompt("how is it going?"))
+                .unwrap()
+                .starts_with("- work_style: auto.")
+        );
         scratch.save_agent_style("direct");
         let line = style_line(prompt("how is it going?")).unwrap();
         assert!(line.starts_with("- work_style: direct."), "{line}");
-        assert!(line.contains("replaces any style an earlier turn named"), "{line}");
+        assert!(
+            line.contains("replaces any style an earlier turn named"),
+            "{line}"
+        );
         scratch.save_agent_style("orchestrated");
-        assert!(style_line(prompt("fix the login button colour")).unwrap().starts_with("- work_style: orchestrated."));
+        assert!(
+            style_line(prompt("fix the login button colour"))
+                .unwrap()
+                .starts_with("- work_style: orchestrated.")
+        );
         // Without a disposition, as in the older single-action path, nothing is added.
         let action = resolve_in(&environment, "how is it going?", Some(repo.path()), None);
         assert!(style_line(format_command_for_agent(&action, None)).is_none());
