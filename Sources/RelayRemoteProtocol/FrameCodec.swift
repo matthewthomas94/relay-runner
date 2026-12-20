@@ -135,6 +135,8 @@ public enum FrameCodec {
             guard [f.row, f.tab, f.option].allSatisfy({ ($0 ?? 0) >= 0 }) else { throw FrameError.invalidField("row") }
         case .promptAnswerResult(let f):
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+        case .agentWork(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
         default: break
         }
     }

@@ -39,9 +39,9 @@ struct PromptCardView: View {
                     .foregroundStyle(RelayColor.brand)
                     .transition(.relayRise)
                 }
-                if !model.card.actions.isEmpty {
+                if !model.cardActions.isEmpty {
                     PromptFlow(spacing: 8) {
-                        ForEach(model.card.actions, id: \.id) { action in
+                        ForEach(model.cardActions, id: \.id) { action in
                             button(action)
                         }
                     }
@@ -75,6 +75,26 @@ struct PromptCardView: View {
     // MARK: Parts
 
     private var header: some View {
+        HStack(alignment: .top, spacing: 8) {
+            headerText.frame(maxWidth: .infinity, alignment: .leading)
+            if let skip = model.skipAction {
+                // Skipping a question: a plain X in the corner, as on the Mac (Figma 10e).
+                Button { send(model.answer(action: skip.id), primary: true) } label: {
+                    LucideImage(.x, size: 18)
+                        .foregroundStyle(RelayColor.neutral7)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.relayPlain)
+                .disabled(model.isBusy)
+                .padding(.top, -6)
+                .padding(.trailing, -6)
+                .accessibilityLabel(skip.title)
+            }
+        }
+    }
+
+    private var headerText: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 if let icon = model.icon {
@@ -327,7 +347,7 @@ struct PromptCardView: View {
 }
 
 /// A ticked box shows only the tick, as on the Mac.
-private struct PromptCheckbox: View {
+struct PromptCheckbox: View {
     let checked: Bool
 
     var body: some View {

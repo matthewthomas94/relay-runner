@@ -79,8 +79,8 @@ struct AgentsScreen: View {
                         .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 } else {
                     AgentChatFeed(name: state.name, messages: state.feed, speakingSeq: state.speakingSeq,
-                                  waitingSeq: state.waiting?.seq, promptCard: promptCardSource.card(state.selected),
-                                  answerPrompt: promptCardSource.answer)
+                                  waitingSeq: state.waiting?.seq, promptCard: chatCard,
+                                  answerPrompt: promptCardSource.answer, work: state.work)
                     .id(state.selected)
                     .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 }
@@ -96,14 +96,54 @@ struct AgentsScreen: View {
             // The chat scrolls on under the dock's glass, its newest message
             // resting 10 pt above it (user, 2026-11-27).
             .safeAreaInset(edge: .bottom, spacing: 10) {
-                dock
-                    .padding(.horizontal, AgentDock.sideInset)
-                    .padding(.bottom, Self.dockBottomGap)
+                VStack(spacing: 6) {
+                    // The to-do list over the dock while something on it is
+                    // left, and context and the 5-hour limit, as around the
+                    // Mac chat's text box.
+                    if let todos = state.work?.todos, !todos.isEmpty, !state.notRunning {
+                        WorkTodoCard(todos: todos)
+                            .transition(.relayRise)
+                    }
+                    if let work = state.work, WorkUsageLine.shows(work), !state.notRunning {
+                        WorkUsageLine(work: work)
+                            .padding(.horizontal, 6)
+                            .transition(.opacity)
+                    }
+                    dock
+                }
+                .padding(.horizontal, AgentDock.sideInset)
+                .padding(.bottom, Self.dockBottomGap)
+                .animation(RelayMotion.enter, value: state.work?.todos)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.clear)
         .modifier(BannerPlacement(banner: banner, hosted: hostsPanels))
+        .modifier(MenuSheetPlacement(menu: menu, hosted: hostsPanels))
+    }
+
+    /// The agent's card: a slash command's menu goes up as a sheet; a
+    /// question or an approval stays in the chat.
+    private var card: PromptCardModel? { state.notRunning ? nil : promptCardSource.card(state.selected) }
+    private var chatCard: PromptCardModel? { card?.isMenu == true ? nil : card }
+    private var menu: CommandMenuPresentation? {
+        guard let card, card.isMenu else { return nil }
+        return CommandMenuPresentation(model: card, answer: promptCardSource.answer)
+    }
+
+    /// Under `MainTabView` the menu sheet is handed to the tab view, so it
+    /// covers the tab bar as well as the chat.
+    private struct MenuSheetPlacement: ViewModifier {
+        let menu: CommandMenuPresentation?
+        let hosted: Bool
+
+        func body(content: Content) -> some View {
+            if hosted {
+                content.preference(key: CommandMenuSheetKey.self, value: menu)
+            } else {
+                content.overlay { CommandMenuSheetHost(presentation: menu) }
+            }
+        }
     }
 
     /// Under `MainTabView` the banner is handed to the tab view, which draws

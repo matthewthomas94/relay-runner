@@ -5261,7 +5261,8 @@ final class AppState {
             let title = String(command.prefix(RelayRemoteSnippet.titleLimit))
             var text = output
             while text.utf8.count > RelayRemoteSnippet.maxBytes { text.removeLast() }
-            guard let snippet = try? RelayRemoteSnippet(text: text, title: title, language: nil) else { return }
+            guard var snippet = try? RelayRemoteSnippet(text: text, title: title, language: nil) else { return }
+            snippet.report = AgentChatCommandReport.parse(output)
             Task { _ = try? await media.send(snippet, agent: agent.slug) }
         }
         let commands = MainActor.assumeIsolated {
@@ -5285,9 +5286,19 @@ final class AppState {
         let promptCards = AgentPromptRemotePublisher()
         promptCards.chat = agentChat
         agentChat.onPromptCardChange = { [weak promptCards] agent, card in promptCards?.update(card, for: agent) }
+        // Each agent's tool calls, working row, to-do list, context and 5-hour limit on the phone.
+        let agentWork = AgentWorkRemotePublisher()
+        agentWork.chat = agentChat
+        agentWork.workingDirectory = { [weak self] agent in
+            guard let self else { return nil }
+            return MainActor.assumeIsolated {
+                self.liveContextID(of: agent).flatMap { self.sessionRegistry.sessions[$0]?.workingDirectory }
+            }
+        }
+        agentChat.onRefresh = { [weak agentWork] in agentWork?.refresh() }
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
-            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards)
+            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards, agentWork: agentWork)
         sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }
         do {
             try sessionControl.start()

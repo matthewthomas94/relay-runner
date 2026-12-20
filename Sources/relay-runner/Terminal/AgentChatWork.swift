@@ -1,4 +1,5 @@
 import Foundation
+import RelayRemoteProtocol
 
 /// One tool call of the agent's, as the chat shows it under the turn: what it
 /// ran, read or changed, and, for a change, the lines it changed (user,
@@ -49,11 +50,8 @@ struct AgentChatToolStep: Codable, Equatable, Identifiable {
     }
 }
 
-struct AgentChatDiffLine: Codable, Equatable {
-    enum Kind: String, Codable { case added, removed, context, header, more }
-    let kind: Kind
-    let text: String
-}
+/// The phone's chat draws the same lines (`agent_work`).
+typealias AgentChatDiffLine = ChatDiffLine
 
 /// One item of the agent's to-do list (Claude Code's TodoWrite and task
 /// tools, Codex's plan).

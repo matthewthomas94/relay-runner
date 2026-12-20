@@ -142,7 +142,7 @@ enum AgentPromptRemote {
                    },
                    highlighted: picker.options.firstIndex { $0.position == picker.highlighted },
                    field: picker.searchable ? PromptCardField(placeholder: "Type to search", action: "search") : nil,
-                   actions: [PromptCardAction(id: "cancel", title: "Close")])
+                   actions: [PromptCardAction(id: "cancel", title: "Close", role: "dismiss")])
     }
 
     private static func panel(_ panel: AgentPanel) -> PromptCard {
@@ -184,7 +184,8 @@ enum AgentPromptRemote {
             }
         }
         card.actions = panel.actions.enumerated().map {
-            PromptCardAction(id: "key.\($0.offset)", title: $0.element.title, primary: $0.element.role == .confirm ? true : nil)
+            PromptCardAction(id: "key.\($0.offset)", title: $0.element.title, primary: $0.element.role == .confirm ? true : nil,
+                             role: $0.element.role == .dismiss ? "dismiss" : nil)
         }
         return card
     }

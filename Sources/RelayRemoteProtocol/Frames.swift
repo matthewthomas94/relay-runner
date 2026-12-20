@@ -178,10 +178,13 @@ public struct Media: Codable, Equatable, Sendable {
     public var durationMs: Int?
     /// RR-617: a snippet's language, such as `bash`, for display only.
     public var language: String?
+    /// RR-642: a snippet of what a command printed, as the parts the chat
+    /// draws; an older phone shows the snippet's text.
+    public var report: CommandReport?
 
     public init(seq: Int, mediaId: String, agent: String? = nil, kind: MediaKind, mime: String, filename: String,
                 byteSize: Int, sha256: String, caption: String? = nil, width: Int? = nil, height: Int? = nil,
-                durationMs: Int? = nil, language: String? = nil) {
+                durationMs: Int? = nil, language: String? = nil, report: CommandReport? = nil) {
         self.seq = seq
         self.mediaId = mediaId
         self.agent = agent
@@ -195,6 +198,7 @@ public struct Media: Codable, Equatable, Sendable {
         self.height = height
         self.durationMs = durationMs
         self.language = language
+        self.report = report
     }
 
     /// How many `media_chunk` frames carry `byteSize` bytes.
@@ -402,11 +406,16 @@ public struct PromptCardAction: Codable, Equatable, Sendable {
     public var title: String
     /// Drawn as the card's main button.
     public var primary: Bool?
+    /// `dismiss` for the key that closes a menu or steps back out of it
+    /// (Escape, a picker's Close), so a phone can put it on its own close and
+    /// back controls; absent for the rest. An older phone ignores it.
+    public var role: String?
 
-    public init(id: String, title: String, primary: Bool? = nil) {
+    public init(id: String, title: String, primary: Bool? = nil, role: String? = nil) {
         self.id = id
         self.title = title
         self.primary = primary
+        self.role = role
     }
 }
 
@@ -1244,6 +1253,7 @@ public enum Frame: Equatable, Sendable {
     case promptCardClear(PromptCardClear)
     case promptAnswer(PromptAnswer)
     case promptAnswerResult(PromptAnswerResult)
+    case agentWork(AgentWork)
 
     public var typeName: String {
         switch self {
@@ -1282,6 +1292,7 @@ public enum Frame: Equatable, Sendable {
         case .promptCardClear: return "prompt_card_clear"
         case .promptAnswer: return "prompt_answer"
         case .promptAnswerResult: return "prompt_answer_result"
+        case .agentWork: return "agent_work"
         }
     }
 
@@ -1310,6 +1321,7 @@ public enum Frame: Equatable, Sendable {
         case .promptCardClear(let f): return f.agent
         case .promptAnswer(let f): return f.agent
         case .promptAnswerResult(let f): return f.agent
+        case .agentWork(let f): return f.agent
         default: return nil
         }
     }
@@ -1368,6 +1380,7 @@ extension Frame: Codable {
         case .promptCardClear(let f): try f.encode(to: encoder)
         case .promptAnswer(let f): try f.encode(to: encoder)
         case .promptAnswerResult(let f): try f.encode(to: encoder)
+        case .agentWork(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1410,6 +1423,7 @@ extension Frame: Codable {
         case "prompt_card_clear": self = .promptCardClear(try PromptCardClear(from: decoder))
         case "prompt_answer": self = .promptAnswer(try PromptAnswer(from: decoder))
         case "prompt_answer_result": self = .promptAnswerResult(try PromptAnswerResult(from: decoder))
+        case "agent_work": self = .agentWork(try AgentWork(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

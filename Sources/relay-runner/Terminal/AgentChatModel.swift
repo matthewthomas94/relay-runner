@@ -274,6 +274,8 @@ final class AgentChatModel {
     /// RR-644: told each time an agent's card shows, changes or goes, so the
     /// Relay Remote phone shows the same card (`AgentPromptRemotePublisher`).
     @ObservationIgnored var onPromptCardChange: ((SessionAgent, AgentPromptCard?) -> Void)?
+    /// After each refresh, for the phone's view of each agent's work (`agent_work`).
+    @ObservationIgnored var onRefresh: (() -> Void)?
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
@@ -718,6 +720,7 @@ final class AgentChatModel {
         if typedCommands.count > 400 {
             typedCommands = Set(typedCommands.sorted().suffix(200))
         }
+        onRefresh?()
     }
 
     // MARK: Provider session file

@@ -76,8 +76,8 @@ struct CommandMenu: View {
     var body: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                ForEach(commands, id: \.invocation) { command in
-                    Button { pick(command) } label: { row(command) }
+                ForEach(Array(commands.enumerated()), id: \.element.invocation) { index, command in
+                    Button { pick(command) } label: { row(command, highlighted: index == 0) }
                     .buttonStyle(.relayPlain)
                     .accessibilityLabel(command.invocation)
                     .accessibilityValue(command.detail)
@@ -94,7 +94,9 @@ struct CommandMenu: View {
         .accessibilityLabel("Commands")
     }
 
-    private func row(_ command: CommandEntry) -> some View {
+    /// Plain rows, the top match filled, as the Mac's menu and the slash
+    /// command sheets draw them (Figma "Slash command menus" 01).
+    private func row(_ command: CommandEntry, highlighted: Bool) -> some View {
         HStack(spacing: 10) {
             Text(command.invocation)
                 .relayTextStyle(.subtitle)
@@ -108,15 +110,10 @@ struct CommandMenu: View {
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(height: Self.rowHeight)
-        // The question card's option row.
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(RelayColor.neutral3.opacity(0.55))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(RelayColor.neutral4.opacity(highlighted ? 0.65 : 0)))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

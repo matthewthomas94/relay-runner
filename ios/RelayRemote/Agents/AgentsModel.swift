@@ -47,6 +47,9 @@ final class AgentsModel {
     private(set) var outbox = SpokenOutbox()
     /// RR-649: each agent's orb cue, as the Mac's chat maps its events.
     private(set) var orbCues = RemoteOrbCues()
+    /// Each agent's work as the Mac's chat shows it (`agent_work`): the
+    /// working row, its to-do list, context and the 5-hour limit.
+    private(set) var work: [String: AgentWork] = [:]
 
     /// The session messages and starts go through; nil before pairing.
     @ObservationIgnored weak var session: RemoteSession?
@@ -120,9 +123,68 @@ final class AgentsModel {
             file(ChatMessage(role: .media, text: header.caption ?? "", date: now(), media: ChatMedia(header)), to: agent)
         case .sessionState(let state):
             activeAgent = state.session == .ready || state.session == .starting ? state.activeAgent : nil
+        case .agentWork(let work):
+            let agent = owner(of: work.agent)
+            if self.work[agent] != work { self.work[agent] = work }
+            fileWork(work, to: agent)
         default:
             break
         }
+    }
+
+    /// The Mac chat's rows of tool calls and its compaction rows, in the
+    /// phone's chat: a row the chat has is brought up to date; a new one
+    /// joins at the bottom only while the agent works (or compacts), so a
+    /// connection that brings an old turn's row never adds it under newer
+    /// messages.
+    func fileWork(_ work: AgentWork, to agent: String) {
+        var chat = chats[agent] ?? []
+        var changed = false
+        if let rowId = work.rowId, !work.steps.isEmpty {
+            if let index = chat.indices.suffix(40).last(where: { chat[$0].macRowId == rowId }) {
+                if chat[index].tools != work.steps {
+                    chat[index].tools = work.steps
+                    changed = true
+                }
+            } else if work.working {
+                // The row before it never heard its last calls end.
+                if let index = chat.lastIndex(where: { $0.tools != nil }) {
+                    changed = Self.finish(&chat[index]) || changed
+                }
+                chat.append(ChatMessage(role: .status, text: "", date: now(), tools: work.steps, macRowId: rowId))
+                changed = true
+            }
+        }
+        // The turn ended: no call of its is running any more.
+        if !work.working, let index = chat.lastIndex(where: { $0.tools != nil }) {
+            changed = Self.finish(&chat[index]) || changed
+        }
+        if let id = work.compactionId, let text = work.compaction {
+            if let index = chat.indices.suffix(40).last(where: { chat[$0].macRowId == id }) {
+                if chat[index].text != text {
+                    chat[index].text = text
+                    changed = true
+                }
+            } else if work.working || text.hasSuffix("…") {
+                chat.append(ChatMessage(role: .status, text: text, date: now(), macRowId: id))
+                changed = true
+            }
+        }
+        guard changed else { return }
+        chat = ChatStore.capped(chat)
+        chats[agent] = chat
+        store.save(chat, for: agent)
+    }
+
+    /// Marks a row's running calls done; true when one was.
+    private static func finish(_ message: inout ChatMessage) -> Bool {
+        guard let tools = message.tools, tools.contains(where: { $0.state == .running }) else { return false }
+        message.tools = tools.map {
+            var step = $0
+            if step.state == .running { step.state = .done }
+            return step
+        }
+        return true
     }
 
     /// The agent a frame is filed under: the one it names; one that names
@@ -413,7 +475,8 @@ final class AgentsModel {
     #if DEBUG
     /// Sample screens: set every field the screen reads.
     func setSample(activities: [String: AgentActivity], marked: Set<String>, reachability: Reachability,
-                   chats: [String: [ChatMessage]]) {
+                   chats: [String: [ChatMessage]], work: [String: AgentWork] = [:]) {
+        self.work = work
         self.activities = activities
         for (slug, activity) in activities { orbCues.update(slug, orb: nil, activity: activity) }
         self.marked = marked

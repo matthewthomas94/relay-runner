@@ -29,6 +29,8 @@ enum RelayRemoteMediaFile {
         let durationMs: Int?
         /// RR-617: a snippet's language.
         var language: String? = nil
+        /// RR-642: a snippet of a command's output, as the chat's parts.
+        var report: CommandReport? = nil
     }
 
     struct Refusal: Error, Equatable {
@@ -282,7 +284,7 @@ final class RelayRemoteMediaOutbox: @unchecked Sendable {
         let header = Media(seq: nextSeq, mediaId: id, agent: agent, kind: prepared.kind, mime: prepared.mime,
                            filename: prepared.filename, byteSize: prepared.byteSize, sha256: prepared.sha256,
                            caption: caption, width: prepared.width, height: prepared.height,
-                           durationMs: prepared.durationMs, language: prepared.language)
+                           durationMs: prepared.durationMs, language: prepared.language, report: prepared.report)
         let item = Item(header: header, createdAt: now())
         try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: prepared.url, to: fileURL(id))
@@ -564,6 +566,10 @@ struct RelayRemoteSnippet: Equatable {
     let text: String
     let title: String?
     let language: String?
+    /// RR-642: what a command printed, as the chat's parts; sent only when
+    /// it leaves the `media` frame room to spare.
+    var report: CommandReport?
+    static let reportLimit = 32 * 1024
 
     /// Refuses empty or oversized text, a long title, or a language that is
     /// not a short name such as `bash`. Title and language are trimmed and
@@ -604,6 +610,7 @@ struct RelayRemoteSnippet: Equatable {
         return RelayRemoteMediaFile.Prepared(
             url: destination, kind: .snippet, mime: Self.mime, filename: Self.filename, byteSize: data.count,
             sha256: try RelayRemoteMediaFile.sha256(of: destination), width: nil, height: nil, durationMs: nil,
-            language: language)
+            language: language,
+            report: report.flatMap { (try? JSONEncoder().encode($0).count).map { $0 <= Self.reportLimit } == true ? $0 : nil })
     }
 }

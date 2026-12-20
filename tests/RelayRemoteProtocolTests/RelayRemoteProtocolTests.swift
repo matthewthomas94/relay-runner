@@ -586,6 +586,56 @@ final class RelayRemoteProtocolTests: XCTestCase {
             agent: "sky", cardId: "c1", kind: .panel, title: "x", blocks: [PromptCardBlock(type: "row", index: 3)]))))
     }
 
+    /// An agent's work as the Mac's chat shows it, and a command's printed
+    /// output as parts in a snippet's header, round-trip; a long step is fitted.
+    func testAgentWorkFramesRoundTrip() throws {
+        let work = Frame.agentWork(AgentWork(
+            agent: "sky", rowId: "r1",
+            steps: [WorkStep(id: "t1", verb: "Edited", target: "Sources/App.swift", state: .done,
+                             diff: [ChatDiffLine(kind: .removed, text: "a"), ChatDiffLine(kind: .added, text: "b")],
+                             added: 1, removed: 1),
+                    WorkStep(id: "t2", verb: "Ran", target: "swift test")],
+            working: true, since: 1_800_000_000, activity: "running a command",
+            todos: [WorkTodo(text: "Run the tests", status: .inProgress)], contextTokens: 137_000,
+            contextWindow: 500_000, fiveHourUsed: 42, fiveHourResetsAt: 1_800_003_600,
+            compaction: "Compacting the conversation…", compactionId: "c1"))
+        let line = try FrameCodec.encode(work)
+        let text = String(decoding: line, as: UTF8.self)
+        for key in [#""type":"agent_work""#, #""row_id":"r1""#, #""status":"in_progress""#, #""state":"running""#,
+                    #""context_window":500000"#, #""five_hour_used":42"#] {
+            XCTAssertTrue(text.contains(key), key)
+        }
+        XCTAssertEqual(try FrameCodec.decode(line), work)
+        XCTAssertEqual(work.direction, .macToPhone)
+        XCTAssertEqual(work.agent, "sky")
+        XCTAssertThrowsError(try FrameCodec.encode(.agentWork(AgentWork(agent: ""))))
+        if case .agentWork(let decoded) = work { XCTAssertEqual(decoded.contextLabel, "137k / 500k context") }
+
+        let long = AgentWork(agent: "sky", steps: (0..<100).map {
+            WorkStep(id: "\($0)", verb: "Edited", target: String(repeating: "p", count: 1000),
+                     diff: (0..<200).map { ChatDiffLine(kind: .added, text: "\($0)") })
+        }).fitting()
+        XCTAssertEqual(long.steps.count, AgentWork.stepLimit)
+        XCTAssertEqual(long.steps.last?.id, "99", "the newest steps stay")
+        XCTAssertEqual(long.steps[0].diff?.count, AgentWork.diffLimit + 1)
+        XCTAssertEqual(long.steps[0].diff?.last, ChatDiffLine(kind: .more, text: "176 more lines"))
+        XCTAssertNoThrow(try FrameCodec.encode(.agentWork(long)))
+
+        let report = CommandReport(parts: [
+            .meter(CommandReport.Meter(title: "Opus 5.5", value: "49.9k / 500k tokens", used: 10)),
+            .fields(title: nil, fields: [CommandReport.Field(name: "Model", value: "Opus 5.5")]),
+            .diff([ChatDiffLine(kind: .header, text: "a.swift")]),
+        ])
+        let media = Frame.media(Media(seq: 1, mediaId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", agent: "sky", kind: .snippet, mime: "text/plain",
+                                      filename: "snippet.txt", byteSize: 4, sha256: String(repeating: "0", count: 64),
+                                      caption: "/context", report: report))
+        XCTAssertEqual(try FrameCodec.decode(try FrameCodec.encode(media)), media)
+        // Unknown to an older codec, which ignores the line.
+        XCTAssertThrowsError(try FrameCodec.decode(Data(#"{"agent":"sky","type":"agent_work_v2"}"#.utf8))) {
+            XCTAssertEqual(($0 as? FrameError)?.code, "unknown_type")
+        }
+    }
+
     /// RR-644: an older codec, which knows none of the card frames, reports
     /// them as `unknown_type` (the phone logs and ignores the line), and an
     /// unknown card kind from a later Mac fails decoding rather than drawing.

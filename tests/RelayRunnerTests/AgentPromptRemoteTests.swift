@@ -209,6 +209,7 @@ final class AgentPromptRemoteTests: XCTestCase {
                        ["Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "More models"])
         XCTAssertEqual(card.highlighted, 2)
         XCTAssertEqual(card.actions.map(\.title), ["Use this session only", "Save", "Cancel"])
+        XCTAssertEqual(card.actions.map(\.role), [nil, nil, "dismiss"], "the phone puts Cancel on its sheet's close")
         XCTAssertEqual(card.blocks?.first { $0.type == "control" }?.actions?.map(\.id), ["control.0.0", "control.0.1"])
 
         // Picking the highlighted model presses Enter, as a click on its row does.
@@ -235,6 +236,7 @@ final class AgentPromptRemoteTests: XCTestCase {
 
         // Its footer's Back, by the button's id.
         let back = try XCTUnwrap(h.shown?.actions.first { $0.title == "Back" })
+        XCTAssertEqual(back.role, "dismiss", "the phone puts Back in its sheet's header")
         h.terminal.after = [P.mcpBack]
         XCTAssertTrue(h.answer(action: back.id).accepted)
         h.clock.drain()

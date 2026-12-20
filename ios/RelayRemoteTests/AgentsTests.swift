@@ -63,6 +63,62 @@ final class AgentsTests: XCTestCase {
         AgentsModel(store: ChatStore(directory: directory), defaults: defaults)
     }
 
+    // MARK: - The Mac chat's work
+
+    private func work(_ row: String?, _ states: [WorkStep.State], working: Bool,
+                      compaction: String? = nil) -> Frame {
+        .agentWork(AgentWork(agent: "sky", rowId: row,
+                             steps: states.enumerated().map { WorkStep(id: "\($0.offset)", verb: "Ran",
+                                                                       target: "swift test", state: $0.element) },
+                             working: working, compaction: compaction, compactionId: compaction == nil ? nil : "c1"))
+    }
+
+    /// A turn's tool calls join the chat as one row that grows, a new row
+    /// starts after the messages since, and a turn that ends leaves none running.
+    func testTheMacsToolCallsJoinTheChatAsRows() {
+        let agents = model()
+        agents.receive(work("r1", [.running], working: true))
+        XCTAssertEqual(agents.chat("sky").count, 1)
+        XCTAssertEqual(agents.chat("sky")[0].tools?.map(\.state), [.running])
+        agents.receive(work("r1", [.done, .running], working: true))
+        XCTAssertEqual(agents.chat("sky").count, 1, "the same row grows")
+        XCTAssertEqual(agents.chat("sky")[0].tools?.count, 2)
+        XCTAssertEqual(agents.work["sky"]?.working, true)
+
+        agents.receive(.speech(Speech(seq: 1, kind: .progress, source: .orchestrator, text: "Halfway.", agent: "sky")))
+        agents.receive(work("r2", [.running], working: true))
+        XCTAssertEqual(agents.chat("sky").map(\.role), [.status, .agent, .status])
+        XCTAssertEqual(agents.chat("sky")[0].tools?.map(\.state), [.done, .done], "the row before it ended")
+
+        agents.receive(work("r2", [.running], working: false))
+        XCTAssertEqual(agents.chat("sky")[2].tools?.map(\.state), [.done], "the turn ended")
+
+        // A connection that brings an old turn's row while idle adds nothing.
+        agents.receive(work("old", [.done], working: false))
+        XCTAssertEqual(agents.chat("sky").count, 3)
+        // It survives a relaunch.
+        XCTAssertEqual(model().chat("sky").last?.macRowId, "r2")
+    }
+
+    /// The Mac's compaction row shows, and turns from compacting to compacted.
+    func testACompactionShowsAndFinishes() {
+        let agents = model()
+        agents.receive(work(nil, [], working: false, compaction: "Compacting the conversation…"))
+        agents.receive(work(nil, [], working: false, compaction: "Compacted the conversation"))
+        XCTAssertEqual(agents.chat("sky").map(\.text), ["Compacted the conversation"])
+    }
+
+    func testToolCallsAreSummedUpAsOnTheMac() {
+        let steps = ["Ran", "Read", "Ran", "Edited"].enumerated().map {
+            WorkStep(id: "\($0.offset)", verb: $0.element, target: "x", state: .done)
+        }
+        XCTAssertEqual(WorkSummary.summary(steps), "Ran 2 commands, read 1 file and edited 1 file")
+        XCTAssertEqual(WorkSummary.headline([WorkStep(id: "1", verb: "Read", target: "a.swift")]), "Read a.swift")
+        XCTAssertEqual(WorkSummary.elapsed(72), "1m 12s")
+        XCTAssertEqual(LimitRing.lit(42), 5)
+        XCTAssertEqual(LimitRing.lit(0), 0)
+    }
+
     // MARK: - RR-638: a voice turn is one reply
 
     private func speech(_ seq: Int, _ kind: SpeechKind, _ source: SpeechSource, _ text: String, command: Int?,

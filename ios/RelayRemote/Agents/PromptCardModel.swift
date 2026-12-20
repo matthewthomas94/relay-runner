@@ -73,6 +73,16 @@ struct PromptCardModel: Equatable {
 
     func isHighlighted(_ row: Int) -> Bool { card.highlighted == row }
 
+    /// A question's Skip, drawn as the X in the card's corner as on the Mac.
+    var skipAction: PromptCardAction? {
+        card.kind == .question ? card.actions.first { $0.id == "cancel" } : nil
+    }
+
+    /// The buttons under the card: all but the one in its corner.
+    var cardActions: [PromptCardAction] {
+        card.actions.filter { $0.id != skipAction?.id }
+    }
+
     /// The icon a permission card shows beside its title.
     var icon: LucideIcon? {
         switch card.permission {
