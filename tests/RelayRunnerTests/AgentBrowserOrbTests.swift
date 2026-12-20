@@ -82,6 +82,23 @@ final class AgentBrowserOrbTests: XCTestCase {
         XCTAssertFalse(browser.showsAgent)
     }
 
+    /// Every agent has its own browser and its own page (user, 2026-12-20),
+    /// none of them loading WebKit until its pane shows.
+    func testEachAgentHasItsOwnBrowserAndPage() {
+        XCTAssertTrue(AgentBrowser.of(.puck) === AgentBrowser.of(.puck))
+        XCTAssertFalse(AgentBrowser.of(.puck) === AgentBrowser.of(.sky))
+        XCTAssertNotEqual(AgentBrowser.pageKey(.puck), AgentBrowser.pageKey(.sky))
+
+        let puck = AgentBrowser(defaults: defaults, lastURLKey: AgentBrowser.pageKey(.puck))
+        let sky = AgentBrowser(defaults: defaults, lastURLKey: AgentBrowser.pageKey(.sky))
+        puck.open(pageURL)
+        waitUntil { puck.url == self.pageURL && !puck.isLoading }
+        XCTAssertEqual(defaults.string(forKey: AgentBrowser.pageKey(.puck)), pageURL.absoluteString)
+        XCTAssertNil(defaults.string(forKey: AgentBrowser.pageKey(.sky)), "Sky's browser keeps its own page")
+        XCTAssertTrue(sky.showsAgent)
+        XCTAssertNil(sky.url, "Sky's browser made no web view")
+    }
+
     /// Each agent's pane shows its own agent: the orb is rebuilt for the
     /// agent whose tab shows.
     func testEachAgentsPaneShowsItsOwnOrb() throws {

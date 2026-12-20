@@ -66,6 +66,22 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertNil(AgentRightPane(.chatOnly, dividerX: 900, terminalNeeded: false))
     }
 
+    /// Each agent keeps its own Browser | Terminal choice (user, 2026-12-20).
+    @MainActor
+    func testEachAgentKeepsItsOwnRightPane() throws {
+        let suite = "AgentPaneChoices-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let choices = AgentPaneChoices(defaults: defaults)
+        choices.choose(.puck, terminal: true)
+        XCTAssertTrue(choices.showsTerminal(.puck))
+        XCTAssertFalse(choices.showsTerminal(.sky), "Sky still shows its browser")
+        XCTAssertTrue(AgentPaneChoices(defaults: defaults).showsTerminal(.puck), "Kept across launches")
+        XCTAssertFalse(AgentPaneChoices(defaults: defaults).showsTerminal(.george))
+        XCTAssertEqual(AgentRightPane(.split(.browser), dividerX: 900, terminalNeeded: false, agent: .isabella)?.agent,
+                       .isabella, "The bar drives the shown agent's browser")
+    }
+
     // MARK: Shortcut
 
     func testCommandJIsNoLongerOurs() {
