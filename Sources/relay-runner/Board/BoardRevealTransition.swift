@@ -739,7 +739,7 @@ private final class BoardRevealSurfaceView: NSView {
 
     override func layout() {
         super.layout()
-        if fillsBounds, animationTimer == nil {
+        if fillsBounds, animationTimer == nil, surfaceFrame != bounds {
             surfaceFrame = bounds
             needsDisplay = true
         }
@@ -935,6 +935,11 @@ private final class BoardRevealSurfaceView: NSView {
         glassBackdropView.isHidden = opened == 0
         glassBackdropView.frame = surfaceFrame
         glassTintView.isHidden = opened == 0
+        // The tint covers the window and is drawn on the CPU: it is redrawn
+        // only when it changes, not on every layout of the window (user,
+        // 2026-12-20: switching Workspace and Agents lagged).
+        guard glassTintView.frame != surfaceFrame || glassTintView.solidAlpha != solid
+                || glassTintView.footAlpha != foot else { return }
         glassTintView.frame = surfaceFrame
         glassTintView.solidAlpha = solid
         glassTintView.footAlpha = foot

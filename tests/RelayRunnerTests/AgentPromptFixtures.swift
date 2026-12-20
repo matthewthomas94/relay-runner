@@ -1005,6 +1005,30 @@ enum AgentPromptFixtures {
 
         """#, cursor: (2, 34))
 
+    /// /model in a narrow pane: its details and its footer wrap (user, 2026-12-20).
+    static let claudeModelPickerNarrow = AgentPromptScreen(rows: [
+        "", "  " + String(repeating: "▔", count: 54),
+        "  Select model",
+        "  Your pick is the default for new sessions. For other",
+        "  models, use --model.",
+        "",
+        "    1.  Default (recommended)  Opus 5.5",
+        "  ❯ 2.  Opus 5.5 ✔             For complex work and",
+        "                               everyday tasks",
+        "    3.  Fable 5.2              For your toughest",
+        "                               challenges",
+        "    4.  Sonnet 5.5             Most efficient for",
+        "                               simpler tasks",
+        "    5.  Haiku 5.5              Fastest for quick",
+        "                               answers",
+        "    ▸   More models",
+        "",
+        "  ● High effort ←/→ to adjust",
+        "",
+        "  s to use this session only · enter to save · esc to",
+        "  cancel",
+    ])
+
     /// The /model picker: a screen the chat cannot answer.
     static let claudeModelPicker = screen(#"""
 

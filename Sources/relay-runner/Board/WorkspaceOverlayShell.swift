@@ -194,7 +194,7 @@ struct WorkspaceMenuBarStrip: View {
                         .fill(WorkspaceNavigationStyle.selectedFill)
                         .overlay(
                             RoundedRectangle(cornerRadius: WorkspaceNavigationStyle.cornerRadius, style: .continuous)
-                                .strokeBorder(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                                .gradientStrokeBorder(BoardDarkSurfaceStyle.glassRim)
                         )
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.minX, y: frame.minY)

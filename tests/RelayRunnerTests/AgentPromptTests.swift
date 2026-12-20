@@ -108,6 +108,18 @@ final class AgentPromptTests: XCTestCase {
         XCTAssertEqual(other.fingerprint, second.fingerprint)
     }
 
+    /// User, 2026-12-20: a wrapped question showed the terminal's "│" bars.
+    func testAWrappedQuestionLosesItsBars() throws {
+        var screen = F.claudeQuestion
+        let index = try XCTUnwrap(screen.rows.firstIndex { $0.contains("Which suite should I run first?") })
+        let indent = String(screen.rows[index].prefix { $0 == " " })
+        screen.rows[index] = indent + "│ Which suite should I │"
+        screen.rows.insert(indent + "│ run first?", at: index + 1)
+        let question = try XCTUnwrap(claude(screen)?.question)
+        XCTAssertEqual(question.question, "Which suite should I run first?")
+        XCTAssertEqual(question.options.count, 3)
+    }
+
     func testClaudeMultiSelect() throws {
         let question = try XCTUnwrap(claude(F.claudeMultiSelect)?.question)
         XCTAssertTrue(question.multiSelect)
@@ -186,6 +198,26 @@ final class AgentPromptTests: XCTestCase {
     }
 
     // MARK: Fallback
+
+    /// User, 2026-12-20: in a narrow pane /model wrapped its details and its
+    /// footer, and the chat showed the screen as text instead of a menu.
+    func testTheModelPickerReadsInANarrowPane() throws {
+        let prompt = try XCTUnwrap(claude(F.claudeModelPickerNarrow))
+        // The model card, as in a wide pane: effort and "this session only" too.
+        let panel = try XCTUnwrap(prompt.panel)
+        XCTAssertEqual(panel.controls.count, 1)
+        XCTAssertTrue(panel.hints.contains { $0.key == "s" }, "\(panel.hints)")
+        XCTAssertTrue(panel.hints.contains { $0.key == "esc" }, "\(panel.hints)")
+        let picker = try XCTUnwrap(prompt.picker)
+        XCTAssertEqual(picker.title, "Select model")
+        XCTAssertEqual(picker.subtitle, "Your pick is the default for new sessions. For other models, use --model.")
+        XCTAssertEqual(picker.options.map(\.label),
+                       ["Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "More models"])
+        XCTAssertEqual(picker.options[1].detail, "For complex work and everyday tasks")
+        XCTAssertEqual(picker.options[1].current, true)
+        XCTAssertEqual(picker.highlighted, 2)
+        XCTAssertEqual(picker.options.map(\.position), [1, 2, 3, 4, 5, 6])
+    }
 
     func testUnknownScreensFallBackToTheBanner() {
         XCTAssertEqual(claude(F.claudeModelPicker)?.picker?.title, "Select model",
@@ -543,6 +575,35 @@ final class AgentPromptTests: XCTestCase {
         chat.refresh([snapshot(F.claudeQuestion)])
         chat.refresh([snapshot(F.claudeQuestion)])
         XCTAssertNotNil(chat.promptCards[.puck])
+    }
+
+    func testAMenuOpenedAgainByACommandComesBack() {
+        let model = { AgentPrompt.parse(F.claudeModelPickerNarrow, style: .claude) }
+        var tracker = AgentPromptTracker()
+        let start = Date(timeIntervalSince1970: 0)
+        _ = tracker.update(model(), readable: true, inputBoxShown: false, now: start)
+        XCTAssertEqual(tracker.update(model(), readable: true, inputBoxShown: false, now: start).count, 1)
+        XCTAssertEqual(tracker.update(nil, readable: true, inputBoxShown: true, now: start).count, 1, "Closed")
+        // /model again a few seconds later.
+        tracker.forgetClosed()
+        _ = tracker.update(model(), readable: true, inputBoxShown: false, now: start.addingTimeInterval(5))
+        _ = tracker.update(model(), readable: true, inputBoxShown: false, now: start.addingTimeInterval(5.1))
+        XCTAssertNotNil(tracker.open, "The second /model opens its card")
+    }
+
+    func testAMenuCardOpensBetweenRefreshes() {
+        let chat = model()
+        var scheduled: [() -> Void] = []
+        chat.schedule = { _, work in scheduled.append(work) }
+        var screen: AgentPromptScreen? = F.claudeModelPickerNarrow
+        chat.start { [unowned self] in [self.snapshot(screen)] }
+        chat.refresh([snapshot(screen)])
+        XCTAssertNil(chat.promptCards[.puck])
+        XCTAssertEqual(scheduled.count, 1, "A half-read menu is read again before the next refresh")
+        scheduled.removeFirst()()
+        XCTAssertNotNil(chat.promptCards[.puck])
+        XCTAssertTrue(scheduled.isEmpty, "No more quick reads once the card is open")
+        screen = nil
     }
 
     func testTheTextBoxDeniesThenSaysWhatToDoInstead() throws {

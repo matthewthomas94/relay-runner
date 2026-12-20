@@ -96,7 +96,7 @@ struct AgentPrompt: Equatable {
         switch style {
         case .claude:
             return ClaudePromptReader(screen: screen).prompt()
-                ?? AgentPanelReader(screen: screen).panel().map {
+                ?? AgentPanelReader.reading(screen).panel().map {
                     AgentPrompt(style: .claude, kind: .panel($0), fingerprint: AgentPanel.fingerprint)
                 }
                 ?? AgentPickerReader(screen: screen, marker: "❯").prompt(style: .claude)
@@ -443,6 +443,16 @@ private struct ClaudePromptReader {
         var rows: ClosedRange<Int>
     }
 
+    /// A question long enough to wrap is drawn with a bar down its left
+    /// edge; the bar is the terminal's, not the question's (user, 2026-12-20).
+    static func unbarred(_ row: String) -> String {
+        let bars: Set<Character> = ["│", "┃", "|", "▎", "▌"]
+        var text = Substring(row)
+        if let first = text.first, bars.contains(first) { text = text.dropFirst() }
+        if let last = text.last, bars.contains(last) { text = text.dropLast() }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
     static func questionRow(_ row: String, index: Int) -> QuestionRow? {
         let characters = Array(row)
         guard characters.count >= 7, characters[0] == " ", characters[1] == " ", characters[3] == " ",
@@ -513,7 +523,8 @@ private struct ClaudePromptReader {
         var index = top + 2
         var lead: [String] = []
         while index < rows.count, Self.questionRow(rows[index], index: index) == nil {
-            if !rows[index].trimmed.isEmpty { lead.append(rows[index].trimmed) }
+            let text = Self.unbarred(rows[index].trimmed)
+            if !text.isEmpty { lead.append(text) }
             index += 1
         }
         var found: [QuestionRow] = []
@@ -760,16 +771,41 @@ private struct AgentPickerReader {
     var rows: [String] { screen.rows }
 
     func prompt(style: RelayPromptLayout.Style) -> AgentPrompt? {
-        guard let footer = rows.lastIndex(where: { !$0.trimmed.isEmpty }),
-              rows[footer].lowercased().contains("esc") else { return nil }
+        // A narrow pane wraps the footer, so "esc to cancel" may end the row above its last.
+        guard var footer = rows.lastIndex(where: { !$0.trimmed.isEmpty }) else { return nil }
+        if !rows[footer].lowercased().contains("esc"), footer > 0, rows[footer - 1].lowercased().contains("esc") {
+            footer -= 1
+        }
+        guard rows[footer].lowercased().contains("esc") else { return nil }
         let marked = rows.indices.filter { $0 < footer && markerColumn(rows[$0]) != nil }
         guard marked.count == 1, let at = marked.first, let column = markerColumn(rows[at]) else { return nil }
         let labelColumn = column + 2
+        // A detail too long for the pane wraps onto rows of its own, further
+        // in than the labels (Claude Code's /model in a narrow pane).
         var first = at
-        while first > 0, isOption(rows[first - 1], labelColumn: labelColumn) { first -= 1 }
+        var index = at - 1
+        while index >= 0 {
+            if isOption(rows[index], labelColumn: labelColumn) { first = index } else if !isContinuation(rows[index], labelColumn: labelColumn) { break }
+            index -= 1
+        }
         var last = at
-        while last + 1 < footer, isOption(rows[last + 1], labelColumn: labelColumn) { last += 1 }
-        let options = (first...last).map { option(rows[$0], labelColumn: labelColumn, position: $0 - first + 1) }
+        while last + 1 < footer,
+              isOption(rows[last + 1], labelColumn: labelColumn) || isContinuation(rows[last + 1], labelColumn: labelColumn) {
+            last += 1
+        }
+        var options: [AgentPickerPrompt.Option] = []
+        var highlighted = 1
+        for row in first...last {
+            if row == at || isOption(rows[row], labelColumn: labelColumn) {
+                if row == at { highlighted = options.count + 1 }
+                options.append(option(rows[row], labelColumn: labelColumn, position: options.count + 1))
+            } else if let previous = options.last {
+                let more = rows[row].trimmed
+                options[options.count - 1] = .init(position: previous.position, label: previous.label,
+                                                   detail: previous.detail.map { "\($0) \(more)" } ?? more,
+                                                   current: previous.current)
+            }
+        }
         guard options.count >= 2,
               let rule = rows[..<first].lastIndex(where: Self.isRule) else { return nil }
         let above = rows[(rule + 1)..<first].map(\.trimmed).filter { !$0.isEmpty }
@@ -779,8 +815,10 @@ private struct AgentPickerReader {
         let text = above.filter { !$0.hasPrefix("⌕") }
         // A tab row, "Settings  Status   Config", is named by its first tab.
         guard let title = text.first?.components(separatedBy: "  ").first?.trimmed, !title.isEmpty else { return nil }
-        let picker = AgentPickerPrompt(title: title, subtitle: text.dropFirst().first, options: options,
-                                       highlighted: at - first + 1, searchable: searchable)
+        // A narrow pane wraps the subtitle too.
+        let subtitle = text.dropFirst().joined(separator: " ")
+        let picker = AgentPickerPrompt(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, options: options,
+                                       highlighted: highlighted, searchable: searchable)
         let fingerprint = (["picker", title] + options.map(\.label)).joined(separator: "\u{1F}")
         return AgentPrompt(style: style, kind: .picker(picker), fingerprint: fingerprint)
     }
@@ -799,6 +837,13 @@ private struct AgentPickerReader {
               characters[labelColumn] != " " else { return false }
         // "↓ 21 more" says the list goes on; "⌕" is its search field.
         return !["↓", "↑", "⌕"].contains(characters[labelColumn])
+    }
+
+    /// A wrapped detail's next row: well in from the labels.
+    private func isContinuation(_ row: String, labelColumn: Int) -> Bool {
+        let indent = row.indentation()
+        return !row.trimmed.isEmpty && indent >= labelColumn + 4
+            && !["↓", "↑", "⌕"].contains(row.trimmed.first ?? " ")
     }
 
     private func option(_ row: String, labelColumn: Int, position: Int) -> AgentPickerPrompt.Option {

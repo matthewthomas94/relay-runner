@@ -108,7 +108,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                 outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
-                        outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                        outline.gradientStroke(BoardDarkSurfaceStyle.glassRim)
                     }
                     .background {
                         PanelGlassUnderlay().clipShape(outline)

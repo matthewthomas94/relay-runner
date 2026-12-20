@@ -198,7 +198,7 @@ struct AgentBrowserPane: View {
         page
             .overlay {
                 RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
-                    .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                    .gradientStroke(BoardDarkSurfaceStyle.glassRim)
                     .allowsHitTesting(false)
             }
             .environment(\.colorScheme, .dark)

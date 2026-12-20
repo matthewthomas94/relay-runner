@@ -223,6 +223,12 @@ protocol AgentPromptTerminal: AnyObject {
     /// Writes keys to the provider as the person's own presses; false when
     /// they cannot be written now.
     func sendPromptKeys(_ keys: [UInt8]) -> Bool
+    /// The chat closed a question with Escape, which ends the provider's turn.
+    func noteQuestionSkipped()
+}
+
+extension AgentPromptTerminal {
+    func noteQuestionSkipped() {}
 }
 
 /// RR-636: sends one answer's steps, reading the screen before each step so

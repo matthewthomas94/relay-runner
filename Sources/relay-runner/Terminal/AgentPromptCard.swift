@@ -44,6 +44,8 @@ struct AgentPromptTracker: Equatable {
 
     /// Whether a prompt is showing, or about to: the banner stays away.
     var isTracking: Bool { open != nil || candidate != nil }
+    /// A prompt was read once and waits for a second read to open.
+    var isConfirming: Bool { open == nil && candidate != nil }
 
     /// Takes one read: the prompt parsed from the screen, whether the screen
     /// could be read at all, and whether the provider's input box is back.
@@ -89,6 +91,12 @@ struct AgentPromptTracker: Equatable {
             changes.append(.closed(current))
         }
         return changes
+    }
+
+    /// A command was just sent: a menu it opens is new, even one closed a
+    /// moment ago (user, 2026-12-20: a second /model went to the terminal).
+    mutating func forgetClosed() {
+        closed = nil
     }
 
     /// The chat answered the open prompt and saw it close.

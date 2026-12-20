@@ -93,7 +93,11 @@ struct AgentPanelCard: View {
                     .foregroundStyle(ProgramBoardStyle.primaryText)
                 Spacer(minLength: 8)
                 ForEach(Array(control.actions.enumerated()), id: \.offset) { _, action in
-                    AgentPromptButton(title: action.title, isEnabled: !isSending) { act(.keys(action.keys)) }
+                    if action.title == "←" || action.title == "→" {
+                        AgentPromptArrowButton(title: action.title, isEnabled: !isSending) { act(.keys(action.keys)) }
+                    } else {
+                        AgentPromptButton(title: action.title, isEnabled: !isSending) { act(.keys(action.keys)) }
+                    }
                 }
             }
         case .more(let text):
@@ -146,11 +150,8 @@ struct AgentPanelCard: View {
                         .truncationMode(.tail)
                 }
             }
-            .modifier(AgentPromptOptionRow(verticalPadding: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(highlighted ? (panel.listFocused ? 0.5 : 0.25) : 0), lineWidth: 1)
-            )
+            // A slash command menu's row (user, 2026-12-20).
+            .modifier(AgentMenuRow(highlighted: highlighted && panel.listFocused))
         }
         .buttonStyle(.graphicalPress)
         .disabled(isSending || row.disabled)

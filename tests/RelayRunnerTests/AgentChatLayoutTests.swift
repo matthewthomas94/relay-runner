@@ -359,6 +359,13 @@ final class AgentChatLayoutTests: XCTestCase {
             ("10b-question", F.claudeQuestion, .choose(2)),
             ("10c-several-questions", F.claudeSeveralQuestionsTicked, .next),
             ("10c-submit-step", F.claudeSeveralQuestionsSubmit, .choose(1)),
+            ("10d-model-picker", F.claudeModelPicker, .cancel),
+            ("10d-model-picker-narrow", F.claudeModelPickerNarrow, .cancel),
+            ("10d-effort-narrow", AgentPanelNarrowFixtures.effortNarrow, .cancel),
+            ("10d-status-narrow", AgentPanelNarrowFixtures.statusNarrow, .cancel),
+            ("10d-scroll-speed-narrow", AgentPanelNarrowFixtures.scrollSpeedNarrow, .cancel),
+            ("10d-resume-narrow", AgentPanelNarrowFixtures.resumeNarrow, .cancel),
+            ("10d-export-narrow", AgentPanelNarrowFixtures.exportNarrow, .cancel),
         ]
         for item in cases {
             let model = sampleModel(working: false)
@@ -375,7 +382,7 @@ final class AgentChatLayoutTests: XCTestCase {
                               size: NSSize(width: wide + 24, height: Self.panelHeight + 24))
             feedPrompt(terminal, item.screen)
             try export(window, as: "\(item.name)-waiting")
-            if item.name == "10c-several-questions" {
+            if item.name == "10c-several-questions" || item.name.hasPrefix("10d-") {
                 // Next moves to the submit step; the answered card is the submit step's.
                 window.close()
                 continue
@@ -388,6 +395,22 @@ final class AgentChatLayoutTests: XCTestCase {
             try export(window, as: "\(item.name)-answered")
             window.close()
         }
+    }
+
+    /// The composer's command list: the chosen row fills, another lightens
+    /// under the pointer (user, 2026-12-20).
+    func testRenderCommandMenu() throws {
+        guard ProcessInfo.processInfo.environment["RELAY_CHAT_RENDER_DIR"] != nil else {
+            throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the command menu")
+        }
+        let commands = [("add-dir", "Add a working directory"), ("advisor", "Let Claude consult a stronger model"),
+                        ("background", "Send this session to the background"), ("branch", "Branch the conversation")]
+            .map { AgentChatCommand(trigger: "/", name: $0.0, detail: $0.1, kind: .builtIn) }
+        let menu = AgentChatCommandMenu(commands: commands, selected: 2) { _ in }
+            .frame(width: 640).padding(24).background(Color.black)
+        let window = host(menu, size: NSSize(width: 688, height: 260))
+        try export(window, as: "command-menu")
+        window.close()
     }
 
     /// A terminal showing one recorded prompt until a key arrives.
