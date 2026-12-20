@@ -74,6 +74,44 @@ public enum AgentOrbMoment: String, CaseIterable, Sendable {
     public static let easeOut: Double = 0.32
 }
 
+/// A small piece of business the orb plays while it thinks or works with no
+/// moment playing, so a long turn never holds one pose.
+public enum AgentOrbBeat: String, CaseIterable, Sendable {
+    case scan, glance, nod, ponder, checkIn, gather, lookUp, hmm
+
+    /// The beats each state draws from. Other states play none.
+    public static func pool(for state: AgentOrbState) -> [AgentOrbBeat] {
+        switch state {
+        case .working: return [.scan, .glance, .nod, .ponder, .checkIn, .gather]
+        case .thinking: return [.lookUp, .ponder, .hmm, .gather, .glance, .checkIn]
+        default: return []
+        }
+    }
+
+    /// How long one plays, s.
+    public var duration: ClosedRange<Double> {
+        switch self {
+        case .scan: return 2.4...3.4
+        case .glance: return 1.3...1.9
+        case .nod: return 1.0...1.2
+        case .ponder: return 2.0...3.0
+        case .checkIn: return 1.3...1.7
+        case .gather: return 1.4...1.8
+        case .lookUp: return 1.8...2.6
+        case .hmm: return 1.1...1.4
+        }
+    }
+
+    /// Before the first beat of a state, s.
+    public static let firstDelay = 0.8
+    /// Between beats, s.
+    public static let rest: ClosedRange<Double> = 0.4...1.4
+    /// After a moment ends, before the next beat, s.
+    public static let restAfterMoment = 0.6
+    public static let easeIn = 0.35
+    public static let easeOut = 0.4
+}
+
 /// What drives one agent's orb from outside: the state it holds, a moment it
 /// holds while something lasts (a tool running, a permission waiting), and
 /// the one-shot moments posted so far, each with a serial so a view that
@@ -138,6 +176,11 @@ public struct AgentOrbBehaviour: Sendable {
     private var pulse: Playing?
     private var lastPulseSerial: Int?
     private var rng: SplitMix
+    /// Its own generator, so beats never change where idle glances go.
+    private var beatRng: SplitMix
+    private var beat: PlayingBeat?
+    private var lastBeat: AgentOrbBeat?
+    private var nextBeat = 0.0
     private var clock: Double?
 
     struct Playing: Sendable {
@@ -189,6 +232,8 @@ public struct AgentOrbBehaviour: Sendable {
         motion = state.motion
         self.phase = phase
         rng = SplitMix(seed: seed)
+        beatRng = SplitMix(seed: seed ^ 0xB3A7_0F5E_ED12_9C41)
+        nextBeat = now + AgentOrbBeat.firstDelay
         for channel in Channel.allCases { springs[channel.rawValue].x = channel.rest }
     }
 
@@ -198,6 +243,9 @@ public struct AgentOrbBehaviour: Sendable {
         guard next != state else { return }
         state = next
         stateStart = now
+        // Let the new state's pose settle before any business.
+        beat = nil
+        nextBeat = now + AgentOrbBeat.firstDelay
     }
 
     /// Plays a moment once. A tool's moment plays for `minimumHold`.
@@ -332,6 +380,19 @@ public struct AgentOrbBehaviour: Sendable {
             var u = t / duration
             if playing.held { let cycle = u.truncatingRemainder(dividingBy: 2); u = cycle > 1 ? 2 - cycle : cycle }
             Self.motion(playing.moment, t: t, u: min(1, max(0, u)), &o, &add, envelope)
+            // A long tool doesn't hold one pose: now and then it looks away from it.
+            if playing.held, playing.end == nil, pulse == nil, Self.isToolMoment(playing.moment) {
+                Self.interlude(t, &o, &add)
+            }
+            beat = nil
+            nextBeat = max(nextBeat, now + AgentOrbBeat.restAfterMoment)
+        } else {
+            scheduleBeat(now: now)
+            if let beat {
+                let t = now - beat.start
+                let e = smoothstep(0, AgentOrbBeat.easeIn, t) * smoothstep(0, AgentOrbBeat.easeOut, beat.end - now)
+                Self.beatMotion(beat.kind, t: t, u: min(1, t / (beat.end - beat.start)), side: beat.side, &o, &add, e)
+            }
         }
         for channel in Channel.allCases {
             let k = channel.stiffness * o.stiffness
@@ -389,7 +450,7 @@ public struct AgentOrbBehaviour: Sendable {
             }
         case .thinking:
             // Looks up and away, turns it over slowly, gathers itself in.
-            o[.yaw] = -0.45 + 0.1 * sin(t * 0.6)
+            o[.yaw] = -0.3 + 0.12 * sin(t * 0.6)
             o[.pitch] = -0.32 + 0.05 * sin(t * 0.8)
             o[.roll] = 0.12 * sin(t * 0.45)
             o[.focus] = 0
@@ -424,6 +485,108 @@ public struct AgentOrbBehaviour: Sendable {
         }
     }
 
+    // MARK: Beats
+
+    struct PlayingBeat: Sendable {
+        var kind: AgentOrbBeat
+        var start: Double
+        var end: Double
+        /// -1 or 1: which way a sideways beat goes.
+        var side: Double
+    }
+
+    /// While it thinks or works with no moment playing, it plays one beat
+    /// after another with a short rest between, never the same one twice running.
+    private mutating func scheduleBeat(now: Double) {
+        let pool = AgentOrbBeat.pool(for: state)
+        guard !pool.isEmpty else { beat = nil; return }
+        if let current = beat {
+            guard now >= current.end else { return }
+            beat = nil
+            nextBeat = now + beatRng.range(AgentOrbBeat.rest.lowerBound, AgentOrbBeat.rest.upperBound)
+            return
+        }
+        guard now >= nextBeat else { return }
+        var kind = pool[min(pool.count - 1, Int(beatRng.next() * Double(pool.count)))]
+        if kind == lastBeat, let index = pool.firstIndex(of: kind) { kind = pool[(index + 1) % pool.count] }
+        lastBeat = kind
+        let length = beatRng.range(kind.duration.lowerBound, kind.duration.upperBound)
+        beat = PlayingBeat(kind: kind, start: now, end: now + length, side: beatRng.next() < 0.5 ? -1 : 1)
+    }
+
+    /// The beat playing now, if any.
+    public var activeBeat: AgentOrbBeat? { beat?.kind }
+
+    /// A beat's motion over the held state: `t` seconds in, `u` through it, `e` its envelope.
+    static func beatMotion(_ kind: AgentOrbBeat, t: Double, u: Double, side: Double, _ o: inout Targets,
+                           _ add: inout (yaw: Double, pitch: Double, roll: Double), _ e: Double) {
+        switch kind {
+        case .scan:
+            // Looks down over the work, sweeping slowly across it.
+            let f = t.truncatingRemainder(dividingBy: 1.6) / 1.6
+            let sweep = f < 0.8 ? -0.35 + 0.7 * (f / 0.8) : 0.35 - 0.7 * ((f - 0.8) / 0.2)
+            o.ease(.pitch, 0.3, e); o.ease(.yaw, sweep * side, e); o.ease(.roll, 0.03 * side, e)
+        case .glance:
+            // Checks something off to one side.
+            o.ease(.yaw, 0.7 * side, e); o.ease(.pitch, -0.08, e); o.ease(.roll, -0.06 * side, e)
+            o.stiffness = 1.5
+        case .nod:
+            // "Right, right": two small nods to itself.
+            o.ease(.yaw, 0.1 * side, e); o.ease(.pitch, 0.06, e)
+            add.pitch += 0.16 * sin(u * 4 * .pi) * e
+        case .ponder:
+            // Tilts its head and turns it over.
+            o.ease(.yaw, 0.25 * side, e); o.ease(.pitch, -0.12, e); o.ease(.roll, 0.22 * side, e)
+            o.ease(.scale, 0.97, e)
+            add.yaw += 0.03 * sin(t * 1.7) * e
+        case .checkIn:
+            // Looks back at you for a moment, a little brighter.
+            o.ease(.yaw, 0, e); o.ease(.pitch, 0, e); o.ease(.roll, 0, e)
+            o.ease(.scale, 1.04, e); o.ease(.glow, 1.12, e)
+            add.pitch += 0.08 * sin(min(1, u * 2) * .pi) * e
+        case .gather:
+            // Draws itself in and brightens, then lets go.
+            let s = sin(u * .pi)
+            o.ease(.spread, 1 - 0.25 * s, e); o.ease(.scale, 1 - 0.06 * s, e); o.ease(.glow, 1 + 0.3 * s, e)
+            add.roll += 0.08 * sin(u * 2 * .pi) * side * e
+        case .lookUp:
+            // Looks up to the other side, searching for the idea.
+            o.ease(.yaw, 0.55 * side, e); o.ease(.pitch, -0.4, e); o.ease(.roll, 0.1 * side, e)
+            add.yaw += 0.04 * sin(t * 1.3) * e
+        case .hmm:
+            // A small "hmm": a tilt and a slow bob.
+            o.ease(.pitch, -0.15, e); o.ease(.roll, -0.12 * side, e)
+            add.pitch += 0.1 * sin(u * 3 * .pi) * e
+        }
+    }
+
+    /// Every `interludePeriod` after the first `interludeStart` seconds of a
+    /// held tool, it looks away from the tool for `interludeLength`: back at
+    /// you, down at what came out, then up to think, in turn.
+    public static let interludeStart = 4.0
+    public static let interludePeriod = 5.5
+    public static let interludeLength = 2.0
+
+    static func interlude(_ t: Double, _ o: inout Targets, _ add: inout (yaw: Double, pitch: Double, roll: Double)) {
+        guard t >= interludeStart else { return }
+        let k = t - interludeStart
+        let cycle = Int(k / interludePeriod)
+        let local = k - Double(cycle) * interludePeriod
+        guard local < interludeLength else { return }
+        let e = smoothstep(0, 0.35, local) * smoothstep(0, 0.45, interludeLength - local)
+        let u = local / interludeLength
+        switch cycle % 3 {
+        case 0:
+            beatMotion(.checkIn, t: local, u: u, side: 1, &o, &add, e)
+        case 1:
+            beatMotion(.scan, t: local, u: u, side: 1, &o, &add, e)
+        default:
+            beatMotion(.lookUp, t: local, u: u, side: -1, &o, &add, e)
+        }
+        o.ease(.focus, 0, e)
+        o.ease(.lean, 0, e)
+    }
+
     /// A moment's motion: `t` seconds in, `u` through its duration, `e` its envelope.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     static func motion(_ moment: AgentOrbMoment, t: Double, u: Double, _ o: inout Targets,
@@ -451,7 +614,8 @@ public struct AgentOrbBehaviour: Sendable {
             o.ease(.scale, 1 + 0.04 * sin(u * .pi), e)
         case .command:
             // Turns to the terminal and focuses on it, ticking along while it runs.
-            o.ease(.yaw, 0.95, e); o.ease(.pitch, 0.12, e); o.ease(.roll, -0.08, e)
+            o.ease(.yaw, 0.9 + 0.1 * sin(t * 0.55), e); o.ease(.pitch, 0.12 + 0.06 * sin(t * 0.8), e)
+            o.ease(.roll, -0.08, e)
             o.ease(.focus, 0.6, e); o.ease(.lean, 0.6, e); o.stiffness = 1.6
             add.pitch += 0.035 * sin(t * 11) * e
             o.ease(.glow, 1.05, e)

@@ -55,9 +55,10 @@ final class AgentOrbBehaviourTests: XCTestCase {
         var behaviour = AgentOrbBehaviour(state: .working, seed: 3, now: 0)
         behaviour.advance(to: 0)
         behaviour.hold(.command, now: 0)
-        run(&behaviour, from: 0, to: 6)
-        XCTAssertEqual(behaviour.activeMoment, .command, "held well past its nominal 3.2 s")
+        run(&behaviour, from: 0, to: 3.8)
         XCTAssertGreaterThan(behaviour.pose.yaw, 0.5, "turned toward the terminal")
+        run(&behaviour, from: 3.8, to: 6)
+        XCTAssertEqual(behaviour.activeMoment, .command, "held well past its nominal 3.2 s")
         behaviour.hold(nil, now: 6)
         run(&behaviour, from: 6, to: 6 + AgentOrbMoment.easeOut - 0.02)
         XCTAssertEqual(behaviour.activeMoment, .command, "eases out")
@@ -78,6 +79,72 @@ final class AgentOrbBehaviourTests: XCTestCase {
         XCTAssertEqual(behaviour.activeMoment, .search)
         run(&behaviour, from: 20 + AgentOrbMoment.minimumHold - 0.02, to: 21)
         XCTAssertNil(behaviour.activeMoment)
+    }
+
+    /// A long tool doesn't hold one pose: after a few seconds it looks away
+    /// from the terminal now and then, and always turns back to it.
+    func testALongToolLooksAwayAndBack() {
+        var behaviour = AgentOrbBehaviour(state: .working, seed: 3, now: 0)
+        behaviour.advance(to: 0)
+        behaviour.hold(.command, now: 0)
+        var yaws: [(Double, Double)] = []
+        run(&behaviour, from: 0, to: 30) { time, pose in yaws.append((time, pose.yaw)) }
+        XCTAssertEqual(behaviour.activeMoment, .command)
+        let start = AgentOrbBehaviour.interludeStart, period = AgentOrbBehaviour.interludePeriod
+        for cycle in 0..<3 {
+            let away = start + Double(cycle) * period
+            let window = yaws.filter { $0.0 > away && $0.0 < away + AgentOrbBehaviour.interludeLength }
+            XCTAssertLessThan(window.map { $0.1 }.min() ?? 1, 0.5, "looks away in interlude \(cycle)")
+            let back = yaws.filter { $0.0 > away + period - 1 && $0.0 < away + period - 0.1 }
+            XCTAssertGreaterThan(back.map { $0.1 }.min() ?? 0, 0.6, "back on the terminal after interlude \(cycle)")
+        }
+    }
+
+    /// Working and thinking play a run of different beats, never the same
+    /// one twice running; the same seed plays the same run; standing by plays none.
+    func testThinkingAndWorkingPlayVariedBeats() {
+        func beats(_ state: AgentOrbState, seed: UInt64) -> (kinds: [AgentOrbBeat], yawRange: Double) {
+            var behaviour = AgentOrbBehaviour(state: state, seed: seed, now: 0)
+            behaviour.advance(to: 0)
+            var kinds: [AgentOrbBeat] = []
+            var low = Double.infinity, high = -Double.infinity
+            run(&behaviour, from: 0, to: 60) { _, pose in
+                low = min(low, pose.yaw); high = max(high, pose.yaw)
+            }
+            // Re-run, sampling the beat each frame.
+            var again = AgentOrbBehaviour(state: state, seed: seed, now: 0)
+            again.advance(to: 0)
+            var time = 0.0
+            while time < 60 {
+                time += 1.0 / 60
+                again.advance(to: time)
+                if let kind = again.activeBeat, kind != kinds.last { kinds.append(kind) }
+            }
+            return (kinds, high - low)
+        }
+        for state in [AgentOrbState.working, .thinking] {
+            let run = beats(state, seed: 11)
+            XCTAssertGreaterThanOrEqual(Set(run.kinds).count, 4, "\(state) varies its beats: \(run.kinds)")
+            XCTAssertGreaterThanOrEqual(run.kinds.count, 12, "\(state) keeps busy")
+            XCTAssertTrue(run.kinds.allSatisfy { AgentOrbBeat.pool(for: state).contains($0) })
+            XCTAssertGreaterThan(run.yawRange, 0.6, "\(state) looks around, not at one spot")
+            XCTAssertEqual(run.kinds, beats(state, seed: 11).kinds)
+        }
+        XCTAssertTrue(beats(.idle, seed: 11).kinds.isEmpty)
+        XCTAssertTrue(beats(.responding, seed: 11).kinds.isEmpty)
+    }
+
+    /// A moment takes over from a beat, and beats wait until it is done.
+    func testMomentsInterruptBeats() {
+        var behaviour = AgentOrbBehaviour(state: .working, seed: 12, now: 0)
+        behaviour.advance(to: 0)
+        run(&behaviour, from: 0, to: 20)
+        behaviour.hold(.read, now: 20)
+        run(&behaviour, from: 20, to: 22)
+        XCTAssertNil(behaviour.activeBeat)
+        behaviour.hold(nil, now: 22)
+        run(&behaviour, from: 22, to: 22 + AgentOrbMoment.easeOut + AgentOrbBeat.restAfterMoment - 0.05)
+        XCTAssertNil(behaviour.activeBeat, "rests after the moment")
     }
 
     /// A one-shot plays over a held moment, which carries on after it.
