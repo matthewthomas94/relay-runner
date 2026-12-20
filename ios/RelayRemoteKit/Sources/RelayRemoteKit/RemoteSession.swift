@@ -169,6 +169,9 @@ public final class RemoteSession {
     /// RR-644: the card each agent's Mac chat shows while its provider waits
     /// on an answer (a question, an approval, a picker or a panel), by slug.
     public private(set) var promptCards: [String: PromptCard] = [:]
+    /// Each agent's work as the Mac's chat shows it (`agent_work`), by slug:
+    /// the working row, its to-do list, context and the 5-hour limit.
+    public private(set) var agentWork: [String: AgentWork] = [:]
     /// RR-644: the card the phone's answer went to, by slug, until the Mac
     /// says whether it took it.
     public private(set) var promptAnswering: [String: String] = [:]
@@ -476,6 +479,8 @@ public final class RemoteSession {
         if !promptCards.isEmpty { promptCards = [:] }
         if !promptAnswering.isEmpty { promptAnswering = [:] }
         if !promptRefusals.isEmpty { promptRefusals = [:] }
+        // The Mac sends every agent's work again on the next channel.
+        if !agentWork.isEmpty { agentWork = [:] }
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -827,6 +832,9 @@ public final class RemoteSession {
             case .promptCard, .promptCardClear, .promptAnswerResult:
                 receivePrompt(frame)
                 continue
+            case .agentWork(let work):
+                // Also reaches `onInbound`, which files its tool calls in the chat.
+                if agentWork[work.agent] != work { agentWork[work.agent] = work }
             default:
                 break
             }

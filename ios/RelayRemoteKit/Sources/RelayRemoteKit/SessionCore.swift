@@ -267,7 +267,7 @@ public struct SessionCore: Sendable {
             break
         case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview,
              .commandListRequest, .commandList, .remoteModeRequest, .promptCard, .promptCardClear, .promptAnswer,
-             .promptAnswerResult:
+             .promptAnswerResult, .agentWork:
             // `RemoteSession` answers its uploads and the Mac's media (RR-588)
             // and keeps the link previews (RR-617) and command lists itself, and
             // answers the Mac's Remote mode requests (RR-645) and keeps the

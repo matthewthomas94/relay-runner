@@ -154,4 +154,91 @@ final class PromptCardTests: XCTestCase {
             XCTAssertNoThrow(try FrameCodec.encode(.promptCard(XCTUnwrap(sample.promptCard))), sample.rawValue)
         }
     }
+
+    // MARK: Slash command menus as sheets
+
+    /// Pickers and panels go up as a sheet; questions and approvals stay in the chat.
+    func testMenusAreThePickersAndPanels() {
+        XCTAssertTrue(PromptCardModel(card: picker).isMenu)
+        XCTAssertTrue(PromptCardModel(card: panel).isMenu)
+        XCTAssertFalse(PromptCardModel(card: approval).isMenu)
+        XCTAssertFalse(PromptCardModel(card: question).isMenu)
+    }
+
+    /// Close sends the key the Mac marks dismiss, else a picker's cancel, else
+    /// one named like it; the rest are the sheet's buttons, the main one last.
+    func testCloseSendsTheMenusDismissKey() throws {
+        var card = AgentsSample.cardPanel.promptCard!
+        var model = PromptCardModel(card: card)
+        XCTAssertEqual(model.dismissAction?.id, "key.2")
+        XCTAssertEqual(model.sheetActions.map(\.id), ["key.0", "key.1"])
+        XCTAssertEqual(model.answerDismiss(), PromptAnswer(agent: "george", cardId: "sample", action: "key.2"))
+        XCTAssertFalse(model.showsBack)
+
+        XCTAssertEqual(PromptCardModel(card: picker).answerDismiss()?.action, "cancel")
+        XCTAssertTrue(PromptCardModel(card: picker).sheetActions.isEmpty)
+
+        // A Mac older than the role: found by its name.
+        card.actions = [PromptCardAction(id: "key.0", title: "Save", primary: true),
+                        PromptCardAction(id: "key.1", title: "Esc")]
+        model = PromptCardModel(card: card)
+        XCTAssertEqual(model.dismissAction?.id, "key.1")
+
+        // Close works even while an answer is on its way.
+        model.answering = true
+        XCTAssertNil(model.answer(action: "key.0"))
+        XCTAssertEqual(model.answerDismiss()?.action, "key.1")
+        XCTAssertNil(PromptCardModel(card: approval).answerDismiss())
+    }
+
+    /// A menu inside another steps back from its header, with its Back row hidden from the list.
+    func testANestedMenuGoesBackFromItsHeader() throws {
+        let model = PromptCardModel(card: try XCTUnwrap(AgentsSample.cardMCPServer.promptCard))
+        XCTAssertTrue(model.showsBack)
+        XCTAssertEqual(model.backRow, 3)
+        XCTAssertEqual(model.answerBack()?.row, 3)
+        XCTAssertFalse(model.sheetItems.contains(.row(3)))
+        XCTAssertTrue(model.sheetItems.contains(.row(0)))
+        XCTAssertFalse(PromptCardModel(card: try XCTUnwrap(AgentsSample.cardMCP.promptCard)).showsBack)
+    }
+
+    /// A question's Skip is the X in its corner, not one of its buttons.
+    func testAQuestionsSkipIsItsCornerX() throws {
+        let model = PromptCardModel(card: try XCTUnwrap(AgentsSample.cardQuestion.promptCard))
+        XCTAssertEqual(model.skipAction?.id, "cancel")
+        XCTAssertEqual(model.cardActions.map(\.id), ["chat"])
+        XCTAssertEqual(model.answer(action: "cancel")?.action, "cancel")
+        XCTAssertNil(PromptCardModel(card: picker).skipAction, "a picker's cancel is its sheet's close")
+    }
+
+    /// The tab-style chooser's labels are short (user, 2026-12-20).
+    func testChooserLabelsAreShort() {
+        XCTAssertEqual(["low", "medium", "high", "xhigh", "max"].map(PromptCardModel.shortOption),
+                       ["Low", "Med", "High", "XHigh", "Max"])
+        XCTAssertEqual(PromptCardModel.controlLabel("◐ Medium effort (default)"), "Medium effort (default)")
+    }
+
+    /// `/status`'s "Key:   value" lines become two columns; prose stays prose.
+    func testStatusLinesSplitIntoTwoColumns() {
+        XCTAssertEqual(PromptCardModel.keyValue("Version:   2.1.353")?.key, "Version")
+        XCTAssertEqual(PromptCardModel.keyValue("Version:   2.1.353")?.value, "2.1.353")
+        XCTAssertNil(PromptCardModel.keyValue("Note: this is a sentence"))
+        XCTAssertNil(PromptCardModel.keyValue("No colon here"))
+    }
+
+    /// Every menu sample renders as a sheet at a phone's width.
+    func testEachMenuRendersAsASheet() throws {
+        for sample in [AgentsSample.cardPicker, .cardPanel, .cardEffort, .cardMCP, .cardMCPServer, .cardStatus] {
+            let model = PromptCardModel(card: try XCTUnwrap(sample.promptCard))
+            let view = CommandMenuSheet(model: model, maxHeight: 800, answer: { _ in true }, dismiss: {},
+                                        dragHandle: DragGesture())
+                .frame(width: 386)
+                .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.uiImage, sample.rawValue)
+            XCTAssertGreaterThan(image.size.height, 100, sample.rawValue)
+            XCTAssertNoThrow(try FrameCodec.encode(.promptCard(XCTUnwrap(sample.promptCard))), sample.rawValue)
+        }
+    }
 }

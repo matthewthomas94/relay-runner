@@ -1,5 +1,6 @@
 import Foundation
 import RelayAgentOrb
+import RelayRemoteProtocol
 
 /// What the Talk control does with a touch in each talk mode (RR-540). Hold:
 /// touching starts and letting go sends. Toggle: one tap starts and the next
@@ -89,6 +90,8 @@ struct AgentsScreenState: Equatable {
     var talkMode: TalkMode
     /// RR-646: shown as a banner while the microphone sends only silence.
     var microphoneNotice: SilentMicrophoneNotice?
+    /// The selected agent's work as the Mac's chat shows it, while the Mac is reachable.
+    var work: AgentWork?
 
     @MainActor
     init(agents: AgentsModel, voice: VoiceSnapshot, talkMode: TalkMode) {
@@ -128,6 +131,7 @@ struct AgentsScreenState: Equatable {
         transcript = voice.transcript
         self.talkMode = talkMode
         microphoneNotice = voice.microphoneNotice
+        work = agents.reachability == .reachable ? agents.work[selected] : nil
     }
 
     /// Talking and playback first, then an agent still starting up (it can't

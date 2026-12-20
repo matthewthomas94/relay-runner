@@ -38,6 +38,11 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     /// RR-588: what a `media` message shows; the file itself is in the
     /// session's media cache under `id`.
     var media: ChatMedia?
+    /// The agent's tool calls in a row of its turn, as the Mac's chat shows
+    /// them (`agent_work`). Such a row is a status row.
+    var tools: [WorkStep]?
+    /// The Mac chat row this one mirrors: a row of tool calls or a compaction.
+    var macRowId: String?
 }
 
 /// The part of a `media` frame the chat keeps (RR-588).
@@ -50,6 +55,8 @@ struct ChatMedia: Codable, Equatable {
     var durationMs: Int?
     /// RR-617: a snippet's language, such as `bash`.
     var language: String?
+    /// RR-642: what a command printed, as the chat's parts.
+    var report: CommandReport?
 
     init(_ header: Media) {
         id = header.mediaId
@@ -59,6 +66,7 @@ struct ChatMedia: Codable, Equatable {
         height = header.height
         durationMs = header.durationMs
         language = header.language
+        report = header.report
     }
 
     /// Width over height, 4:3 when the Mac did not say.

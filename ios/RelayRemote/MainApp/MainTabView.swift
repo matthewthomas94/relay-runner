@@ -104,6 +104,10 @@ struct MainTabView: View {
         .disabled(model.isTicketOpen)
         .accessibilityHidden(model.isTicketOpen)
         .overlay { TicketModalView(model: model, sample: ticketSample) }
+        // A slash command's menu, as a sheet over the chat and the tab bar.
+        .overlayPreferenceValue(CommandMenuSheetKey.self) { menu in
+            CommandMenuSheetHost(presentation: selection == .agents && !model.isTicketOpen ? menu : nil)
+        }
         // Banners float over the modal and its scrim, so they are drawn here, last.
         .overlayPreferenceValue(FloatingBannerKey.self) { banner in
             Color.clear.ignoresSafeArea().relayBanner(banner)

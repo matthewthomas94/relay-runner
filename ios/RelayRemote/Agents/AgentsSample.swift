@@ -24,6 +24,16 @@ enum AgentsSample: String, CaseIterable {
     case cardQuestion = "card-question"
     case cardPicker = "card-picker"
     case cardPanel = "card-panel"
+    /// Slash command menus as sheets: `/effort`, `/mcp`, a server in it, `/status`.
+    case cardEffort = "card-effort"
+    case cardMCP = "card-mcp"
+    case cardMCPServer = "card-mcp-server"
+    case cardStatus = "card-status"
+    /// The Mac chat's work on the phone: a turn's tool calls, the working
+    /// row, the to-do list, context and the 5-hour limit; `report` adds a
+    /// command's output drawn as its parts.
+    case work
+    case report
 
     @MainActor
     var state: AgentsScreenState {
@@ -69,9 +79,24 @@ enum AgentsSample: String, CaseIterable {
                             date: at(9, 42), seq: 15),
             ]
         }
-        agents.setSample(activities: ["puck": .off, "isabella": .off, "george": .ready, "sky": .working],
+        if self == .work {
+            george.append(ChatMessage(role: .status, text: "", date: at(9, 36), tools: Self.sampleSteps,
+                                      macRowId: "row-1"))
+        }
+        if self == .report {
+            george = [
+                ChatMessage(role: .user, text: "/context", date: at(9, 40)),
+                ChatMessage(role: .media, text: "/context", date: at(9, 40),
+                            media: ChatMedia(Media(seq: 2, mediaId: "sample-report", agent: "george", kind: .snippet,
+                                                   mime: "text/plain; charset=utf-8", filename: "snippet.txt",
+                                                   byteSize: 10, sha256: String(repeating: "0", count: 64),
+                                                   caption: "/context", report: Self.sampleReport))),
+            ]
+        }
+        agents.setSample(activities: ["puck": .off, "isabella": .off, "george": self == .work ? .working : .ready,
+                                      "sky": .working],
                          marked: [], reachability: self == .unreachable ? .unreachable : .reachable,
-                         chats: ["george": george])
+                         chats: ["george": george], work: self == .work ? ["george": Self.sampleWork] : [:])
         return agents
     }
 
@@ -84,10 +109,41 @@ enum AgentsSample: String, CaseIterable {
             voice.transcript = "Could you add a dark mode preview to the trail card as well"
         case .playing: voice.playingSeq = 13
         case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard, .commandMenu,
-             .cardApproval, .cardQuestion, .cardPicker, .cardPanel: break
+             .cardApproval, .cardQuestion, .cardPicker, .cardPanel, .cardEffort, .cardMCP, .cardMCPServer,
+             .cardStatus, .work, .report: break
         }
         return voice
     }
+
+    // MARK: Work
+
+    static let sampleSteps = [
+        WorkStep(id: "1", verb: "Read", target: "Sources/TrailList/TrailRow.swift", state: .done),
+        WorkStep(id: "2", verb: "Edited", target: "Sources/TrailList/TrailRow.swift", state: .done,
+                 diff: [ChatDiffLine(kind: .removed, text: "Text(trail.distance)"),
+                        ChatDiffLine(kind: .added, text: "Text(\"\\(trail.distance) · \\(trail.climb)\")")],
+                 added: 1, removed: 1),
+        WorkStep(id: "3", verb: "Ran", target: "swift test --filter TrailListTests", state: .running),
+    ]
+
+    static var sampleWork: AgentWork {
+        AgentWork(agent: "george", rowId: "row-1", steps: sampleSteps, working: true,
+                  since: Date().addingTimeInterval(-72).timeIntervalSince1970, activity: "running a command",
+                  todos: [WorkTodo(text: "Show distance and climb on one line", status: .completed),
+                          WorkTodo(text: "Running the trail list tests", status: .inProgress),
+                          WorkTodo(text: "Check the map and trip summary", status: .pending)],
+                  contextTokens: 137_000, contextWindow: 500_000, fiveHourUsed: 42)
+    }
+
+    static let sampleReport = CommandReport(parts: [
+        .meter(CommandReport.Meter(title: "Opus 5.5", value: "137k / 500k tokens", detail: "claude-opus-5-5",
+                                   used: 27)),
+        .table(title: "Estimated usage by category", header: ["Category", "Tokens", "Share"],
+               rows: [["System prompt", "4.1k", "0.8%"], ["System tools", "18.2k", "3.6%"],
+                      ["MCP tools", "41.7k", "8.3%"], ["Messages", "72.9k", "14.6%"],
+                      ["Free space", "363k", "72.6%"]]),
+        .list(title: "MCP tools", groups: [CommandReport.Group(items: ["relay-app", "relay-orchestrator"])]),
+    ])
 
     // MARK: RR-617 snippet and link card
 
@@ -180,7 +236,8 @@ enum AgentsSample: String, CaseIterable {
                               highlighted: 0,
                               field: PromptCardField(label: "Something else", placeholder: "Type your own answer",
                                                      action: "other"),
-                              actions: [PromptCardAction(id: "chat", title: "Chat about this instead")])
+                              actions: [PromptCardAction(id: "chat", title: "Chat about this instead"),
+                                        PromptCardAction(id: "cancel", title: "Skip")])
         case .cardPicker:
             return PromptCard(agent: "george", cardId: "sample", kind: .picker, title: "Trust this folder?",
                               subtitle: "~/dev/trail-journal",
@@ -203,7 +260,60 @@ enum AgentsSample: String, CaseIterable {
                               ],
                               actions: [PromptCardAction(id: "key.0", title: "Use this session only"),
                                         PromptCardAction(id: "key.1", title: "Save", primary: true),
-                                        PromptCardAction(id: "key.2", title: "Cancel")])
+                                        PromptCardAction(id: "key.2", title: "Cancel", role: "dismiss")])
+        case .cardEffort:
+            return PromptCard(agent: "george", cardId: "sample", kind: .panel, title: "Effort",
+                              subtitle: "How hard Opus 5.5 thinks before it answers.",
+                              rows: [], chooser: PromptCardChooser(options: ["low", "medium", "high", "xhigh", "max"],
+                                                                   selected: 1, captions: ["Faster", "Smarter"]),
+                              blocks: [PromptCardBlock(type: "chooser"),
+                                       PromptCardBlock(type: "text", text: "Ultracode is off", muted: true)],
+                              actions: [PromptCardAction(id: "key.0", title: "This session only"),
+                                        PromptCardAction(id: "key.1", title: "Save", primary: true),
+                                        PromptCardAction(id: "key.2", title: "Cancel", role: "dismiss")])
+        case .cardMCP:
+            let rows = [PromptCardRow(label: "relay-orchestrator", detail: "24 tools", mark: "✔"),
+                        PromptCardRow(label: "relay-app", detail: "18 tools", mark: "✔"),
+                        PromptCardRow(label: "kicad", detail: "Off", mark: "◯"),
+                        PromptCardRow(label: "Gmail", detail: "Needs sign-in", mark: "⚠"),
+                        PromptCardRow(label: "Google Calendar", detail: "9 tools", mark: "✔"),
+                        PromptCardRow(label: "figma-remote", detail: "41 tools", mark: "✔"),
+                        PromptCardRow(label: "swift-lsp", detail: "Failed", mark: "✘")]
+            return PromptCard(agent: "george", cardId: "sample", kind: .panel, title: "Manage MCP servers",
+                              subtitle: "7 servers", rows: rows, highlighted: 0,
+                              blocks: [PromptCardBlock(type: "heading", text: "User MCPs")]
+                                + (0...2).map { PromptCardBlock(type: "row", index: $0) }
+                                + [PromptCardBlock(type: "heading", text: "claude.ai")]
+                                + (3...4).map { PromptCardBlock(type: "row", index: $0) }
+                                + [PromptCardBlock(type: "heading", text: "Plugin MCPs")]
+                                + (5...6).map { PromptCardBlock(type: "row", index: $0) },
+                              actions: [PromptCardAction(id: "key.0", title: "Esc", role: "dismiss")])
+        case .cardMCPServer:
+            return PromptCard(agent: "george", cardId: "sample", kind: .panel, title: "relay-orchestrator",
+                              subtitle: "User MCP",
+                              rows: [PromptCardRow(label: "View tools", detail: "24"), PromptCardRow(label: "Reconnect"),
+                                     PromptCardRow(label: "Disable in this project"), PromptCardRow(label: "Back")],
+                              highlighted: 0,
+                              blocks: [PromptCardBlock(type: "text", text: "Status:   ✔ connected"),
+                                       PromptCardBlock(type: "text", text: "Command:   relay-orchestrator-mcp"),
+                                       PromptCardBlock(type: "text", text: "Config:   ~/.claude.json"),
+                                       PromptCardBlock(type: "text", text: "Capabilities:   tools · resources"),
+                                       PromptCardBlock(type: "rule")]
+                                + (0...3).map { PromptCardBlock(type: "row", index: $0) },
+                              actions: [PromptCardAction(id: "key.0", title: "Back", role: "dismiss")])
+        case .cardStatus:
+            return PromptCard(agent: "george", cardId: "sample", kind: .panel, title: "Status",
+                              tabs: [PromptCardTab(title: "Status"), PromptCardTab(title: "Config"),
+                                     PromptCardTab(title: "Usage"), PromptCardTab(title: "Stats")],
+                              activeTab: 0, tabsSelectable: true, rows: [],
+                              blocks: [PromptCardBlock(type: "text", text: "Version:   2.1.353"),
+                                       PromptCardBlock(type: "text", text: "Session:   trail-journal"),
+                                       PromptCardBlock(type: "text", text: "Model:   Opus 5.5"),
+                                       PromptCardBlock(type: "text", text: "cwd:   ~/dev/trail-journal"),
+                                       PromptCardBlock(type: "text", text: "Login:   Claude Max"),
+                                       PromptCardBlock(type: "heading", text: "System diagnostics"),
+                                       PromptCardBlock(type: "text", text: "⚠ 2 MCP servers need attention", muted: true)],
+                              actions: [PromptCardAction(id: "key.0", title: "Esc", role: "dismiss")])
         default:
             return nil
         }

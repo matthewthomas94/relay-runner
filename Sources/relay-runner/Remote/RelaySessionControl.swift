@@ -337,6 +337,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let commandCatalog: (@Sendable (String) async -> [CommandEntry])?
     /// RR-644: the agents' chat cards, shown on every phone and answered from it.
     private let promptCards: AgentPromptRemotePublisher?
+    private let agentWork: AgentWorkRemotePublisher?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -359,7 +360,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
          media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
          commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
-         promptCards: AgentPromptRemotePublisher? = nil, path: String = defaultSocketPath,
+         promptCards: AgentPromptRemotePublisher? = nil, agentWork: AgentWorkRemotePublisher? = nil,
+         path: String = defaultSocketPath,
          bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
         self.commands = commands
@@ -368,6 +370,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         self.linkPreviews = linkPreviews
         self.commandCatalog = commandCatalog
         self.promptCards = promptCards
+        self.agentWork = agentWork
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -390,6 +393,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         }
         media?.offer = { [weak self] header in self?.offer(header) ?? 0 }
         promptCards?.broadcast = { [weak self] frame in self?.broadcast(frame) }
+        agentWork?.broadcast = { [weak self] frame in self?.broadcast(frame) }
     }
 
     /// RR-563: true while a phone connected here has Remote mode on. A
@@ -566,6 +570,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         guard client.deviceID != nil else { return }
         // RR-644: the cards waiting for an answer now.
         if let promptCards { write(promptCards.currentLines, to: client) }
+        if let agentWork { write(agentWork.currentLines, to: client) }
         guard let media else { return }
         let lines = media.outbox.pending().compactMap { try? FrameCodec.encode(.media($0)) }
         write(lines, to: client)

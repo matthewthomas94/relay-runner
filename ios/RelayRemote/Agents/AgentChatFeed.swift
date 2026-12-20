@@ -16,6 +16,9 @@ struct AgentChatFeed: View {
     /// the chat, and how its answers go to the Mac.
     var promptCard: PromptCardModel?
     var answerPrompt: (PromptAnswer) -> Bool = { _ in false }
+    /// The agent's work as the Mac's chat shows it: while it works, the
+    /// working row sits under the newest message, as on the Mac.
+    var work: AgentWork?
     /// RR-561: how many of the oldest messages are not laid out yet. A long
     /// chat's 200 rows take about 300 ms to lay out, and switching to its
     /// agent, coming back to the Agents tab and the launch all waited for
@@ -51,13 +54,15 @@ struct AgentChatFeed: View {
     static let page = 20
 
     init(name: String, messages: [ChatMessage], speakingSeq: Int? = nil, waitingSeq: Int? = nil,
-         promptCard: PromptCardModel? = nil, answerPrompt: @escaping (PromptAnswer) -> Bool = { _ in false }) {
+         promptCard: PromptCardModel? = nil, answerPrompt: @escaping (PromptAnswer) -> Bool = { _ in false },
+         work: AgentWork? = nil) {
         self.name = name
         self.messages = messages
         self.speakingSeq = speakingSeq
         self.waitingSeq = waitingSeq
         self.promptCard = promptCard
         self.answerPrompt = answerPrompt
+        self.work = work
         _held = State(initialValue: max(0, messages.count - Self.page))
     }
 
@@ -118,6 +123,10 @@ struct AgentChatFeed: View {
                                 .combined(with: .offset(y: 32)),
                             removal: .modifier(active: RelayHiddenModifier(hidden: 1),
                                                identity: RelayHiddenModifier(hidden: 0))))
+                } else if let work, work.working {
+                    // The agent waits on the person when a card shows, so the card replaces it.
+                    WorkingRow(name: name, work: work)
+                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, RelayMetrics.screenMargin)
@@ -130,6 +139,7 @@ struct AgentChatFeed: View {
             .animation(Self.entrance(scenePhase), value: Self.entranceKey(messages))
             .animation(RelayMotion.enter, value: speakingSeq)
             .animation(Self.entrance(scenePhase), value: promptCard != nil)
+            .animation(RelayMotion.enter, value: work?.working == true)
         }
         .scrollIndicators(.hidden)
         .defaultScrollAnchor(.bottom)
@@ -304,20 +314,32 @@ struct AgentChatFeed: View {
         case .media:
             // RR-588: an image, GIF or video the agent sent, its caption under it.
             // RR-617: a snippet to copy, its title above it.
-            if let media = message.media, media.kind == .snippet {
+            if let media = message.media, media.kind == .snippet, let report = media.report {
+                // RR-642: what a command printed, drawn as its parts.
+                CommandReportBubble(report: report, title: message.text, meta: "\(name) · \(Self.time(message.date))")
+            } else if let media = message.media, media.kind == .snippet {
                 SnippetBubble(media: media, title: message.text, meta: "\(name) · \(Self.time(message.date))")
             } else if let media = message.media {
                 MediaBubble(media: media, caption: message.text, meta: "\(name) · \(Self.time(message.date))")
             }
         case .status:
-            HStack(spacing: 10) {
-                LucideImage(.ticket, size: 18)
-                Text(message.text).relayTextStyle(.caption)
+            if let tools = message.tools {
+                WorkToolRow(steps: tools)
+            } else {
+                statusRow(message)
             }
-            .foregroundStyle(RelayColor.neutral7)
-            .padding(.leading, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// A compaction mirrored from the Mac's chat, or a ticket the agent made.
+    private func statusRow(_ message: ChatMessage) -> some View {
+        HStack(spacing: 10) {
+            LucideImage(message.macRowId != nil ? .refreshCw : .ticket, size: 18)
+            Text(message.text).relayTextStyle(.caption)
+        }
+        .foregroundStyle(RelayColor.neutral7)
+        .padding(.leading, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func meta(_ text: String) -> some View {

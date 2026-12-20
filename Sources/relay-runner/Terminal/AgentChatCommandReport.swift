@@ -1,46 +1,15 @@
 import Foundation
+import RelayRemoteProtocol
 
 /// RR-642: what a command that only prints (Claude Code's `/context`,
 /// `/cost`, `/stats` and changelog, its `/copy` and `/export` confirmations,
 /// Codex's `/status` and `/diff`) printed, as parts the chat draws with its
 /// own bars, tables and Markdown instead of a copy of the terminal. Output it
 /// does not recognise keeps its fixed-width block.
-struct AgentChatCommandReport: Codable, Equatable {
-    enum Part: Codable, Equatable {
-        /// A share used, drawn as a bar.
-        case meter(Meter)
-        /// Name and value pairs, under an optional title.
-        case fields(title: String?, fields: [Field])
-        case table(title: String?, header: [String], rows: [[String]])
-        /// Text the chat lays out as Markdown.
-        case markdown(String)
-        /// A long list, folded behind its title until opened.
-        case list(title: String, groups: [Group])
-        /// Text that is a picture, such as a heatmap, kept fixed-width.
-        case picture(String)
-        case diff([AgentChatDiffLine])
-    }
+/// The parts travel to the phone too, in a snippet's `media` header.
+typealias AgentChatCommandReport = CommandReport
 
-    struct Meter: Codable, Equatable {
-        var title: String
-        /// The figure as printed: "49.9k / 500k tokens", "55% left".
-        var value: String
-        var detail: String?
-        /// The share used, 0…100, which the bar fills.
-        var used: Double
-    }
-
-    struct Field: Codable, Equatable {
-        var name: String
-        var value: String
-    }
-
-    struct Group: Codable, Equatable {
-        var name: String?
-        var items: [String]
-    }
-
-    var parts: [Part]
+extension CommandReport {
 
     /// The report for a command's printed text; nil when it is none the chat knows.
     static func parse(_ text: String) -> AgentChatCommandReport? {
