@@ -55,9 +55,9 @@ final class AgentOrbBehaviourTests: XCTestCase {
         var behaviour = AgentOrbBehaviour(state: .working, seed: 3, now: 0)
         behaviour.advance(to: 0)
         behaviour.hold(.command, now: 0)
-        run(&behaviour, from: 0, to: 3.8)
-        XCTAssertGreaterThan(behaviour.pose.yaw, 0.5, "turned toward the terminal")
-        run(&behaviour, from: 3.8, to: 6)
+        run(&behaviour, from: 0, to: 2.6)
+        XCTAssertGreaterThan(abs(behaviour.pose.yaw), 0.5, "turned toward the terminal")
+        run(&behaviour, from: 2.6, to: 6)
         XCTAssertEqual(behaviour.activeMoment, .command, "held well past its nominal 3.2 s")
         behaviour.hold(nil, now: 6)
         run(&behaviour, from: 6, to: 6 + AgentOrbMoment.easeOut - 0.02)
@@ -91,12 +91,35 @@ final class AgentOrbBehaviourTests: XCTestCase {
         run(&behaviour, from: 0, to: 30) { time, pose in yaws.append((time, pose.yaw)) }
         XCTAssertEqual(behaviour.activeMoment, .command)
         let start = AgentOrbBehaviour.interludeStart, period = AgentOrbBehaviour.interludePeriod
+        var sides: [Double] = []
         for cycle in 0..<3 {
             let away = start + Double(cycle) * period
             let window = yaws.filter { $0.0 > away && $0.0 < away + AgentOrbBehaviour.interludeLength }
-            XCTAssertLessThan(window.map { $0.1 }.min() ?? 1, 0.5, "looks away in interlude \(cycle)")
+            XCTAssertLessThan(window.map { abs($0.1) }.min() ?? 1, 0.5, "looks away in interlude \(cycle)")
             let back = yaws.filter { $0.0 > away + period - 1 && $0.0 < away + period - 0.1 }
-            XCTAssertGreaterThan(back.map { $0.1 }.min() ?? 0, 0.6, "back on the terminal after interlude \(cycle)")
+            XCTAssertGreaterThan(back.map { abs($0.1) }.min() ?? 0, 0.6, "back on the terminal after interlude \(cycle)")
+            sides.append(back.first.map { $0.1 < 0 ? -1 : 1 } ?? 0)
+        }
+        XCTAssertEqual(sides, [sides[0], -sides[0], sides[0]], "turns to the other side after each look away")
+    }
+
+    /// Tools turn either way, never the same side more than twice running
+    /// (user, 2026-12-20: it looked to the right far too much).
+    func testToolsTurnToEitherSide() {
+        var behaviour = AgentOrbBehaviour(state: .working, seed: 11, now: 0)
+        behaviour.advance(to: 0)
+        var sides: [Double] = []
+        for i in 0..<24 {
+            let start = Double(i) * 3
+            behaviour.hold(.command, now: start)
+            run(&behaviour, from: start, to: start + 1.6)
+            sides.append(behaviour.pose.yaw < 0 ? -1 : 1)
+            behaviour.hold(nil, now: start + 1.6)
+            run(&behaviour, from: start + 1.6, to: start + 3)
+        }
+        XCTAssertTrue(sides.contains(1) && sides.contains(-1), "\(sides)")
+        for i in 2..<sides.count {
+            XCTAssertFalse(sides[i] == sides[i - 1] && sides[i] == sides[i - 2], "three in a row at \(i): \(sides)")
         }
     }
 

@@ -54,6 +54,22 @@ struct AgentPromptCardView: View {
                         .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
                 }
             }
+            .modifier(AgentPromptCardChrome())
+            Text(card.prompt.panel == nil ? "\(agentName) · waiting for your answer"
+                 : "\(agentName) · \(card.panelTitle ?? card.prompt.panel?.title ?? "panel") is open in the terminal")
+                .font(AppTypography.font(.caption, size: 12))
+                .foregroundStyle(AgentPromptCardStyle.muted)
+        }
+        .padding(.trailing, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The card's padding, fill and edge.
+private struct AgentPromptCardChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
             .background(
@@ -62,8 +78,29 @@ struct AgentPromptCardView: View {
                     .overlay(RoundedRectangle(cornerRadius: AgentPromptCardStyle.cornerRadius, style: .continuous)
                         .strokeBorder(AgentPromptCardStyle.stroke, lineWidth: 1))
             )
-            Text(card.prompt.panel == nil ? "\(agentName) · waiting for your answer"
-                 : "\(agentName) · \(card.panelTitle ?? card.prompt.panel?.title ?? "panel") is open in the terminal")
+    }
+}
+
+/// `/work-style`'s menu: the app's own list, drawn as the provider's picker
+/// cards are (user, 2026-12-20).
+struct AgentWorkStyleMenuView: View {
+    let menu: AgentPickerPrompt
+    let agentName: String
+    let choose: (Int) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AgentPickerCard(picker: menu, isSending: false, notice: nil) { action in
+                switch action {
+                case .choose(let position): choose(position)
+                case .cancel: close()
+                default: break
+                }
+            }
+            .frame(maxWidth: AgentPromptCardStyle.maxWidth, alignment: .leading)
+            .modifier(AgentPromptCardChrome())
+            Text("\(agentName) · Saved in Settings")
                 .font(AppTypography.font(.caption, size: 12))
                 .foregroundStyle(AgentPromptCardStyle.muted)
         }

@@ -40,6 +40,8 @@ struct AgentsScreen: View {
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
+    /// `/work-style`'s menu while it is open, by its card id.
+    @State private var workStyleMenu: String?
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.openURL) private var openURL
     @Environment(\.commandSource) private var commandSource
@@ -85,7 +87,10 @@ struct AgentsScreen: View {
                     .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 }
             }
-            .onChange(of: state.selected) { _, new in shownAgent = new }
+            .onChange(of: state.selected) { _, new in
+                shownAgent = new
+                workStyleMenu = nil
+            }
             .animation(RelayMotion.enter, value: state.notRunning)
             .animation(RelayMotion.enter, value: state.selected)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -127,8 +132,10 @@ struct AgentsScreen: View {
     private var card: PromptCardModel? { state.notRunning ? nil : promptCardSource.card(state.selected) }
     private var chatCard: PromptCardModel? { card?.isMenu == true ? nil : card }
     private var menu: CommandMenuPresentation? {
-        guard let card, card.isMenu else { return nil }
-        return CommandMenuPresentation(model: card, answer: promptCardSource.answer)
+        if let card, card.isMenu { return CommandMenuPresentation(model: card, answer: promptCardSource.answer) }
+        guard let id = workStyleMenu, let style = state.workStyle, !state.notRunning else { return nil }
+        return WorkStyleCommand.presentation(id: id, agent: state.selected, agentName: state.name, current: style,
+                                             choose: actions.setWorkStyle, close: { workStyleMenu = nil })
     }
 
     /// Under `MainTabView` the menu sheet is handed to the tab view, so it
@@ -324,6 +331,16 @@ struct AgentsScreen: View {
     }
 
     private func send() {
+        // `/work-style` is answered on the phone, never sent to the agent.
+        if attachments.isEmpty, state.workStyle != nil, let request = WorkStyleCommand(draft) {
+            switch request {
+            case .menu: workStyleMenu = "work-style-\(UUID().uuidString)"
+            case .set(let style): actions.setWorkStyle(style)
+            }
+            draft = ""
+            dismissKeyboard()
+            return
+        }
         let files = attachments.compactMap { attachment in
             attachment.path.map { SentFile(name: attachment.name, path: $0) }
         }

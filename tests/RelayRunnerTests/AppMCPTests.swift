@@ -52,7 +52,7 @@ final class AppMCPTests: XCTestCase {
         XCTAssertEqual(tools.compactMap { $0["name"] as? String }, [
             "app_status", "check_for_update", "close_workspace", "end_session", "export_diagnostics",
             "get_relay_instructions", "get_settings", "install_update", "keep_awake", "list_projects",
-            "navigate", "notetaker", "relay_remote_approve", "relay_remote_begin_pairing", "relay_remote_deny",
+            "navigate", "notetaker", "open_in_browser", "relay_remote_approve", "relay_remote_begin_pairing", "relay_remote_deny",
             "relay_remote_devices", "relay_remote_pending_approval", "relay_remote_send_media", "relay_remote_unpair",
             "select_project", "send_snippet",
             "set_settings", "set_working_on", "start_session", "stop_agent", "switch_agent",

@@ -5286,6 +5286,9 @@ final class AppState {
         let promptCards = AgentPromptRemotePublisher()
         promptCards.chat = agentChat
         agentChat.onPromptCardChange = { [weak promptCards] agent, card in promptCards?.update(card, for: agent) }
+        // `/work-style` in the chat reads and saves the agent's Settings card.
+        agentChat.currentWorkStyle = { [weak self] agent in self?.config.agents[agent].workStyle ?? .auto }
+        agentChat.changeWorkStyle = { [weak self] style, agent in self?.setWorkStyle(style, for: agent) }
         // Each agent's tool calls, working row, to-do list, context and 5-hour limit on the phone.
         let agentWork = AgentWorkRemotePublisher()
         agentWork.chat = agentChat

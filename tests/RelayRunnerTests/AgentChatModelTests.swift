@@ -93,6 +93,58 @@ final class AgentChatModelTests: XCTestCase {
         XCTAssertEqual(reader.read(path).count, 1)
     }
 
+    // MARK: Work style
+
+    /// `/work-style` is the app's own menu: it never reaches the provider,
+    /// and a pick saves the agent's Settings style (user, 2026-12-20).
+    func testWorkStyleOpensTheAppsMenuAndSavesThePick() {
+        XCTAssertEqual(AgentChatWorkStyleCommand("/work-style"), .menu)
+        XCTAssertEqual(AgentChatWorkStyleCommand("  /work-style  "), .menu)
+        XCTAssertEqual(AgentChatWorkStyleCommand("/work-style Direct"), .set(.direct))
+        XCTAssertEqual(AgentChatWorkStyleCommand("/work-style fast"), .menu)
+        XCTAssertNil(AgentChatWorkStyleCommand("/work-style direct please now"))
+        XCTAssertNil(AgentChatWorkStyleCommand("/model"))
+        XCTAssertNil(AgentChatWorkStyleCommand("change my /work-style"))
+
+        let link = FakeLink()
+        let model = model(link)
+        var style = ProjectWorkStyle.direct
+        var saved: [(ProjectWorkStyle, SessionAgent)] = []
+        model.currentWorkStyle = { _ in style }
+        model.changeWorkStyle = { next, agent in saved.append((next, agent)); style = next }
+
+        model.drafts[.sky] = "/work-style"
+        XCTAssertTrue(model.send(to: .sky))
+        XCTAssertTrue(link.sent.isEmpty, "the provider never sees it")
+        XCTAssertEqual(model.drafts[.sky], "")
+        let menu = try? XCTUnwrap(model.workStyleMenus[.sky])
+        XCTAssertEqual(menu?.options.map(\.label), ["Auto", "Direct", "Orchestrated"])
+        XCTAssertEqual(menu?.options.map(\.current), [false, true, false])
+        XCTAssertEqual(menu?.highlighted, 2)
+        XCTAssertNil(model.workStyleMenus[.puck], "each agent has its own")
+
+        model.moveWorkStyleHighlight(by: 1, for: .sky)
+        XCTAssertEqual(model.workStyleMenus[.sky]?.highlighted, 3)
+        model.moveWorkStyleHighlight(by: 1, for: .sky)
+        XCTAssertEqual(model.workStyleMenus[.sky]?.highlighted, 1, "wraps around")
+        model.chooseWorkStyle(3, for: .sky)
+        XCTAssertNil(model.workStyleMenus[.sky])
+        XCTAssertEqual(saved.map(\.0), [.orchestrated])
+        XCTAssertEqual(saved.map(\.1), [.sky])
+        XCTAssertEqual(model.messages(.sky).last?.text, "Work style · Orchestrated")
+
+        // With a style, it is set straight away; any other message closes the menu.
+        model.drafts[.sky] = "/work-style auto"
+        XCTAssertTrue(model.send(to: .sky))
+        XCTAssertEqual(saved.last?.0, .auto)
+        XCTAssertNil(model.workStyleMenus[.sky])
+        model.openWorkStyleMenu(for: .sky)
+        model.drafts[.sky] = "carry on"
+        XCTAssertTrue(model.send(to: .sky))
+        XCTAssertNil(model.workStyleMenus[.sky])
+        XCTAssertEqual(link.sent.count, 1)
+    }
+
     // MARK: Rows
 
     func testTheFullFinalMessageIsPreferredOverTheSpokenText() {
