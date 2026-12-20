@@ -757,7 +757,7 @@ final class AgentChatModel {
         // The provider's own input box on screen is a reading too: no prompt.
         let inputBoxShown = session.signals.promptOnScreen == true
         let changes = tracker.update(prompt, readable: session.screen != nil || inputBoxShown,
-                                     inputBoxShown: inputBoxShown)
+                                     inputBoxShown: inputBoxShown, now: now())
         promptTrackers[agent] = tracker
         for change in changes {
             switch change {
@@ -814,7 +814,7 @@ final class AgentChatModel {
         switch outcome {
         case .done where closes:
             promptCards[agent] = nil
-            promptTrackers[agent]?.reset()
+            promptTrackers[agent]?.reset(now: now())
             if let record = AgentPromptRecord.chatAnswer(action, on: prompt) {
                 apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
             }

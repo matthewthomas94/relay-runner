@@ -148,7 +148,10 @@ enum AgentPromptPlan {
                 steps.append(AgentPromptStep(keys: up, expect: .highlighted(other.number - 1)))
             }
             return steps + [AgentPromptStep(keys: left, expect: .tab(tab - 1))]
-        case .allow, .allowForSession, .deny, .cancel:
+        case .cancel:
+            // "Esc to cancel": the question closes unanswered (user, 2026-12-20).
+            return [AgentPromptStep(keys: [27], expect: .closed)]
+        case .allow, .allowForSession, .deny:
             return nil
         }
     }

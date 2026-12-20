@@ -31,21 +31,33 @@ struct AgentPromptTracker: Equatable {
     }
 
     static let missingLimit = 3
+    /// How long a closed prompt stays closed when the screen shows it again,
+    /// as a redraw can for a moment after it is answered: without this the
+    /// card came back and closed twice, leaving a second record.
+    static let reopenQuiet: TimeInterval = 30
 
     private(set) var open: AgentPrompt?
     private var candidate: AgentPrompt?
     private var missing = 0
+    private struct Closed: Equatable { let fingerprint: String; let at: Date }
+    private var closed: Closed?
 
     /// Whether a prompt is showing, or about to: the banner stays away.
     var isTracking: Bool { open != nil || candidate != nil }
 
     /// Takes one read: the prompt parsed from the screen, whether the screen
     /// could be read at all, and whether the provider's input box is back.
-    mutating func update(_ prompt: AgentPrompt?, readable: Bool, inputBoxShown: Bool) -> [Change] {
+    mutating func update(_ prompt: AgentPrompt?, readable: Bool, inputBoxShown: Bool,
+                         now: Date = Date()) -> [Change] {
         guard readable else { return [] }
         var changes: [Change] = []
         if let prompt {
             missing = 0
+            if open == nil, let closed, closed.fingerprint == prompt.fingerprint,
+               now.timeIntervalSince(closed.at) < Self.reopenQuiet {
+                candidate = nil
+                return changes
+            }
             if let current = open {
                 if current.fingerprint == prompt.fingerprint {
                     if current != prompt {
@@ -55,6 +67,7 @@ struct AgentPromptTracker: Equatable {
                     return changes
                 }
                 open = nil
+                closed = Closed(fingerprint: current.fingerprint, at: now)
                 changes.append(.closed(current))
             }
             if candidate?.fingerprint == prompt.fingerprint {
@@ -72,13 +85,15 @@ struct AgentPromptTracker: Equatable {
         if inputBoxShown || missing >= Self.missingLimit {
             open = nil
             missing = 0
+            closed = Closed(fingerprint: current.fingerprint, at: now)
             changes.append(.closed(current))
         }
         return changes
     }
 
     /// The chat answered the open prompt and saw it close.
-    mutating func reset() {
+    mutating func reset(now: Date = Date()) {
+        if let open { closed = Closed(fingerprint: open.fingerprint, at: now) }
         open = nil
         candidate = nil
         missing = 0
@@ -126,6 +141,8 @@ enum AgentPromptRecord {
             return ("Answered · \(ticked.isEmpty ? "nothing ticked" : ticked.joined(separator: ", "))", .answered)
         case .chat:
             return ("Chose to chat about it instead", .answered)
+        case .cancel:
+            return ("Skipped", .answered)
         default:
             return nil
         }

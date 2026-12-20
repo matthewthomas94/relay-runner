@@ -126,6 +126,7 @@ enum AgentPromptRemote {
                                          placeholder: "Type your own answer", action: "other")
         }
         if question.chat != nil { card.actions.append(PromptCardAction(id: "chat", title: "Chat about this instead")) }
+        card.actions.append(PromptCardAction(id: "cancel", title: "Skip"))
         if (question.currentTab ?? 0) > 0 { card.actions.append(PromptCardAction(id: "back", title: "Back")) }
         if question.multiSelect || question.tabs != nil {
             card.actions.append(PromptCardAction(id: "next", title: question.tabs == nil ? (question.actionRow ?? "Submit") : "Next",

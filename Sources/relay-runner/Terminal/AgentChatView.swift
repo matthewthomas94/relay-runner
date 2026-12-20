@@ -588,6 +588,12 @@ struct AgentChatPanel: View {
             model.drafts[agent] = text
             return true
         case .escape:
+            // Esc with the box empty skips a question card, as "Esc to cancel" does in the terminal.
+            if let card, card.prompt.question != nil, draft.isEmpty, !isDictating {
+                guard !card.isSending else { return true }
+                model.answerPrompt(.cancel, for: agent)
+                return true
+            }
             // Esc while dictating stops the dictation, in the box itself.
             guard isWorking, !isDictating, card == nil else { return false }
             model.stop(agent)

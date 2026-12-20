@@ -37,8 +37,33 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         typealias Tab = AgentBrowserTabLayout
         // The narrowest browser pane, from the divider to the panel's end.
         XCTAssertTrue(Tab.showsAddress(tabWidth: AgentPanelLayout.minPaneWidth + 1))
-        XCTAssertFalse(Tab.showsAddress(tabWidth: Tab.buttonsWidth + Tab.minAddressWidth))
-        XCTAssertTrue(Tab.showsAddress(tabWidth: Tab.buttonsWidth + Tab.spacing + Tab.minAddressWidth))
+        XCTAssertFalse(Tab.showsAddress(tabWidth: Tab.buttonsWidth() + Tab.minAddressWidth))
+        XCTAssertTrue(Tab.showsAddress(tabWidth: Tab.buttonsWidth() + Tab.spacing + Tab.minAddressWidth))
+        // The Browser | Terminal toggle ends the bar and takes its room first.
+        let toggle = Tab.toggleWidth
+        XCTAssertFalse(Tab.showsAddress(tabWidth: AgentPanelLayout.minPaneWidth + 1, toggleWidth: toggle),
+                       "At the narrowest pane the toggle keeps its place and the address goes")
+        XCTAssertTrue(Tab.showsAddress(tabWidth: 500, toggleWidth: toggle))
+        XCTAssertFalse(Tab.showsAddress(tabWidth: Tab.buttonsWidth() + Tab.minAddressWidth + 10, toggleWidth: toggle))
+        XCTAssertEqual(Tab.compactWidth(toggleWidth: toggle), toggle + 2 * Tab.padding)
+    }
+
+    /// The toggle puts the terminal on the right (user, 2026-12-20); an agent
+    /// waiting on its terminal keeps it there whatever the toggle says.
+    func testTheToggleChoosesTheRightPane() {
+        let wide: CGFloat = 1400
+        XCTAssertEqual(AgentPanelLayout.arrangement(live: true, terminalInsteadOfChat: false, terminalNeeded: false,
+                                                    terminalChosen: true, width: wide), .split(.terminal))
+        XCTAssertEqual(AgentPanelLayout.arrangement(live: true, terminalInsteadOfChat: false, terminalNeeded: false,
+                                                    terminalChosen: false, width: wide), .split(.browser))
+        XCTAssertEqual(AgentPanelLayout.arrangement(live: true, terminalInsteadOfChat: false, terminalNeeded: true,
+                                                    terminalChosen: false, width: wide), .split(.terminal))
+        let pane = AgentRightPane(.split(.terminal), dividerX: 900, terminalNeeded: true)
+        XCTAssertEqual(pane?.showsTerminal, true)
+        XCTAssertEqual(pane?.toggles, true)
+        XCTAssertEqual(AgentRightPane(.terminalBeside, dividerX: 900, terminalNeeded: false)?.toggles, false,
+                       "With the terminal in the chat's place the browser is the only right pane")
+        XCTAssertNil(AgentRightPane(.chatOnly, dividerX: 900, terminalNeeded: false))
     }
 
     // MARK: Shortcut

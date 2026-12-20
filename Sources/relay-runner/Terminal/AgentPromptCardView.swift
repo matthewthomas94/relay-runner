@@ -151,22 +151,35 @@ private struct AgentQuestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let tabs = question.tabs {
-                steps(tabs)
+                HStack(alignment: .top, spacing: 8) {
+                    steps(tabs)
+                    Spacer(minLength: 0)
+                    close
+                }
             } else if let header = question.header, !header.isEmpty {
-                Text(header)
-                    .font(AppTypography.font(.cardHeading, size: 12))
-                    .foregroundStyle(Color.white.opacity(0.75))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(AgentPromptCardStyle.chipFill))
+                HStack(alignment: .top, spacing: 8) {
+                    Text(header)
+                        .font(AppTypography.font(.cardHeading, size: 12))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(AgentPromptCardStyle.chipFill))
+                    Spacer(minLength: 0)
+                    close
+                }
             }
             if question.isSubmitStep {
                 submitStep
             } else {
-                Text(question.question)
-                    .font(AppTypography.font(.cardHeading, size: 16))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(question.question)
+                        .font(AppTypography.font(.cardHeading, size: 16))
+                        .foregroundStyle(ProgramBoardStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // With no header or tabs, the close button sits beside the question.
+                    if question.tabs == nil, (question.header ?? "").isEmpty { close }
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(question.options, id: \.number) { option in
                         optionRow(option)
@@ -177,6 +190,13 @@ private struct AgentQuestionCard: View {
             }
             if let notice { AgentPromptNotice(text: notice) }
         }
+    }
+
+    /// Top right: closes the question unanswered, as Esc does in the
+    /// terminal, so an unwanted question never holds the agent (user, 2026-12-20).
+    private var close: some View {
+        ProgramIconButton(icon: .x, help: "Skip this question", iconColor: AgentPromptCardStyle.muted,
+                          isEnabled: !isSending) { act(.cancel) }
     }
 
     /// "✓ Scope", "2 Pages", "3 Submit": the provider's tabs.

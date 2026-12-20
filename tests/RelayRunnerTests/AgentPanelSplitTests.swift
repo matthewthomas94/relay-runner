@@ -54,10 +54,11 @@ final class AgentPanelSplitTests: XCTestCase {
         let padding = AgentPanelLayout.terminalPadding(.split(.terminal), chatWidth: 940)
         let grid = EmbeddedTerminalHostNSView.terminalInset
         // The terminal's text starts 24 points past the divider and under the
-        // header, and its pane ends level with the divider's bottom.
+        // header, and runs low enough that the CLI's text box sits level
+        // with the chat's.
         XCTAssertEqual(padding.leading + grid.left, 940 + 1 + 24)
         XCTAssertEqual(padding.top + grid.top, 24 + 32)
-        XCTAssertEqual(padding.bottom + grid.bottom, 24)
+        XCTAssertEqual(padding.bottom + grid.bottom, AgentPanelLayout.terminalBottomInset)
         XCTAssertEqual(padding.trailing + grid.right, 24)
         // In the chat's place, the terminal keeps to the left column.
         let beside = AgentPanelLayout.terminalPadding(.terminalBeside, chatWidth: 940, panelWidth: 1496)

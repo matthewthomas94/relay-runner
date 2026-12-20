@@ -262,13 +262,18 @@ final class AgentChatLayoutTests: XCTestCase {
             throw XCTSkip("Set RELAY_CHAT_RENDER_DIR to export the split, Terminal view, narrow window and banner")
         }
         let wide: CGFloat = 1456
-        for (name, style, height) in [("split-claude", RelayPromptLayout.Style.claude, Self.panelHeight),
-                                      ("split-claude-short", .claude, CGFloat(520)),
-                                      ("split-codex", .codex, Self.panelHeight)] {
+        // The full screens show the CLI's text box level with the chat's (user, 2026-12-20).
+        for (name, style, height, lines, width) in [
+            ("split-claude", RelayPromptLayout.Style.claude, Self.panelHeight, 10, wide),
+            ("split-claude-full", .claude, Self.panelHeight, 80, wide),
+            ("split-claude-full-wide", .claude, Self.panelHeight, 80, Self.largestWidth),
+            ("split-claude-short", .claude, CGFloat(520), 10, wide),
+            ("split-codex", .codex, Self.panelHeight, 10, wide),
+        ] {
             let terminal = sampleTerminal(style)
-            let window = host(split(mode: .terminal, width: wide, height: height, model: sampleModel(), terminal: terminal),
-                              size: NSSize(width: wide + 24, height: height + 24))
-            feedSample(terminal, style: style)
+            let window = host(split(mode: .terminal, width: width, height: height, model: sampleModel(), terminal: terminal),
+                              size: NSSize(width: width + 24, height: height + 24))
+            feedSample(terminal, style: style, outputLines: lines)
             // The terminal comes to the right only while the agent waits on
             // it, so its own text box shows (user, 2026-12-15).
             XCTAssertEqual(terminal.hiddenInputRows, 0, name)
@@ -446,11 +451,11 @@ final class AgentChatLayoutTests: XCTestCase {
     }
 
     /// Fed once the window has sized the terminal, as a CLI redraws after a resize.
-    private func feedSample(_ terminal: RelayTerminalView, style: RelayPromptLayout.Style) {
+    private func feedSample(_ terminal: RelayTerminalView, style: RelayPromptLayout.Style, outputLines: Int = 10) {
         let grid = terminal.getTerminal()
         terminal.feed(text: style == .claude
-            ? AgentPanelSplitTests.claudeScreen(cols: grid.cols, outputLines: 10)
-            : AgentPanelSplitTests.codexScreen(rows: grid.rows, outputLines: 10))
+            ? AgentPanelSplitTests.claudeScreen(cols: grid.cols, outputLines: outputLines)
+            : AgentPanelSplitTests.codexScreen(rows: grid.rows, outputLines: outputLines))
         terminal.providerOutputDidArrive()
         settle(0.3)
         terminal.superview?.superview?.layoutSubtreeIfNeeded()

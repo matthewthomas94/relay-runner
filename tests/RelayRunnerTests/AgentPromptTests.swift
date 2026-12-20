@@ -260,6 +260,11 @@ final class AgentPromptTests: XCTestCase {
         XCTAssertNil(keys(.back, F.claudeSeveralQuestions))
         XCTAssertEqual(keys(.choose(1), F.claudeSeveralQuestionsSubmit), [Array("1".utf8)])
         XCTAssertNil(keys(.other("x"), F.claudeSeveralQuestionsSubmit))
+        // Skip is the footer's "Esc to cancel", on any question or tab.
+        XCTAssertEqual(keys(.cancel, F.claudeQuestion), [[27]])
+        XCTAssertEqual(keys(.cancel, F.claudeSeveralQuestionsSecond), [[27]])
+        XCTAssertEqual(keys(.cancel, F.claudeSeveralQuestionsSubmit), [[27]])
+        XCTAssertEqual(claude(F.claudeQuestion).flatMap { AgentPromptPlan.steps(.cancel, for: $0) }?.last?.expect, .closed)
     }
 
     // MARK: Responder
@@ -501,6 +506,43 @@ final class AgentPromptTests: XCTestCase {
         // The tracker does not record it a second time.
         chat.refresh([snapshot(F.claudeBashDenied, inputBox: true)])
         XCTAssertEqual(chat.messages(.puck).filter { $0.role == .status }.count, 1)
+    }
+
+    func testSkippingAQuestionClosesTheCardAndRecordsIt() {
+        let chat = model()
+        let terminal = FakeTerminal(.claude, F.claudeQuestion)
+        terminal.after = [F.claudeQuestionAnswered]
+        let clock = answering(chat, through: terminal)
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.answerPrompt(.cancel, for: .puck)
+        clock.drain()
+        XCTAssertEqual(terminal.sent, [[27]])
+        XCTAssertNil(chat.promptCards[.puck])
+        XCTAssertEqual(chat.messages(.puck).last?.text, "Skipped")
+    }
+
+    func testAClosedQuestionDoesNotComeBackFromALateRedraw() {
+        let chat = model()
+        var now = Date(timeIntervalSince1970: 0)
+        chat.now = { now }
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.refresh([snapshot(F.claudeQuestion)])
+        XCTAssertNotNil(chat.promptCards[.puck])
+        chat.refresh([snapshot(nil, inputBox: true)])
+        XCTAssertNil(chat.promptCards[.puck])
+        // The screen shows the same question again for a moment.
+        now = now.addingTimeInterval(10)
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.refresh([snapshot(nil, inputBox: true)])
+        XCTAssertNil(chat.promptCards[.puck])
+        XCTAssertEqual(chat.messages(.puck).filter { $0.role == .status }.count, 1, "One record, not two")
+        // Asked again later, it is a new question.
+        now = now.addingTimeInterval(AgentPromptTracker.reopenQuiet)
+        chat.refresh([snapshot(F.claudeQuestion)])
+        chat.refresh([snapshot(F.claudeQuestion)])
+        XCTAssertNotNil(chat.promptCards[.puck])
     }
 
     func testTheTextBoxDeniesThenSaysWhatToDoInstead() throws {
