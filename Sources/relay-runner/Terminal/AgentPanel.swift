@@ -158,6 +158,22 @@ private extension String {
 /// body, and a footer of key hints.
 struct AgentPanelReader {
     let screen: AgentPromptScreen
+    /// The panel is taller than the screen: Claude Code draws a "↓" at the
+    /// right edge and leaves its footer below (`/usage`, `/status` in a
+    /// narrow pane). `reading(_:)` takes the marks off and sets this.
+    var scrolls = false
+
+    /// The screen without the right-edge scroll marks, which are not text.
+    static func reading(_ screen: AgentPromptScreen) -> AgentPanelReader {
+        var clean = screen
+        var scrolls = false
+        clean.rows = screen.rows.map { row in
+            guard let range = row.range(of: #"\s{3,}[↓↑]$"#, options: .regularExpression) else { return row }
+            scrolls = true
+            return String(row[..<range.lowerBound])
+        }
+        return AgentPanelReader(screen: clean, scrolls: scrolls)
+    }
 
     private var rows: [String] { screen.rows }
 
@@ -169,8 +185,22 @@ struct AgentPanelReader {
         guard footerStart > top + 1 else { return nil }
         // A long footer wraps, each row but the last ending "·".
         while footerStart - 1 > top + 1, rows[footerStart - 1].trimmed.hasSuffix("·") { footerStart -= 1 }
-        let footer = rows[footerStart..<end].map(\.trimmed).joined(separator: " ")
-        guard let hints = Self.hints(footer),
+        // A narrow pane may break it anywhere, even inside a hint: "· esc to"
+        // over "cancel" (user, 2026-12-20: /model in a narrow pane showed as
+        // text). The footer is the most rows above the last that read as hints.
+        for start in stride(from: footerStart - 1, through: max(top + 2, end - 6), by: -1)
+        where Self.hints(rows[start..<end].map(\.trimmed).joined(separator: " ")) != nil {
+            footerStart = start
+        }
+        var hints = Self.hints(rows[footerStart..<end].map(\.trimmed).joined(separator: " "))
+        // A panel taller than the screen has its footer below it: the body
+        // runs to the bottom row, and Escape still closes it.
+        if hints == nil, Self.isEdge(rows[top]), end >= rows.count - 2,
+           scrolls || rows[end - 1].trimmed.range(of: #"^↓ \d+ more"#, options: .regularExpression) != nil {
+            footerStart = end
+            hints = []
+        }
+        guard let hints,
               let titleRow = ((top + 1)..<footerStart).first(where: { !rows[$0].trimmed.isEmpty }) else { return nil }
         let body = Array((titleRow + 1)..<footerStart)
         // An approval or a question is the prompt readers' to answer.
@@ -208,8 +238,12 @@ struct AgentPanelReader {
             blocks.removeFirst()
         }
         var actions = hints.compactMap(Self.action)
+        if scrolls {
+            actions.append(.init(title: "Scroll up", keys: AgentPromptPlan.up, role: .other))
+            actions.append(.init(title: "Scroll down", keys: AgentPromptPlan.down, role: .other))
+        }
         if !actions.contains(where: { $0.role == .dismiss || $0.keys == [27] }) {
-            actions.append(.init(title: "Esc", keys: [27], role: .dismiss))
+            actions.append(.init(title: hints.isEmpty ? "Close" : "Esc", keys: [27], role: .dismiss))
         }
         return AgentPanel(
             title: title, subtitle: subtitle, tabs: tabs, activeTab: activeTab, tabsFocused: tabsFocused,
@@ -250,7 +284,9 @@ struct AgentPanelReader {
             guard let to = part.range(of: " to ") else { return nil }
             let key = String(part[..<to.lowerBound])
             let verb = String(part[to.upperBound...]).trimmed
-            guard isNavigation(key) || keys(key) != nil, !verb.isEmpty else { return nil }
+            // A verb never names a key: "toggle ←/→ to adjust" is two hints run together.
+            guard isNavigation(key) || keys(key) != nil, !verb.isEmpty,
+                  !verb.contains(where: { "←→↑↓".contains($0) }) else { return nil }
             hints.append(.init(key: key, verb: verb))
         }
         return hints
@@ -434,6 +470,15 @@ private struct Builder {
             } else if let control = Self.inlineControl(text) {
                 controls.append(control)
                 blocks.append(.control(controls.count - 1))
+            } else if let control = Self.splitControl(text, after: blocks.last, row: row, rows: rows) {
+                // "Ultracode  off" over "tab to toggle": a narrow pane puts
+                // the key on a row of its own.
+                blocks.removeLast()
+                controls.append(control)
+                blocks.append(.control(controls.count - 1))
+            } else if let control = Self.steppedControl(text) {
+                controls.append(control)
+                blocks.append(.control(controls.count - 1))
             } else if reader.isBold(row) {
                 blocks.append(.heading(text))
             } else {
@@ -445,6 +490,18 @@ private struct Builder {
     /// A line of the list: a row, a heading over some rows, or a note under one.
     private mutating func listLine(_ row: Int, labelColumn: Int, highlight: Int?, lastRow: inout Int?) {
         let marked = reader.markerColumn(row) != nil
+        // A detail too long for the pane wraps onto its own row, well in from
+        // the labels: it carries on the row above (Claude Code's /model).
+        if !marked, let index = lastRow, rows[row].indentation() >= labelColumn + 4, !rows[row].hasColumnGap,
+           let detail = panelRows[index].detail,
+           let above = (0..<row).last(where: { rows[$0].hasColumnGap }),
+           Self.lastColumnStart(rows[above]) == rows[row].indentation() {
+            let previous = panelRows[index]
+            panelRows[index] = .init(label: previous.label, detail: detail + " " + rows[row].trimmed,
+                                     note: previous.note, mark: previous.mark, checked: previous.checked,
+                                     current: previous.current, disabled: previous.disabled)
+            return
+        }
         if !marked, reader.startsBold(row) {
             blocks.append(.heading(Self.joined(rows[row])))
             lastRow = nil
@@ -497,6 +554,17 @@ private struct Builder {
 
     /// "✔ figma-remote   60 tools", "[ ] Superpowers   Anthropic Directory",
     /// "3.  Fable 5.2 ✔   For your toughest challenges".
+    /// Where a row's last column starts: after its last run of two or more spaces.
+    static func lastColumnStart(_ line: String) -> Int? {
+        let characters = Array(line)
+        var index = characters.count - 1
+        while index >= 2 {
+            if characters[index] != " ", characters[index - 1] == " ", characters[index - 2] == " " { return index }
+            index -= 1
+        }
+        return nil
+    }
+
     static func row(_ line: String, from column: Int, disabled: Bool) -> AgentPanel.Row {
         var text = String(line.dropFirst(min(column, line.count))).trimmed
         var checked: Bool?
@@ -594,6 +662,26 @@ private struct Builder {
             control = .init(label: Self.joined(side).replacingOccurrences(of: " · ", with: " "), actions: [action])
         }
         return (.init(options: options.map(\.0), selected: selected, captions: captions), control)
+    }
+
+    /// A lone "tab to toggle" under the line it belongs to.
+    static func splitControl(_ text: String, after block: AgentPanel.Block?, row: Int,
+                             rows: [String]) -> AgentPanel.Control? {
+        guard case .text(let previous, _)? = block, row >= 1, rows[row - 1].trimmed == previous.trimmed,
+              let hint = AgentPanelReader.hints(text), hint.count == 1 else { return nil }
+        let label = previous.split(separator: " ").joined(separator: " ")
+        return inlineControl("\(label) \(text)")
+    }
+
+    /// "Speed: ‹ 1 line per notch ›  (auto)": a value stepped with ←/→,
+    /// drawn in place of a slider when the pane is narrow.
+    static func steppedControl(_ text: String) -> AgentPanel.Control? {
+        guard let open = text.firstIndex(of: "‹"), let close = text.firstIndex(of: "›"), open < close else { return nil }
+        let label = text.replacingOccurrences(of: "‹ ", with: "").replacingOccurrences(of: " ›", with: "")
+            .replacingOccurrences(of: "‹", with: "").replacingOccurrences(of: "›", with: "")
+            .split(separator: " ").joined(separator: " ")
+        return .init(label: label, actions: [.init(title: "←", keys: AgentPromptPlan.left, role: .other),
+                                             .init(title: "→", keys: AgentPromptPlan.right, role: .other)])
     }
 
     /// "◐ Medium effort (default) ←/→ to adjust": one line and its key.

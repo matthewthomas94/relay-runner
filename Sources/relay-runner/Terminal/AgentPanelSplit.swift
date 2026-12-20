@@ -51,18 +51,26 @@ enum AgentPanelLayout {
     static let inset: CGFloat = 24
     /// "Terminal · <agent> · live" and the gap under it.
     static let headerHeight: CGFloat = 32
+    /// The terminal's text on the right runs this close to the panel's
+    /// bottom, so the CLI's text box, above its one-row status line, sits
+    /// level with the chat's (user, 2026-12-20).
+    static let terminalBottomInset: CGFloat = 4
     static let dividerColor = Color.white.opacity(0.08)
     static let dividerHoverColor = Color.white.opacity(0.2)
     /// How wide the divider takes the pointer.
     static let dividerHitWidth: CGFloat = 9
 
+    /// The Browser | Terminal toggle at the browser bar's end (user,
+    /// 2026-12-20): true while the person has the terminal on the right.
+    static let terminalChosenKey = "agentPanelShowsTerminal"
+
     static func arrangement(live: Bool, terminalInsteadOfChat: Bool, terminalNeeded: Bool,
-                            width: CGFloat) -> Arrangement {
+                            terminalChosen: Bool = false, width: CGFloat) -> Arrangement {
         guard live else { return .terminalOnly }
         let room = width >= splitMinWidth
         if terminalInsteadOfChat { return room ? .terminalBeside : .terminalOnly }
         guard room else { return .chatOnly }
-        return .split(terminalNeeded ? .terminal : .browser)
+        return .split(terminalNeeded || terminalChosen ? .terminal : .browser)
     }
 
     /// The chat's width for a share of the panel, kept clear of both minimums.
@@ -90,7 +98,7 @@ enum AgentPanelLayout {
         return EdgeInsets(
             top: inset + headerHeight - grid.top,
             leading: chatWidth + 1 + inset - grid.left,
-            bottom: inset - grid.bottom,
+            bottom: terminalBottomInset - grid.bottom,
             trailing: inset - grid.right
         )
     }
@@ -114,6 +122,7 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     @ViewBuilder let terminal: (_ hidesInput: Bool) -> Terminal
     @ViewBuilder let browser: () -> Browser
     @AppStorage(AgentPanelLayout.fractionKey) private var fraction = Double(AgentPanelLayout.chatFraction)
+    @AppStorage(AgentPanelLayout.terminalChosenKey) private var terminalChosen = false
     @State private var dividerHovered = false
     @State private var dragging = false
     /// Where the divider is being dragged to. Only a guide line follows the
@@ -126,7 +135,8 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let arrangement = AgentPanelLayout.arrangement(live: live, terminalInsteadOfChat: terminalInsteadOfChat,
-                                                           terminalNeeded: terminalNeeded, width: width)
+                                                           terminalNeeded: terminalNeeded,
+                                                           terminalChosen: terminalChosen, width: width)
             let chatWidth = AgentPanelLayout.chatWidth(panelWidth: width, fraction: CGFloat(fraction))
             ZStack(alignment: .topLeading) {
                 // The terminal shows only where it is answered or used, so
@@ -170,7 +180,8 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
                     // The browser's tab in the strip lines up with the divider.
-                    .preference(key: AgentBrowserDividerX.self, value: arrangement.showsBrowser ? chatWidth : nil)
+                    .preference(key: AgentBrowserDividerX.self, value: AgentRightPane(arrangement, dividerX: chatWidth,
+                                                                                      terminalNeeded: terminalNeeded))
                 }
                 if let dragChatWidth {
                     Rectangle()

@@ -588,6 +588,12 @@ struct AgentChatPanel: View {
             model.drafts[agent] = text
             return true
         case .escape:
+            // Esc with the box empty skips a question card, as "Esc to cancel" does in the terminal.
+            if let card, card.prompt.question != nil, draft.isEmpty, !isDictating {
+                guard !card.isSending else { return true }
+                model.answerPrompt(.cancel, for: agent)
+                return true
+            }
             // Esc while dictating stops the dictation, in the box itself.
             guard isWorking, !isDictating, card == nil else { return false }
             model.stop(agent)
@@ -1104,13 +1110,13 @@ private struct AgentChatCommandRow: View {
                 Spacer(minLength: 0)
             }
             .frame(height: 18)
-            // The question card's option row; the highlighted one gets the
-            // brighter rim its panels give the focused row.
-            .modifier(AgentPromptOptionRow(verticalPadding: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(isSelected ? 0.5 : (isHovered ? 0.36 : 0)), lineWidth: 1)
-            )
+            // A plain row that fills when chosen or under the pointer, as the
+            // app's menus do, not an outline (user, 2026-12-20).
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.graphicalPress)
         .onHover { isHovered = $0 }
@@ -1119,6 +1125,11 @@ private struct AgentChatCommandRow: View {
         .accessibilityLabel(command.invocation)
         .accessibilityValue(command.detail)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var fill: Color {
+        if isSelected { return BoardDarkSurfaceStyle.cardActiveFill }
+        return isHovered ? BoardDarkSurfaceStyle.tabActionHoverFill : Color.clear
     }
 }
 

@@ -148,7 +148,10 @@ enum AgentPromptPlan {
                 steps.append(AgentPromptStep(keys: up, expect: .highlighted(other.number - 1)))
             }
             return steps + [AgentPromptStep(keys: left, expect: .tab(tab - 1))]
-        case .allow, .allowForSession, .deny, .cancel:
+        case .cancel:
+            // "Esc to cancel": the question closes unanswered (user, 2026-12-20).
+            return [AgentPromptStep(keys: [27], expect: .closed)]
+        case .allow, .allowForSession, .deny:
             return nil
         }
     }
@@ -220,6 +223,12 @@ protocol AgentPromptTerminal: AnyObject {
     /// Writes keys to the provider as the person's own presses; false when
     /// they cannot be written now.
     func sendPromptKeys(_ keys: [UInt8]) -> Bool
+    /// The chat closed a question with Escape, which ends the provider's turn.
+    func noteQuestionSkipped()
+}
+
+extension AgentPromptTerminal {
+    func noteQuestionSkipped() {}
 }
 
 /// RR-636: sends one answer's steps, reading the screen before each step so

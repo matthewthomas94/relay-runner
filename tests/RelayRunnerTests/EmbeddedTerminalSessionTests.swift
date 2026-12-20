@@ -2901,6 +2901,41 @@ final class RelayVoiceCommandDeliveryTests: XCTestCase {
         }
     }
 
+    /// User, 2026-12-20: a message sent while a question was open was pasted
+    /// into the question and left in the terminal's input unsent.
+    func testAMessageWaitsWhileAQuestionReplacesThePromptBox() throws {
+        let fixture = try makeFixture()
+        let metadata = #"{"provider":"claude","relay_command_id":"cmd-2","relay_command_seq":2}"#
+        try "Second request\n".write(to: fixture.command, atomically: true, encoding: .utf8)
+        try metadata.write(to: fixture.metadata, atomically: true, encoding: .utf8)
+        try metadata.write(to: fixture.commandState, atomically: true, encoding: .utf8)
+        try writeProviderTurns([
+            providerTurn(seq: 1, id: "cmd-1", provider: "claude", state: "active"),
+        ], to: fixture.providerTurns)
+        var written: [[UInt8]] = []
+        let delivery = RelayVoiceCommandDelivery(
+            paths: fixture.paths,
+            send: { written.append(Array($0)) },
+            schedule: { _, _, _ in },
+            isRunning: { true },
+            provider: "claude"
+        )
+
+        delivery.providerDialogShown = true
+        XCTAssertFalse(delivery.claimAndSendIfPossible())
+        XCTAssertFalse(delivery.claimAndSendIfPossible())
+        XCTAssertTrue(written.isEmpty)
+        var events = try String(contentsOf: fixture.deliveryEvents)
+        XCTAssertTrue(events.contains(#""deferral_reason":"provider_dialog""#))
+        XCTAssertFalse(events.contains(#""event":"claimed""#))
+
+        delivery.providerDialogShown = false
+        XCTAssertTrue(delivery.claimAndSendIfPossible())
+        XCTAssertFalse(written.isEmpty)
+        events = try String(contentsOf: fixture.deliveryEvents)
+        XCTAssertTrue(events.contains(#""event":"claimed""#))
+    }
+
     func testSteeredMessageStillRecoversOnceTheRunningTurnHasEnded() throws {
         let fixture = try makeFixture()
         let metadata = #"{"provider":"claude","relay_command_id":"cmd-2","relay_command_seq":2}"#

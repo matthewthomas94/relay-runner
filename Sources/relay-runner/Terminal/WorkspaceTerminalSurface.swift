@@ -36,7 +36,10 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     /// The pane divider's x while the browser shows beside the chat; the
     /// browser's controls tab then runs from it to the panel's end (user,
     /// 2026-12-19).
-    @State private var browserDividerX: CGFloat?
+    @State private var rightPane: AgentRightPane?
+    /// The Browser | Terminal toggle's width, which sizes the tab with the
+    /// terminal on the right.
+    @State private var toggleWidth = AgentBrowserTabLayout.toggleWidth
     /// How far the agent tabs and "+" reach, so the browser's tab never
     /// runs into them.
     @State private var agentTabsWidth: CGFloat = 0
@@ -68,19 +71,26 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     Spacer(minLength: 0)
                 }
                 .overlay {
-                    if let browserDividerX {
+                    if let rightPane {
                         GeometryReader { strip in
                             // From the divider, clear of the agent tabs and
-                            // both tabs' shoulders, to the panel's end.
-                            let x = max(browserDividerX - WorkspaceTerminalLayout.horizontalPadding,
+                            // both tabs' shoulders, to the panel's end; with
+                            // the terminal on the right, just the toggle at
+                            // the end (user, 2026-12-20).
+                            let end = strip.size.width + WorkspaceTerminalLayout.horizontalPadding
+                            let x = max(rightPane.dividerX - WorkspaceTerminalLayout.horizontalPadding,
                                         agentTabsWidth + 2 * WorkspaceTerminalLayout.shoulderRadius)
-                            let width = strip.size.width + WorkspaceTerminalLayout.horizontalPadding - x
-                            AgentBrowserTab(width: width)
+                            let width = rightPane.showsTerminal
+                                ? min(end - x, AgentBrowserTabLayout.compactWidth(toggleWidth: toggleWidth))
+                                : end - x
+                            AgentBrowserTab(width: width, pane: rightPane, toggleWidth: $toggleWidth,
+                                            agentName: tabs.first { $0.id == selectedID }?.name ?? "The agent")
                                 .frame(width: width)
                                 .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
                                     [WorkspaceTerminalLayout.browserTabID: $0]
                                 }
-                                .offset(x: x)
+                                .offset(x: end - width)
+                                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: rightPane.showsTerminal)
                         }
                     }
                 }
@@ -98,17 +108,18 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                 outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
-                        outline.stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                        outline.gradientStroke(BoardDarkSurfaceStyle.glassRim)
                     }
                     .background {
                         PanelGlassUnderlay().clipShape(outline)
                     }
                     .animation(reduceMotion ? nil : RelayMotion.change, value: frame)
+                    .animation(reduceMotion ? nil : RelayMotion.change, value: rightPane?.showsTerminal)
             }
             .allowsHitTesting(false)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
-        .onPreferenceChange(AgentBrowserDividerX.self) { browserDividerX = $0 }
+        .onPreferenceChange(AgentBrowserDividerX.self) { rightPane = $0 }
     }
 }
 
@@ -127,12 +138,24 @@ struct WorkspaceTerminalOutline: Shape {
     let contentTop: CGFloat
     /// The browser's tab, which also rises out of the panel; it runs to the
     /// panel's end, so its top right corner is the panel's (user,
-    /// 2026-12-19). It follows the divider, so it is not animated.
+    /// 2026-12-19). It grows and shrinks with the Browser | Terminal toggle
+    /// (user, 2026-12-20); a drag of the divider moves it once, on release.
     var trailingTabFrame: CGRect? = nil
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(tabFrame.minX, tabFrame.width) }
-        set { tabFrame.origin.x = newValue.first; tabFrame.size.width = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get {
+            AnimatablePair(AnimatablePair(tabFrame.minX, tabFrame.width),
+                           AnimatablePair(trailingTabFrame?.minX ?? 0, trailingTabFrame?.width ?? 0))
+        }
+        set {
+            tabFrame.origin.x = newValue.first.first
+            tabFrame.size.width = newValue.first.second
+            if var trailing = trailingTabFrame {
+                trailing.origin.x = newValue.second.first
+                trailing.size.width = newValue.second.second
+                trailingTabFrame = trailing
+            }
+        }
     }
 
     func path(in rect: CGRect) -> Path {

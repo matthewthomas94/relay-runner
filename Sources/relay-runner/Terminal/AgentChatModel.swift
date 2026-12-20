@@ -318,6 +318,11 @@ final class AgentChatModel {
     /// they are never waiting to be heard.
     @ObservationIgnored private var typedCommands: Set<Int> = []
     @ObservationIgnored private var timer: Timer?
+    /// The live sessions, for the quick re-reads between refreshes.
+    @ObservationIgnored private var sessionSource: (() -> [AgentChatSessionSnapshot])?
+    /// When each agent was last sent a slash command.
+    @ObservationIgnored private var commandSentAt: [SessionAgent: Date] = [:]
+    @ObservationIgnored private var quickPromptReadScheduled = false
     /// RR-636: the terminal each agent's cards answer through.
     @ObservationIgnored var promptTerminal: (SessionAgent) -> AgentPromptTerminal? = { _ in nil }
     /// RR-636: makes the responder that sends one answer; tests pass their own clock.
@@ -346,6 +351,12 @@ final class AgentChatModel {
     /// their working line every second while they work.
     static let openTurnQuiet: TimeInterval = 8
     static let refreshInterval: TimeInterval = 0.5
+    /// Between refreshes, the screen is read this often while a menu is
+    /// expected or half read, so its card opens without waiting on the
+    /// refresh (user, 2026-12-20: "takes too long to bring up the menus").
+    static let quickPromptRead: TimeInterval = 0.1
+    /// How long after a slash command the quick reads look for its menu.
+    static let commandMenuWindow: TimeInterval = 3
     /// How long a reply waits for the speech queue to report it before it no
     /// longer counts as unheard (the queue's state is published about twice
     /// a second).
@@ -370,6 +381,7 @@ final class AgentChatModel {
     /// Follows the live sessions `sessions` returns until the model goes away.
     func start(sessions: @escaping () -> [AgentChatSessionSnapshot]) {
         timer?.invalidate()
+        sessionSource = sessions
         timer = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
             self?.refresh(sessions())
         }
@@ -629,6 +641,13 @@ final class AgentChatModel {
                 // goes, with every one spoken before it. Taking only the
                 // oldest left the newest rows waiting after their turns had
                 // arrived (user, 2026-12-15: each voice message showed twice).
+                // A slash command sent from the chat, the phone or by voice
+                // opens its menu again, however recently it closed.
+                if case .userTurn(let text, _, _, let date) = event,
+                   text.trimmingCharacters(in: .whitespaces).hasPrefix("/") {
+                    promptTrackers[agent]?.forgetClosed()
+                    commandSentAt[agent] = date
+                }
                 if case .userTurn(let text, .voice, _, let date) = event, let rows = pending[agent] {
                     let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let kept = rows.filter { $0.date > date.addingTimeInterval(1) && $0.text != spoken }
@@ -658,6 +677,7 @@ final class AgentChatModel {
             statusReaders[agent] = nil
             needs[agent] = nil
             promptTrackers[agent] = nil
+            commandSentAt[agent] = nil
             responders[agent] = nil
             panelDrivers[agent] = nil
             if promptCards[agent] != nil { promptCards[agent] = nil }
@@ -687,6 +707,7 @@ final class AgentChatModel {
         where turnActive.contains(agent) || now().timeIntervalSince(since) > Self.awaitingLimit {
             awaiting[agent] = nil
         }
+        scheduleQuickPromptRead()
         updateWorking()
         updateAgentStates(agentStateSource())
         updateOrbCues(live: live)
@@ -749,6 +770,32 @@ final class AgentChatModel {
 
     // MARK: Prompt cards (RR-636)
 
+    /// Agents whose menu card is expected or half read: a slash command went
+    /// out moments ago with no card yet, or a screen was read once and waits
+    /// for the second read that opens its card.
+    private func agentsAwaitingPrompt() -> [SessionAgent] {
+        SessionAgent.allCases.filter { agent in
+            guard promptCards[agent] == nil, responders[agent] == nil, panelDrivers[agent] == nil else { return false }
+            if promptTrackers[agent]?.isConfirming == true { return true }
+            return commandSentAt[agent].map { now().timeIntervalSince($0) < Self.commandMenuWindow } ?? false
+        }
+    }
+
+    private func scheduleQuickPromptRead() {
+        guard !quickPromptReadScheduled, sessionSource != nil, !agentsAwaitingPrompt().isEmpty else { return }
+        quickPromptReadScheduled = true
+        schedule(Self.quickPromptRead) { [weak self] in
+            guard let self else { return }
+            self.quickPromptReadScheduled = false
+            let waiting = Set(self.agentsAwaitingPrompt())
+            guard !waiting.isEmpty, let sessions = self.sessionSource?() else { return }
+            for session in sessions where waiting.contains(session.agent) {
+                self.trackPrompt(session, for: session.agent)
+            }
+            self.scheduleQuickPromptRead()
+        }
+    }
+
     /// Files one read of the agent's screen: a prompt card opens, follows
     /// the screen, or closes and records how the terminal answered it.
     private func trackPrompt(_ session: AgentChatSessionSnapshot, for agent: SessionAgent) {
@@ -757,7 +804,7 @@ final class AgentChatModel {
         // The provider's own input box on screen is a reading too: no prompt.
         let inputBoxShown = session.signals.promptOnScreen == true
         let changes = tracker.update(prompt, readable: session.screen != nil || inputBoxShown,
-                                     inputBoxShown: inputBoxShown)
+                                     inputBoxShown: inputBoxShown, now: now())
         promptTrackers[agent] = tracker
         for change in changes {
             switch change {
@@ -814,7 +861,8 @@ final class AgentChatModel {
         switch outcome {
         case .done where closes:
             promptCards[agent] = nil
-            promptTrackers[agent]?.reset()
+            promptTrackers[agent]?.reset(now: now())
+            if action == .cancel, prompt.question != nil { promptTerminal(agent)?.noteQuestionSkipped() }
             if let record = AgentPromptRecord.chatAnswer(action, on: prompt) {
                 apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
             }

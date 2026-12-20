@@ -622,3 +622,53 @@ final class AgentPanelTests: XCTestCase {
         }
     }
 }
+
+/// User, 2026-12-20: every Claude Code command menu opens as a card in a
+/// narrow pane as it does in a wide one (screens from `CommandMenuAuditTests`).
+final class AgentPanelNarrowTests: XCTestCase {
+    typealias N = AgentPanelNarrowFixtures
+
+    private func panel(_ screen: AgentPromptScreen) -> AgentPanel? {
+        AgentPrompt.parse(screen, style: .claude)?.panel
+    }
+
+    func testAFooterBrokenInsideAHintIsStillTheFooter() throws {
+        let effort = try XCTUnwrap(panel(N.effortNarrow))
+        XCTAssertEqual(effort.actions.map(\.title), ["Use this session only", "Save", "Cancel"])
+        let resume = try XCTUnwrap(panel(N.resumeNarrow))
+        XCTAssertEqual(resume.actions.map(\.title),
+                       ["Preview", "Show all projects", "Only show current branch", "Show all worktrees", "Rename",
+                        "Archive", "Close"])
+        let scroll = try XCTUnwrap(panel(N.scrollSpeedNarrow))
+        XCTAssertEqual(scroll.actions.map(\.title), ["Reset to auto", "Save", "Cancel"])
+    }
+
+    func testAKeyOnItsOwnRowJoinsTheLineAboveIt() throws {
+        let effort = try XCTUnwrap(panel(N.effortNarrow))
+        XCTAssertNotNil(effort.chooser)
+        XCTAssertEqual(effort.controls.map(\.label), ["Ultracode off"])
+    }
+
+    func testAValueSteppedWithArrowsIsAControl() throws {
+        let scroll = try XCTUnwrap(panel(N.scrollSpeedNarrow))
+        XCTAssertEqual(scroll.controls.map(\.label), ["Speed: 1 line per notch (auto)"])
+        XCTAssertEqual(scroll.controls.first?.actions.map(\.keys), [AgentPromptPlan.left, AgentPromptPlan.right])
+    }
+
+    func testAPanelTallerThanThePaneScrollsAndCloses() throws {
+        let status = try XCTUnwrap(panel(N.statusNarrow))
+        XCTAssertEqual(status.title, "Settings")
+        XCTAssertEqual(status.actions.map(\.title), ["Scroll up", "Scroll down", "Close"])
+        XCTAssertFalse(status.blocks.contains { if case .text(let text, _) = $0 { return text.hasSuffix("↓") } else { return false } },
+                       "The scroll mark is not text")
+        let changelog = try XCTUnwrap(panel(N.changelog))
+        XCTAssertEqual(changelog.title, "Changelog")
+        XCTAssertEqual(changelog.actions.last?.keys, [27])
+    }
+
+    func testAWrappedDetailCarriesOnItsRow() throws {
+        let export = try XCTUnwrap(panel(N.exportNarrow))
+        XCTAssertEqual(export.rows.map(\.label), ["Copy to clipboard", "Save to file"])
+        XCTAssertEqual(export.rows.first?.detail, "Copy the conversation to your system clipboard")
+    }
+}

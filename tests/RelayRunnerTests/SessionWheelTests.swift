@@ -170,7 +170,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelShortcut.settings.title, "Settings")
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
         XCTAssertEqual(SessionWheelSessionSlot.title, "Agents")
-        XCTAssertEqual(SessionWheelSessionSlot.symbol, .squareTerminal)
+        XCTAssertEqual(SessionWheelSessionSlot.symbol, .messageCircle)
         XCTAssertEqual(SessionWheelIntensity.slot, 1)
         model.refresh(sessions: [session("a")])
         XCTAssertEqual(model.slots[0]?.id, "a")

@@ -10,7 +10,15 @@ enum AgentPromptCardStyle {
     static let fill = GraphicalTheme.neutral2.opacity(0.6)
     static let stroke = Color.white.opacity(0.14)
     static let rowFill = GraphicalTheme.neutral3.opacity(0.55)
-    static let rowStroke = Color.white.opacity(0.26)
+    /// The rows' and secondary buttons' glass edge, as the frames draw it:
+    /// bright along the top, nearly gone through the middle, a little light
+    /// again along the bottom (user, 2026-12-20: match the Figma glass).
+    static let rowRim = LinearGradient(stops: [
+        .init(color: Color.white.opacity(0.256), location: 0),
+        .init(color: Color.white.opacity(0.048), location: 0.4),
+        .init(color: Color.white.opacity(0.032), location: 0.6),
+        .init(color: Color.white.opacity(0.128), location: 1),
+    ], startPoint: .top, endPoint: .bottom)
     static let buttonFill = GraphicalTheme.neutral3.opacity(0.75)
     static let wellFill = Color.black.opacity(0.5)
     static let chipFill = Color.white.opacity(0.08)
@@ -151,22 +159,35 @@ private struct AgentQuestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let tabs = question.tabs {
-                steps(tabs)
+                HStack(alignment: .top, spacing: 8) {
+                    steps(tabs)
+                    Spacer(minLength: 0)
+                    close
+                }
             } else if let header = question.header, !header.isEmpty {
-                Text(header)
-                    .font(AppTypography.font(.cardHeading, size: 12))
-                    .foregroundStyle(Color.white.opacity(0.75))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(AgentPromptCardStyle.chipFill))
+                HStack(alignment: .top, spacing: 8) {
+                    Text(header)
+                        .font(AppTypography.font(.cardHeading, size: 12))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(AgentPromptCardStyle.chipFill))
+                    Spacer(minLength: 0)
+                    close
+                }
             }
             if question.isSubmitStep {
                 submitStep
             } else {
-                Text(question.question)
-                    .font(AppTypography.font(.cardHeading, size: 16))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(question.question)
+                        .font(AppTypography.font(.cardHeading, size: 16))
+                        .foregroundStyle(ProgramBoardStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // With no header or tabs, the close button sits beside the question.
+                    if question.tabs == nil, (question.header ?? "").isEmpty { close }
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(question.options, id: \.number) { option in
                         optionRow(option)
@@ -177,6 +198,12 @@ private struct AgentQuestionCard: View {
             }
             if let notice { AgentPromptNotice(text: notice) }
         }
+    }
+
+    /// Top right: closes the question unanswered, as Esc does in the
+    /// terminal, so an unwanted question never holds the agent (user, 2026-12-20).
+    private var close: some View {
+        AgentPromptCloseButton(isEnabled: !isSending) { act(.cancel) }
     }
 
     /// "✓ Scope", "2 Pages", "3 Submit": the provider's tabs.
@@ -357,7 +384,7 @@ private struct AgentPickerCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 ForEach(picker.options, id: \.position) { option in
                     Button { act(.choose(option.position)) } label: {
                         HStack(spacing: 10) {
@@ -376,11 +403,8 @@ private struct AgentPickerCard: View {
                                     .truncationMode(.tail)
                             }
                         }
-                        .modifier(AgentPromptOptionRow())
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.white.opacity(option.position == picker.highlighted ? 0.5 : 0), lineWidth: 1)
-                        )
+                        // A slash command menu's row (user, 2026-12-20).
+                        .modifier(AgentMenuRow(highlighted: option.position == picker.highlighted))
                     }
                     .buttonStyle(.graphicalPress)
                     .disabled(isSending)
@@ -431,9 +455,36 @@ struct AgentPromptOptionRow: ViewModifier {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(AgentPromptCardStyle.rowFill)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(AgentPromptCardStyle.rowStroke, lineWidth: 1))
+                        .strokeBorder(AgentPromptCardStyle.rowRim, lineWidth: 1))
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// A row in a menu a slash command opens, drawn as the slash command menu's
+/// own rows: no box or edge, a fill only on the keyboard's row or under the
+/// pointer (user, 2026-12-20).
+struct AgentMenuRow: ViewModifier {
+    var verticalPadding: CGFloat = 7
+    var highlighted = false
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(fill))
+            .contentShape(shape)
+            .onHover { isHovered = $0 }
+            .animation(RelayMotion.hover, value: isHovered)
+            .animation(RelayMotion.hover, value: highlighted)
+    }
+
+    private var fill: Color {
+        if highlighted { return BoardDarkSurfaceStyle.cardActiveFill }
+        return isHovered ? BoardDarkSurfaceStyle.tabActionHoverFill : Color.clear
     }
 }
 
@@ -475,10 +526,13 @@ struct AgentPromptButton: View {
                 .frame(height: 36)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(primary ? Color.white.opacity(isHovered ? 0.88 : 1) : AgentPromptCardStyle.buttonFill)
+                        // One neutral step lighter under the pointer, as the app's
+                        // actions are (user, 2026-12-20: the buttons had no hover).
+                        .fill(primary ? Color.white.opacity(isHovered ? 0.88 : 1)
+                              : isHovered ? BoardDarkSurfaceStyle.cardActiveFill : AgentPromptCardStyle.buttonFill)
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(primary ? Color.clear : AgentPromptCardStyle.rowStroke.opacity(isHovered ? 1.6 : 1),
-                                          lineWidth: 1))
+                            .strokeBorder(AgentPromptCardStyle.rowRim, lineWidth: primary ? 0 : 1)
+                            .opacity(isHovered ? 1 : 0.85))
                 )
                 .contentShape(Rectangle())
         }
@@ -489,6 +543,58 @@ struct AgentPromptButton: View {
         .animation(RelayMotion.hover, value: isHovered)
         .notchHint(help ?? "")
         .accessibilityLabel(title)
+    }
+}
+
+/// The frames' plain X: no fill until the pointer is over it (Figma 10e, 10f).
+struct AgentPromptCloseButton: View {
+    var isEnabled = true
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            LucideImage(.x, size: 16)
+                .foregroundStyle(Color.white.opacity(isHovered ? 0.9 : 0.6))
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? BoardDarkSurfaceStyle.tabActionHoverFill : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint("Skip this question")
+        .accessibilityLabel("Skip this question")
+    }
+}
+
+/// A control's ← and → steps: a bare arrow with no glass, filled only under
+/// the pointer, as the close button is (user, 2026-12-20).
+struct AgentPromptArrowButton: View {
+    let title: String
+    var isEnabled = true
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(AppTypography.font(.cardHeading, size: 15))
+                .foregroundStyle(Color.white.opacity(isHovered ? 1 : 0.6))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? BoardDarkSurfaceStyle.cardActiveFill : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .accessibilityLabel(title == "←" ? "Less" : "More")
     }
 }
 

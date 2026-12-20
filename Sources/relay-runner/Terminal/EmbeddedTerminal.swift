@@ -30,6 +30,8 @@ protocol EmbeddedTerminalProcess: AnyObject {
     func readPromptScreen() -> AgentPromptScreen?
     /// RR-636: keys that answer a prompt; false when they cannot be sent now.
     func sendPromptKeys(_ keys: [UInt8]) -> Bool
+    /// The chat closed a question with Escape, which ends the provider's turn.
+    func noteQuestionSkipped()
     var onExit: ((Int32?) -> Void)? { get set }
     var onReady: (() -> Void)? { get set }
     /// The provider's interface has taken the terminal and may need the
@@ -60,6 +62,7 @@ extension EmbeddedTerminalProcess {
     var promptStyle: RelayPromptLayout.Style? { nil }
     func readPromptScreen() -> AgentPromptScreen? { nil }
     func sendPromptKeys(_ keys: [UInt8]) -> Bool { false }
+    func noteQuestionSkipped() {}
     var onAttention: (() -> Void)? { get { nil } set {} }
 }
 
@@ -157,6 +160,7 @@ final class EmbeddedTerminalSession {
     func sendPromptKeys(_ keys: [UInt8]) -> Bool {
         phase == .running && process?.sendPromptKeys(keys) == true
     }
+    func noteQuestionSkipped() { process?.noteQuestionSkipped() }
     /// RR-473: surfaces a provider that never wrote its transcript.
     func observeTranscript(expectedPath: String?, activityObserved: Bool) {
         let exists = expectedPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -1425,6 +1429,8 @@ final class RelayVoiceCommandDelivery {
         case manualDraftCleared = "manual_draft_cleared"
         case providerTurn = "provider_turn"
         case providerPreemption = "provider_preemption"
+        /// A question, approval or picker has replaced the provider's prompt box.
+        case providerDialog = "provider_dialog"
     }
 
     private struct ManualBoundary: Equatable {
@@ -1521,6 +1527,23 @@ final class RelayVoiceCommandDelivery {
     private var interruptedTurnIdentities: Set<[String]> = []
     private var unconfirmedCommand: (key: RelayCommandKey, since: Date)?
     private let commandStateSyncGrace: TimeInterval
+    private let dialogLock = NSLock()
+    private var dialogShown = false
+
+    /// Whether a question, approval or picker has replaced the provider's
+    /// prompt box. Keys written then answer it instead of reaching the prompt,
+    /// so a message waits until it closes (user, 2026-12-20: a message sent
+    /// while a question was open stayed in the terminal's input unsent).
+    var providerDialogShown: Bool {
+        get { dialogLock.lock(); defer { dialogLock.unlock() }; return dialogShown }
+        set { dialogLock.lock(); dialogShown = newValue; dialogLock.unlock() }
+    }
+
+    /// Escape closed a question the chat skipped. Claude Code ends the turn
+    /// without a Stop hook, so the turn is released as an interrupt would be.
+    func noteDialogInterrupt() {
+        queue.async { [weak self] in self?.noteProviderInterrupt() }
+    }
 
     /// Quiet PTY time that counts as the provider having returned to its prompt.
     static let providerIdleInterval: TimeInterval = 1.5
@@ -1931,6 +1954,12 @@ final class RelayVoiceCommandDelivery {
             touchPendingCommand()
             return false
         }
+        if providerDialogShown,
+           peekPendingCommandText()?.trimmingCharacters(in: .whitespacesAndNewlines) != "__INTERRUPT__" {
+            deferForProviderTurn(key: key, reason: .providerDialog)
+            touchPendingCommand()
+            return false
+        }
         if let boundary = manualBoundary {
             guard safeBoundaryReached(boundary) || canSteerManualTurn(boundary) else {
                 deferForSafeBoundary(key: key, boundary: boundary)
@@ -1980,7 +2009,8 @@ final class RelayVoiceCommandDelivery {
         }
         if case .waitingForSafeBoundary(let deferral) = deliveryState,
            deferral.key == key,
-           deferral.reason == .providerTurn || deferral.reason == .providerPreemption {
+           deferral.reason == .providerTurn || deferral.reason == .providerPreemption
+            || deferral.reason == .providerDialog {
             var fields: [String: Any] = [
                 "deferral_reason": deferral.reason?.rawValue ?? "provider_turn",
                 "next_drain_decision": "claim_oldest_eligible",
@@ -2453,6 +2483,8 @@ final class RelayVoiceCommandDelivery {
                 barrierOwner = "manual_input"
             case .providerTurn, .providerPreemption:
                 barrierOwner = "provider_turn"
+            case .providerDialog:
+                barrierOwner = "provider_dialog"
             }
             var fields: [String: Any] = [
                 "barrier_elapsed_ms": deferral.barrierStartedAt.map {
@@ -2499,6 +2531,8 @@ final class RelayVoiceCommandDelivery {
             }
         case .providerTurn, .providerPreemption:
             return !providerTurnActive()
+        case .providerDialog:
+            return !providerDialogShown
         }
     }
 
@@ -3755,6 +3789,13 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
         return true
     }
 
+    func noteQuestionSkipped() {
+        voiceDelivery?.providerDialogShown = false
+        // Claude Code ends the turn on Escape without a Stop hook; Codex's
+        // own hooks end its turns.
+        if promptStyle == .claude { voiceDelivery?.noteDialogInterrupt() }
+    }
+
     func skipUncertainMessage(_ blocker: InboxRecoveryBlocker) -> Bool {
         localProcess.running && voiceDelivery?.skipUncertainMessage(blocker) == true
     }
@@ -4215,6 +4256,29 @@ final class SwiftTermEmbeddedProcess: EmbeddedTerminalProcess, TerminalViewDeleg
         terminalView.feed(byteArray: slice)
         terminalView.providerOutputDidArrive()
         considerInteractiveReadiness(after: slice)
+        scheduleDialogRefresh()
+    }
+
+    private var dialogRefreshPending = false
+
+    /// Reads, at most four times a second while output arrives, whether a
+    /// prompt the chat recognises (a question, approval, picker or panel)
+    /// has replaced the provider's prompt box. Only a screen read as one
+    /// holds messages; an unreadable screen never does.
+    private func scheduleDialogRefresh() {
+        guard voiceDelivery != nil, !dialogRefreshPending else { return }
+        dialogRefreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.dialogRefreshPending = false
+            var shown = false
+            if self.interactiveReady, self.localProcess.running,
+               self.terminalView.providerPromptIsOnScreen == false,
+               let style = self.promptStyle, let screen = self.terminalView.readPromptScreen() {
+                shown = AgentPrompt.parse(screen, style: style) != nil
+            }
+            self.voiceDelivery?.providerDialogShown = shown
+        }
     }
 
     func getWindowSize() -> winsize {

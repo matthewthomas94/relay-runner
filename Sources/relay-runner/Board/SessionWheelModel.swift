@@ -96,7 +96,8 @@ enum SessionWheelShortcut: Int, CaseIterable {
 /// the Agents tab; agents start and switch from its submenu.
 enum SessionWheelSessionSlot {
     static let title = "Agents"
-    static let symbol: LucideIcon = .squareTerminal
+    // A chat bubble: the slot opens the chat, not a terminal (user, 2026-12-20).
+    static let symbol: LucideIcon = .messageCircle
 }
 
 /// RR-614: the Workspace slice's submenu. Its clockwise subdivisions climb

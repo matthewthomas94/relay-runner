@@ -156,22 +156,31 @@ extension AgentBrowser: WKUIDelegate {
 /// The browser tab's measures (RR-650). The controls sit in a raised tab in
 /// the agent tab strip, from the pane divider to the panel's end, so the page
 /// takes the whole pane. The address fills the tab and goes before any
-/// button does.
+/// button does. Since 2026-12-20 (user) the controls are a size smaller and
+/// the Browser | Terminal toggle ends the bar.
 enum AgentBrowserTabLayout {
     /// The page's rounded frame, as before the tab.
     static let pageCornerRadius: CGFloat = 12
-    /// The agent tab's close button: a 28-point square, 6 points inside the tab.
-    static let buttonSize: CGFloat = 28
-    static let spacing: CGFloat = 4
+    static let buttonSize: CGFloat = 24
+    static let iconSize: CGFloat = 12
+    static let controlCornerRadius: CGFloat = 6
+    static let spacing: CGFloat = 2
     static let padding: CGFloat = 6
     static let minAddressWidth: CGFloat = 96
-    /// Back, forward, reload and open-in-browser, inside the tab's padding.
-    static var buttonsWidth: CGFloat { 2 * padding + 4 * buttonSize + 3 * spacing }
+    /// Room the toggle takes until it has been measured.
+    static let toggleWidth: CGFloat = 140
+    /// Back, forward, reload, open-in-browser and the toggle, inside the tab's padding.
+    static func buttonsWidth(toggleWidth: CGFloat = 0) -> CGFloat {
+        2 * padding + 4 * buttonSize + 3 * spacing + (toggleWidth > 0 ? toggleWidth + 2 * spacing : 0)
+    }
 
     /// Whether a tab this wide has room for the address beside the buttons.
-    static func showsAddress(tabWidth: CGFloat) -> Bool {
-        tabWidth - buttonsWidth - spacing >= minAddressWidth
+    static func showsAddress(tabWidth: CGFloat, toggleWidth: CGFloat = 0) -> Bool {
+        tabWidth - buttonsWidth(toggleWidth: toggleWidth) - spacing >= minAddressWidth
     }
+
+    /// The tab with the terminal on the right: just the toggle.
+    static func compactWidth(toggleWidth: CGFloat) -> CGFloat { toggleWidth + 2 * padding }
 }
 
 /// The pane: the page, or with no page the agent's live orb on black
@@ -189,7 +198,7 @@ struct AgentBrowserPane: View {
         page
             .overlay {
                 RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius)
-                    .stroke(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                    .gradientStroke(BoardDarkSurfaceStyle.glassRim)
                     .allowsHitTesting(false)
             }
             .environment(\.colorScheme, .dark)
@@ -217,12 +226,43 @@ struct AgentBrowserPane: View {
     }
 }
 
-/// The pane divider's x in the agent panel while the browser shows beside
-/// the chat; the browser's tab in the strip rises from it.
-struct AgentBrowserDividerX: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
+/// What the right pane shows, for the tab in the strip above it: the
+/// browser's bar from the divider, or with the terminal on the right just the
+/// Browser | Terminal toggle at the panel's end (user, 2026-12-20).
+struct AgentRightPane: Equatable {
+    /// The pane divider's x in the agent panel; the browser's bar rises from it.
+    var dividerX: CGFloat
+    /// The terminal, not the browser, is on the right.
+    var showsTerminal: Bool
+    /// The bar ends in the toggle: false while the terminal takes the chat's
+    /// place and the browser is the only right pane.
+    var toggles: Bool
+    /// The agent waits on its terminal, which stays until that is answered.
+    var terminalNeeded: Bool
 
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+    init?(_ arrangement: AgentPanelLayout.Arrangement, dividerX: CGFloat, terminalNeeded: Bool) {
+        switch arrangement {
+        case .split(let mode):
+            self.dividerX = dividerX
+            showsTerminal = mode == .terminal
+            toggles = true
+            self.terminalNeeded = terminalNeeded
+        case .terminalBeside:
+            self.dividerX = dividerX
+            showsTerminal = false
+            toggles = false
+            self.terminalNeeded = false
+        case .chatOnly, .terminalOnly:
+            return nil
+        }
+    }
+}
+
+/// The right pane in the agent panel; the tab in the strip follows it.
+struct AgentBrowserDividerX: PreferenceKey {
+    static let defaultValue: AgentRightPane? = nil
+
+    static func reduce(value: inout AgentRightPane?, nextValue: () -> AgentRightPane?) {
         value = nextValue() ?? value
     }
 }
@@ -230,52 +270,164 @@ struct AgentBrowserDividerX: PreferenceKey {
 /// Back, forward, reload, the address and open-in-browser: the browser's
 /// raised tab in the agent tab strip, from the pane divider to the panel's
 /// end, drawn as an agent's tab is (user, 2026-12-19). The address fills the
-/// tab and goes before any button does.
+/// tab and goes before any button does. The Browser | Terminal toggle ends
+/// it; with the terminal on the right the controls go and the tab is just
+/// the toggle (user, 2026-12-20).
 struct AgentBrowserTab: View {
     @Bindable var browser: AgentBrowser = .shared
     /// The tab's width, which the split divider sets.
     let width: CGFloat
+    var pane: AgentRightPane?
+    /// The toggle's measured width, for the strip to size the tab.
+    var toggleWidth: Binding<CGFloat>? = nil
+    var agentName = "The agent"
+    @AppStorage(AgentPanelLayout.terminalChosenKey) private var terminalChosen = false
     @State private var typed = ""
     @FocusState private var addressFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsControls: Bool { !(pane?.showsTerminal ?? false) }
+    private var measuredToggle: CGFloat {
+        pane?.toggles == true ? (toggleWidth?.wrappedValue ?? AgentBrowserTabLayout.toggleWidth) : 0
+    }
 
     var body: some View {
         HStack(spacing: AgentBrowserTabLayout.spacing) {
-            AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
-            AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
-            AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
-                               hint: browser.isLoading ? "Stop loading" : "Reload",
-                               enabled: !browser.showsAgent) { browser.reload() }
-            if AgentBrowserTabLayout.showsAddress(tabWidth: width) {
-                TextField("Address or file path", text: $typed)
-                    .textFieldStyle(.plain)
-                    .font(AppTypography.font(.menuTab))
-                    .foregroundStyle(ProgramBoardStyle.primaryText)
-                    .focused($addressFocused)
-                    .onSubmit {
-                        browser.open(typed: typed)
-                        addressFocused = false
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: AgentBrowserTabLayout.buttonSize)
-                    .background(BoardDarkSurfaceBackground(cornerRadius: 8, fill: BoardDarkSurfaceStyle.contentFill))
-                    .accessibilityLabel("Address")
+            if showsControls {
+                controls
+                    .transition(.opacity)
             } else {
                 Spacer(minLength: 0)
             }
-            AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
-                browser.openInDefaultBrowser()
+            if let pane, pane.toggles {
+                AgentPaneToggle(
+                    showsTerminal: pane.showsTerminal,
+                    browserUnavailableReason: pane.terminalNeeded ? "\(agentName) is waiting on its terminal" : nil
+                ) { terminalChosen = $0 }
+                .fixedSize()
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toggleWidth?.wrappedValue = $0 }
+                .padding(.leading, showsControls ? AgentBrowserTabLayout.spacing * 2 : 0)
             }
         }
         .padding(.horizontal, AgentBrowserTabLayout.padding)
-        .frame(height: WorkspaceTerminalLayout.tabHeight)
+        .frame(width: width, height: WorkspaceTerminalLayout.tabHeight)
+        .clipped()
         .foregroundStyle(ProgramBoardStyle.primaryText)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: showsControls)
         .onAppear { typed = browser.address }
         .onChange(of: browser.url) { _, _ in
             if !addressFocused { typed = browser.address }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Browser")
+    }
+
+    @ViewBuilder private var controls: some View {
+        AgentBrowserButton(icon: .arrowRight, mirrored: true, hint: "Back", enabled: browser.canGoBack) { browser.goBack() }
+        AgentBrowserButton(icon: .arrowRight, hint: "Forward", enabled: browser.canGoForward) { browser.goForward() }
+        AgentBrowserButton(icon: browser.isLoading ? .x : .rotateCw,
+                           hint: browser.isLoading ? "Stop loading" : "Reload",
+                           enabled: !browser.showsAgent) { browser.reload() }
+        if AgentBrowserTabLayout.showsAddress(tabWidth: width, toggleWidth: measuredToggle) {
+            TextField("Address or file path", text: $typed)
+                .textFieldStyle(.plain)
+                .font(AppTypography.font(.menuTab, size: 12))
+                .foregroundStyle(ProgramBoardStyle.primaryText)
+                .focused($addressFocused)
+                .onSubmit {
+                    browser.open(typed: typed)
+                    addressFocused = false
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: AgentBrowserTabLayout.buttonSize)
+                .background(BoardDarkSurfaceBackground(cornerRadius: AgentBrowserTabLayout.controlCornerRadius,
+                                                       fill: BoardDarkSurfaceStyle.contentFill))
+                .accessibilityLabel("Address")
+        } else {
+            Spacer(minLength: 0)
+        }
+        AgentBrowserButton(icon: .externalLink, hint: "Open in browser", enabled: !browser.showsAgent) {
+            browser.openInDefaultBrowser()
+        }
+    }
+}
+
+/// Browser | Terminal at the end of the browser bar (user, 2026-12-20), in
+/// the Figma frames' glass: a neutral-2 track and a neutral-4 selection that
+/// glides between the two.
+struct AgentPaneToggle: View {
+    let showsTerminal: Bool
+    /// Why Browser cannot be picked now, such as the agent waiting on its terminal.
+    var browserUnavailableReason: String?
+    let choose: (Bool) -> Void
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let trackFill = GraphicalTheme.neutral2.opacity(0.6)
+    static let selectedFill = GraphicalTheme.neutral4.opacity(0.9)
+    static let trackRadius: CGFloat = 8
+    static let segmentRadius: CGFloat = 6
+    static let inset: CGFloat = 2
+
+    var body: some View {
+        HStack(spacing: Self.inset) {
+            segment("Browser", selected: !showsTerminal, unavailable: browserUnavailableReason) { choose(false) }
+            segment("Terminal", selected: showsTerminal, unavailable: nil) { choose(true) }
+        }
+        .padding(Self.inset)
+        .background(RoundedRectangle(cornerRadius: Self.trackRadius, style: .continuous).fill(Self.trackFill))
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: showsTerminal)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Right pane")
+    }
+
+    private func segment(_ title: String, selected: Bool, unavailable: String?, action: @escaping () -> Void) -> some View {
+        AgentPaneToggleSegment(title: title, selected: selected, enabled: unavailable == nil,
+                               hint: unavailable ?? (selected ? title : "Show the \(title.lowercased())"),
+                               action: action)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: Self.segmentRadius, style: .continuous)
+                        .fill(Self.selectedFill)
+                        .matchedGeometryEffect(id: reduceMotion ? AnyHashable(title) : AnyHashable("selection"),
+                                               in: selection)
+                }
+            }
+    }
+}
+
+private struct AgentPaneToggleSegment: View {
+    let title: String
+    let selected: Bool
+    let enabled: Bool
+    let hint: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(AppTypography.font(.menuTab, size: 12))
+                .foregroundStyle(selected || (isHovered && enabled)
+                                 ? ProgramBoardStyle.primaryText : ProgramBoardStyle.primaryText.opacity(0.6))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background {
+                    // Hover lifts an unselected segment a step, as the agent tabs do.
+                    RoundedRectangle(cornerRadius: AgentPaneToggle.segmentRadius, style: .continuous)
+                        .fill(BoardDarkSurfaceStyle.tabActionHoverFill)
+                        .opacity(isHovered && enabled && !selected ? 1 : 0)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.graphicalPress)
+        .disabled(!enabled || selected)
+        .onHover { isHovered = $0 }
+        .animation(RelayMotion.hover, value: isHovered)
+        .notchHint(hint)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -291,11 +443,11 @@ private struct AgentBrowserButton: View {
 
     var body: some View {
         Button(action: action) {
-            LucideImage(icon, size: 14)
+            LucideImage(icon, size: AgentBrowserTabLayout.iconSize)
                 .scaleEffect(x: mirrored ? -1 : 1)
                 .frame(width: AgentBrowserTabLayout.buttonSize, height: AgentBrowserTabLayout.buttonSize)
                 .background(isHovered && enabled ? BoardDarkSurfaceStyle.cardActiveFill : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
+                            in: RoundedRectangle(cornerRadius: AgentBrowserTabLayout.controlCornerRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.graphicalPress)

@@ -250,6 +250,23 @@ private final class FlippedTintView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// A gradient edge drawn as a gradient masked by a plain stroke. Stroking a
+/// shape with a gradient directly is drawn on the CPU, over the shape's whole
+/// area, and again on every frame it scales or blurs: the Agents page's
+/// outline cost most of each frame of a page switch (user, 2026-12-20: the
+/// Workspace and Agents switch lagged). A gradient under a mask stays on the GPU.
+extension Shape {
+    func gradientStroke(_ gradient: LinearGradient, lineWidth: CGFloat = 1) -> some View {
+        gradient.mask(stroke(Color.white, lineWidth: lineWidth))
+    }
+}
+
+extension InsettableShape {
+    func gradientStrokeBorder(_ gradient: LinearGradient, lineWidth: CGFloat = 1) -> some View {
+        gradient.mask(strokeBorder(Color.white, lineWidth: lineWidth))
+    }
+}
+
 struct PanelGlassUnderlay: View {
     static let coordinateSpace = "programBoard"
 
@@ -299,7 +316,7 @@ struct BoardDarkSurfaceBackground: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius)
-                    .strokeBorder(BoardDarkSurfaceStyle.glassRim, lineWidth: 1)
+                    .gradientStrokeBorder(BoardDarkSurfaceStyle.glassRim)
             )
     }
 }
