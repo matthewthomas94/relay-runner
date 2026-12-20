@@ -117,3 +117,48 @@ struct CommandMenu: View {
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
+
+/// `/work-style` sent from the phone: the work style menu the Mac's chat
+/// opens, as a slash command sheet, answered on the phone itself. With a
+/// style (`/work-style direct`) it is set straight away. Either way the
+/// style is saved on the Mac as the header's switch saves it, and the agent
+/// never sees the command (user, 2026-12-20).
+enum WorkStyleCommand: Equatable {
+    case menu
+    case set(String)
+
+    init?(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace)
+        guard let first = words.first, first.lowercased() == "/work-style", words.count <= 2 else { return nil }
+        let style = words.count == 2 ? words[1].lowercased() : ""
+        self = WorkStyleMenu.styles.contains { $0.value == style } ? .set(style) : .menu
+    }
+
+    /// What each style does, as the Mac's Settings card says it.
+    static let notes: [String: String] = [
+        "auto": "Decides per request, and asks when unsure",
+        "direct": "Makes changes now, without tickets",
+        "orchestrated": "Turns changes into tickets for workers",
+    ]
+
+    /// The menu as a slash command sheet: a row per style, the current one
+    /// ticked and highlighted. Picking a row or closing it is answered here.
+    static func presentation(id: String, agent: String, agentName: String, current: String,
+                             choose: @escaping (String) -> Void, close: @escaping () -> Void) -> CommandMenuPresentation {
+        let styles = WorkStyleMenu.styles
+        let card = PromptCard(
+            agent: agent, cardId: id, kind: .picker, title: "Work style",
+            subtitle: "How \(agentName) handles change requests, from its next message.",
+            rows: styles.map { PromptCardRow(label: $0.label, note: notes[$0.value], current: $0.value == current) },
+            highlighted: styles.firstIndex { $0.value == current },
+            actions: [PromptCardAction(id: "cancel", title: "Close", role: "dismiss")]
+        )
+        return CommandMenuPresentation(model: PromptCardModel(card: card)) { answer in
+            if let row = answer.row, styles.indices.contains(row) {
+                choose(styles[row].value)
+            }
+            close()
+            return true
+        }
+    }
+}

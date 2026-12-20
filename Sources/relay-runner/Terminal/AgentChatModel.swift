@@ -271,6 +271,14 @@ final class AgentChatModel {
             }
         }
     }
+    /// `/work-style` typed in the chat: the app's own list of work styles,
+    /// answered here rather than by the provider, since the style is the
+    /// app's setting (user, 2026-12-20).
+    private(set) var workStyleMenus: [SessionAgent: AgentPickerPrompt] = [:]
+    /// The agent's work style as Settings has it (`AppState`).
+    @ObservationIgnored var currentWorkStyle: (SessionAgent) -> ProjectWorkStyle = { _ in .auto }
+    /// Saves an agent's work style as its Settings card does (`AppState`).
+    @ObservationIgnored var changeWorkStyle: (ProjectWorkStyle, SessionAgent) -> Void = { _, _ in }
     /// RR-644: told each time an agent's card shows, changes or goes, so the
     /// Relay Remote phone shows the same card (`AgentPromptRemotePublisher`).
     @ObservationIgnored var onPromptCardChange: ((SessionAgent, AgentPromptCard?) -> Void)?
@@ -452,10 +460,52 @@ final class AgentChatModel {
             }
             return true
         }
+        if files.isEmpty, let request = AgentChatWorkStyleCommand(text) {
+            drafts[agent] = ""
+            switch request {
+            case .menu: openWorkStyleMenu(for: agent)
+            case .set(let style): setWorkStyle(style, for: agent)
+            }
+            return true
+        }
+        workStyleMenus[agent] = nil
         guard deliver(text: text, files: files, to: agent) else { return false }
         drafts[agent] = ""
         attachments[agent] = []
         return true
+    }
+
+    // MARK: Work style menu
+
+    func openWorkStyleMenu(for agent: SessionAgent) {
+        let current = currentWorkStyle(agent)
+        workStyleMenus[agent] = AgentChatWorkStyleCommand.menu(agent: agent, current: current, highlighted: current)
+    }
+
+    /// Up or Down in the menu.
+    func moveWorkStyleHighlight(by step: Int, for agent: SessionAgent) {
+        guard let menu = workStyleMenus[agent] else { return }
+        let styles = ProjectWorkStyle.allCases
+        let at = (menu.highlighted - 1 + step + styles.count) % styles.count
+        workStyleMenus[agent] = AgentChatWorkStyleCommand.menu(agent: agent, current: currentWorkStyle(agent),
+                                                               highlighted: styles[at])
+    }
+
+    /// Picks the style at `position`, from 1, and closes the menu.
+    func chooseWorkStyle(_ position: Int, for agent: SessionAgent) {
+        let styles = ProjectWorkStyle.allCases
+        guard workStyleMenus[agent] != nil, styles.indices.contains(position - 1) else { return }
+        workStyleMenus[agent] = nil
+        setWorkStyle(styles[position - 1], for: agent)
+    }
+
+    func closeWorkStyleMenu(for agent: SessionAgent) {
+        workStyleMenus[agent] = nil
+    }
+
+    private func setWorkStyle(_ style: ProjectWorkStyle, for agent: SessionAgent) {
+        changeWorkStyle(style, agent)
+        apply(.status(text: "Work style · \(style.title)", kind: .answered, date: now()), to: agent)
     }
 
     /// Sends a message through the path a Relay Remote typed message takes.

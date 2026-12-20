@@ -497,6 +497,10 @@ pub struct CommandAction {
     pub implicit_route: bool,
     /// The agent whose session the command was routed for, if any.
     pub session_agent: Option<&'static str>,
+    /// The effective work style when the command was routed, read from the
+    /// config each turn, so a change in Settings reaches the agent with its
+    /// next message (user, 2026-12-20).
+    pub work_style: Option<&'static str>,
 }
 
 impl CommandAction {
@@ -516,6 +520,7 @@ impl CommandAction {
             relay_command_seq: None,
             implicit_route: false,
             session_agent: None,
+            work_style: None,
         }
     }
 
@@ -1097,6 +1102,7 @@ fn resolve_in(
 ) -> CommandAction {
     CommandAction {
         session_agent: environment.session_agent,
+        work_style: Some(project_work_style(environment, repo_path)),
         ..route(environment, text, repo_path, relay_command)
     }
 }
@@ -1227,7 +1233,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
                  durable mutation authority; do not discard separately authorized work."
             );
         }
-        return append_work_disposition(prompt, disposition);
+        return append_work_disposition(prompt, disposition, action.work_style);
     }
 
     if action.scope == Some("general") && (action.ticket_id.is_some() || action.requires_ticket) {
@@ -1246,7 +1252,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
             action.ticket_id.as_deref().unwrap_or("null"),
             relay_prompt_lines(action),
         );
-        return append_work_disposition(prompt, disposition);
+        return append_work_disposition(prompt, disposition, action.work_style);
     }
 
     if action.kind == DirectAction {
@@ -1297,7 +1303,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
             ]
             .map(str::to_string),
         );
-        return append_work_disposition(lines.join("\n"), disposition);
+        return append_work_disposition(lines.join("\n"), disposition, action.work_style);
     }
 
     if action.kind == InlineWork && action.reason == "work_style_direct" {
@@ -1315,7 +1321,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
             action.source_text,
             relay_prompt_lines(action),
         );
-        return append_work_disposition(prompt, disposition);
+        return append_work_disposition(prompt, disposition, action.work_style);
     }
 
     if action.kind == InlineWork {
@@ -1329,7 +1335,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
             action.source_text,
             relay_prompt_lines(action),
         );
-        return append_work_disposition(prompt, disposition);
+        return append_work_disposition(prompt, disposition, action.work_style);
     }
 
     let mut lines: Vec<String> = vec![
@@ -1395,7 +1401,7 @@ pub fn format_command_for_agent(action: &CommandAction, disposition: Option<&Dic
         "Source command:".to_string(),
         action.source_text.clone(),
     ]);
-    append_work_disposition(lines.join("\n"), disposition)
+    append_work_disposition(lines.join("\n"), disposition, action.work_style)
 }
 
 /// `", ".join(str(value) for value in values or []) or "none"`; the bridge
@@ -1417,7 +1423,11 @@ fn joined_or_none(values: Option<&Value>) -> String {
 }
 
 /// `_append_work_disposition`.
-fn append_work_disposition(prompt: String, disposition: Option<&Dict>) -> String {
+fn append_work_disposition(
+    prompt: String,
+    disposition: Option<&Dict>,
+    work_style: Option<&str>,
+) -> String {
     let Some(disposition) = disposition else {
         return prompt;
     };
@@ -1458,7 +1468,29 @@ fn append_work_disposition(prompt: String, disposition: Option<&Dict>) -> String
     if !question.is_empty() {
         lines.push(format!("- clarification_question: {question}"));
     }
+    if let Some(line) = work_style.and_then(work_style_line) {
+        lines.push(line);
+    }
     lines.join("\n")
+}
+
+/// The line every routed turn carries with the agent's work style as it is
+/// now, so a style changed in Settings mid-conversation replaces the one an
+/// earlier turn named.
+fn work_style_line(style: &str) -> Option<String> {
+    let does = match style {
+        "auto" => {
+            "Decide per request: small, quick, reversible changes now; large or long work becomes a ticket; ask when unsure"
+        }
+        "direct" => {
+            "Make changes now in this session; a ticket only when the user asks for tracking, a worker or background work"
+        }
+        "orchestrated" => "Turn every change request into a ticket for a worker",
+        _ => return None,
+    };
+    Some(format!(
+        "- work_style: {style}. Your work style as set in Relay Runner right now; it replaces any style an earlier turn named. {does}."
+    ))
 }
 
 /// `_with_relay` with `_relay_fields`: the command identity a Relay command
@@ -2686,6 +2718,49 @@ mod tests {
         assert_eq!(puck.session_agent, Some("puck"));
         assert_eq!(known_agent(" GEORGE "), Some("george"));
         assert_eq!(known_agent("oberon"), None);
+    }
+
+    /// Every routed turn names the agent's work style as it is now, so a
+    /// change in Settings mid-conversation reaches the agent with its very
+    /// next message, whatever the message asks (user, 2026-12-20).
+    #[test]
+    fn every_turn_names_the_work_style_as_it_is_now() {
+        let scratch = Scratch::new("turn-style");
+        let repo = Scratch::new("turn-style-repo");
+        let environment = environment(&scratch);
+        let mut disposition = Dict::new();
+        disposition.insert("route", "continue_current");
+        let prompt = |text: &str| {
+            let action = resolve_in(&environment, text, Some(repo.path()), None);
+            format_command_for_agent(&action, Some(&disposition))
+        };
+        let style_line = |prompt: String| {
+            prompt
+                .lines()
+                .find(|line| line.starts_with("- work_style: "))
+                .map(str::to_string)
+        };
+        assert!(
+            style_line(prompt("how is it going?"))
+                .unwrap()
+                .starts_with("- work_style: auto.")
+        );
+        scratch.save_agent_style("direct");
+        let line = style_line(prompt("how is it going?")).unwrap();
+        assert!(line.starts_with("- work_style: direct."), "{line}");
+        assert!(
+            line.contains("replaces any style an earlier turn named"),
+            "{line}"
+        );
+        scratch.save_agent_style("orchestrated");
+        assert!(
+            style_line(prompt("fix the login button colour"))
+                .unwrap()
+                .starts_with("- work_style: orchestrated.")
+        );
+        // Without a disposition, as in the older single-action path, nothing is added.
+        let action = resolve_in(&environment, "how is it going?", Some(repo.path()), None);
+        assert!(style_line(format_command_for_agent(&action, None)).is_none());
     }
 
     #[test]

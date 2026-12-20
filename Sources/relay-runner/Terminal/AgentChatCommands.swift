@@ -639,3 +639,36 @@ enum AgentChatCommandOutput {
         text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
     }
 }
+
+/// `/work-style` sent from the chat: with no style, or one it doesn't know,
+/// it opens the app's own menu; with a style, it sets it. Either way the
+/// app answers it, as the agent's Settings card does, and the provider never
+/// sees it, so the change applies from the agent's next message.
+enum AgentChatWorkStyleCommand: Equatable {
+    case menu
+    case set(ProjectWorkStyle)
+
+    init?(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace)
+        guard let first = words.first, first.lowercased() == "/work-style", words.count <= 2 else { return nil }
+        if words.count == 2, let style = ProjectWorkStyle(rawValue: words[1].lowercased()) {
+            self = .set(style)
+        } else {
+            self = .menu
+        }
+    }
+
+    static func menu(agent: SessionAgent, current: ProjectWorkStyle, highlighted: ProjectWorkStyle) -> AgentPickerPrompt {
+        let styles = ProjectWorkStyle.allCases
+        return AgentPickerPrompt(
+            title: "Work style",
+            subtitle: "How \(agent.name) handles change requests, from its next message.",
+            options: styles.enumerated().map { index, style in
+                AgentPickerPrompt.Option(position: index + 1, label: style.title, detail: style.detail,
+                                         current: style == current)
+            },
+            highlighted: (styles.firstIndex(of: highlighted) ?? 0) + 1,
+            searchable: false
+        )
+    }
+}

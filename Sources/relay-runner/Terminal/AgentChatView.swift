@@ -236,6 +236,12 @@ struct AgentChatPanel: View {
                                         orbPhase: Double(agent.order) * 2.3, agent: agent) { model.stop(agent) }
                         .transition(.relayElement)
                 }
+                if card == nil, let menu = model.workStyleMenus[agent] {
+                    AgentWorkStyleMenuView(menu: menu, agentName: agent.name,
+                                           choose: { model.chooseWorkStyle($0, for: agent) },
+                                           close: { model.closeWorkStyleMenu(for: agent) })
+                        .transition(.relayElement)
+                }
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
                 ForEach(model.pending[agent] ?? []) { message in
                     AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory)
@@ -529,6 +535,7 @@ struct AgentChatPanel: View {
     /// interrupts the agent's turn.
     private func commandKey(_ key: KeyEquivalent, _ modifiers: EventModifiers) -> Bool {
         if let panel = card?.prompt.panel, panelKey(key, modifiers, panel: panel) { return true }
+        if card == nil, model.workStyleMenus[agent] != nil, draft.isEmpty, workStyleKey(key) { return true }
         // Shift-Tab steps Claude Code's permission mode, as in the TUI.
         if key == .tab, modifiers.contains(.shift) {
             guard provider == .claude, canMessage else { return false }
@@ -575,6 +582,20 @@ struct AgentChatPanel: View {
         default: return false
         }
         model.pressPanelKeys(keys, for: agent)
+        return true
+    }
+
+    /// `/work-style`'s menu takes Up, Down, Return and Esc while the box is empty.
+    private func workStyleKey(_ key: KeyEquivalent) -> Bool {
+        switch key {
+        case .upArrow: model.moveWorkStyleHighlight(by: -1, for: agent)
+        case .downArrow: model.moveWorkStyleHighlight(by: 1, for: agent)
+        case .return:
+            guard let menu = model.workStyleMenus[agent] else { return false }
+            model.chooseWorkStyle(menu.highlighted, for: agent)
+        case .escape: model.closeWorkStyleMenu(for: agent)
+        default: return false
+        }
         return true
     }
 

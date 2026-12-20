@@ -241,4 +241,29 @@ final class PromptCardTests: XCTestCase {
             XCTAssertNoThrow(try FrameCodec.encode(.promptCard(XCTUnwrap(sample.promptCard))), sample.rawValue)
         }
     }
+
+    /// `/work-style` on the phone: its own menu sheet, answered here, the
+    /// pick saved as the header's switch saves it (user, 2026-12-20).
+    func testWorkStyleCommandOpensItsOwnMenu() throws {
+        XCTAssertEqual(WorkStyleCommand("/work-style"), .menu)
+        XCTAssertEqual(WorkStyleCommand(" /work-style Orchestrated "), .set("orchestrated"))
+        XCTAssertEqual(WorkStyleCommand("/work-style quick"), .menu)
+        XCTAssertNil(WorkStyleCommand("/work-style direct now please"))
+        XCTAssertNil(WorkStyleCommand("/model"))
+
+        var chosen: [String] = []
+        var closed = 0
+        let menu = WorkStyleCommand.presentation(id: "w1", agent: "sky", agentName: "Sky", current: "direct",
+                                                 choose: { chosen.append($0) }, close: { closed += 1 })
+        XCTAssertTrue(menu.model.isMenu)
+        XCTAssertEqual(menu.model.card.rows.map(\.label), ["Auto", "Direct", "Orchestrated"])
+        XCTAssertEqual(menu.model.card.rows.map { $0.current == true }, [false, true, false])
+        XCTAssertEqual(menu.model.card.highlighted, 1)
+        XCTAssertTrue(menu.model.sheetActions.isEmpty, "Close is the header's X")
+        XCTAssertTrue(menu.answer(try XCTUnwrap(menu.model.answer(row: 2))))
+        XCTAssertEqual(chosen, ["orchestrated"])
+        XCTAssertTrue(menu.answer(try XCTUnwrap(menu.model.answerDismiss())))
+        XCTAssertEqual(chosen, ["orchestrated"], "closing picks nothing")
+        XCTAssertEqual(closed, 2)
+    }
 }

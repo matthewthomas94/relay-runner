@@ -181,6 +181,8 @@ public struct AgentOrbBehaviour: Sendable {
     private var beat: PlayingBeat?
     private var lastBeat: AgentOrbBeat?
     private var nextBeat = 0.0
+    private var lastToolSide: Double = 0
+    private var sameSideRun = 0
     private var clock: Double?
 
     struct Playing: Sendable {
@@ -189,6 +191,10 @@ public struct AgentOrbBehaviour: Sendable {
         /// When it has eased out; nil while held.
         var end: Double?
         var held: Bool
+        /// -1 or 1: which side a tool's pose turns to, chosen as it starts,
+        /// so the orb doesn't always look the same way (user, 2026-12-20:
+        /// it looked to the right far too much while working).
+        var side: Double = 1
     }
 
     enum Channel: Int, CaseIterable {
@@ -253,7 +259,7 @@ public struct AgentOrbBehaviour: Sendable {
         if Self.isToolMoment(moment) {
             // Already holding it: the running tool carries on.
             if let held, held.moment == moment, held.end == nil { return }
-            held = Playing(moment: moment, start: now, end: nil, held: true)
+            held = Playing(moment: moment, start: now, end: nil, held: true, side: nextToolSide())
             release(now: now)
             return
         }
@@ -265,10 +271,20 @@ public struct AgentOrbBehaviour: Sendable {
     public mutating func hold(_ moment: AgentOrbMoment?, now: Double) {
         if let moment {
             if let held, held.moment == moment, held.end == nil { return }
-            held = Playing(moment: moment, start: now, end: nil, held: true)
+            held = Playing(moment: moment, start: now, end: nil, held: true, side: nextToolSide())
         } else {
             release(now: now)
         }
+    }
+
+    /// The side the next tool turns to: either way at random, but never the
+    /// same side more than twice running.
+    private mutating func nextToolSide() -> Double {
+        var side: Double = beatRng.next() < 0.5 ? -1 : 1
+        if sameSideRun >= 2, side == lastToolSide { side = -side }
+        sameSideRun = side == lastToolSide ? sameSideRun + 1 : 1
+        lastToolSide = side
+        return side
     }
 
     private mutating func release(now: Double) {
@@ -379,10 +395,13 @@ public struct AgentOrbBehaviour: Sendable {
             // A held moment sweeps back and forth instead of jumping back to its start.
             var u = t / duration
             if playing.held { let cycle = u.truncatingRemainder(dividingBy: 2); u = cycle > 1 ? 2 - cycle : cycle }
-            Self.motion(playing.moment, t: t, u: min(1, max(0, u)), &o, &add, envelope)
+            let tool = playing.held && pulse == nil && Self.isToolMoment(playing.moment)
+            // A long tool turns to the other side after each look away.
+            let side = tool ? Self.toolSide(playing.side, t: t) : playing.side
+            Self.motion(playing.moment, t: t, u: min(1, max(0, u)), side: side, &o, &add, envelope)
             // A long tool doesn't hold one pose: now and then it looks away from it.
-            if playing.held, playing.end == nil, pulse == nil, Self.isToolMoment(playing.moment) {
-                Self.interlude(t, &o, &add)
+            if tool, playing.end == nil {
+                Self.interlude(t, side: side, &o, &add)
             }
             beat = nil
             nextBeat = max(nextBeat, now + AgentOrbBeat.restAfterMoment)
@@ -563,11 +582,20 @@ public struct AgentOrbBehaviour: Sendable {
     /// Every `interludePeriod` after the first `interludeStart` seconds of a
     /// held tool, it looks away from the tool for `interludeLength`: back at
     /// you, down at what came out, then up to think, in turn.
-    public static let interludeStart = 4.0
-    public static let interludePeriod = 5.5
+    public static let interludeStart = 3.0
+    public static let interludePeriod = 4.5
     public static let interludeLength = 2.0
 
-    static func interlude(_ t: Double, _ o: inout Targets, _ add: inout (yaw: Double, pitch: Double, roll: Double)) {
+    /// A held tool's side `t` seconds in: it changes sides halfway through
+    /// each look away, while the look away hides the turn.
+    static func toolSide(_ side: Double, t: Double) -> Double {
+        let k = t - interludeStart - interludeLength / 2
+        guard k >= 0 else { return side }
+        return (Int(k / interludePeriod) + 1).isMultiple(of: 2) ? side : -side
+    }
+
+    static func interlude(_ t: Double, side: Double, _ o: inout Targets,
+                          _ add: inout (yaw: Double, pitch: Double, roll: Double)) {
         guard t >= interludeStart else { return }
         let k = t - interludeStart
         let cycle = Int(k / interludePeriod)
@@ -575,13 +603,15 @@ public struct AgentOrbBehaviour: Sendable {
         guard local < interludeLength else { return }
         let e = smoothstep(0, 0.35, local) * smoothstep(0, 0.45, interludeLength - local)
         let u = local / interludeLength
-        switch cycle % 3 {
+        switch cycle % 4 {
         case 0:
-            beatMotion(.checkIn, t: local, u: u, side: 1, &o, &add, e)
+            beatMotion(.checkIn, t: local, u: u, side: side, &o, &add, e)
         case 1:
-            beatMotion(.scan, t: local, u: u, side: 1, &o, &add, e)
+            beatMotion(.scan, t: local, u: u, side: side, &o, &add, e)
+        case 2:
+            beatMotion(.lookUp, t: local, u: u, side: -side, &o, &add, e)
         default:
-            beatMotion(.lookUp, t: local, u: u, side: -1, &o, &add, e)
+            beatMotion(.ponder, t: local, u: u, side: side, &o, &add, e)
         }
         o.ease(.focus, 0, e)
         o.ease(.lean, 0, e)
@@ -589,7 +619,7 @@ public struct AgentOrbBehaviour: Sendable {
 
     /// A moment's motion: `t` seconds in, `u` through its duration, `e` its envelope.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
-    static func motion(_ moment: AgentOrbMoment, t: Double, u: Double, _ o: inout Targets,
+    static func motion(_ moment: AgentOrbMoment, t: Double, u: Double, side: Double = 1, _ o: inout Targets,
                        _ add: inout (yaw: Double, pitch: Double, roll: Double), _ e: Double) {
         switch moment {
         case .heard:
@@ -614,8 +644,8 @@ public struct AgentOrbBehaviour: Sendable {
             o.ease(.scale, 1 + 0.04 * sin(u * .pi), e)
         case .command:
             // Turns to the terminal and focuses on it, ticking along while it runs.
-            o.ease(.yaw, 0.9 + 0.1 * sin(t * 0.55), e); o.ease(.pitch, 0.12 + 0.06 * sin(t * 0.8), e)
-            o.ease(.roll, -0.08, e)
+            o.ease(.yaw, (0.9 + 0.1 * sin(t * 0.55)) * side, e); o.ease(.pitch, 0.12 + 0.06 * sin(t * 0.8), e)
+            o.ease(.roll, -0.08 * side, e)
             o.ease(.focus, 0.6, e); o.ease(.lean, 0.6, e); o.stiffness = 1.6
             add.pitch += 0.035 * sin(t * 11) * e
             o.ease(.glow, 1.05, e)
@@ -623,30 +653,30 @@ public struct AgentOrbBehaviour: Sendable {
             // Eyes down, sweeping line by line.
             let f = t.truncatingRemainder(dividingBy: 0.95) / 0.95
             let scan = f < 0.82 ? -0.4 + 0.8 * (f / 0.82) : 0.4 - 0.8 * ((f - 0.82) / 0.18)
-            o.ease(.pitch, 0.36, e); o.ease(.yaw, scan, e); o.ease(.roll, 0.04, e); o.stiffness = 1.4
+            o.ease(.pitch, 0.36, e); o.ease(.yaw, scan * side, e); o.ease(.roll, 0.04 * side, e); o.stiffness = 1.4
         case .edit:
             // Head down over the keys, small quick taps.
-            o.ease(.pitch, 0.42, e); o.ease(.yaw, 0.12, e); o.ease(.focus, 0.25, e)
+            o.ease(.pitch, 0.42, e); o.ease(.yaw, 0.12 * side, e); o.ease(.focus, 0.25, e)
             add.pitch += 0.022 * sin(t * 23) * e
             add.roll += 0.03 * sin(t * 17) * e
             o.ease(.glow, 1.05, e)
         case .search:
             // Darting glances, hunting for something.
             let i = Int(floor(t / 0.36))
-            o.ease(.yaw, (AgentOrbDither.hash(i, 1, 99) - 0.5) * 1.7, e)
+            o.ease(.yaw, (AgentOrbDither.hash(i, 1, 99) - 0.5) * 1.7 * side, e)
             o.ease(.pitch, (AgentOrbDither.hash(i, 2, 99) - 0.5) * 0.6 + 0.08, e)
             o.ease(.roll, (AgentOrbDither.hash(i, 3, 99) - 0.5) * 0.12, e)
             o.stiffness = 2.2
         case .web:
             // Looks up and out into the distance, sweeping across.
-            o.ease(.pitch, -0.42, e); o.ease(.yaw, -0.6 + 1.2 * u, e); o.ease(.roll, 0.05, e)
+            o.ease(.pitch, -0.42, e); o.ease(.yaw, (-0.6 + 1.2 * u) * side, e); o.ease(.roll, 0.05 * side, e)
             o.ease(.scale, 0.97, e); o.ease(.glow, 0.92, e)
         case .fetch:
-            o.ease(.pitch, -0.25, e); o.ease(.yaw, 0.55, e); o.ease(.focus, 0.35, e); o.ease(.scale, 0.98, e)
+            o.ease(.pitch, -0.25, e); o.ease(.yaw, 0.55 * side, e); o.ease(.focus, 0.35, e); o.ease(.scale, 0.98, e)
             add.yaw += 0.05 * sin(t * 4) * e
         case .agent:
             // Turns to its colleague on the other side and talks it through.
-            o.ease(.yaw, -1.0, e); o.ease(.pitch, 0.05, e); o.ease(.roll, 0.12, e)
+            o.ease(.yaw, -1.0 * side, e); o.ease(.pitch, 0.05, e); o.ease(.roll, 0.12 * side, e)
             add.pitch += 0.08 * sin(t * 5.5) * e
             o.ease(.glow, 1.1, e)
         case .compact:
