@@ -166,6 +166,14 @@ public final class RemoteSession {
     /// The commands and skills each agent's CLI takes, by slug, for the chat's
     /// `/` and `$` menu, as the Mac lists them (`requestCommands(agent:)`).
     public private(set) var commandLists: [String: [CommandEntry]] = [:]
+    /// RR-644: the card each agent's Mac chat shows while its provider waits
+    /// on an answer (a question, an approval, a picker or a panel), by slug.
+    public private(set) var promptCards: [String: PromptCard] = [:]
+    /// RR-644: the card the phone's answer went to, by slug, until the Mac
+    /// says whether it took it.
+    public private(set) var promptAnswering: [String: String] = [:]
+    /// RR-644: why the Mac refused the phone's last answer, by slug.
+    public private(set) var promptRefusals: [String: String] = [:]
 
     public var resumeAfterSeq: Int? {
         guard let last = core.lastSeq, let ceiling = resumeCeiling?() else { return core.lastSeq }
@@ -186,6 +194,10 @@ public final class RemoteSession {
     /// duplicate (`welcome`, `accepted`, `error` and `pong` included). The app
     /// feeds these to its speech playback queue.
     public var onInbound: ((Frame) -> Void)?
+    /// RR-645: the Mac's session wheel asked for Remote mode on or off. The
+    /// app changes its switch, as if the user had, which keeps the preference;
+    /// the session then answers the Mac with `remote_mode`.
+    public var onRemoteModeRequest: ((Bool) -> Void)?
     private var ackOutbox: [Ack] = []
     /// Files on their way to the Mac, by upload id.
     @ObservationIgnored private var uploads: [String: UploadJob] = [:]
@@ -264,6 +276,7 @@ public final class RemoteSession {
         connection?.close()
         connection = nil
         core.connectionClosed()
+        clearPrompts()
         if case .failed = state { return }
         state = .idle
     }
@@ -416,6 +429,53 @@ public final class RemoteSession {
         guard let connection, core.isEstablished else { return }
         commandListAskedAt[agent] = now
         transmit(.commandListRequest(CommandListRequest(agent: agent)), on: connection)
+    }
+
+    // MARK: Prompt cards (RR-644)
+
+    /// Answers the card the Mac shows for `answer.agent`. False when no
+    /// channel is established, the card is no longer the one showing, or an
+    /// answer to it is still on its way.
+    @discardableResult
+    public func answerPrompt(_ answer: PromptAnswer) -> Bool {
+        guard let connection, core.isEstablished, promptCards[answer.agent]?.cardId == answer.cardId,
+              promptAnswering[answer.agent] == nil,
+              (try? FrameCodec.encode(.promptAnswer(answer))) != nil else { return false }
+        promptAnswering[answer.agent] = answer.cardId
+        promptRefusals[answer.agent] = nil
+        transmit(.promptAnswer(answer), on: connection)
+        return true
+    }
+
+    private func receivePrompt(_ frame: Frame) {
+        switch frame {
+        case .promptCard(let card):
+            // A layout this build would draw wrongly stays on the Mac.
+            guard card.cardVersion <= PromptCard.currentVersion else {
+                log("prompt card ignored: version \(card.cardVersion)")
+                promptCards[card.agent] = nil
+                return
+            }
+            if promptCards[card.agent] != card { promptCards[card.agent] = card }
+        case .promptCardClear(let clear):
+            guard promptCards[clear.agent]?.cardId == clear.cardId else { return }
+            promptCards[clear.agent] = nil
+            promptAnswering[clear.agent] = nil
+            promptRefusals[clear.agent] = nil
+        case .promptAnswerResult(let result):
+            if promptAnswering[result.agent] == result.cardId { promptAnswering[result.agent] = nil }
+            if !result.accepted { promptRefusals[result.agent] = result.reason ?? "The Mac didn't take that answer." }
+        default:
+            break
+        }
+    }
+
+    /// A channel that ends takes its cards with it; the Mac offers the ones
+    /// still showing when the next one is established.
+    private func clearPrompts() {
+        if !promptCards.isEmpty { promptCards = [:] }
+        if !promptAnswering.isEmpty { promptAnswering = [:] }
+        if !promptRefusals.isEmpty { promptRefusals = [:] }
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -613,6 +673,17 @@ public final class RemoteSession {
         transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: enabled)))
     }
 
+    /// RR-645: applies the Mac's Remote mode request and answers with the
+    /// switch as it is now, also when it was already so, on the channel the
+    /// request came on: a bridge, or the app's own socket when no session runs.
+    /// The switch is set first, so the app's change sends nothing more.
+    private func answer(_ request: RemoteModeRequest, on connection: RemoteConnection) {
+        core.remoteMode = request.enabled
+        onRemoteModeRequest?(request.enabled)
+        log("remote mode set by the Mac: \(request.enabled ? "on" : "off")")
+        transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: core.remoteMode)), on: connection)
+    }
+
     /// Acknowledges a Mac frame. While the channel is down the ack waits in a
     /// bounded outbox so a reply that finished playing during a reconnect is
     /// still recorded as played.
@@ -747,6 +818,17 @@ public final class RemoteSession {
             if case .commandList(let list) = frame {
                 commandLists[list.agent] = list.commands
                 continue
+            }
+            if case .remoteModeRequest(let request) = frame {
+                answer(request, on: connection)
+                continue
+            }
+            switch frame {
+            case .promptCard, .promptCardClear, .promptAnswerResult:
+                receivePrompt(frame)
+                continue
+            default:
+                break
             }
             // RR-588: chunks are answered here and never recorded; a header
             // also reaches `onInbound` so the chat can show it.
@@ -896,6 +978,7 @@ public final class RemoteSession {
         connection?.close()
         connection = nil
         core.connectionClosed()
+        clearPrompts()
     }
 
     private func transmit(_ frame: Frame) {

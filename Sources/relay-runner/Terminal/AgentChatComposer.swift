@@ -140,8 +140,8 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
     let stopDictation: () -> Void
     /// A key typed in the box, before the box takes it; true when handled.
     var keyPress: (String) -> Bool = { _ in false }
-    /// Up, Down, Tab (with or without Shift), Return or Escape, before the
-    /// box takes it; true when handled.
+    /// Up, Down, Left, Right, Tab (with or without Shift), Return or
+    /// Escape, before the box takes it; true when handled.
     var commandKey: (KeyEquivalent, EventModifiers) -> Bool = { _, _ in false }
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var above: () -> Above
@@ -187,7 +187,8 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
             .onKeyPress(characters: .decimalDigits, phases: .down) { press in
                 keyPress(press.characters) ? .handled : .ignored
             }
-            .onKeyPress(keys: [.upArrow, .downArrow, .tab, Self.backTab], phases: .down) { press in
+            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, Self.backTab],
+                        phases: .down) { press in
                 // Shift-Tab arrives as the back-tab character.
                 let key = press.key == Self.backTab ? KeyEquivalent.tab : press.key
                 let modifiers = press.key == Self.backTab ? press.modifiers.union(.shift) : press.modifiers

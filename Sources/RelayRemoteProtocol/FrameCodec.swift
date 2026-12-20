@@ -112,6 +112,29 @@ public enum FrameCodec {
             guard f.commands.allSatisfy({ ["/", "$"].contains($0.trigger) && !$0.name.isEmpty }) else {
                 throw FrameError.invalidField("commands")
             }
+        case .promptCard(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+            guard !f.cardId.isEmpty else { throw FrameError.invalidField("card_id") }
+            if let highlighted = f.highlighted, !f.rows.indices.contains(highlighted) {
+                throw FrameError.invalidField("highlighted")
+            }
+            guard (f.blocks ?? []).allSatisfy({ $0.type != "row" || f.rows.indices.contains($0.index ?? -1) }) else {
+                throw FrameError.invalidField("blocks")
+            }
+            if let chooser = f.chooser, !chooser.options.indices.contains(chooser.selected) {
+                throw FrameError.invalidField("chooser")
+            }
+        case .promptCardClear(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+            guard !f.cardId.isEmpty else { throw FrameError.invalidField("card_id") }
+        case .promptAnswer(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+            guard !f.cardId.isEmpty else { throw FrameError.invalidField("card_id") }
+            let named = [f.action != nil, f.row != nil, f.tab != nil, f.option != nil].filter { $0 }.count
+            guard named == 1 else { throw FrameError.invalidField("action") }
+            guard [f.row, f.tab, f.option].allSatisfy({ ($0 ?? 0) >= 0 }) else { throw FrameError.invalidField("row") }
+        case .promptAnswerResult(let f):
+            guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
         default: break
         }
     }

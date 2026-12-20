@@ -705,15 +705,19 @@ final class SkeletonLoaderView: NSView {
             style: .fill
         ))
 
-        // Each agent card: the name, the Work style picker, and the orb.
-        let inset = SettingsAgentCardLayout.contentInset
+        // Each agent card: the name centred at the top, the Work style picker
+        // at the bottom, and the orb.
         for card in panels.dropFirst(2) {
-            let pickerWidth = min(112, card.width - inset * 2)
-            let picker = CGRect(x: card.maxX - inset - pickerWidth, y: card.minY + inset, width: pickerWidth, height: SharedActionButtonMetrics.controlHeight)
+            let content = SettingsAgentCardLayout.contentFrames(
+                cardSize: card.size, textHeight: 12,
+                pickerSize: CGSize(width: 112, height: SharedActionButtonMetrics.controlHeight)
+            )
+            let picker = content.picker.offsetBy(dx: card.minX, dy: card.minY)
             bones.append(SkeletonBone(rect: picker, radius: SharedActionButtonMetrics.cornerRadius, style: .outline))
+            let name = content.text.offsetBy(dx: card.minX, dy: card.minY)
             bones.append(SkeletonBone(
-                rect: CGRect(x: card.minX + inset, y: picker.midY - 7, width: max(0, min(72, picker.minX - SettingsAgentCardLayout.contentGap - card.minX - inset)), height: 14),
-                radius: 7,
+                rect: CGRect(x: name.midX - min(72, name.width) / 2, y: name.minY, width: min(72, name.width), height: name.height),
+                radius: 6,
                 style: .fill
             ))
             let orb = min(card.width - 24, card.height - ParticleFieldRenderer.orbVerticalReserve) * 0.6

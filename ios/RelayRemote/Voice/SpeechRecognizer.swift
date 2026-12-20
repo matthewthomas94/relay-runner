@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import Foundation
 import RelayRemoteKit
+import RelayRemoteProtocol
 import Speech
 
 /// On-device transcription with `SpeechAnalyzer` and `SpeechTranscriber`
@@ -33,9 +34,18 @@ final class SpeechRecognizer {
     var onVoiceLevel: ((VoiceLevel) -> Void)?
     /// The transcript so far: finalized text followed by the volatile tail.
     var onTranscript: ((String) -> Void)?
+    /// RR-646: true when the open microphone has delivered only digital
+    /// silence for `SilentInputDetector.defaultSeconds`; false at its first
+    /// real sound, at the sound that ends a silence, and when the input route
+    /// changes while capturing.
+    var onSilentInput: ((Bool) -> Void)?
+    /// RR-646: the input route changed while capturing and the microphone
+    /// could not be started again on the new one.
+    var onCaptureLost: (() -> Void)?
 
-    private let engine = AVAudioEngine()
+    private let input: SpeechAudioInput
     private let tap = TapState()
+    private let silence = SilenceWatch()
     private var analyzer: SpeechAnalyzer?
     /// The analyzer for the next utterance, its model already loaded, so a
     /// press starts transcribing at once instead of loading it first.
@@ -53,9 +63,12 @@ final class SpeechRecognizer {
     private var phononUtterance: PhononUtterance?
     private var phononToken: UUID?
 
-    init(phonon: PhononModel? = nil, preference: @escaping () -> SpeechEngine = { SpeechEnginePreference().engine }) {
+    init(phonon: PhononModel? = nil, preference: @escaping () -> SpeechEngine = { SpeechEnginePreference().engine },
+         input: SpeechAudioInput = EngineAudioInput()) {
         self.phonon = phonon
         self.preference = preference
+        self.input = input
+        input.onConfigurationChange = { [weak self] in self?.inputConfigurationChanged() }
     }
 
     /// The engine an utterance opened now would use: Phonon only while it is
@@ -170,7 +183,7 @@ final class SpeechRecognizer {
         }
         let (analyzer, transcriber) = next
         guard let format = await format(for: transcriber),
-              let converter = AVAudioConverter(from: engine.inputNode.outputFormat(forBus: 0), to: format) else {
+              let converter = AVAudioConverter(from: input.format, to: format) else {
             throw RecognizerError.noAudioFormat
         }
         finalText = ""
@@ -246,9 +259,47 @@ final class SpeechRecognizer {
     func stopCapture() {
         tap.end()
         guard isCapturing else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        input.removeTap()
+        input.stop()
+        silence.reset()
         isCapturing = false
+    }
+
+    /// RR-646: the engine stops itself when the input route or its format
+    /// changes (AirPods taking the microphone, a lower sample rate). While
+    /// capturing, the tap goes back on in the new format and the engine
+    /// starts again; the open utterance's converter follows the new format
+    /// (`TapState`). Without this the engine stayed stopped while the app
+    /// still thought it was capturing.
+    func inputConfigurationChanged() {
+        guard isCapturing else { return }
+        // Another input: any silence notice was about the old one.
+        silence.reset()
+        onSilentInput?(false)
+        input.removeTap()
+        let format = input.format
+        LifecycleLog.note("microphone route changed: \(Int(format.sampleRate)) Hz \(format.channelCount) ch")
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            captureLost()
+            return
+        }
+        installTap(format: format)
+        do {
+            // Rare, so started here rather than off the main thread as at a press.
+            try input.start()
+        } catch {
+            LifecycleLog.note("microphone restart failed: \(AudioSessionController.describe(error))")
+            input.removeTap()
+            captureLost()
+        }
+    }
+
+    private func captureLost() {
+        tap.end()
+        input.stop()
+        input.reset()
+        isCapturing = false
+        onCaptureLost?()
     }
 
     // MARK: - Internals
@@ -256,8 +307,7 @@ final class SpeechRecognizer {
     /// RR-558: the microphone converted to 16 kHz mono for Phonon, with
     /// partials from snapshots. The RR-557 hold flushes into it as into Apple's.
     private func startPhononUtterance(_ transcribe: @escaping PhononModel.Transcribe) throws {
-        guard let converter = AVAudioConverter(from: engine.inputNode.outputFormat(forBus: 0),
-                                               to: PhononUtterance.format) else {
+        guard let converter = AVAudioConverter(from: input.format, to: PhononUtterance.format) else {
             throw RecognizerError.noAudioFormat
         }
         // Apple's warm analyzer is not needed while Phonon serves.
@@ -300,35 +350,44 @@ final class SpeechRecognizer {
 
     private func startEngineIfNeeded() async throws {
         guard !isCapturing else { return }
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
+        let input = self.input
+        let format = input.format
         guard format.sampleRate > 0, format.channelCount > 0 else { throw RecognizerError.noAudioFormat }
-        let tap = self.tap
-        let engine = self.engine
         try await Self.startCapture(
-            installTap: {
-                input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                    let level = VoiceLevelAnalysis.analyse(buffer)
-                    tap.feed(buffer)
-                    Task { @MainActor [weak self] in self?.onVoiceLevel?(level) }
-                }
-            },
+            installTap: { installTap(format: format) },
             start: {
                 // RR-561: starting waits on the audio hardware for about 160 ms. Off
                 // the main thread, so the press's own motion is not held up by it.
                 try await Task.detached(priority: .userInitiated) {
                     try RelayPerf.measure("TalkMicStart") {
-                        engine.prepare()
-                        try engine.start()
+                        try input.start()
                     }
                 }.value
             },
             undo: {
-                input.removeTap(onBus: 0)
-                engine.stop()
-                engine.reset()
+                input.removeTap()
+                input.stop()
+                input.reset()
             })
         isCapturing = true
+    }
+
+    /// The input tap: the level for the wave, the samples for the utterance,
+    /// and the RR-646 silence check, which reaches the main actor only when
+    /// silence starts or ends.
+    private func installTap(format: AVAudioFormat) {
+        let tap = self.tap
+        let silence = self.silence
+        silence.begin(sampleRate: format.sampleRate)
+        input.installTap(format: format) { [weak self] buffer, _ in
+            let level = VoiceLevelAnalysis.analyse(buffer)
+            tap.feed(buffer)
+            let silent = silence.observe(buffer)
+            Task { @MainActor [weak self] in
+                self?.onVoiceLevel?(level)
+                if let silent { self?.onSilentInput?(silent) }
+            }
+        }
     }
 
     /// Installs the input tap, then starts the engine. RR-616: a start that
@@ -446,8 +505,15 @@ final class SpeechRecognizer {
         }
 
         /// Converts one buffer and delivers it; called with the lock held.
+        /// RR-646: after a route change the buffers arrive in the new input
+        /// format, and the converter is rebuilt for it.
         private func yield(_ buffer: AVAudioPCMBuffer) {
-            guard let deliver, let converter, let format else { return }
+            guard let deliver, var converter, let format else { return }
+            if converter.inputFormat != buffer.format {
+                guard let rebuilt = AVAudioConverter(from: buffer.format, to: format) else { return }
+                converter = rebuilt
+                self.converter = rebuilt
+            }
             let ratio = format.sampleRate / buffer.format.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -476,6 +542,103 @@ final class SpeechRecognizer {
                 memcpy(target, data, Int(min(from.mDataByteSize, to.mDataByteSize)))
             }
             return copy
+        }
+    }
+}
+
+/// RR-646: the microphone half of `AVAudioEngine`, so a route change can be
+/// tested without audio hardware.
+protocol SpeechAudioInput: AnyObject, Sendable {
+    /// The input's current hardware format.
+    var format: AVAudioFormat { get }
+    /// Called on the main actor when the engine's configuration changed; the
+    /// engine has stopped itself.
+    var onConfigurationChange: (@MainActor () -> Void)? { get set }
+    func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock)
+    func removeTap()
+    func start() throws
+    func stop()
+    func reset()
+}
+
+final class EngineAudioInput: SpeechAudioInput, @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+    var onConfigurationChange: (@MainActor () -> Void)?
+
+    init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onConfigurationChange?() }
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    var format: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
+
+    /// `installTap` raises an Objective-C exception, which ends the app, when
+    /// a tap is already on the bus or its format does not match the hardware.
+    /// Both happen while AirPods move between the Mac and the phone: the node
+    /// can report the old route's format until the engine resets. So any old
+    /// tap comes off first, and the tap takes the node's own format; the
+    /// buffers carry their real format, which `TapState` follows. A mismatch
+    /// then fails `start()`, which throws instead of crashing.
+    func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        let node = engine.inputNode
+        node.removeTap(onBus: 0)
+        node.installTap(onBus: 0, bufferSize: 2048, format: nil, block: block)
+    }
+
+    func removeTap() { engine.inputNode.removeTap(onBus: 0) }
+
+    func start() throws {
+        engine.prepare()
+        try engine.start()
+    }
+
+    func stop() { engine.stop() }
+    func reset() { engine.reset() }
+}
+
+/// RR-646: the tap's `SilentInputDetector`, shared with the audio thread.
+/// The tap runs on AVAudioEngine's own thread, not the real-time IO thread,
+/// so a lock is fine here, as in `TapState`.
+final class SilenceWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var detector: SilentInputDetector?
+    private var heardSound = false
+
+    /// Starts a fresh check for a tap in this sample rate.
+    func begin(sampleRate: Double) {
+        lock.withLock {
+            detector = SilentInputDetector(sampleRate: sampleRate)
+            heardSound = false
+        }
+    }
+
+    func reset() {
+        lock.withLock { detector = nil }
+    }
+
+    /// Channel 0 of one tap buffer. True when it completes a silence; false
+    /// for the tap's first real sound or the sound that ends a silence; nil
+    /// otherwise.
+    func observe(_ buffer: AVAudioPCMBuffer) -> Bool? {
+        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
+        let samples = UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))
+        return lock.withLock {
+            guard var detector else { return nil }
+            let change = detector.observe(samples)
+            self.detector = detector
+            if change == .becameSilent { return true }
+            let sound = detector.silentSamples < samples.count
+            guard sound, !heardSound || change != nil else { return nil }
+            heardSound = true
+            return false
         }
     }
 }

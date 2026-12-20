@@ -63,11 +63,19 @@ struct CommandMenu: View {
     let pick: (CommandEntry) -> Void
 
     static let rowHeight: CGFloat = 44
+    static let rowSpacing: CGFloat = 4
+    static let inset: CGFloat = 6
     static let visibleRows: CGFloat = 4
+
+    /// Four rows and their gaps, or fewer when fewer match.
+    private var listHeight: CGFloat {
+        let rows = min(CGFloat(commands.count), Self.visibleRows)
+        return rows * Self.rowHeight + max(rows - 1, 0) * Self.rowSpacing + Self.inset * 2
+    }
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Self.rowSpacing) {
                 ForEach(commands, id: \.invocation) { command in
                     Button { pick(command) } label: { row(command) }
                     .buttonStyle(.relayPlain)
@@ -75,11 +83,13 @@ struct CommandMenu: View {
                     .accessibilityValue(command.detail)
                 }
             }
+            .padding(Self.inset)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: Self.rowHeight * min(CGFloat(commands.count), Self.visibleRows))
-        .modifier(FieldSurface(stroke: AgentDock.sendFill))
-        .clipShape(RoundedRectangle(cornerRadius: RelayMetrics.buttonRadius, style: .continuous))
+        .frame(height: listHeight)
+        .clipShape(RoundedRectangle(cornerRadius: RelayMetrics.panelRadius, style: .continuous))
+        // The question card's liquid glass (user, 2026-12-19).
+        .modifier(FeedGlass())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
     }
@@ -100,6 +110,13 @@ struct CommandMenu: View {
         }
         .padding(.horizontal, 14)
         .frame(height: Self.rowHeight)
-        .contentShape(Rectangle())
+        // The question card's option row.
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(RelayColor.neutral3.opacity(0.55))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import RelayAgentOrb
 import RelayRemoteKit
 import RelayRemoteProtocol
 
@@ -44,6 +45,8 @@ final class AgentsModel {
     private(set) var activeAgent: String?
     /// RR-557: spoken messages waiting for the connection or their agent.
     private(set) var outbox = SpokenOutbox()
+    /// RR-649: each agent's orb cue, as the Mac's chat maps its events.
+    private(set) var orbCues = RemoteOrbCues()
 
     /// The session messages and starts go through; nil before pairing.
     @ObservationIgnored weak var session: RemoteSession?
@@ -321,6 +324,9 @@ final class AgentsModel {
         var next: [String: AgentActivity] = [:]
         for slug in Self.slugs { next[slug] = Self.activity(of: slug, in: status) }
         activities = next
+        var cues = orbCues
+        for slug in Self.slugs { cues.update(slug, orb: status.agent(slug)?.orb, activity: next[slug] ?? .off) }
+        if cues != orbCues { orbCues = cues }
         workingOn = Dictionary(uniqueKeysWithValues: Self.slugs.compactMap { slug in
             status.agent(slug)?.workingOn.map { (slug, $0) }
         })
@@ -368,6 +374,17 @@ final class AgentsModel {
         activities[slug] == .off && !starting.contains(slug)
     }
 
+    /// RR-649: the agent's orb cue with the phone's own voice on top.
+    func orbCue(for slug: String, talking: String?, playing: String?) -> AgentOrbCue {
+        RemoteOrbCues.shown(orbCues.cue(slug), talking: slug == talking, playing: slug == playing)
+    }
+
+    /// RR-649: where an agent's orb starts in its cycle, as on its Mac card
+    /// (`agent.order * 2.3`), so each agent looks its own way.
+    static func orbPhase(_ slug: String) -> Double {
+        Double((slugs.firstIndex(of: slug) ?? 0) + 1) * 2.3
+    }
+
     /// The tab glyph. The phone's own talking and playback win over the Mac's
     /// report; a start shows as the spinning glyph, as the desktop's starting
     /// notch does, and the grey dot splits into four when it begins.
@@ -398,6 +415,7 @@ final class AgentsModel {
     func setSample(activities: [String: AgentActivity], marked: Set<String>, reachability: Reachability,
                    chats: [String: [ChatMessage]]) {
         self.activities = activities
+        for (slug, activity) in activities { orbCues.update(slug, orb: nil, activity: activity) }
         self.marked = marked
         self.reachability = reachability
         noRoute = reachability == .unreachable

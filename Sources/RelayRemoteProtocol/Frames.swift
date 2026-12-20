@@ -344,6 +344,312 @@ public struct CommandList: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Prompt cards (RR-644)
+
+/// What a `prompt_card` asks: an approval, an AskUserQuestion question, a
+/// list to pick from (`/model` before RR-641, a folder check, a Codex picker)
+/// or a live panel (`/mcp`, `/permissions`, `/status`…).
+public enum PromptCardKind: String, Codable, Sendable {
+    case permission, question, picker, panel
+}
+
+/// One row of a card's list (not a frame): an option, a picker row or a
+/// panel row. An answer names it by its index in `rows`.
+public struct PromptCardRow: Codable, Equatable, Sendable {
+    public var label: String
+    /// What the row says beside its label, such as a value or a count.
+    public var detail: String?
+    /// A muted line under it, such as an option's description.
+    public var note: String?
+    /// A status mark in front of the label (✔, ⚠…), or an option's number.
+    public var mark: String?
+    /// A checkbox's state, for a row that has one.
+    public var checked: Bool?
+    /// The provider marks it as the current choice.
+    public var current: Bool?
+    /// Shown, but not something to pick.
+    public var disabled: Bool?
+
+    public init(label: String, detail: String? = nil, note: String? = nil, mark: String? = nil,
+                checked: Bool? = nil, current: Bool? = nil, disabled: Bool? = nil) {
+        self.label = label
+        self.detail = detail
+        self.note = note
+        self.mark = mark
+        self.checked = checked
+        self.current = current
+        self.disabled = disabled
+    }
+}
+
+/// A card's tab (not a frame): a question of several, or a panel's tab.
+public struct PromptCardTab: Codable, Equatable, Sendable {
+    public var title: String
+    /// The question was answered.
+    public var done: Bool?
+
+    public init(title: String, done: Bool? = nil) {
+        self.title = title
+        self.done = done
+    }
+}
+
+/// A button on a card (not a frame). Its `id` is what `prompt_answer`'s
+/// `action` names: `allow`, `allow_session`, `deny`, `chat`, `next`, `back`,
+/// `cancel`, or a panel key such as `key.0` or `control.1.0`.
+public struct PromptCardAction: Codable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    /// Drawn as the card's main button.
+    public var primary: Bool?
+
+    public init(id: String, title: String, primary: Bool? = nil) {
+        self.id = id
+        self.title = title
+        self.primary = primary
+    }
+}
+
+/// A card's text field (not a frame). The phone sends what is typed as
+/// `prompt_answer` `text` with `action` set to the field's `action`.
+public struct PromptCardField: Codable, Equatable, Sendable {
+    /// The line that names it, such as "Rule".
+    public var label: String?
+    /// What the Mac's field already holds.
+    public var text: String?
+    public var placeholder: String?
+    /// `instead` (deny, then tell the agent what to do), `other` (the
+    /// question's own answer), `search` (a picker's search) or `type` (a
+    /// panel's field: typed, then Enter).
+    public var action: String
+
+    public init(label: String? = nil, text: String? = nil, placeholder: String? = nil, action: String) {
+        self.label = label
+        self.text = text
+        self.placeholder = placeholder
+        self.action = action
+    }
+}
+
+/// A left/right choice drawn as a slider (not a frame), such as `/effort`.
+/// An answer names an option by `option`.
+public struct PromptCardChooser: Codable, Equatable, Sendable {
+    public var options: [String]
+    public var selected: Int
+    /// The words at its ends, such as "Faster" and "Smarter".
+    public var captions: [String]?
+
+    public init(options: [String], selected: Int, captions: [String]? = nil) {
+        self.options = options
+        self.selected = selected
+        self.captions = captions
+    }
+}
+
+/// What a panel card draws, in screen order (not a frame). `type` is
+/// `text`, `heading`, `row` (`index` into `rows`), `field`, `chooser`,
+/// `control` (`text` and its `actions`), `more` or `rule`; a phone skips a
+/// type it does not know.
+public struct PromptCardBlock: Codable, Equatable, Sendable {
+    public var type: String
+    public var text: String?
+    public var muted: Bool?
+    public var index: Int?
+    public var actions: [PromptCardAction]?
+
+    public init(type: String, text: String? = nil, muted: Bool? = nil, index: Int? = nil,
+                actions: [PromptCardAction]? = nil) {
+        self.type = type
+        self.text = text
+        self.muted = muted
+        self.index = index
+        self.actions = actions
+    }
+}
+
+/// RR-644: the card the Mac's Agents chat shows for an agent while its
+/// provider waits on an answer. The Mac sends it whenever the card shows or
+/// changes, and `prompt_card_clear` when the card goes, on the
+/// session-control channel only; it carries no `seq` and is never replayed.
+/// A phone keeps one card per agent and answers it with `prompt_answer`
+/// naming `card_id`, which changes whenever what the card offers changes.
+public struct PromptCard: Codable, Equatable, Sendable {
+    /// The card layout this build reads. A Mac raises it only for a change an
+    /// older phone would draw wrongly; a phone ignores a higher one.
+    public static let currentVersion = 1
+
+    public var agent: String
+    public var cardId: String
+    public var cardVersion: Int
+    public var kind: PromptCardKind
+    public var title: String
+    /// A permission's detail, a question's header, a list's subtitle.
+    public var subtitle: String?
+    /// A permission's command, file, URL or tool, drawn monospaced.
+    public var subject: String?
+    /// A permission's kind: `command`, `edit`, `write`, `fetch` or `tool`.
+    public var permission: String?
+    /// The question itself.
+    public var message: String?
+    public var tabs: [PromptCardTab]?
+    public var activeTab: Int?
+    /// A tab can be tapped to show it (a panel's); a question's tabs cannot.
+    public var tabsSelectable: Bool?
+    public var rows: [PromptCardRow]
+    /// The highlighted row's index in `rows`.
+    public var highlighted: Int?
+    /// Tapping a row ticks it rather than choosing it.
+    public var multiSelect: Bool?
+    public var field: PromptCardField?
+    public var chooser: PromptCardChooser?
+    /// A panel's body in screen order; absent for other kinds, whose rows
+    /// are drawn in order under the message.
+    public var blocks: [PromptCardBlock]?
+    /// A question's submit step: one answer per line.
+    public var summary: [String]?
+    public var actions: [PromptCardAction]
+    /// An answer is on its way to the terminal.
+    public var sending: Bool?
+    /// Why the last answer was not sent.
+    public var notice: String?
+
+    public init(agent: String, cardId: String, cardVersion: Int = PromptCard.currentVersion, kind: PromptCardKind,
+                title: String, subtitle: String? = nil, subject: String? = nil, permission: String? = nil,
+                message: String? = nil, tabs: [PromptCardTab]? = nil, activeTab: Int? = nil,
+                tabsSelectable: Bool? = nil, rows: [PromptCardRow] = [], highlighted: Int? = nil,
+                multiSelect: Bool? = nil, field: PromptCardField? = nil, chooser: PromptCardChooser? = nil,
+                blocks: [PromptCardBlock]? = nil, summary: [String]? = nil, actions: [PromptCardAction] = [],
+                sending: Bool? = nil, notice: String? = nil) {
+        self.agent = agent
+        self.cardId = cardId
+        self.cardVersion = cardVersion
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.subject = subject
+        self.permission = permission
+        self.message = message
+        self.tabs = tabs
+        self.activeTab = activeTab
+        self.tabsSelectable = tabsSelectable
+        self.rows = rows
+        self.highlighted = highlighted
+        self.multiSelect = multiSelect
+        self.field = field
+        self.chooser = chooser
+        self.blocks = blocks
+        self.summary = summary
+        self.actions = actions
+        self.sending = sending
+        self.notice = notice
+    }
+
+    /// The most characters of one row's label, detail or note, and of a
+    /// block's text, the Mac sends; a permission's subject gets `maxSubject`.
+    public static let maxText = 400
+    public static let maxSubject = 4000
+
+    /// The card cut to fit one line: long text shortened, then rows dropped
+    /// from the end (with the blocks that draw them) until it encodes.
+    public func fitting() -> PromptCard {
+        func cut(_ text: String?, _ limit: Int = PromptCard.maxText) -> String? {
+            guard let text, text.count > limit else { return text }
+            return String(text.prefix(limit - 1)) + "…"
+        }
+        var card = self
+        card.subject = cut(subject, Self.maxSubject)
+        card.message = cut(message, Self.maxSubject)
+        card.rows = rows.map {
+            PromptCardRow(label: cut($0.label) ?? "", detail: cut($0.detail), note: cut($0.note), mark: $0.mark,
+                          checked: $0.checked, current: $0.current, disabled: $0.disabled)
+        }
+        card.blocks = blocks?.map {
+            var block = $0
+            block.text = cut(block.text)
+            return block
+        }
+        func tooLong(_ card: PromptCard) -> Bool {
+            do {
+                _ = try FrameCodec.encode(.promptCard(card))
+                return false
+            } catch FrameError.lineTooLong {
+                return true
+            } catch {
+                return false
+            }
+        }
+        while tooLong(card) {
+            if !card.rows.isEmpty {
+                card.rows.removeLast()
+                if let highlighted = card.highlighted, highlighted >= card.rows.count { card.highlighted = nil }
+                card.blocks?.removeAll { $0.type == "row" && ($0.index ?? 0) >= card.rows.count }
+            } else if let blocks = card.blocks, !blocks.isEmpty {
+                card.blocks?.removeLast()
+            } else {
+                card.subject = cut(card.subject, 200)
+                card.message = cut(card.message, 200)
+                card.summary = nil
+                break
+            }
+        }
+        return card
+    }
+}
+
+/// RR-644: the agent's card went: it was answered, on either device, or
+/// the provider moved on. `card_id` is the card it clears.
+public struct PromptCardClear: Codable, Equatable, Sendable {
+    public var agent: String
+    public var cardId: String
+
+    public init(agent: String, cardId: String) {
+        self.agent = agent
+        self.cardId = cardId
+    }
+}
+
+/// RR-644: the phone answers the card `card_id`. Exactly one of `action`
+/// (a button's id, or a field's action with `text`), `row` (an index into
+/// `rows`), `tab` (a panel tab to show) or `option` (a chooser option).
+public struct PromptAnswer: Codable, Equatable, Sendable {
+    public var agent: String
+    public var cardId: String
+    public var action: String?
+    public var row: Int?
+    public var tab: Int?
+    public var option: Int?
+    /// What was typed into the card's field.
+    public var text: String?
+
+    public init(agent: String, cardId: String, action: String? = nil, row: Int? = nil, tab: Int? = nil,
+                option: Int? = nil, text: String? = nil) {
+        self.agent = agent
+        self.cardId = cardId
+        self.action = action
+        self.row = row
+        self.tab = tab
+        self.option = option
+        self.text = text
+    }
+}
+
+/// RR-644: the Mac's word on a `prompt_answer`. `accepted: false` with a
+/// `reason` means nothing reached the terminal, for example because the card
+/// had already changed or gone; the phone shows the reason.
+public struct PromptAnswerResult: Codable, Equatable, Sendable {
+    public var agent: String
+    public var cardId: String
+    public var accepted: Bool
+    public var reason: String?
+
+    public init(agent: String, cardId: String, accepted: Bool, reason: String? = nil) {
+        self.agent = agent
+        self.cardId = cardId
+        self.accepted = accepted
+        self.reason = reason
+    }
+}
+
 public struct Control: Codable, Equatable, Sendable {
     public var clientId: String
     public var action: ControlAction
@@ -365,6 +671,18 @@ public struct RemoteMode: Codable, Equatable, Sendable {
 
     public init(clientId: String, enabled: Bool) {
         self.clientId = clientId
+        self.enabled = enabled
+    }
+}
+
+/// RR-645: the Mac asks the phone to turn its Remote mode switch on or off,
+/// from the session wheel. The phone changes the switch as if the user had,
+/// keeps it, and answers with `remote_mode`, which is what the Mac shows. A
+/// phone built before it logs the unknown type and changes nothing.
+public struct RemoteModeRequest: Codable, Equatable, Sendable {
+    public var enabled: Bool
+
+    public init(enabled: Bool) {
         self.enabled = enabled
     }
 }
@@ -635,14 +953,43 @@ public struct AgentStatus: Codable, Equatable, Sendable {
     /// one of `RelayRemoteProtocol.workStyles`. A phone can change it with
     /// `settings_command` (`agent` and `work_style`).
     public var workStyle: String?
+    /// RR-649: what the Mac's agent orb is doing for this agent, so the
+    /// phone's orb plays the same states and moments; absent from an older Mac.
+    public var orb: AgentOrbStatus?
 
     public init(agent: String, running: Bool, state: AgentActivity, workingOn: String? = nil,
-                workStyle: String? = nil) {
+                workStyle: String? = nil, orb: AgentOrbStatus? = nil) {
         self.agent = agent
         self.running = running
         self.state = state
         self.workingOn = workingOn
         self.workStyle = workStyle
+        self.orb = orb
+    }
+}
+
+/// RR-649: one agent's orb cue as the Mac's chat maps it (RR-648's
+/// `AgentOrbCue`), inside `session_state.agents` (not a frame). The values
+/// are `AgentOrbState` and `AgentOrbMoment` raw values; a phone ignores
+/// one it does not know.
+public struct AgentOrbStatus: Codable, Equatable, Sendable {
+    /// The state the orb holds: `stopped`, `idle`, `listening`, `thinking`,
+    /// `working` or `responding`.
+    public var state: String
+    /// A moment held while something lasts: a running tool, a waiting
+    /// permission or question.
+    public var hold: String?
+    /// The newest one-shot moment, and its serial, which rises by one for
+    /// each moment the Mac posts for the agent. A phone plays a moment when
+    /// the serial changes, never the one it first sees.
+    public var moment: String?
+    public var pulse: Int?
+
+    public init(state: String, hold: String? = nil, moment: String? = nil, pulse: Int? = nil) {
+        self.state = state
+        self.hold = hold
+        self.moment = moment
+        self.pulse = pulse
     }
 }
 
@@ -892,6 +1239,11 @@ public enum Frame: Equatable, Sendable {
     case linkPreview(LinkPreview)
     case commandListRequest(CommandListRequest)
     case commandList(CommandList)
+    case remoteModeRequest(RemoteModeRequest)
+    case promptCard(PromptCard)
+    case promptCardClear(PromptCardClear)
+    case promptAnswer(PromptAnswer)
+    case promptAnswerResult(PromptAnswerResult)
 
     public var typeName: String {
         switch self {
@@ -925,13 +1277,18 @@ public enum Frame: Equatable, Sendable {
         case .linkPreview: return "link_preview"
         case .commandListRequest: return "command_list_request"
         case .commandList: return "command_list"
+        case .remoteModeRequest: return "remote_mode_request"
+        case .promptCard: return "prompt_card"
+        case .promptCardClear: return "prompt_card_clear"
+        case .promptAnswer: return "prompt_answer"
+        case .promptAnswerResult: return "prompt_answer_result"
         }
     }
 
     public var direction: FrameDirection {
         switch self {
         case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
-             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest: return .phoneToMac
+             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest, .promptAnswer: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -949,6 +1306,10 @@ public enum Frame: Equatable, Sendable {
         case .speechControl(let f): return f.agent
         case .status(let f): return f.agent
         case .media(let f): return f.agent
+        case .promptCard(let f): return f.agent
+        case .promptCardClear(let f): return f.agent
+        case .promptAnswer(let f): return f.agent
+        case .promptAnswerResult(let f): return f.agent
         default: return nil
         }
     }
@@ -1002,6 +1363,11 @@ extension Frame: Codable {
         case .linkPreview(let f): try f.encode(to: encoder)
         case .commandListRequest(let f): try f.encode(to: encoder)
         case .commandList(let f): try f.encode(to: encoder)
+        case .remoteModeRequest(let f): try f.encode(to: encoder)
+        case .promptCard(let f): try f.encode(to: encoder)
+        case .promptCardClear(let f): try f.encode(to: encoder)
+        case .promptAnswer(let f): try f.encode(to: encoder)
+        case .promptAnswerResult(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1039,6 +1405,11 @@ extension Frame: Codable {
         case "link_preview": self = .linkPreview(try LinkPreview(from: decoder))
         case "command_list_request": self = .commandListRequest(try CommandListRequest(from: decoder))
         case "command_list": self = .commandList(try CommandList(from: decoder))
+        case "remote_mode_request": self = .remoteModeRequest(try RemoteModeRequest(from: decoder))
+        case "prompt_card": self = .promptCard(try PromptCard(from: decoder))
+        case "prompt_card_clear": self = .promptCardClear(try PromptCardClear(from: decoder))
+        case "prompt_answer": self = .promptAnswer(try PromptAnswer(from: decoder))
+        case "prompt_answer_result": self = .promptAnswerResult(try PromptAnswerResult(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

@@ -43,6 +43,7 @@ struct AgentsScreen: View {
     @Environment(\.hostsPanels) private var hostsPanels
     @Environment(\.openURL) private var openURL
     @Environment(\.commandSource) private var commandSource
+    @Environment(\.promptCardSource) private var promptCardSource
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// How far the dock sits above the tab bar (Figma Final 21).
@@ -78,7 +79,8 @@ struct AgentsScreen: View {
                         .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 } else {
                     AgentChatFeed(name: state.name, messages: state.feed, speakingSeq: state.speakingSeq,
-                                  waitingSeq: state.waiting?.seq)
+                                  waitingSeq: state.waiting?.seq, promptCard: promptCardSource.card(state.selected),
+                                  answerPrompt: promptCardSource.answer)
                     .id(state.selected)
                     .transition(Self.chatSwap(direction: reduceMotion ? 0 : switchDirection))
                 }
@@ -203,7 +205,10 @@ struct AgentsScreen: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            AgentOrb(state: state.orb, frameSize: AgentOrb.headerSize)
+            AgentOrb(cue: state.orb, voice: state.orbVoice, phase: AgentsModel.orbPhase(state.selected),
+                     frameSize: AgentOrb.headerSize)
+                // RR-649: each agent's orb is its own, with its own glances and moments.
+                .id(state.selected)
             // The name and status swap with the chat, the old ones gone first.
             ZStack(alignment: .leading) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -260,7 +265,10 @@ struct AgentsScreen: View {
     private var banner: RelayBanner? {
         switch state.reachability {
         case .reachable:
-            return nil
+            // RR-646: text only, no buttons; the fix is in Control Center.
+            return state.microphoneNotice.map {
+                RelayBanner(icon: .mic, title: $0.title, message: $0.message, isError: true)
+            }
         case .unreachable:
             return RelayBanner(icon: .wifiOff, title: "Mac unreachable", message: "Check Wi-Fi or Tailscale.",
                                isError: true, action: .init(title: "Retry", perform: actions.retry),

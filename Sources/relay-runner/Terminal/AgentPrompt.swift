@@ -13,11 +13,30 @@ struct AgentPromptScreen: Equatable {
     /// The character ranges of each row drawn in inverse video, which is how
     /// Claude Code marks the question tab that is showing.
     var inverse: [Int: [Range<Int>]]
+    /// RR-641: cells drawn bold, as Claude Code draws a panel's title and
+    /// its section headers.
+    var bold: [Int: [Range<Int>]]
+    /// RR-641: cells with a background colour of their own, as Claude Code
+    /// marks the panel tab that has the keyboard.
+    var filled: [Int: [Range<Int>]]
+    /// RR-641: dim or grey text, as Claude Code draws a row's detail, a
+    /// note under it, a placeholder and a marker that does not have the
+    /// keyboard.
+    var muted: [Int: [Range<Int>]]
 
-    init(rows: [String], cursor: Position = Position(col: 0, row: 0), inverse: [Int: [Range<Int>]] = [:]) {
+    init(rows: [String], cursor: Position = Position(col: 0, row: 0), inverse: [Int: [Range<Int>]] = [:],
+         bold: [Int: [Range<Int>]] = [:], filled: [Int: [Range<Int>]] = [:], muted: [Int: [Range<Int>]] = [:]) {
         self.rows = rows.map { String($0.reversed().drop(while: { $0 == " " }).reversed()) }
         self.cursor = cursor
         self.inverse = inverse
+        self.bold = bold
+        self.filled = filled
+        self.muted = muted
+    }
+
+    /// Whether the cell at `col` of `row` is in one of `runs`.
+    static func covers(_ runs: [Int: [Range<Int>]], row: Int, col: Int) -> Bool {
+        runs[row]?.contains { $0.contains(col) } == true
     }
 
     /// A screen written as text, one row per line.
@@ -36,8 +55,12 @@ struct AgentPrompt: Equatable {
         case permission(AgentPermissionPrompt)
         case question(AgentQuestionPrompt)
         /// Any other list the TUI asks the person to pick from, such as
-        /// `/model`, `/config` or the folder-trust check.
+        /// the folder-trust check.
         case picker(AgentPickerPrompt)
+        /// RR-641: a Claude Code panel or menu, such as `/mcp`, `/model` or
+        /// `/status`, that the chat drives as a live card; RR-643: Codex's
+        /// slash-command views, such as `/model` or `/permissions`, too.
+        case panel(AgentPanel)
     }
 
     let style: RelayPromptLayout.Style
@@ -56,8 +79,15 @@ struct AgentPrompt: Equatable {
         return nil
     }
 
+    /// The list to pick from: a picker's, or a panel's that is one list.
     var picker: AgentPickerPrompt? {
         if case .picker(let picker) = kind { return picker }
+        if case .panel(let panel) = kind { return panel.picker }
+        return nil
+    }
+
+    var panel: AgentPanel? {
+        if case .panel(let panel) = kind { return panel }
         return nil
     }
 
@@ -66,9 +96,15 @@ struct AgentPrompt: Equatable {
         switch style {
         case .claude:
             return ClaudePromptReader(screen: screen).prompt()
+                ?? AgentPanelReader(screen: screen).panel().map {
+                    AgentPrompt(style: .claude, kind: .panel($0), fingerprint: AgentPanel.fingerprint)
+                }
                 ?? AgentPickerReader(screen: screen, marker: "❯").prompt(style: .claude)
         case .codex:
             return CodexPromptReader(screen: screen).prompt()
+                ?? CodexPanelReader(screen: screen).panel().map {
+                    AgentPrompt(style: .codex, kind: .panel($0), fingerprint: CodexPanelReader.fingerprint)
+                }
                 ?? AgentPickerReader(screen: screen, marker: "›").prompt(style: .codex)
         }
     }

@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import RelayAgentOrb
 import RelayRemoteKit
 import RelayRemoteProtocol
 import SwiftUI
@@ -388,7 +389,7 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(waiting.waiting?.skipping, [6])
         XCTAssertEqual(waiting.feed.map(\.text), ["George one", "George two"],
                        "every waiting reply shows in the chat as a bubble at once")
-        XCTAssertEqual(waiting.orb, .idle)
+        XCTAssertEqual(waiting.orb.state, .idle)
         let glyphs = Dictionary(uniqueKeysWithValues: waiting.tabs.map { ($0.slug, $0.glyph) })
         XCTAssertEqual(glyphs["puck"], .playing, "an agent with a reply waiting shows the purple glyph, as on the Mac")
         XCTAssertEqual(glyphs["george"], .playing)
@@ -400,16 +401,19 @@ final class AgentsTests: XCTestCase {
         XCTAssertNil(playingPuck.waiting)
         XCTAssertEqual(playingPuck.tabs.first { $0.slug == "puck" }?.glyph, .playing)
         XCTAssertTrue(playingPuck.tabs.first { $0.slug == "puck" }?.marked == true)
-        XCTAssertEqual(playingPuck.orb, .idle, "the header follows only the selected agent")
+        XCTAssertEqual(playingPuck.orb.state, .idle, "the header follows only the selected agent")
+        XCTAssertEqual(playingPuck.orbVoice, .none)
 
         let playingGeorge = AgentsScreenState(agents: agents, voice: VoiceSnapshot(playingSeq: 7), talkMode: .hold)
-        XCTAssertEqual(playingGeorge.orb, .playing)
+        XCTAssertEqual(playingGeorge.orb.state, .responding)
+        XCTAssertEqual(playingGeorge.orbVoice, .speech, "the phone plays the reply")
         XCTAssertEqual(playingGeorge.speakingSeq, 7)
         XCTAssertEqual(playingGeorge.feed.map(\.text), ["George one", "George two"])
 
         let talking = AgentsScreenState(agents: agents, voice: VoiceSnapshot(isTalking: true, transcript: "Hi"),
                                         talkMode: .toggle)
-        XCTAssertEqual(talking.orb, .listening)
+        XCTAssertEqual(talking.orb.state, .listening)
+        XCTAssertEqual(talking.orbVoice, .microphone, "the phone is the voice input")
         XCTAssertEqual(talking.tabs.first { $0.slug == "george" }?.glyph, .listening)
         XCTAssertEqual(talking.transcript, "Hi")
     }
@@ -541,6 +545,34 @@ final class AgentsTests: XCTestCase {
         }
         XCTAssertEqual(controls.map(\.action), [.stop, .replay])
         XCTAssertEqual(controls.map(\.agent), ["sky", "sky"])
+    }
+
+    /// RR-646: the silent-microphone notice shows once per input, as a banner
+    /// in the Agents chat, and goes when real input arrives or the input changes.
+    func testSilentMicrophoneNoticeShowsOnceAndClears() async throws {
+        let agents = model()
+        let (session, _) = try await connect(agents)
+        let voice = VoiceController(session: session)
+        let airPods = SilentMicrophoneNotice.Input(name: "AirPods Pro", uid: "airpods", type: "BluetoothHFP")
+        let builtIn = SilentMicrophoneNotice.Input(name: "iPhone Microphone", uid: "built-in", type: "MicrophoneBuiltIn")
+
+        voice.silentInputChanged(true, input: airPods)
+        XCTAssertEqual(voice.microphoneNotice?.title, "No sound from AirPods Pro")
+        voice.silentInputChanged(true, input: builtIn)
+        XCTAssertEqual(voice.microphoneNotice?.inputName, "AirPods Pro", "not repeated at the next press")
+        voice.clearMicrophoneNoticeIfInputChanged("airpods")
+        XCTAssertNotNil(voice.microphoneNotice, "the same input keeps it")
+
+        let state = AgentsScreenState(agents: agents, voice: VoiceSnapshot(microphoneNotice: voice.microphoneNotice),
+                                      talkMode: .hold)
+        XCTAssertEqual(state.microphoneNotice?.title, "No sound from AirPods Pro")
+
+        voice.silentInputChanged(false, input: airPods)
+        XCTAssertNil(voice.microphoneNotice, "real input clears it")
+
+        voice.silentInputChanged(true, input: airPods)
+        voice.clearMicrophoneNoticeIfInputChanged("built-in")
+        XCTAssertNil(voice.microphoneNotice, "another input clears it")
     }
 
     func testAutoPlayWaitsAfterLeavingUntilAReplyIsPlayedByHand() async throws {

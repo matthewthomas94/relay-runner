@@ -127,6 +127,12 @@ final class RelayRemoteDeviceSession {
         onChange?()
     }
 
+    /// RR-645: a device's Remote mode as the bridge last reported it; nil
+    /// when the bridge has not reported that device connected.
+    func remoteMode(of deviceID: String) -> Bool? {
+        connected[deviceID] == nil ? nil : remoteMode.contains(deviceID)
+    }
+
     /// Push-to-talk, wake word or a microphone click on the Mac.
     func userTookOver() {
         guard activeDeviceID != nil else { return }
@@ -144,5 +150,28 @@ final class RelayRemoteDeviceSession {
         guard activeDeviceID == deviceID else { return }
         activeDeviceID = nil
         gate.resumeAfterRemoteDevice(preservingGesture: false)
+    }
+}
+
+/// RR-645: a phone connected to the app's session-control socket, and the
+/// Remote mode that connection reported, if it reported one.
+struct RelayRemotePhone: Equatable {
+    let deviceID: String
+    let remoteMode: Bool?
+}
+
+/// RR-645: the phone whose Remote mode the session wheel shows and changes.
+struct RelayRemoteModeTarget: Equatable {
+    let deviceID: String
+    let isOn: Bool
+
+    /// The active device when it is connected, else the phone that connected
+    /// last; nil with no phone. Its mode is what its own connection said, else
+    /// what the bridge reported, else off until the phone answers a request.
+    static func resolve(phones: [RelayRemotePhone], activeDeviceID: String?,
+                        bridgeMode: (String) -> Bool?) -> RelayRemoteModeTarget? {
+        guard let phone = phones.last(where: { $0.deviceID == activeDeviceID }) ?? phones.last else { return nil }
+        return RelayRemoteModeTarget(deviceID: phone.deviceID,
+                                     isOn: phone.remoteMode ?? bridgeMode(phone.deviceID) ?? false)
     }
 }

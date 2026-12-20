@@ -226,13 +226,14 @@ struct AgentChatPanel: View {
                     AgentPromptCardView(
                         card: card, agentName: agent.name, workingDirectory: workingDirectory,
                         act: { model.answerPrompt($0, for: agent) },
-                        setOther: { model.setOtherDraft($0, for: agent) }
+                        setOther: { model.setOtherDraft($0, for: agent) },
+                        actOnPanel: { model.actOnPanel($0, for: agent) }
                     )
                     .transition(.relayElement)
                 } else if isWorking {
                     AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
                                         activity: model.activity(agent),
-                                        orbPhase: Double(agent.order) * 2.3) { model.stop(agent) }
+                                        orbPhase: Double(agent.order) * 2.3, agent: agent) { model.stop(agent) }
                         .transition(.relayElement)
                 }
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
@@ -331,6 +332,9 @@ struct AgentChatPanel: View {
         case .picker(let picker):
             guard picker.options.contains(where: { $0.position == digit }) else { return false }
             model.answerPrompt(.choose(digit), for: agent)
+        case .panel:
+            // RR-641: digits are typed, into the panel's field when it has one.
+            return false
         }
         return true
     }
@@ -385,7 +389,7 @@ struct AgentChatPanel: View {
 
     private var messageBox: some View {
         AgentChatTextBox(
-            draft: Binding(get: { draft }, set: { model.drafts[agent] = $0 }),
+            draft: Binding(get: { draft }, set: { model.editDraft($0, for: agent) }),
             placeholder: placeholder,
             accessibilityLabel: "Message \(agent.name)",
             isEnabled: canMessage,
@@ -524,6 +528,7 @@ struct AgentChatPanel: View {
     /// Down in an empty box go back through the typed messages, and Escape
     /// interrupts the agent's turn.
     private func commandKey(_ key: KeyEquivalent, _ modifiers: EventModifiers) -> Bool {
+        if let panel = card?.prompt.panel, panelKey(key, modifiers, panel: panel) { return true }
         // Shift-Tab steps Claude Code's permission mode, as in the TUI.
         if key == .tab, modifiers.contains(.shift) {
             guard provider == .claude, canMessage else { return false }
@@ -548,6 +553,28 @@ struct AgentChatPanel: View {
         default:
             return false
         }
+        return true
+    }
+
+    /// RR-641: while a panel card shows, the box's arrows, Tab, Return and
+    /// Esc go to the panel as the terminal's own keys. Left and Right move
+    /// the box's caret while it holds text.
+    private func panelKey(_ key: KeyEquivalent, _ modifiers: EventModifiers, panel: AgentPanel) -> Bool {
+        let keys: [UInt8]
+        switch key {
+        case .upArrow: keys = AgentPromptPlan.up
+        case .downArrow: keys = AgentPromptPlan.down
+        case .leftArrow where draft.isEmpty: keys = AgentPromptPlan.left
+        case .rightArrow where draft.isEmpty: keys = AgentPromptPlan.right
+        case .tab where !modifiers.contains(.shift): keys = [9]
+        case .escape: keys = [27]
+        case .return:
+            if panel.field != nil, !draft.isEmpty { return model.send(to: agent) }
+            model.actOnPanel(.keys(AgentPromptPlan.enter), for: agent)
+            return true
+        default: return false
+        }
+        model.pressPanelKeys(keys, for: agent)
         return true
     }
 
@@ -807,8 +834,13 @@ struct AgentChatRow: View, Equatable {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
-                    .equatable()
+                if let report = message.report {
+                    AgentChatCommandReportView(report: report, workingDirectory: workingDirectory)
+                        .equatable()
+                } else {
+                    AgentChatMarkdownView(text: message.text, workingDirectory: workingDirectory)
+                        .equatable()
+                }
             }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -907,6 +939,8 @@ struct AgentChatWorkingRow: View {
     var activity: String = "working"
     /// Where this agent's orb starts in its cycle, as on its card.
     var orbPhase: Double = 0
+    /// RR-648: the agent whose tools and moments the orb plays.
+    var agent: SessionAgent? = nil
     /// RR-639: what the row says instead of "… is working".
     var text: String? = nil
     var stop: (() -> Void)? = {}
@@ -917,7 +951,7 @@ struct AgentChatWorkingRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion)
+            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion, agent: agent)
                 .frame(width: Self.orbSize.width, height: Self.orbSize.height)
                 .accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -956,13 +990,15 @@ struct AgentChatWorkingRow: View {
     }
 }
 
-/// The agent's card orb in miniature, thinking, for the working row.
+/// The agent's card orb in miniature, thinking, for the working row. RR-648:
+/// it plays the agent's tools and moments as its card does.
 struct AgentChatWorkingOrb: NSViewRepresentable {
     let phase: Double
     let reduceMotion: Bool
+    var agent: SessionAgent? = nil
 
     func makeNSView(context: Context) -> SettingsAgentParticleHostView {
-        SettingsAgentParticleHostView(phase: phase, fit: .preview)
+        SettingsAgentParticleHostView(phase: phase, fit: .preview, agent: agent)
     }
 
     func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
@@ -1023,13 +1059,24 @@ struct AgentChatCommandMenu: View {
     let choose: (AgentChatCommand) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let shape = RoundedRectangle(cornerRadius: AgentPromptCardStyle.cornerRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
                 AgentChatCommandRow(command: command, isSelected: index == selected) { choose(command) }
             }
         }
-        .padding(6)
-        .background(BoardDarkSurfaceBackground(cornerRadius: 12, fill: BoardDarkSurfaceStyle.cardFill, floating: true))
+        .padding(8)
+        // The question card's glass (user, 2026-12-19), over the floating
+        // blur because the list sits on top of the conversation.
+        .background(
+            shape.fill(AgentPromptCardStyle.fill)
+                .background(
+                    LiquidGlassBackdrop(blurRadius: ShellGlassEffectView.floatingBlurRadius)
+                        .overlay(BoardDarkSurfaceStyle.floatingBaseFill)
+                        .clipShape(shape)
+                )
+                .overlay(shape.strokeBorder(AgentPromptCardStyle.stroke, lineWidth: 1))
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
     }
@@ -1056,14 +1103,14 @@ private struct AgentChatCommandRow: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(BoardDarkSurfaceStyle.cardActiveFill)
-                    .opacity(isSelected ? 1 : (isHovered ? 0.6 : 0))
+            .frame(height: 18)
+            // The question card's option row; the highlighted one gets the
+            // brighter rim its panels give the focused row.
+            .modifier(AgentPromptOptionRow(verticalPadding: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isSelected ? 0.5 : (isHovered ? 0.36 : 0)), lineWidth: 1)
             )
-            .contentShape(Rectangle())
         }
         .buttonStyle(.graphicalPress)
         .onHover { isHovered = $0 }
@@ -1197,7 +1244,7 @@ struct AgentChatLimitRing: View {
         .animation(nil, value: lit)
     }
 
-    private static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
+    static let unlit = Color(.sRGB, red: 42 / 255, green: 42 / 255, blue: 42 / 255, opacity: 1)
 }
 
 private struct AgentChatJumpButton: View {
@@ -1411,7 +1458,7 @@ struct AgentChatMarkdownView: View, Equatable {
 
 /// A fenced block: monospaced, wrapped at the bubble's width so the chat
 /// never scrolls sideways, with its own copy button.
-private struct AgentChatCodeBlock: View {
+struct AgentChatCodeBlock: View {
     let text: String
     @State private var copied = false
 
@@ -1450,7 +1497,7 @@ private struct AgentChatCodeBlock: View {
 }
 
 /// A Markdown table as a grid whose cells wrap, so it fits any bubble width.
-private struct AgentChatTable: View {
+struct AgentChatTable: View {
     let header: [String]
     let rows: [[String]]
     let context: AgentChatMarkdown.LinkContext

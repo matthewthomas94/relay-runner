@@ -1,4 +1,5 @@
 import RelayRemoteKit
+import RelayRemoteProtocol
 import SwiftUI
 
 /// Agents (21–25): the selected agent's chat, the agent tabs and the dock,
@@ -25,6 +26,7 @@ struct AgentsTabView: View {
                     .environment(\.mediaSource, sample.mediaSource)
                     .environment(\.linkPreviewSource, sample.linkPreviewSource)
                     .environment(\.commandSource, sample.commandSource)
+                    .environment(\.promptCardSource, sample.promptCardSource)
                     .environment(\.snippetsStartExpanded, sample == .snippetExpanded)
             }
         } else {
@@ -55,7 +57,8 @@ private struct LiveAgentsScreen: View {
         let talkMode = TalkModePreference().mode
         let snapshot = VoiceSnapshot(isTalking: voice.isListening, transcript: voice.transcript,
                                      playingSeq: voice.isSpeaking ? voice.currentSeq : nil,
-                                     waitingSeqs: voice.waitingSeqs, isPreparing: voice.isPreparing)
+                                     waitingSeqs: voice.waitingSeqs, isPreparing: voice.isPreparing,
+                                     microphoneNotice: voice.microphoneNotice)
         AgentsScreen(state: AgentsScreenState(agents: agents, voice: snapshot, talkMode: talkMode),
                      actions: actions(playing: agents.agent(ofSeq: snapshot.playingSeq)
                                         ?? agents.activities.first { $0.value == .playing }?.key))
@@ -70,6 +73,13 @@ private struct LiveAgentsScreen: View {
             // The `/` and `$` menu lists the commands and skills the Mac reports.
             .environment(\.commandSource, CommandSource(commands: { session.commandLists[$0] },
                                                          request: { session.requestCommands(agent: $0) }))
+            // RR-644: the Mac chat's question, approval, picker and panel cards.
+            .environment(\.promptCardSource, PromptCardSource(card: { slug in
+                session.promptCards[slug].map {
+                    PromptCardModel(card: $0, answering: session.promptAnswering[slug] == $0.cardId,
+                                    refusal: session.promptRefusals[slug])
+                }
+            }, answer: { session.answerPrompt($0) }))
             // RR-559: this screen is where the user talks, so the speech model
             // loads when it comes up, and again when the composer takes focus.
             .onAppear { model.isVoiceSurfaceShown = true }

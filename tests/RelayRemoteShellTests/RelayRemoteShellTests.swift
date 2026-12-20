@@ -347,6 +347,27 @@ final class RelayRemoteShellTests: XCTestCase {
         XCTAssertEqual(waitExit(p), 0)
     }
 
+    /// RR-644: beside a bridge, the phone's `prompt_answer` goes to the app,
+    /// whose chat answers the card, and the app's cards reach the phone.
+    func testPromptAnswersGoToTheAppAndItsCardsReachThePhone() throws {
+        let bridge = try FakeServer(path: dir + "/d.sock")
+        let app = try FakeServer(path: dir + "/c.sock")
+        defer { bridge.shutdown(); app.shutdown() }
+        let (p, stdin, stdout) = try spawn(["--device", "dev-1"])
+        bridge.accept()
+        _ = bridge.readLine()
+        let answer = #"{"action":"allow","agent":"sky","card_id":"c1","type":"prompt_answer"}"#
+        try stdin.write(contentsOf: Data((answer + "\n").utf8))
+        app.accept()
+        XCTAssertEqual(app.readLine(), #"{"device_id":"dev-1","type":"identify"}"#)
+        XCTAssertEqual(app.readLine(), answer, "the bridge never sees a prompt_answer")
+        let clear = #"{"agent":"sky","card_id":"c1","type":"prompt_card_clear"}"#
+        app.send(clear + "\n")
+        XCTAssertEqual(readLine(stdout), clear)
+        try stdin.close()
+        XCTAssertEqual(waitExit(p), 0)
+    }
+
     /// RR-588: the phone's `media_ack` goes to the app, which serves media,
     /// and a flood of `media_chunk` lines from the app never holds up the
     /// bridge's speech: the helper takes the bridge's lines first on every

@@ -930,14 +930,17 @@ final class SessionWheelTests: XCTestCase {
         geometry.position(slot: 0, radius: radius ?? geometry.actionRadius, offset: angle - geometry.sliceAngle / 2)
     }
 
-    func testSettingsArcMapsTwoThirdsToIntensityAndClampsWithoutWraparound() {
+    func testSettingsArcMapsHalfToIntensityAndClampsWithoutWraparound() {
         let intensity = SessionWheelIntensity.self
         let slot = SessionWheelShortcut.settings.rawValue
         XCTAssertEqual(intensity.slot, slot)
         XCTAssertEqual(geometry.angle(at: arcPoint(1)), 1, accuracy: 0.0001)
-        // The slider keeps two thirds; the toggles share the remaining third.
+        // RR-645: the slider keeps half; Remote mode and the two toggles share the rest.
+        XCTAssertEqual(SessionWheelSettingsControl.intensity.span, 3)
+        XCTAssertEqual(intensity.lowEnd, CGFloat(slot) * geometry.sliceAngle + geometry.sliceAngle / 2, accuracy: 0.0001)
         XCTAssertGreaterThan(intensity.maxAngle, CGFloat(slot) * geometry.sliceAngle)
-        XCTAssertLessThan(intensity.minAngle, CGFloat(slot) * geometry.sliceAngle + geometry.sliceAngle * 2 / 3)
+        XCTAssertLessThan(intensity.minAngle, intensity.lowEnd)
+        XCTAssertGreaterThan(intensity.minAngle, intensity.lowEnd - 0.1, "The low end sits beside Remote mode")
         XCTAssertLessThan(geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)).y,
                           geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(2)).y,
                           "The high end sits at the top, towards Terminal; the toggles below it")
@@ -1003,7 +1006,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(model.submenuSlot, slot, "Hover continues across the gap")
         XCTAssertNil(model.hoveredSettingsControl)
         for (index, control) in [(0, SessionWheelSettingsControl.intensity), (1, .intensity), (2, .intensity),
-                                 (3, .intensity), (4, .keepAwake), (5, .autoPlay)] {
+                                 (3, .keepAwake), (4, .autoPlay), (5, .remoteMode)] {
             model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
                                               offset: geometry.actionOffset(index, subdivisions: 6)))
             XCTAssertEqual(model.hoveredSettingsControl, control)
@@ -1011,17 +1014,21 @@ final class SessionWheelTests: XCTestCase {
             XCTAssertNil(model.hoveredSessionItem)
         }
         let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                       outerRadius: geometry.actionOuterRadius, subdivision: 0, span: 2)
+                                       outerRadius: geometry.actionOuterRadius, subdivision: 0, span: 3, subdivisions: 6)
         let bounds = CGRect(origin: .zero, size: CGSize(width: 528, height: 528))
-        for index in [0, 1] {
+        for index in [0, 1, 2] {
             XCTAssertTrue(shape.path(in: bounds).contains(
-                geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(index))))
+                geometry.position(slot: slot, radius: geometry.actionRadius,
+                                  offset: geometry.actionOffset(index, subdivisions: 6))))
         }
-        XCTAssertTrue(shape.path(in: bounds).contains(
-            geometry.position(slot: slot, radius: geometry.actionRadius, offset: -geometry.sliceAngle / 6)),
-            "One continuous slider across the subdivision boundary")
+        for boundary in [-geometry.sliceAngle / 3, -geometry.sliceAngle / 6] {
+            XCTAssertTrue(shape.path(in: bounds).contains(
+                geometry.position(slot: slot, radius: geometry.actionRadius, offset: boundary)),
+                "One continuous slider across the subdivision boundary")
+        }
         XCTAssertFalse(shape.path(in: bounds).contains(
-            geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(2))))
+            geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6))),
+            "Keep Awake has its own cell")
 
         model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
         model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius))
@@ -1068,6 +1075,10 @@ final class SessionWheelTests: XCTestCase {
         }
         XCTAssertEqual(SessionWheelNoteAction.pause.caption(for: .recording), "Pause note")
         XCTAssertEqual(SessionWheelSettingsControl.keepAwake.caption, "Keep awake")
+        XCTAssertEqual(SessionWheelSettingsControl.remoteMode.caption, "Remote")
+        for mode in [SessionWheelRemoteMode.unavailable, .off, .on] {
+            XCTAssertTrue(NotchHoverDescriptor.isValid(mode.hoverAction), mode.hoverAction)
+        }
 
         let source = try String(contentsOfFile: #filePath
             .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
@@ -1107,13 +1118,22 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(hint(slot: settings), "Open settings tab", "The parent alone, not its Autoplay control")
         XCTAssertEqual(hint(slot: settings, radius: geometry.wheelRadius + 4), "Open settings tab", "The gap keeps the parent")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(5, subdivisions: 6)), "Turn on autoplay")
+                            offset: geometry.actionOffset(4, subdivisions: 6)), "Turn on autoplay")
         model.autoPlay = true
         XCTAssertEqual(model.hoverDescriptor(at: geometry.position(slot: settings, radius: geometry.actionRadius,
-                                                                   offset: geometry.actionOffset(5, subdivisions: 6))),
+                                                                   offset: geometry.actionOffset(4, subdivisions: 6))),
                        "Turn off autoplay")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(4, subdivisions: 6)), "Keep Mac awake")
+                            offset: geometry.actionOffset(3, subdivisions: 6)), "Keep Mac awake")
+        // RR-645: Remote mode, beside Keep Awake, says what a click does, or why it cannot.
+        let remote = geometry.position(slot: settings, radius: geometry.actionRadius,
+                                       offset: geometry.actionOffset(5, subdivisions: 6))
+        XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
+                            offset: geometry.actionOffset(5, subdivisions: 6)), "No phone connected")
+        model.remoteMode = .off
+        XCTAssertEqual(model.hoverDescriptor(at: remote), "Turn on Remote")
+        model.remoteMode = .on
+        XCTAssertEqual(model.hoverDescriptor(at: remote), "Turn off Remote")
         XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
                             offset: geometry.actionOffset(0, subdivisions: 6)), "Adjust particle intensity")
         model.particleFieldEnabled = false
@@ -1153,7 +1173,8 @@ final class SessionWheelTests: XCTestCase {
         let outside = CGPoint(x: -30, y: -30)
         model.hover(at: outside)
         XCTAssertNil(model.hoverDescriptor(at: outside))
-        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake", "Adjust particle intensity"] {
+        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake", "Adjust particle intensity",
+                     "No phone connected", "Turn on Remote", "Turn off Remote"] {
             XCTAssertTrue(NotchHoverDescriptor.isValid(hint), hint)
         }
     }
@@ -1183,8 +1204,10 @@ final class SessionWheelTests: XCTestCase {
             let point = geometry.position(slot: settings, radius: geometry.actionRadius, offset: offset)
             XCTAssertTrue(paths[index].contains(point), "\(control) has a reachable centre")
         }
-        // The split between the two toggles remains a gap, not an accidental click.
-        XCTAssertTrue(paths.allSatisfy { !$0.contains(arcPoint(geometry.sliceAngle * (CGFloat(settings) + 5.0 / 6))) })
+        // The splits between the slider and the three tiles remain gaps, not accidental clicks.
+        for boundary in [3.0, 4.0, 5.0] as [CGFloat] {
+            XCTAssertTrue(paths.allSatisfy { !$0.contains(arcPoint(geometry.sliceAngle * (CGFloat(settings) + boundary / 6))) })
+        }
     }
 
     @MainActor
@@ -1255,7 +1278,7 @@ final class SessionWheelTests: XCTestCase {
         let slot = SessionWheelShortcut.settings.rawValue
         let slider = geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0))
         let keepAwake = geometry.position(slot: slot, radius: geometry.actionRadius,
-                                         offset: geometry.actionOffset(4, subdivisions: 6))
+                                         offset: geometry.actionOffset(3, subdivisions: 6))
         let session = geometry.position(slot: sessionSlot, radius: 119)
         func hover(_ point: CGPoint?) {
             if let point { controller.model.hover(at: point) } else { controller.model.clearHover() }
@@ -1380,6 +1403,47 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(pulses.count, 2, "Rejected actions do not confirm with a haptic")
     }
 
+    /// RR-645: a click asks the phone for the other state and keeps the wheel
+    /// open; the tile changes only when a refresh reports the phone's answer.
+    @MainActor
+    func testRemoteModeTileAsksThePhoneAndChangesOnlyWhenItConfirms() {
+        _ = NSApplication.shared
+        var pulses: [NSHapticFeedbackManager.FeedbackPattern] = []
+        let controller = SessionWheelController(haptics: .init(perform: { pulses.append($0) }))
+        defer { controller.dismiss() }
+        var phone = SessionWheelRemoteMode.unavailable
+        var requests: [Bool] = []
+        controller.refresh = { model in model.remoteMode = phone }
+        controller.remoteModeAction = { enabled in
+            requests.append(enabled)
+            return true
+        }
+        controller.toggle()
+        let settings = SessionWheelShortcut.settings.rawValue
+        controller.model.hover(at: geometry.position(slot: settings, radius: 119))
+        controller.performRemoteMode()
+        XCTAssertEqual(requests, [], "No phone connected: the tile is disabled")
+
+        phone = .off
+        controller.refresh?(controller.model)
+        controller.performRemoteMode()
+        XCTAssertEqual(requests, [true])
+        XCTAssertEqual(controller.model.remoteMode, .off, "Unchanged until the phone confirms")
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.model.submenuSlot, settings)
+        phone = .on  // The phone's `remote_mode` answer arrives.
+        controller.refresh?(controller.model)
+        XCTAssertEqual(controller.model.remoteMode, .on)
+        controller.performRemoteMode()
+        XCTAssertEqual(requests, [true, false])
+        XCTAssertEqual(pulses, [.generic, .generic])
+
+        controller.remoteModeAction = { _ in false }
+        controller.performRemoteMode()
+        XCTAssertEqual(controller.model.notice, "Remote mode unavailable")
+        XCTAssertEqual(pulses.count, 2, "Rejected requests do not confirm with a haptic")
+    }
+
     func testKeepAwakeGlyphUsesABoltAndSwapsOnlyForPendingApprovalAndFailures() {
         typealias Look = SessionWheelKeepAwakeGlyph.Look
         let off = Look(.off)
@@ -1438,6 +1502,7 @@ final class SessionWheelTests: XCTestCase {
                       "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                       "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
                       "settings-restore", "settings-particles-off", "settings-dragging",
+                      "settings-remote-unavailable", "settings-remote-off", "settings-remote-on",
                       "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project"]
             + geometry.sessionSlots.map({ "contour-\($0)" }) {
             switch state {
@@ -1476,7 +1541,8 @@ final class SessionWheelTests: XCTestCase {
                  "settings-keep-awake-off-idle", "settings-keep-awake-on-idle",
                  "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                  "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
-                 "settings-restore", "settings-particles-off", "settings-dragging":
+                 "settings-restore", "settings-particles-off", "settings-dragging",
+                 "settings-remote-unavailable", "settings-remote-off", "settings-remote-on":
                 model.reset(at: geometry.center)
                 model.notePhase = .idle
                 model.particleFieldEnabled = state != "settings-particles-off"
@@ -1487,12 +1553,17 @@ final class SessionWheelTests: XCTestCase {
                     : state == "settings-keep-awake-approval" ? .awaitingApproval
                     : state == "settings-keep-awake-failed" ? .failed(KeepAwakePowerHelper.missingMessage)
                     : state == "settings-restore" ? .restoreNeeded("Restore") : .off
+                // RR-645: a phone is connected unless the state says otherwise.
+                model.remoteMode = state == "settings-remote-on" ? .on
+                    : state == "settings-remote-unavailable" ? .unavailable : .off
                 let slot = SessionWheelShortcut.settings.rawValue
                 model.hover(at: geometry.position(slot: slot, radius: 119))
                 let hoversKeepAwake = ["settings-keep-awake-off", "settings-keep-awake-on"].contains(state)
                 let hoversAutoPlay = ["settings-auto-play-off", "settings-auto-play-on"].contains(state)
+                let hoversRemote = state.hasPrefix("settings-remote-")
                 model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
-                                                  offset: geometry.actionOffset(hoversKeepAwake ? 4 : hoversAutoPlay ? 5 : 0,
+                                                  offset: geometry.actionOffset(hoversKeepAwake ? 4 : hoversAutoPlay ? 5
+                                                                                : hoversRemote ? 3 : 0,
                                                                                 subdivisions: 6)))
                 if state == "settings-dragging" {
                     model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius,

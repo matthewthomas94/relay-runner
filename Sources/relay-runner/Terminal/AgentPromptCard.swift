@@ -10,6 +10,12 @@ struct AgentPromptCard: Equatable {
     var notice: String?
     /// What the person has typed into the card's "Something else" field.
     var otherDraft = ""
+    /// RR-641: the title of the panel the card opened on, for its record.
+    var panelTitle: String?
+    /// RR-641: the last row picked from the card, for its record.
+    var panelChoice: String?
+    /// RR-641: what the chat box has typed into the panel's field so far.
+    var panelTyped = ""
 }
 
 /// RR-636: follows one agent's screen and says when a prompt card opens,
@@ -125,6 +131,12 @@ enum AgentPromptRecord {
         }
     }
 
+    /// RR-641: what a panel card leaves when the panel closes, such as
+    /// "Theme · Light mode" or "MCP servers · closed".
+    static func panelClosed(title: String, choice: String?) -> (text: String, kind: AgentChatMessage.StatusKind) {
+        ("\(title) · \(choice ?? "closed")", .answered)
+    }
+
     /// What a prompt answered in the terminal records, read from the screen
     /// the provider shows after it. Without evidence of the answer, it says
     /// only that the terminal answered.
@@ -192,6 +204,16 @@ enum AgentPromptText {
 
     /// The text box's placeholder while a card waits.
     static func placeholder(_ prompt: AgentPrompt, agent: String) -> String {
+        // RR-641: the text box types into a panel's field, named here.
+        if let panel = prompt.panel {
+            guard let field = panel.field else { return "Arrow keys and Return work in the panel; Esc closes it" }
+            switch field.kind {
+            case .search: return field.placeholder ?? "Type to search"
+            case .input:
+                let name = [field.label, field.placeholder].compactMap { $0 }.joined(separator: ": ")
+                return name.isEmpty ? "Type into the panel" : name
+            }
+        }
         if let picker = prompt.picker { return picker.searchable ? "Type to search" : "Message \(agent)" }
         return prompt.permission != nil ? "Or tell \(agent) what to do instead" : "Or type an answer"
     }

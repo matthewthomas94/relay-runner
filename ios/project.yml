@@ -49,6 +49,9 @@ targets:
       - package: RelayRemoteKit
       - package: relay-runner
         product: RelayRemoteProtocol
+      # RR-649: the Mac's 3D agent orb (RR-648), shared rather than ported.
+      - package: relay-runner
+        product: RelayAgentOrb
       - package: FluidAudio
   # RR-557: the Talk control for Control Center, the Lock Screen and the
   # Action button. RelayRemoteShared holds the intent both targets build.

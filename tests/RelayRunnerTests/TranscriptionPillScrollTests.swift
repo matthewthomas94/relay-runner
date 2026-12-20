@@ -36,7 +36,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
         mounted.panel.ignoresMouseEvents = false
         let bodyLabel = try XCTUnwrap(bodyLabel(in: mounted.pill))
         let bodyContainer = try XCTUnwrap(bodyLabel.superview)
-        let initialY = bodyLabel.frame.minY
+        let initialY = bottomY(bodyLabel)
 
         let hitPoints = [
             NSPoint(x: mounted.pill.bounds.midX, y: mounted.pill.bounds.maxY - 24),
@@ -56,7 +56,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
         let bodyPoint = mounted.pill.convert(hitPoints[1], to: mounted.root)
         mounted.root.hitTest(bodyPoint)?.scrollWheel(with: event)
 
-        XCTAssertGreaterThan(bodyLabel.frame.minY, initialY + 1)
+        XCTAssertGreaterThan(bottomY(bodyLabel), initialY + 1)
     }
 
     func testPreciseAndLineDeltasTraverseAndClampFullRange() throws {
@@ -67,16 +67,16 @@ final class TranscriptionPillScrollTests: XCTestCase {
         let minY = container.frame.height - bodyLabel.frame.height
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 8, units: .pixel))
-        XCTAssertEqual(bodyLabel.frame.minY, minY + 8, accuracy: 0.01)
+        XCTAssertEqual(bottomY(bodyLabel), minY + 8, accuracy: 0.01)
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 1, units: .line))
-        XCTAssertGreaterThan(bodyLabel.frame.minY, minY + 9)
+        XCTAssertGreaterThan(bottomY(bodyLabel), minY + 9)
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 10_000, units: .pixel))
-        XCTAssertEqual(bodyLabel.frame.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(bottomY(bodyLabel), 0, accuracy: 0.01)
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: -10_000, units: .pixel))
-        XCTAssertEqual(bodyLabel.frame.minY, minY, accuracy: 0.01)
+        XCTAssertEqual(bottomY(bodyLabel), minY, accuracy: 0.01)
     }
 
     func testLongPlaybackProgressRemainsCompleteAndScrollableAtPillWidth() throws {
@@ -195,7 +195,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
         let bodyLabel = try XCTUnwrap(bodyLabel(in: mounted.pill))
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 24, units: .pixel))
-        let selectedY = bodyLabel.frame.minY
+        let selectedY = bottomY(bodyLabel)
 
         mounted.pill.showFull(
             title: "Preparing speech…",
@@ -209,10 +209,10 @@ final class TranscriptionPillScrollTests: XCTestCase {
             theme: .tts,
             animated: false
         )
-        XCTAssertEqual(bodyLabel.frame.minY, selectedY, accuracy: 0.01)
+        XCTAssertEqual(bottomY(bodyLabel), selectedY, accuracy: 0.01)
 
         RunLoop.main.run(until: Date().addingTimeInterval(1.1))
-        XCTAssertEqual(bodyLabel.frame.minY, selectedY, accuracy: 0.01)
+        XCTAssertEqual(bottomY(bodyLabel), selectedY, accuracy: 0.01)
     }
 
     func testManualScrollSurvivesStreamingPreviewGrowth() throws {
@@ -221,7 +221,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
         let bodyLabel = try XCTUnwrap(bodyLabel(in: mounted.pill))
 
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 40, units: .pixel))
-        let readingTop = bodyLabel.frame.maxY
+        let readingTop = topY(bodyLabel)
 
         mounted.pill.showFull(
             title: "Playing…",
@@ -229,7 +229,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
             theme: .tts,
             animated: false
         )
-        XCTAssertEqual(bodyLabel.frame.maxY, readingTop, accuracy: 0.01)
+        XCTAssertEqual(topY(bodyLabel), readingTop, accuracy: 0.01)
         XCTAssertNotNil(mounted.pill.manualScrollFrameOnScreen())
     }
 
@@ -251,6 +251,25 @@ final class TranscriptionPillScrollTests: XCTestCase {
         mounted.pill.scrollWheel(with: try makeScrollEvent(deltaY: 10_000, units: .pixel))
         XCTAssertEqual(edgeAlphas(mask).top, 0, accuracy: 0.01)
         XCTAssertEqual(edgeAlphas(mask).bottom, 1, accuracy: 0.01)
+    }
+
+    func testGrowingBodyHangsFromTheTopSoTheTopLineIsNeverClipped() throws {
+        let mounted = mountLongPill()
+        defer { mounted.close() }
+        mounted.pill.showFull(title: "Listening", body: "One line", theme: .stt, animated: false)
+        mounted.pill.showFull(
+            title: "Listening",
+            body: "One line that keeps going until the dictation wraps onto a second line of the pill",
+            theme: .stt,
+            animated: true
+        )
+        let bodyLabel = try XCTUnwrap(bodyLabel(in: mounted.pill))
+        let container = try XCTUnwrap(bodyLabel.superview)
+        // While the container animates taller, a top-anchored label keeps its
+        // first line in place and the new line appears at the bottom.
+        XCTAssertTrue(container.isFlipped)
+        XCTAssertEqual(bodyLabel.frame.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(bodyLabel.frame.height, container.frame.height, accuracy: 0.01)
     }
 
     func testAnimatedShortBodyMaskCoversItsTargetSize() throws {
@@ -361,7 +380,7 @@ final class TranscriptionPillScrollTests: XCTestCase {
         )
         let container = try XCTUnwrap(bodyLabel.superview)
         XCTAssertEqual(
-            bodyLabel.frame.minY,
+            bottomY(bodyLabel),
             container.frame.height - bodyLabel.frame.height,
             accuracy: 0.01
         )
@@ -421,6 +440,16 @@ final class TranscriptionPillScrollTests: XCTestCase {
     private func edgeAlphas(_ mask: CAGradientLayer) -> (top: CGFloat, bottom: CGFloat) {
         let colors = (mask.colors as? [CGColor]) ?? []
         return (colors.first?.alpha ?? -1, colors.last?.alpha ?? -1)
+    }
+
+    /// The label's bottom, measured up from the bottom of its (flipped) container.
+    private func bottomY(_ label: NSView) -> CGFloat {
+        (label.superview?.bounds.height ?? 0) - label.frame.maxY
+    }
+
+    /// The label's top, measured up from the bottom of its container.
+    private func topY(_ label: NSView) -> CGFloat {
+        bottomY(label) + label.frame.height
     }
 
     private func bodyLabel(in pill: TranscriptionPill) -> NSTextField? {

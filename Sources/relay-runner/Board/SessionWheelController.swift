@@ -21,6 +21,9 @@ final class SessionWheelController {
     /// True while the slider is hovered or dragged: shows the message-playback particles.
     var previewParticles: ((Bool) -> Void)?
     var keepAwakeAction: (() -> Bool)?
+    /// RR-645: asks the connected phone for Remote mode on (true) or off;
+    /// false when no phone took the request. The tile follows the phone's answer.
+    var remoteModeAction: ((Bool) -> Bool)?
     var autoPlayAction: (() -> Bool)?
 
     private var panel: SessionWheelPanel?
@@ -69,6 +72,7 @@ final class SessionWheelController {
                 finishIntensity: { [weak self] in self?.finishIntensity(at: $0) },
                 stepIntensity: { [weak self] in self?.stepIntensity($0) },
                 performKeepAwake: { [weak self] in self?.performKeepAwake() },
+                performRemoteMode: { [weak self] in self?.performRemoteMode() },
                 performAutoPlay: { [weak self] in self?.performAutoPlay() },
                 presentation: presentation
             )
@@ -291,6 +295,19 @@ final class SessionWheelController {
         guard isVisible, !model.keepAwake.isPending else { return }
         guard keepAwakeAction?() == true else {
             model.notice = "Keep Awake unavailable"
+            return
+        }
+        model.notice = nil
+        haptics.activate()
+        refresh?(model)
+        panel?.orderFrontRegardless()
+    }
+
+    /// RR-645: only asks; the tile changes when the phone confirms.
+    func performRemoteMode() {
+        guard isVisible, model.remoteMode != .unavailable else { return }
+        guard remoteModeAction?(model.remoteMode != .on) == true else {
+            model.notice = "Remote mode unavailable"
             return
         }
         model.notice = nil

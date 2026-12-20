@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RelayAgentOrb
 import RelayRemoteProtocol
 
 /// RR-556: one agent's chat rows and the rules that file an event into them.
@@ -102,10 +103,13 @@ struct AgentChatTranscript: Equatable {
             message.isAcknowledgement = true
             append(message)
         case .commandOutput(let text, let date):
-            // Shown as the terminal shows it, in fixed-width type.
+            // RR-642: drawn as its parts when the chat knows the output;
+            // otherwise as the terminal shows it, in fixed-width type.
             let block = "```\n\(text)\n```"
             guard messages.last?.text != block else { return false }
-            append(AgentChatMessage(role: .agent, text: block, date: date))
+            var message = AgentChatMessage(role: .agent, text: block, date: date)
+            message.report = AgentChatCommandReport.parse(text)
+            append(message)
         case .question(let text, let date):
             // Not a reply: it has no `isFullMessage`, so the turn's final
             // message is filed after it and never over it.
@@ -259,7 +263,17 @@ final class AgentChatModel {
     /// snippet titled with the command (`AppState`).
     @ObservationIgnored var sendToPhone: ((SessionAgent, _ command: String, _ output: String) -> Void)?
     /// RR-636: each agent's prompt waiting on an answer, shown as a card.
-    private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:]
+    private(set) var promptCards: [SessionAgent: AgentPromptCard] = [:] {
+        didSet {
+            guard let onPromptCardChange else { return }
+            for agent in SessionAgent.allCases where oldValue[agent] != promptCards[agent] {
+                onPromptCardChange(agent, promptCards[agent])
+            }
+        }
+    }
+    /// RR-644: told each time an agent's card shows, changes or goes, so the
+    /// Relay Remote phone shows the same card (`AgentPromptRemotePublisher`).
+    @ObservationIgnored var onPromptCardChange: ((SessionAgent, AgentPromptCard?) -> Void)?
     /// Each agent's text box, kept while another agent or the terminal shows.
     var drafts: [SessionAgent: String] = [:]
     var attachments: [SessionAgent: [AgentChatAttachment]] = [:]
@@ -312,6 +326,18 @@ final class AgentChatModel {
     }
     @ObservationIgnored private var promptTrackers: [SessionAgent: AgentPromptTracker] = [:]
     @ObservationIgnored private var responders: [SessionAgent: AgentPromptResponder] = [:]
+    /// RR-641: makes the driver that sends one panel action; tests pass their own clock.
+    @ObservationIgnored var makePanelDriver: (AgentPromptTerminal, AgentPanelAction) -> AgentPanelDriver = {
+        AgentPanelDriver(terminal: $0, action: $1)
+    }
+    /// RR-641: runs work after a delay, for the quick re-reads that redraw a
+    /// panel card after a key; tests run it themselves.
+    @ObservationIgnored var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+    @ObservationIgnored private var panelDrivers: [SessionAgent: AgentPanelDriver] = [:]
+    /// RR-648: where the agents' orbs read what they are doing.
+    @ObservationIgnored var orbCues = AgentOrbCues.shared
 
     /// How long a sent message shows as working before its provider takes it.
     static let awaitingLimit: TimeInterval = 120
@@ -394,6 +420,11 @@ final class AgentChatModel {
         // free-text answer.
         if let card = promptCards[agent], files.isEmpty {
             guard !card.isSending else { return false }
+            // RR-641: the box has been typing into the panel's field; Return
+            // presses Enter there. A panel without a field takes no message.
+            if card.prompt.panel != nil {
+                return submitPanel(for: agent)
+            }
             // A picker takes typing only as its search; a message waits until it closes.
             if let picker = card.prompt.picker, !picker.searchable {
                 promptCards[agent]?.notice = "Pick from the list or close it first."
@@ -607,7 +638,7 @@ final class AgentChatModel {
             }
             journals[agent] = reader
 
-            if responders[agent] == nil {
+            if responders[agent] == nil, panelDrivers[agent] == nil {
                 trackPrompt(session, for: agent)
             }
             if permissionModes[agent] != session.permissionMode { permissionModes[agent] = session.permissionMode }
@@ -628,6 +659,7 @@ final class AgentChatModel {
             needs[agent] = nil
             promptTrackers[agent] = nil
             responders[agent] = nil
+            panelDrivers[agent] = nil
             if promptCards[agent] != nil { promptCards[agent] = nil }
             awaiting[agent] = nil
             if terminalNeeds[agent] != nil { terminalNeeds[agent] = nil }
@@ -657,6 +689,7 @@ final class AgentChatModel {
         }
         updateWorking()
         updateAgentStates(agentStateSource())
+        updateOrbCues(live: live)
         if commandAgents.count > 400 {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
@@ -729,13 +762,23 @@ final class AgentChatModel {
         for change in changes {
             switch change {
             case .opened(let prompt):
-                promptCards[agent] = AgentPromptCard(prompt: prompt)
+                var card = AgentPromptCard(prompt: prompt)
+                card.panelTitle = prompt.panel?.title
+                promptCards[agent] = card
             case .updated(let prompt):
                 promptCards[agent]?.prompt = prompt
             case .closed(let prompt):
+                let card = promptCards[agent]
                 promptCards[agent] = nil
-                // A list closed in the terminal, such as /model left with Escape, leaves no row.
-                guard prompt.picker == nil else { continue }
+                // RR-641: a panel's card collapses to one row in the chat.
+                if let panel = prompt.panel {
+                    let record = AgentPromptRecord.panelClosed(title: card?.panelTitle ?? panel.title,
+                                                               choice: card?.panelChoice)
+                    apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
+                    continue
+                }
+                // A list closed in the terminal, such as the folder check left with Escape, leaves no row.
+                if case .picker = prompt.kind { continue }
                 let record = AgentPromptRecord.terminalAnswer(prompt, screen: session.screen)
                 apply(.status(text: record.text, kind: record.kind, date: now()), to: agent)
             }
@@ -801,6 +844,137 @@ final class AgentChatModel {
         }
     }
 
+    // MARK: Panel cards (RR-641)
+
+    /// Does what the person asked on a panel card: picks a row, shows a tab,
+    /// slides a chooser or presses a footer key, through the terminal, and
+    /// redraws the card from each screen on the way.
+    func actOnPanel(_ action: AgentPanelAction, for agent: SessionAgent) {
+        guard var card = promptCards[agent], let panel = card.prompt.panel, !card.isSending else { return }
+        guard let terminal = promptTerminal(agent) else {
+            card.notice = "Couldn't reach \(agent.name)'s terminal. Use the panel there."
+            promptCards[agent] = card
+            return
+        }
+        // A row is picked with Enter or Space; a slider only moves until Save.
+        if case .row(let index) = action, panel.rows.indices.contains(index) {
+            card.panelChoice = panel.rows[index].label
+        }
+        card.isSending = true
+        card.notice = nil
+        promptCards[agent] = card
+        let driver = makePanelDriver(terminal, action)
+        panelDrivers[agent] = driver
+        driver.start(onChange: { [weak self] prompt in
+            guard let self, let prompt, prompt.panel != nil, self.promptCards[agent] != nil else { return }
+            self.promptCards[agent]?.prompt = prompt
+        }, completion: { [weak self] outcome in
+            guard let self else { return }
+            self.panelDrivers[agent] = nil
+            guard self.promptCards[agent] != nil else { return }
+            self.promptCards[agent]?.isSending = false
+            switch outcome {
+            case .done, .closed:
+                // A closed panel's card goes at the next read, which sees the prompt back.
+                self.forwardPanelDraft(for: agent)
+            case .stale:
+                self.promptCards[agent]?.notice = "This changed in the terminal, so nothing was sent."
+            case .failed:
+                self.promptCards[agent]?.notice = "Couldn't do that from the chat. Use the panel in the terminal."
+            }
+        })
+    }
+
+    /// Keys from the keyboard while a panel card shows: arrows, Tab, Esc,
+    /// sent at once; the card redraws as the screen changes.
+    func pressPanelKeys(_ keys: [UInt8], for agent: SessionAgent) {
+        guard let card = promptCards[agent], card.prompt.panel != nil, !card.isSending,
+              let terminal = promptTerminal(agent) else { return }
+        guard terminal.sendPromptKeys(keys) else {
+            promptCards[agent]?.notice = "Couldn't reach \(agent.name)'s terminal. Use the panel there."
+            return
+        }
+        // Esc clears a search in the panel, so the box empties with it.
+        if keys == [27] {
+            drafts[agent] = ""
+            promptCards[agent]?.panelTyped = ""
+        }
+        followPanel(agent)
+    }
+
+    /// The text box: while a panel shows a field, what is typed there is
+    /// typed into the field, a key at a time.
+    func editDraft(_ text: String, for agent: SessionAgent) {
+        guard drafts[agent] != text else { return }
+        drafts[agent] = text
+        forwardPanelDraft(for: agent)
+    }
+
+    /// Return in the box: whatever is still to type, then Enter.
+    private func submitPanel(for agent: SessionAgent) -> Bool {
+        guard let panel = promptCards[agent]?.prompt.panel else { return false }
+        guard panel.field != nil else {
+            promptCards[agent]?.notice = "Use the panel above, or close it first."
+            return false
+        }
+        forwardPanelDraft(for: agent)
+        drafts[agent] = ""
+        promptCards[agent]?.panelTyped = ""
+        actOnPanel(.keys(AgentPromptPlan.enter), for: agent)
+        return true
+    }
+
+    /// Sends the field what the box has that it has not: Backspace for each
+    /// character the box no longer has, then the new ones.
+    private func forwardPanelDraft(for agent: SessionAgent) {
+        guard let card = promptCards[agent], card.prompt.panel?.field != nil, !card.isSending,
+              let terminal = promptTerminal(agent) else { return }
+        let draft = (drafts[agent] ?? "").replacingOccurrences(of: "\n", with: " ")
+        let typed = card.panelTyped
+        guard draft != typed else { return }
+        let kept = typed.commonPrefix(with: draft)
+        let keys = Array(repeating: UInt8(127), count: typed.count - kept.count) + Array(draft.dropFirst(kept.count).utf8)
+        guard terminal.sendPromptKeys(keys) else {
+            promptCards[agent]?.notice = "Couldn't reach \(agent.name)'s terminal. Type in the panel there."
+            return
+        }
+        promptCards[agent]?.panelTyped = draft
+        followPanel(agent)
+    }
+
+    /// Reads the screen again a few times soon after a key, so the card
+    /// shows the panel's new state within a frame or two.
+    private func followPanel(_ agent: SessionAgent) {
+        for delay in [0.03, 0.1, 0.25, 0.5] {
+            schedule(delay) { [weak self] in
+                guard let self, self.panelDrivers[agent] == nil, self.promptCards[agent]?.prompt.panel != nil,
+                      let terminal = self.promptTerminal(agent), let style = terminal.promptStyle,
+                      let screen = terminal.readPromptScreen(),
+                      let prompt = AgentPrompt.parse(screen, style: style), prompt.panel != nil,
+                      self.promptCards[agent]?.prompt != prompt else { return }
+                self.promptCards[agent]?.prompt = prompt
+            }
+        }
+    }
+
+    /// RR-644: an answer from the Relay Remote phone, through the handler
+    /// the same answer on this card takes: its buttons, its "Something else"
+    /// field, or the text box typing into a panel's field then Return.
+    func answerFromPhone(_ resolution: AgentPromptRemote.Resolution, for agent: SessionAgent) {
+        switch resolution {
+        case .prompt(let action, let insteadMessage):
+            answerPrompt(action, for: agent, insteadMessage: insteadMessage)
+        case .other(let text):
+            setOtherDraft(text, for: agent)
+            answerPrompt(.other(text), for: agent)
+        case .panel(let action):
+            actOnPanel(action, for: agent)
+        case .panelText(let text):
+            editDraft(text, for: agent)
+            _ = submitPanel(for: agent)
+        }
+    }
+
     /// The card's "Something else" field.
     func setOtherDraft(_ text: String, for agent: SessionAgent) {
         guard promptCards[agent] != nil, promptCards[agent]?.otherDraft != text else { return }
@@ -811,6 +985,25 @@ final class AgentChatModel {
         var transcript = transcripts[agent] ?? AgentChatTranscript()
         guard transcript.apply(event) else { return }
         commit(transcript, for: agent)
+        if let moment = AgentOrbEvents.moment(for: event) { orbCues.post(moment, to: agent) }
+    }
+
+    /// RR-648: each agent's orb state and held moment, from its session,
+    /// its turn, its prompt card and the Mac's voice.
+    private func updateOrbCues(live: Set<SessionAgent>) {
+        let voice = agentStates.voice
+        for agent in SessionAgent.allCases {
+            let messages = messages(agent)
+            let state = AgentOrbEvents.state(
+                running: live.contains(agent),
+                listening: voice.talking == agent,
+                speaking: voice.playing == agent || voice.preparing == agent,
+                working: working.contains(agent),
+                toolsThisTurn: AgentOrbEvents.toolsThisTurn(messages)
+            )
+            let hold = live.contains(agent) ? AgentOrbEvents.hold(card: promptCards[agent], messages: messages) : nil
+            orbCues.set(state: state, hold: hold, for: agent)
+        }
     }
 
     private func report(_ text: String, to agent: SessionAgent) {

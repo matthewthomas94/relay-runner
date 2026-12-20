@@ -282,6 +282,8 @@ final class AppState {
     }
     @ObservationIgnored private var pendingContextSelection: AssistantSessionContext?
     @ObservationIgnored private var pendingContextSelectionShowsTerminal = true
+    /// RR-646: the silent-microphone notice the notch was last given.
+    @ObservationIgnored private var shownSilentInputNotice: SilentInputNotice?
     /// The brief notch outcome of a session wheel switch.
     @ObservationIgnored private var sessionSwitchNotice: SessionSwitchNotice?
     @ObservationIgnored private var sessionSwitchNoticeExpiry: DispatchWorkItem?
@@ -440,7 +442,9 @@ final class AppState {
         )
         session.onChange = { [weak self] in
             guard let self else { return }
+            let wasRemote = self.remoteStatusLabel != nil
             self.remoteStatusLabel = self.remoteDeviceSession.statusLabel
+            if !wasRemote, self.remoteStatusLabel != nil { self.keepAwakeForRemoteMode() }
             self.syncNotchActivitySurface()
         }
         return session
@@ -448,6 +452,7 @@ final class AppState {
     private var actionsBus: ActionsConfirmBus?
     /// RR-456: lets a paired phone list projects and start or stop a session.
     @ObservationIgnored private var sessionControlServer: RelaySessionControlServer?
+    @ObservationIgnored private var orbStatePushScheduled = false
     /// RR-534: the session control the phone's commands reach, for agents the bridge asks to start.
     @ObservationIgnored private var remoteSessionControl: RelaySessionControl?
     /// RR-563: a started session's greeting held until the phone reattaches.
@@ -1263,6 +1268,12 @@ final class AppState {
         }
         sessionWheel.previewParticles = { [weak self] in self?.overlayController?.setParticlePreview($0) }
         sessionWheel.keepAwakeAction = { [weak self] in self?.keepAwake.toggle() ?? false }
+        sessionWheel.remoteModeAction = { [weak self] enabled in
+            guard let self, let target = self.remoteModeTarget else { return false }
+            let sent = self.sessionControlServer?.requestRemoteMode(enabled, deviceID: target.deviceID) ?? false
+            if sent, enabled { self.keepAwakeForRemoteMode() }
+            return sent
+        }
         sessionWheel.autoPlayAction = { [weak self] in
             guard let self else { return false }
             var next = self.config
@@ -3848,6 +3859,7 @@ final class AppState {
     private func refreshSessionWheel(_ model: SessionWheelModel) {
         model.notePhase = meetingNoteSnapshot.phase
         model.keepAwake = keepAwake.state
+        model.remoteMode = remoteModeTarget.map { $0.isOn ? .on : .off } ?? .unavailable
         model.autoPlay = config.tts.auto_play
         model.particleFieldEnabled = config.awareness.screen_glow
         model.canCreateTicket = programBoardOverlay.canCreateTicket
@@ -3871,6 +3883,24 @@ final class AppState {
     }
 
     static let wheelSessionID = "pm-session"
+
+    /// Remote mode always turns Keep Awake on, so the Mac stays reachable while
+    /// the user is away from it. Turning Remote mode off leaves Keep Awake as it
+    /// is: only the user turns it off.
+    func keepAwakeForRemoteMode() {
+        switch keepAwake.state {
+        case .off, .failed: keepAwake.toggle()
+        default: break
+        }
+    }
+
+    /// RR-645: the phone the wheel's Remote mode tile shows: the active device
+    /// when it is connected, else the newest; nil with no phone connected.
+    private var remoteModeTarget: RelayRemoteModeTarget? {
+        guard let server = sessionControlServer else { return nil }
+        return .resolve(phones: server.connectedPhones, activeDeviceID: remoteDeviceSession.activeDeviceID,
+                        bridgeMode: remoteDeviceSession.remoteMode(of:))
+    }
 
     /// RR-521: the wheel's only start, switch and stop paths. A start resumes
     /// the agent's conversation and makes it active without opening
@@ -5251,13 +5281,20 @@ final class AppState {
                 CommandEntry(trigger: String($0.trigger), name: $0.name, detail: $0.detail)
             }
         }
+        // RR-644: the chat's question, approval, picker and panel cards on the phone.
+        let promptCards = AgentPromptRemotePublisher()
+        promptCards.chat = agentChat
+        agentChat.onPromptCardChange = { [weak promptCards] agent, card in promptCards?.update(card, for: agent) }
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
-            linkPreviews: .shared, commandCatalog: commandCatalog)
+            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards)
+        sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }
         do {
             try sessionControl.start()
             sessionControlServer = sessionControl
             remoteSessionControl = control
+            // RR-649: an orb's tool, moment or state reaches the phone at once.
+            AgentOrbCues.shared.onChange = { [weak self] in self?.scheduleOrbStatePush() }
         } catch {
             NSLog("[AppState] Relay Remote session control unavailable: \(error)")
         }
@@ -5534,6 +5571,7 @@ final class AppState {
                     dictating: dictating
                 )
             }
+            self.syncSilentInputNotice(engine.silentInputNotice, recording: nowRecording || dictating)
             self.wasRecording = nowRecording
             self.syncNotchActivitySurface()
         }
@@ -5550,6 +5588,22 @@ final class AppState {
         onboardingActive: Bool
     ) -> Bool {
         hasActiveSession || isRecording || sessionPromptShown || onboardingActive
+    }
+
+    /// RR-646: shows the silent-microphone notice in the notch once the
+    /// recording it arrived during has ended, so the recording's own pill
+    /// does not replace it, and takes it down when the engine clears it.
+    private func syncSilentInputNotice(_ notice: SilentInputNotice?, recording: Bool) {
+        guard notice != shownSilentInputNotice else { return }
+        if let notice {
+            guard !recording else { return }
+            stateMachine.showProgramStatus(title: notice.title, body: notice.body)
+        } else if let shown = shownSilentInputNotice,
+                  case .programStatus(let title, let body) = stateMachine.state,
+                  title == shown.title, body == shown.body {
+            stateMachine.dismissProgramStatus()
+        }
+        shownSilentInputNotice = notice
     }
 
     /// Starts or pauses the 20 Hz timer to match what is running now.
@@ -6263,6 +6317,7 @@ final class AppState {
         for card in cards where card.work?.state == SettingsAgentWorkBlock.currentState {
             activity.workingOn[card.agent] = card.work?.description
         }
+        activity.orbs = AgentOrbCues.shared.remoteStatuses()
         return activity
     }
 
@@ -6329,6 +6384,18 @@ final class AppState {
             return
         }
         if let previous { remoteStartFocusRestore = (agent, previous) }
+    }
+
+    /// RR-649: one `session_state` push for the orb cues that changed in
+    /// this pass of the run loop, however many did.
+    private func scheduleOrbStatePush() {
+        guard !orbStatePushScheduled else { return }
+        orbStatePushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.orbStatePushScheduled = false
+            self.sessionControlServer?.pushChangedState()
+        }
     }
 
     /// RR-534: an agent started for a phone message is ready: the phone sees

@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import QuartzCore
+import RelayAgentOrb
 
 /// Renders an animated halftone dot particle field.
 /// Dots are arranged in a grid with size varying across the presentation area.
@@ -63,46 +64,17 @@ final class ParticleFieldRenderer {
 
     /// How the card orb moves for what its agent is doing. It is one liquid
     /// volume throughout: a little quicker and looser the more the agent does.
+    /// RR-648: the motion per state lives with the 3D orb (`AgentOrbState.motion`).
     enum OrbActivity: Hashable {
         case stopped, standingBy, listening, thinking, responding
 
-        var motion: OrbMotion {
-            switch self {
-            case .stopped: return OrbMotion(speed: 1.4, stretch: 0.9, wander: 0.9, spread: 0.85)
-            case .standingBy: return OrbMotion(speed: 1.8, stretch: 1.2, wander: 1.2, spread: 1)
-            case .listening: return OrbMotion(speed: 2.4, stretch: 1.6, wander: 1.1, spread: 0.95)
-            case .thinking: return OrbMotion(speed: 3.2, stretch: 1.1, wander: 2, spread: 1.12)
-            case .responding: return OrbMotion(speed: 2.8, stretch: 2, wander: 1.5, spread: 1.05)
-            }
-        }
+        var motion: AgentOrbMotion { orbState.motion }
 
         /// Only a listening or speaking agent is in colour; every other orb is greyscale.
-        var palette: DotMatrixStyle.Palette {
-            switch self {
-            case .listening: return .warm
-            case .responding: return .blue
-            case .stopped, .standingBy, .thinking: return .grey
-            }
-        }
+        var palette: DotMatrixStyle.Palette { DotMatrixStyle.Palette(motion.palette) }
 
         /// The brightest level the orb's core reaches.
-        var brightness: Double {
-            switch self {
-            case .stopped: return 0.74
-            case .standingBy: return 0.86
-            case .listening, .thinking: return 0.96
-            case .responding: return 1.04
-            }
-        }
-    }
-
-    /// Multipliers on the orb's resting motion: how fast its lobes cycle, how
-    /// far they stretch, how far their centres travel and how far apart they sit.
-    struct OrbMotion: Equatable {
-        var speed: Double
-        var stretch: Double
-        var wander: Double
-        var spread: Double
+        var brightness: Double { motion.cap }
     }
 
     private let gradientLayer = CAGradientLayer()
@@ -184,38 +156,40 @@ final class ParticleFieldRenderer {
     let beam = VoiceBeamField()
     /// How much of the theme's field height the beam may rise into.
     static let beamRiseShare: CGFloat = 0.54
-    /// Each activity change crossfades the orb's colours and brightness from
-    /// what it showed, oldest first; the last entry is the current activity.
-    private var orbLayers: [(activity: OrbActivity, since: CFTimeInterval)] = []
+    /// A palette change crossfades the orb's colours from what it showed.
     static let orbPaletteCrossfadeDuration: TimeInterval = 0.3
     /// Palette steps converted once from sRGB into the bitmap's colour space.
     private var paletteColors: [DotMatrixStyle.Palette: [SIMD3<Double>]] = [:]
+    /// RR-648: the 3D orb's behaviour and what drives it.
     private var orbActivity: OrbActivity = .standingBy
-    /// The motion and phase the orb had when its activity last changed.
-    private var orbMotionFrom = OrbActivity.standingBy.motion
-    private var orbMotionChangedAt: CFTimeInterval = 0
-    private var orbPhaseAtChange: Double = 0
-    static let orbMotionBlendDuration: TimeInterval = 0.8
+    private var orbState: AgentOrbState = .idle
+    private var orbBehaviour = AgentOrbBehaviour()
+    /// Where the orb starts in its cycle; Reduce Motion holds it there.
+    private var orbRestPhase: Double = 0
+    /// The colours shown when the palette last changed, while it crossfades.
+    private var orbColorsFrom: [SIMD3<Double>]?
+    private var orbPaletteChangedAt: CFTimeInterval = 0
+    /// RR-648: the agent's cue, read every frame; nil for an orb nothing drives.
+    var orbCueSource: (() -> AgentOrbCue)?
+    /// RR-648: the voice the orb follows while listening or responding:
+    /// the Mac's microphone and the reply playing here, as the notch reads them.
+    var orbLevelSource: (AgentOrbState) -> Double = { state in
+        switch state {
+        case .listening: return InputLevelMeter.voice.level()
+        case .responding: return SpeechOutputLevel.shared.level() ?? 0
+        default: return 0
+        }
+    }
+    /// A frame is being drawn off the main thread; the next tick waits for it.
+    private var orbFrameInFlight = false
+    /// Bumped whenever the bitmaps are rebuilt, so a late frame is dropped.
+    private var orbGeneration = 0
+    /// RR-648: the march and drawing run here, never on the main thread.
+    private static let orbQueue = DispatchQueue(label: "com.relayrunner.agent-orb", qos: .userInitiated)
     /// Card height the orb leaves free, half above it for the name and picker.
     static let orbVerticalReserve: CGFloat = 150
-    /// The lobe density where the orb's body ends; sparks stay inside it.
-    static let orbEdgeDensity: Double = 0.13
-    /// The frayed outer edge: every dot above `solid` density is drawn, none
-    /// below `gone`, and in between each survives on a fixed per-dot chance
-    /// that falls toward the outside, so the edge breaks up like the inner
-    /// rings instead of ending on a clean line.
-    static let orbFray = (gone: 0.05, solid: 0.24)
-
-    static func orbKeepsDot(density: Double, column: Int, row: Int) -> Bool {
-        if density >= orbFray.solid { return true }
-        if density <= orbFray.gone { return false }
-        let t = (density - orbFray.gone) / (orbFray.solid - orbFray.gone)
-        let chance = t * t * (3 - 2 * t)
-        return DotMatrixStyle.hash(column, row, 7) < chance * chance
-    }
-    /// How far past each lobe's radius the orb is fitted, in lobe radii:
-    /// just past where `orbEdgeDensity` ends it.
-    static let orbReach: Double = 1.12
+    /// The card orb's frame rate.
+    static let orbFrameRate: Double = 30
     /// Screen fields crossfade from the theme they were showing.
     private var previousTheme: Theme?
     private var themeChangedAt: CFTimeInterval = 0
@@ -237,9 +211,28 @@ final class ParticleFieldRenderer {
         /// The chat's working row: the same orb, its dots full size, filling
         /// its small frame, so it shows fewer of them (user, 2026-12-15).
         static let preview = OrbFit(dotScale: 1, horizontalReserve: 0, verticalReserve: 0)
+        /// RR-651: the Agents browser with no page: the draft's large orb,
+        /// 0.62 of the pane's shorter side, turning to the cursor as there.
+        /// The march costs as the orb's area, so its side stops at 440 points:
+        /// about 6 ms of CPU a frame with -O, against 14 ms at 620 (2026-12-19).
+        static let pane = OrbFit(dotScale: 1, horizontalReserve: 0, verticalReserve: 0, share: 0.62,
+                                 maxSide: 440, cursorGain: 1 / 2.2)
+
+        /// RR-651: the share of the free square the orb is fitted into.
+        var share: CGFloat = 1
+        /// RR-651: the largest square the orb is fitted into.
+        var maxSide: CGFloat = .infinity
+        /// RR-651: how far the cursor turns the orb, per orb half-width it
+        /// lies from the centre (×1.3 on a card, as the draft's tiles).
+        var cursorGain: Double = 1.3
 
         var pitch: CGFloat { DotMatrixStyle.pitch * dotScale }
         var dotRadius: CGFloat { DotMatrixStyle.dotRadius * dotScale }
+
+        /// The side of the square the orb is fitted into in a view this size.
+        func side(in size: CGSize) -> CGFloat {
+            min(min(max(1, size.width - horizontalReserve), max(1, size.height - verticalReserve)) * share, maxSide)
+        }
     }
 
     init(coverage: Coverage = .lowerScreen, orbFit: OrbFit = .card) {
@@ -258,17 +251,24 @@ final class ParticleFieldRenderer {
 
         particleLayer.opacity = 0
         particleLayer.actions = ["opacity": NSNull()]
-        if coverage != .agentOrb {
-            cellLayer.magnificationFilter = .nearest
-            cellLayer.minificationFilter = .nearest
-            cellLayer.mask = dotMaskLayer
-            particleLayer.addSublayer(cellLayer)
-        }
+        // RR-648: the card orb draws cells too: one pixel per dot, which
+        // Core Animation scales up behind the round dot mask.
+        cellLayer.magnificationFilter = .nearest
+        cellLayer.minificationFilter = .nearest
+        cellLayer.mask = dotMaskLayer
+        particleLayer.addSublayer(cellLayer)
     }
 
     deinit {
         animationTimer?.invalidate()
         displayLink?.invalidate()
+    }
+
+    /// One orb frame to draw on any thread, into cells of its own.
+    private struct OrbDraw {
+        let frame: AgentOrbFrame
+        let colors: [SIMD3<Double>]
+        let grid: AgentOrbGrid
     }
 
     // MARK: - Public
@@ -357,7 +357,7 @@ final class ParticleFieldRenderer {
         applyPresentation()
 
         guard theme != nil else {
-            orbLayers = []
+            orbColorsFrom = nil
             stopAnimation()
             return
         }
@@ -370,50 +370,81 @@ final class ParticleFieldRenderer {
         }
     }
 
-    /// Where in its cycle the orb starts, so neighbouring orbs do not move in step.
+    /// Where in its cycle the orb starts, so neighbouring orbs do not move in
+    /// step; it also seeds the orb's glances, so each agent looks its own way.
     func setOrbPhase(_ phase: Double) {
-        orbPhaseAtChange = phase
+        orbRestPhase = phase
+        orbBehaviour = AgentOrbBehaviour(state: orbState, phase: phase,
+                                         seed: UInt64(bitPattern: Int64((phase * 1000).rounded())))
     }
 
-    /// The orb eases from the motion it is showing into the new activity's.
+    /// What the agent's card shows it doing. With a cue, the chat's view of
+    /// its turn refines it (`AgentOrbEvents.cardState`).
     func setOrbActivity(_ activity: OrbActivity, now: CFTimeInterval = CACurrentMediaTime()) {
-        guard activity != orbActivity else { return }
-        if animationTimer != nil {
-            let shown = orbMotion(at: now)
-            orbMotionFrom = shown.motion
-            orbPhaseAtChange = shown.phase
-            orbMotionChangedAt = now
-        }
-        if animationTimer != nil, !reduceMotion {
-            if orbLayers.isEmpty { orbLayers = [(orbActivity, -.infinity)] }
-            orbLayers.append((activity, now))
-        } else {
-            orbLayers = []
-        }
         orbActivity = activity
+        let cued = orbCueSource.map { AgentOrbEvents.cardState(activity: activity, cue: $0().state) }
+        setOrbState(cued ?? activity.orbState, now: now)
+    }
+
+    /// RR-648: the state the orb holds. Its motion eases in and its colours
+    /// crossfade from what it showed; the shape never restarts.
+    func setOrbState(_ state: AgentOrbState, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard state != orbState else { return }
+        if state.motion.palette != orbState.motion.palette, isAnimationRunning, !reduceMotion {
+            orbColorsFrom = orbColors(at: now)
+            orbPaletteChangedAt = now
+        } else if state.motion.palette != orbState.motion.palette {
+            orbColorsFrom = nil
+        }
+        orbState = state
+        orbBehaviour.setState(state, now: now)
         if currentTheme != nil, reduceMotion { renderFrame(at: now) }
     }
 
-    /// The orb's motion and phase at `now`. Speed ramps linearly over the
-    /// blend, so the phase it integrates to never jumps.
-    private func orbMotion(at now: CFTimeInterval) -> (motion: OrbMotion, phase: Double) {
-        let target = orbActivity.motion
-        guard !reduceMotion else { return (target, orbPhaseAtChange) }
-        let duration = Self.orbMotionBlendDuration
-        let since = max(0, now - orbMotionChangedAt)
-        let ramp = min(since, duration)
-        let progress = ramp / duration
-        let ease = progress * progress * (3 - 2 * progress)
-        func mix(_ from: Double, _ to: Double, _ amount: Double) -> Double { from + (to - from) * amount }
-        let phase = orbPhaseAtChange + orbMotionFrom.speed * ramp
-            + (target.speed - orbMotionFrom.speed) * ramp * ramp / (2 * duration)
-            + target.speed * (since - ramp)
-        return (OrbMotion(
-            speed: mix(orbMotionFrom.speed, target.speed, progress),
-            stretch: mix(orbMotionFrom.stretch, target.stretch, ease),
-            wander: mix(orbMotionFrom.wander, target.wander, ease),
-            spread: mix(orbMotionFrom.spread, target.spread, ease)
-        ), phase)
+    /// RR-648: the cursor over the orb's card, in orb half-widths with y
+    /// down; nil when it leaves. The orb turns to it, leans in and brightens.
+    func setOrbCursor(dx: Double, dy: Double) {
+        orbBehaviour.cursor = (dx, dy)
+        orbBehaviour.hover = true
+    }
+
+    func clearOrbCursor() {
+        orbBehaviour.cursor = nil
+        orbBehaviour.hover = false
+    }
+
+    var orbCurrentState: AgentOrbState { orbState }
+    var orbActiveMoment: AgentOrbMoment? { orbBehaviour.activeMoment }
+    var orbPose: AgentOrbPose { orbBehaviour.pose }
+
+    /// The colours the orb shows at `now`, mid-crossfade or settled.
+    private func orbColors(at now: CFTimeInterval) -> [SIMD3<Double>] {
+        let target = paletteColors(DotMatrixStyle.Palette(orbState.motion.palette))
+        guard let from = orbColorsFrom else { return target }
+        let progress = Double(RelayMotion.changeCurve.progress(
+            CGFloat((now - orbPaletteChangedAt) / Self.orbPaletteCrossfadeDuration)))
+        if progress >= 1 {
+            orbColorsFrom = nil
+            return target
+        }
+        return zip(from, target).map { $0 + ($1 - $0) * progress }
+    }
+
+    /// Steps the behaviour to `now` on the main thread and takes the frame to draw.
+    private func orbFrame(at now: CFTimeInterval) -> AgentOrbFrame {
+        if let orbCueSource {
+            var cue = orbCueSource()
+            setOrbState(AgentOrbEvents.cardState(activity: orbActivity, cue: cue.state), now: now)
+            cue.state = nil
+            if !reduceMotion { orbBehaviour.apply(cue, now: now) }
+        }
+        guard !reduceMotion else {
+            // A still, front-facing orb: no glances, no gestures.
+            return AgentOrbFrame(pose: .rest, motion: orbState.motion, phase: orbRestPhase)
+        }
+        orbBehaviour.level = orbState.followsVoice ? orbLevelSource(orbState) : 0
+        orbBehaviour.advance(to: now)
+        return orbBehaviour.frame
     }
 
     // MARK: - Animation loop
@@ -421,8 +452,6 @@ final class ParticleFieldRenderer {
     private func startAnimation(now: CFTimeInterval) {
         guard animationTimer == nil, displayLink == nil else { return }
         startTime = now
-        orbMotionFrom = orbActivity.motion
-        orbMotionChangedAt = now
         renderFrame(at: now)
         if coverage != .agentOrb, let hostView, hostView.window != nil {
             frameTarget.renderer = self
@@ -432,8 +461,9 @@ final class ParticleFieldRenderer {
             displayLink = link
             return
         }
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            self?.renderFrame()
+        let timer = Timer(timeInterval: 1.0 / Self.orbFrameRate, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.coverage == .agentOrb { self.renderOrbOffMain(at: CACurrentMediaTime()) } else { self.renderFrame() }
         }
         RunLoop.main.add(timer, forMode: .common)
         animationTimer = timer
@@ -455,29 +485,8 @@ final class ParticleFieldRenderer {
         let scale = screenScale
 
         if coverage == .agentOrb {
-            guard let ctx = bitmapContext else { return }
-            ctx.clear(CGRect(x: 0, y: 0, width: Int(size.width * scale), height: Int(size.height * scale)))
-            ctx.saveGState()
-            ctx.scaleBy(x: scale, y: scale)
-            if orbLayers.isEmpty || reduceMotion { orbLayers = [(orbActivity, -.infinity)] }
-            var arrivals = orbLayers.map { layer -> CGFloat in
-                layer.since == -.infinity ? 1 : RelayMotion.changeCurve.progress(
-                    CGFloat((time - layer.since) / Self.orbPaletteCrossfadeDuration))
-            }
-            // Layers under one that has fully arrived are hidden: drop them.
-            if let settled = arrivals.lastIndex(where: { $0 >= 1 }), settled > 0 {
-                orbLayers.removeFirst(settled)
-                arrivals.removeFirst(settled)
-            }
-            for (index, layer) in orbLayers.enumerated() {
-                let covered = arrivals[(index + 1)...].reduce(CGFloat(1)) { $0 * (1 - $1) }
-                drawDots(buildOrbGrid(activity: layer.activity, size: size, now: time), theme: theme,
-                         elapsed: elapsed, alphaScale: arrivals[index] * covered, in: ctx)
-            }
-            ctx.restoreGState()
-            let image = ctx.makeImage()
-            latestParticleImage = image
-            particleLayer.contents = image
+            guard let draw = orbDraw(at: time) else { return }
+            showOrbCells(Self.drawOrb(draw, in: cellContexts[frameIndex % cellContexts.count]))
             frameIndex &+= 1
             return
         }
@@ -606,83 +615,95 @@ final class ParticleFieldRenderer {
 
     // MARK: - Dot grid generation
 
-    /// The orb in the dot-matrix rule: same-size dots on the 8 pt grid, its
-    /// brightness stepping through the activity's palette, dithered so the
-    /// hot core blends out through every step.
-    private func buildOrbGrid(activity: OrbActivity, size: CGSize, now: CFTimeInterval) -> [Dot] {
-        let colors = paletteColors(activity.palette)
-        let cap = activity.brightness
-        let sparks = activity == .thinking && !reduceMotion
-        // Overlapping, deforming lobes form one continuous liquid volume.
-        // Opposing stretches redistribute its shape without a breathing scale
-        // animation or moving the grid itself. Reduced Motion freezes this field.
-        // The agent's activity sets how fast and how far the lobes move.
-        let (motion, phase) = orbMotion(at: now)
-        let spread = motion.spread
-        let stretch = sin(phase * 0.72) * 0.10 * motion.stretch
-        let curl = sin(phase * 0.53) * 0.055 * motion.wander
-        let lobes: [(x: Double, y: Double, rx: Double, ry: Double)] = [
-            (-0.27 * spread + curl, -0.15 * spread + sin(phase * 0.61) * 0.055 * motion.wander,
-             0.64 + stretch, 0.59 / (1 + stretch)),
-            (0.26 * spread - curl, 0.28 * spread + sin(phase * 0.47) * 0.055 * motion.wander,
-             0.54 - stretch * 0.4, 0.57 + sin(phase * 0.58) * 0.045 * motion.stretch),
-            (0.20 * spread + sin(phase * 0.43) * 0.065 * motion.wander, -0.26 * spread - curl * 0.5,
-             0.50 + sin(phase * 0.67) * 0.035 * motion.stretch, 0.47 + stretch * 0.4)
-        ]
-        // Keep the changing volume centred and clear of the title and card edges.
-        let left = lobes.map { $0.x - $0.rx * Self.orbReach }.min()!
-        let right = lobes.map { $0.x + $0.rx * Self.orbReach }.max()!
-        let bottom = lobes.map { $0.y - $0.ry * Self.orbReach }.min()!
-        let top = lobes.map { $0.y + $0.ry * Self.orbReach }.max()!
-        let scale = min(max(1, size.width - orbFit.horizontalReserve) / (right - left),
-                        max(1, size.height - orbFit.verticalReserve) / (top - bottom))
-        let step = orbFit.pitch
-        let cols = Int(size.width / step)
-        let rows = Int(size.height / step)
-        var result: [Dot] = []
-        result.reserveCapacity(cols * rows)
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let x = CGFloat(col) * step + (size.width - CGFloat(cols - 1) * step) / 2
-                let y = CGFloat(row) * step + (size.height - CGFloat(rows - 1) * step) / 2
-                let nx = Double(x - size.width / 2) / scale + (left + right) / 2
-                let ny = Double(y - size.height / 2) / scale + (bottom + top) / 2
-                var density = 0.0
-                for lobe in lobes {
-                    let dx = (nx - lobe.x) / lobe.rx
-                    let dy = (ny - lobe.y) / lobe.ry
-                    density += exp(-2 * (dx * dx + dy * dy))
-                }
-                let body = max(0, min(1, (density - Self.orbEdgeDensity) / 0.85))
-                guard Self.orbKeepsDot(density: density, column: col, row: row) else { continue }
-                // Brightness follows the lobes' full density, so only a few dots reach the top step.
-                var level = 0.12 + (cap - 0.12) * pow(max(0, min(1, (density - 0.035) / 1.75)), 1.1)
-                if sparks, body > 0.5, DotMatrixStyle.hash(col, row, Int(now * 5)) > 0.97 { level = 1 }
-                let index = DotMatrixStyle.step(level: level, column: col, row: row)
-                guard index > 0 else { continue }
-                let rgb = colors[index]
-                result.append(Dot(
-                    x: x, y: y,
-                    baseRadius: orbFit.dotRadius,
-                    baseAlpha: 1,
-                    r: rgb.x, g: rgb.y, b: rgb.z
-                ))
+    /// RR-648: one frame of the 3D orb on a timer tick. The behaviour steps
+    /// here; the march and the drawing run on `orbQueue`, and the cells are
+    /// shown back on the main thread. A tick while a frame is still being
+    /// drawn is skipped rather than queued.
+    private func renderOrbOffMain(at time: CFTimeInterval) {
+        guard currentTheme != nil, !orbFrameInFlight, let draw = orbDraw(at: time) else { return }
+        let ctx = cellContexts[frameIndex % cellContexts.count]
+        frameIndex &+= 1
+        orbFrameInFlight = true
+        let generation = orbGeneration
+        Self.orbQueue.async { [weak self] in
+            let image = Self.drawOrb(draw, in: ctx)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.orbFrameInFlight = false
+                guard generation == self.orbGeneration, self.currentTheme != nil else { return }
+                self.showOrbCells(image)
             }
         }
-        return result
+    }
+
+    /// The frame to draw at `time` on the orb's cells; nil before they exist.
+    private func orbDraw(at time: CFTimeInterval) -> OrbDraw? {
+        guard let cells = cellGrid, !cellContexts.isEmpty, fieldSize.width > 0, fieldSize.height > 0 else { return nil }
+        let side = orbFit.side(in: fieldSize)
+        let grid = AgentOrbGrid(columns: cells.cols, rows: cells.rows, pitch: Double(DotMatrixStyle.pitch),
+                                originX: cells.originX, originY: cells.originY,
+                                centreX: Double(fieldSize.width) / 2, centreY: Double(fieldSize.height) / 2,
+                                scale: Double(side) / AgentOrbBody.fitSpan)
+        return OrbDraw(frame: orbFrame(at: time), colors: orbColors(at: time), grid: grid)
+    }
+
+    private func showOrbCells(_ image: CGImage?) {
+        latestCellImage = image
+        latestParticleImage = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cellLayer.contents = image
+        CATransaction.commit()
+    }
+
+    /// The orb's cells for a frame: the body marched on the dot grid, one
+    /// opaque pixel per lit dot in its step's colour. Safe on any thread
+    /// with a context of its own.
+    private static func drawOrb(_ draw: OrbDraw, in ctx: CGContext) -> CGImage? {
+        guard let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let bytesPerRow = ctx.bytesPerRow
+        pixels.update(repeating: 0, count: bytesPerRow * ctx.height)
+        var dots: [AgentOrbDot] = []
+        dots.reserveCapacity(draw.grid.columns * draw.grid.rows / 2)
+        AgentOrbBody.render(draw.frame, grid: draw.grid, into: &dots)
+        let colors = draw.colors.map { rgb in
+            (UInt8((max(0, min(1, rgb.x)) * 255).rounded()), UInt8((max(0, min(1, rgb.y)) * 255).rounded()),
+             UInt8((max(0, min(1, rgb.z)) * 255).rounded()))
+        }
+        for dot in dots where dot.step < colors.count {
+            guard dot.column < ctx.width, dot.row < ctx.height else { continue }
+            // Bitmap memory runs top-down; rows count up from the bottom.
+            let pixel = pixels + (ctx.height - 1 - dot.row) * bytesPerRow + dot.column * 4
+            let rgb = colors[dot.step]
+            pixel[0] = rgb.0
+            pixel[1] = rgb.1
+            pixel[2] = rgb.2
+            pixel[3] = 255
+        }
+        return ctx.makeImage()
+    }
+
+    /// The orb's dot grid: whole cells across the view, centred, each dot
+    /// on a whole point so it lands on device pixels.
+    static func orbCellGrid(size: CGSize) -> VoiceBeamField.Grid {
+        let pitch = Double(DotMatrixStyle.pitch)
+        let cols = max(0, Int(Double(size.width) / pitch))
+        let rows = max(0, Int(Double(size.height) / pitch))
+        return VoiceBeamField.Grid(
+            cols: cols, rows: rows,
+            originX: ((Double(size.width) - Double(max(cols, 1) - 1) * pitch) / 2).rounded(),
+            originY: ((Double(size.height) - Double(max(rows, 1) - 1) * pitch) / 2).rounded()
+        )
     }
 
     // MARK: - Context management
 
     private func rebuildContext() {
+        orbGeneration &+= 1
         latestParticleImage = nil
         latestCellImage = nil
         bitmapContexts = []
-        if coverage == .agentOrb {
-            buildBitmapContexts()
-        } else {
-            rebuildCells()
-        }
+        rebuildCells()
     }
 
     /// The full-size bitmaps: the card orb's frames, and the screen field's
@@ -715,7 +736,7 @@ final class ParticleFieldRenderer {
         cellContexts = []
         cellGrid = nil
         maskCoverage = nil
-        let grid = VoiceBeamField.grid(size: fieldSize)
+        let grid = coverage == .agentOrb ? Self.orbCellGrid(size: fieldSize) : VoiceBeamField.grid(size: fieldSize)
         guard grid.cols > 0, grid.rows > 0 else { return }
         let pitch = DotMatrixStyle.pitch
         let radius = DotMatrixStyle.dotRadius

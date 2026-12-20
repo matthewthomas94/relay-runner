@@ -1,3 +1,4 @@
+import RelayAgentOrb
 import SwiftUI
 import UIKit
 import XCTest
@@ -94,32 +95,190 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(end, StatusGlyphRenderer.restingDots(.ready))
     }
 
-    func testOrbPalettesAndCaps() {
-        XCTAssertEqual(AgentOrbEngine.Look.of(.idle), .init(palette: DotMatrix.grey, cap: 0.86), "standing by")
-        XCTAssertEqual(AgentOrbEngine.Look.of(.listening), .init(palette: DotMatrix.warm, cap: 0.96))
-        XCTAssertEqual(AgentOrbEngine.Look.of(.playing), .init(palette: DotMatrix.blue, cap: 1.04))
-        let halfway = AgentOrbEngine.Look.of(.idle).mixed(to: .of(.playing), 0.5)
-        XCTAssertEqual(halfway.cap, 0.95, accuracy: 1e-9)
-        XCTAssertEqual(halfway.palette[3], (DotMatrix.grey[3] + DotMatrix.blue[3]) / 2)
+    /// RR-649: the Mac's palettes per state, from the shared orb.
+    func testOrbPalettesFollowTheSharedStates() {
+        XCTAssertEqual(AgentOrbEngine.palette(.grey), DotMatrix.grey)
+        XCTAssertEqual(AgentOrbEngine.palette(.warm), DotMatrix.warm)
+        XCTAssertEqual(AgentOrbEngine.palette(.blue), DotMatrix.blue)
+        let engine = AgentOrbEngine(phase: 2.3)
+        let size = AgentOrb.size
+        XCTAssertEqual(engine.frame(cue: AgentOrbCue(state: .idle), level: 0, size: size, now: 0, reduceMotion: false)
+            .palette, DotMatrix.grey, "standing by")
+        _ = engine.frame(cue: AgentOrbCue(state: .listening), level: 0, size: size, now: 1, reduceMotion: false)
+        let mid = engine.frame(cue: AgentOrbCue(state: .listening), level: 0, size: size, now: 1.15, reduceMotion: false)
+        XCTAssertNotEqual(mid.palette, DotMatrix.warm, "the palette crossfades over 0.3 s, as on the Mac")
+        let settled = engine.frame(cue: AgentOrbCue(state: .listening), level: 0, size: size, now: 1.4,
+                                   reduceMotion: false)
+        XCTAssertEqual(settled.palette, DotMatrix.warm)
     }
 
     /// The orb is same-size dots on the 5 pt grid; brightness only picks a step.
     func testOrbDotsSitOnTheGrid() {
         let size = AgentOrb.size
-        let dots = AgentOrbEngine.grid(cap: 1.04, motion: .of(.playing), phase: 0, size: size)
+        let engine = AgentOrbEngine()
+        var dots: [DotMatrix.Dot] = []
+        for frame in 0...60 {
+            dots = engine.frame(cue: AgentOrbCue(state: .responding), level: 0.6, size: size,
+                                now: Double(frame) / 30, reduceMotion: false).dots
+        }
         XCTAssertFalse(dots.isEmpty)
         let pitch = DotMatrix.pitch
-        let originX = (size.width - CGFloat(Int(size.width / pitch) - 1) * pitch) / 2
-        let originY = (size.height - CGFloat(Int(size.height / pitch) - 1) * pitch) / 2
+        let grid = AgentOrbEngine.grid(size: size)
         for dot in dots {
             XCTAssertTrue((1...7).contains(dot.step))
-            XCTAssertEqual(((dot.x - originX) / pitch).rounded(), (dot.x - originX) / pitch, accuracy: 1e-6)
-            XCTAssertEqual(((dot.y - originY) / pitch).rounded(), (dot.y - originY) / pitch, accuracy: 1e-6)
+            XCTAssertEqual(((dot.x - grid.originX) / pitch).rounded(), (dot.x - grid.originX) / pitch, accuracy: 1e-6)
+            // Rows count up from the bottom, as on the Mac.
+            let up = size.height - dot.y - grid.originY
+            XCTAssertEqual((up / pitch).rounded(), up / pitch, accuracy: 1e-6)
         }
-        XCTAssertTrue(dots.contains { $0.step == 7 }, "a hot white core while speaking")
-        let header = AgentOrbEngine.grid(cap: 0.86, motion: .of(.idle), phase: 9.2, size: AgentOrb.headerSize)
+        XCTAssertTrue(dots.contains { $0.step == 7 }, "a white face while speaking")
+        let header = AgentOrbEngine().frame(cue: AgentOrbCue(state: .idle), level: 0, size: AgentOrb.headerSize,
+                                            now: 0, reduceMotion: false).dots
         XCTAssertFalse(header.isEmpty)
         XCTAssertLessThanOrEqual(header.count, 132, "the header's 12 x 11 cells")
+    }
+
+    /// RR-649: the phone draws what the Mac's renderer marches for the same
+    /// frame: the shared body, no copy of its maths.
+    func testOrbDrawsTheSharedBody() {
+        let frame = AgentOrbFrame(pose: AgentOrbPose(yaw: 0.6, pitch: -0.2, focus: 0.5), motion: AgentOrbState.working.motion,
+                                  phase: 4.2)
+        var lit: [AgentOrbDot] = []
+        let grid = AgentOrbEngine.grid(size: AgentOrb.size)
+        AgentOrbBody.render(frame, grid: grid, into: &lit)
+        let dots = AgentOrbEngine.dots(frame, size: AgentOrb.size)
+        XCTAssertEqual(dots.map(\.step), lit.map(\.step))
+        XCTAssertEqual(dots.first?.x, CGFloat(grid.originX + Double(lit[0].column) * grid.pitch))
+        XCTAssertEqual(dots.first?.y, AgentOrb.size.height - CGFloat(grid.originY + Double(lit[0].row) * grid.pitch),
+                       "rows count up the screen")
+    }
+
+    /// RR-649: the orb plays its cue's held and one-shot moments.
+    func testOrbPlaysItsCuesMoments() {
+        let engine = AgentOrbEngine(phase: 2.3)
+        let size = AgentOrb.headerSize
+        var cue = AgentOrbCue(state: .working)
+        cue.post(.done)
+        _ = engine.frame(cue: cue, level: 0, size: size, now: 0, reduceMotion: false)
+        XCTAssertNil(engine.activeMoment, "a pulse from before the orb showed does not play")
+        cue.hold = .command
+        _ = engine.frame(cue: cue, level: 0, size: size, now: 0.1, reduceMotion: false)
+        XCTAssertEqual(engine.activeMoment, .command)
+        cue.hold = nil
+        cue.post(.failed)
+        _ = engine.frame(cue: cue, level: 0, size: size, now: 0.2, reduceMotion: false)
+        XCTAssertEqual(engine.activeMoment, .failed)
+        for step in 1...60 {
+            _ = engine.frame(cue: cue, level: 0, size: size, now: 0.2 + Double(step) / 30, reduceMotion: false)
+        }
+        XCTAssertNil(engine.activeMoment, "both have eased out")
+        XCTAssertEqual(engine.currentState, .working)
+    }
+
+    /// RR-649: Reduce Motion gives a still, front-facing orb that ignores gestures.
+    func testOrbIsStillWithReduceMotion() {
+        let engine = AgentOrbEngine(phase: 2.3)
+        var cue = AgentOrbCue(state: .responding, hold: .dispatch)
+        let first = engine.frame(cue: cue, level: 1, size: AgentOrb.size, now: 0, reduceMotion: true)
+        cue.post(.shake)
+        let later = engine.frame(cue: cue, level: 1, size: AgentOrb.size, now: 3.7, reduceMotion: true)
+        XCTAssertEqual(first.dots, later.dots)
+        XCTAssertEqual(later.palette, DotMatrix.blue)
+        XCTAssertNil(engine.activeMoment)
+        XCTAssertEqual(AgentOrbEngine.dots(AgentOrbFrame(pose: .rest, motion: AgentOrbState.responding.motion,
+                                                         phase: 2.3), size: AgentOrb.size), later.dots)
+    }
+
+    /// RR-649: standing by with nothing playing it draws at the resting rate;
+    /// anything that moves it, at most the Mac's 30 fps.
+    func testOrbFrameRates() {
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .idle), voice: .none, busy: false), 15)
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .stopped), voice: .none, busy: false), 15)
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .idle), voice: .none, busy: true), 30)
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .idle, hold: .permission), voice: .none, busy: false), 30)
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .thinking), voice: .none, busy: false), 30)
+        XCTAssertEqual(AgentOrb.fps(cue: AgentOrbCue(state: .listening), voice: .microphone, busy: false), 30)
+        var cue = AgentOrbCue(state: .idle)
+        cue.post(.dispatch)
+        XCTAssertEqual(AgentOrbEngine.busyAfter(cue), AgentOrbMoment.dispatch.duration + AgentOrbMoment.easeOut)
+    }
+
+    /// RR-649: the time one orb frame takes to march and lay out its dots,
+    /// for the Agents header and the gallery's orb. Reported, and held
+    /// under a 30 fps frame even in an unoptimised Debug build.
+    func testOrbFrameTime() {
+        for (name, size) in [("header", AgentOrb.headerSize), ("gallery", AgentOrb.size)] {
+            let engine = AgentOrbEngine(phase: 2.3)
+            var cue = AgentOrbCue(state: .working, hold: .search)
+            _ = engine.frame(cue: cue, level: 0, size: size, now: 0, reduceMotion: false)
+            cue.post(.dispatch)
+            let frames = 300
+            let start = CFAbsoluteTimeGetCurrent()
+            for frame in 1...frames {
+                _ = engine.frame(cue: cue, level: 0.5, size: size, now: Double(frame) / 30, reduceMotion: false)
+            }
+            let milliseconds = (CFAbsoluteTimeGetCurrent() - start) / Double(frames) * 1000
+            print("RR-649 orb frame time, \(name) \(Int(size.width))x\(Int(size.height)) pt: "
+                  + String(format: "%.3f ms", milliseconds))
+            XCTAssertLessThan(milliseconds, 1000.0 / 30, name)
+        }
+    }
+
+    /// RR-649: the stills the Mac's `testWriteStillsWhenAsked` draws, on the
+    /// phone, for comparing the two apps side by side. Set
+    /// `TEST_RUNNER_RELAY_ORB_STILLS_PNG` to write them.
+    func testWriteOrbStillsWhenAsked() throws {
+        guard let path = ProcessInfo.processInfo.environment["RELAY_ORB_STILLS_PNG"] else {
+            throw XCTSkip("set RELAY_ORB_STILLS_PNG to write the stills")
+        }
+        typealias Still = (label: String, state: AgentOrbState, moment: AgentOrbMoment?, hold: Bool, at: Double,
+                           reduceMotion: Bool)
+        let stills: [Still] = [
+            ("stopped", .stopped, nil, false, 2, false), ("idle", .idle, nil, false, 2.2, false),
+            ("listening", .listening, nil, false, 2, false), ("thinking", .thinking, nil, false, 2, false),
+            ("working", .working, nil, false, 2, false), ("responding", .responding, nil, false, 2.4, false),
+            ("heard", .listening, .heard, false, 0.3, false), ("question", .idle, .question, false, 1.2, false),
+            ("permission", .working, .permission, true, 1.5, false), ("done", .idle, .done, false, 0.5, false),
+            ("command", .working, .command, true, 1.2, false), ("read", .working, .read, true, 1.0, false),
+            ("edit", .working, .edit, true, 1.0, false), ("search", .working, .search, true, 1.0, false),
+            ("web", .working, .web, true, 1.6, false), ("fetch", .working, .fetch, true, 1.2, false),
+            ("agent", .working, .agent, true, 1.4, false), ("compact", .working, .compact, false, 1.3, false),
+            ("ticket", .working, .ticket, false, 0.6, false), ("dispatch", .working, .dispatch, false, 1.1, false),
+            ("failed", .working, .failed, false, 0.35, false),
+            ("reduce motion", .responding, .dispatch, false, 1.1, true),
+        ]
+        let tile = CGSize(width: 180, height: 180), label: CGFloat = 22, columns = 6
+        let rows = (stills.count + columns - 1) / columns
+        let sheet = CGSize(width: tile.width * CGFloat(columns), height: (tile.height + label) * CGFloat(rows))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(size: sheet, format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(origin: .zero, size: sheet))
+            for (index, still) in stills.enumerated() {
+                let engine = AgentOrbEngine(phase: 2.3)
+                var cue = AgentOrbCue(state: still.state)
+                var frame = engine.frame(cue: cue, level: 0.55, size: tile, now: 0, reduceMotion: still.reduceMotion)
+                if let moment = still.moment {
+                    if still.hold { cue.hold = moment } else { cue.post(moment) }
+                }
+                var time = 0.0
+                while time < still.at {
+                    time += 1.0 / 30
+                    frame = engine.frame(cue: cue, level: 0.55, size: tile, now: time, reduceMotion: still.reduceMotion)
+                }
+                let x = CGFloat(index % columns) * tile.width
+                let y = CGFloat(index / columns) * (tile.height + label)
+                context.cgContext.saveGState()
+                context.cgContext.translateBy(x: x, y: y)
+                DotMatrix.draw(frame.dots, palette: frame.palette, in: context.cgContext)
+                context.cgContext.restoreGState()
+                (still.label as NSString).draw(at: CGPoint(x: x + 8, y: y + tile.height + 4), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 11), .foregroundColor: UIColor(white: 0.6, alpha: 1),
+                ])
+            }
+        }
+        try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: path))
     }
 
     func testDotMatrixStepsAndDither() {
@@ -207,6 +366,20 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertFalse(playing.dots.isEmpty)
         while now < 2.2 { now += 1.0 / 30; _ = frame(.none, now) }
         XCTAssertTrue(frame(.none, now).dots.isEmpty, "gone once eased out")
+    }
+
+    /// A reply that ends while the app is away (the canvas holds still) leaves
+    /// no beam behind: the first frame after the gap draws it gone.
+    func testVoiceBeamIsGoneAfterAHeldGap() {
+        let engine = VoiceBeamEngine()
+        let size = CGSize(width: 370, height: 180)
+        var now = 0.0
+        for _ in 0..<30 { now += 1.0 / 30; _ = engine.frame(state: .playing, micLevel: nil, size: size, cornerRadius: 0, now: now, reduceMotion: false) }
+        XCTAssertEqual(engine.playing, 1, accuracy: 1e-9)
+        now += 5
+        let after = engine.frame(state: .none, micLevel: nil, size: size, cornerRadius: 0, now: now, reduceMotion: false)
+        XCTAssertTrue(after.dots.isEmpty, "gone after the gap")
+        XCTAssertEqual(engine.playing, 0)
     }
 
     /// While listening the beam follows the microphone, rising faster than
