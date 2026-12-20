@@ -47,6 +47,7 @@ final class RelayAppCommandsTests: XCTestCase {
         var export: Result<URL, RelayAppCommandError> = .success(URL(fileURLWithPath: "/tmp/Relay-Support-local.zip"))
         var exports = 0
         var browsed: [URL] = []
+        var browsedAgents: [SessionAgent?] = []
         var onToggle: (KeepAwakeState) -> KeepAwakeState = { state in
             switch state {
             case .off, .failed: return .enabling
@@ -157,7 +158,10 @@ final class RelayAppCommandsTests: XCTestCase {
                     self.exports += 1
                     return self.export
                 },
-                openInBrowser: { self.browsed.append($0) }
+                openInBrowser: { url, agent in
+                    self.browsed.append(url)
+                    self.browsedAgents.append(agent)
+                }
             )
         }
     }
@@ -302,6 +306,10 @@ final class RelayAppCommandsTests: XCTestCase {
         XCTAssertEqual(local["opened"] as? String, file.standardizedFileURL.path)
         XCTAssertEqual(app.browsed.map(\.absoluteString), ["https://example.com/report", file.standardizedFileURL.absoluteString])
         XCTAssertEqual(app.destinations, [.terminal, .terminal], "it opens the Agents page each time")
+        _ = try await ok("open_in_browser", ["url": "https://example.com/sky", "agent": "sky"])
+        XCTAssertEqual(app.browsedAgents, [nil, nil, .sky], "each agent has its own browser")
+        let stranger = await refused("open_in_browser", ["url": "https://example.com", "agent": "bob"])
+        XCTAssertTrue(stranger.hasPrefix("Unknown agent"), stranger)
 
         let text = root.appendingPathComponent("notes.txt")
         try Data("x".utf8).write(to: text)
@@ -313,7 +321,7 @@ final class RelayAppCommandsTests: XCTestCase {
         XCTAssertTrue(scheme.contains("is neither"), scheme)
         let bare = await refused("open_in_browser", ["url": "report.html"])
         XCTAssertTrue(bare.hasPrefix("url must be"), bare)
-        XCTAssertEqual(app.browsed.count, 2, "nothing refused was opened")
+        XCTAssertEqual(app.browsed.count, 3, "nothing refused was opened")
     }
 
     // MARK: Weakly held AppState

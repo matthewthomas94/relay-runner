@@ -154,11 +154,14 @@ enum AppTools {
             ),
             AppTool(
                 name: "open_in_browser",
-                description: "Show a page in the browser pane on Relay Runner's Agents page, beside the chat: an artifact, a local HTML file you made, or any web page. Opens the Agents page and switches its right side to Browser. Takes an http or https address, or the absolute path of an existing .html or .htm file; anything else is refused. The pane keeps its own sign-ins, separate from the user's browser.",
+                description: "Show a page in an agent's browser pane on Relay Runner's Agents page, beside its chat: an artifact, a local HTML file you made, or any web page. Each agent has its own browser. Opens the Agents page and switches that agent's right side to Browser. Takes an http or https address, or the absolute path of an existing .html or .htm file; anything else is refused. The pane keeps its own sign-ins, separate from the user's browser.",
                 properties: [
                     "url": ["type": "string", "minLength": 1, "description": "An http or https address, or an absolute path to an .html or .htm file."],
+                    "agent": ["type": "string", "description": "Whose browser: puck, isabella, george or sky. Defaults to this session's agent."],
                 ],
                 required: ["url"],
+                defaultsToSessionAgent: true,
+                sessionAgent: sessionAgent,
                 client: client
             ),
             AppTool(

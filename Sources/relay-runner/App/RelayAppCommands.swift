@@ -81,8 +81,8 @@ struct RelayAppCommandHost {
     }
     /// RR-617: shows a snippet in the notch's card, never spoken.
     var showSnippet: (RelayRemoteSnippet, SessionAgent?) -> Void = { _, _ in }
-    /// Loads a page in the Agents page's browser pane and shows that pane.
-    var openInBrowser: (URL) -> Void = { _ in }
+    /// Loads a page in an agent's browser pane (the shown agent's when nil) and shows that pane.
+    var openInBrowser: (URL, SessionAgent?) -> Void = { _, _ in }
     /// False once the app that supplies these closures is gone; every command then refuses.
     var isAvailable: () -> Bool = { true }
 }
@@ -112,12 +112,12 @@ protocol RelayAppCommandOwner: AnyObject {
     @MainActor func exportRelayAppDiagnostics() async -> Result<URL, RelayAppCommandError>
     /// RR-617: the notch's snippet card.
     func showRelayAppSnippet(_ snippet: RelayRemoteSnippet, agent: SessionAgent?)
-    /// The Agents page's browser pane, showing `url`.
-    func openRelayAppBrowser(_ url: URL)
+    /// `agent`'s browser pane on the Agents page, showing `url`.
+    func openRelayAppBrowser(_ url: URL, agent: SessionAgent?)
 }
 
 extension RelayAppCommandOwner {
-    func openRelayAppBrowser(_ url: URL) {}
+    func openRelayAppBrowser(_ url: URL, agent: SessionAgent?) {}
 }
 
 extension RelayAppCommandHost {
@@ -161,7 +161,7 @@ extension RelayAppCommandHost {
                 return await owner.exportRelayAppDiagnostics()
             },
             showSnippet: { [weak owner] snippet, agent in owner?.showRelayAppSnippet(snippet, agent: agent) },
-            openInBrowser: { [weak owner] url in owner?.openRelayAppBrowser(url) },
+            openInBrowser: { [weak owner] url, agent in owner?.openRelayAppBrowser(url, agent: agent) },
             isAvailable: { [weak owner] in owner != nil }
         )
     }
@@ -264,7 +264,7 @@ final class RelayAppCommands {
             try a.only(["destination", "settings_page"])
             return try navigate(a)
         case "open_in_browser":
-            try a.only(["url"])
+            try a.only(["url", "agent"])
             return try openInBrowser(a)
         case "get_settings":
             try a.only([])
@@ -441,8 +441,15 @@ final class RelayAppCommands {
     private func openInBrowser(_ a: Arguments) throws -> [String: Any] {
         let given = try a.requiredString("url").trimmingCharacters(in: .whitespacesAndNewlines)
         let url = try Self.browserURL(given)
+        var agent: SessionAgent?
+        if let named = try a.string("agent") {
+            guard let known = SessionAgent(choice: named) else {
+                throw RelayAppCommandError("Unknown agent '\(named)'. Choose Puck, Isabella, George or Sky.")
+            }
+            agent = known
+        }
         if let reason = host.navigate(.terminal) { throw RelayAppCommandError(reason) }
-        host.openInBrowser(url)
+        host.openInBrowser(url, agent)
         return ["opened": url.isFileURL ? url.path : url.absoluteString]
     }
 

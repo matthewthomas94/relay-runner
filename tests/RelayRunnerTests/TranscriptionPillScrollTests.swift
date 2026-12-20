@@ -215,6 +215,30 @@ final class TranscriptionPillScrollTests: XCTestCase {
         XCTAssertEqual(bottomY(bodyLabel), selectedY, accuracy: 0.01)
     }
 
+    /// The reply's scroll runs in Core Animation, so a busy main thread
+    /// cannot make it shake (user, 2026-12-20), and a re-layout of the same
+    /// reply carries on from where it shows.
+    func testTeleprompterRunsInCoreAnimationAndContinuesFromWhereItShows() throws {
+        // The overlay's content view is layer-backed, as in the app.
+        let mounted = mountLongPill(layerBacked: true)
+        defer { mounted.close() }
+        let bodyLabel = try XCTUnwrap(bodyLabel(in: mounted.pill))
+        let start = bottomY(bodyLabel)
+        XCTAssertLessThan(start, -10, "The long reply starts at its top")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(1.3))
+        let layer = try XCTUnwrap(bodyLabel.layer)
+        XCTAssertNotNil(layer.animation(forKey: "teleprompter"), "The scroll is a Core Animation animation")
+        XCTAssertEqual(bottomY(bodyLabel), 0, accuracy: 0.01, "The model sits at the end it scrolls to")
+
+        mounted.pill.showFull(title: "Playing…", body: longBody, theme: .tts, animated: false)
+        let held = bottomY(bodyLabel)
+        XCTAssertGreaterThan(held, start, "The re-layout keeps the scrolled place")
+        XCTAssertLessThan(held, 0, "and does not jump to the end")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertNotNil(layer.animation(forKey: "teleprompter"), "The scroll carries on without a new pause")
+    }
+
     func testManualScrollSurvivesStreamingPreviewGrowth() throws {
         let mounted = mountLongPill()
         defer { mounted.close() }
@@ -416,11 +440,12 @@ final class TranscriptionPillScrollTests: XCTestCase {
         mounted.close()
     }
 
-    private func mountLongPill() -> (panel: OverlayPanel, root: NSView, pill: TranscriptionPill, close: () -> Void) {
+    private func mountLongPill(layerBacked: Bool = false) -> (panel: OverlayPanel, root: NSView, pill: TranscriptionPill, close: () -> Void) {
         _ = NSApplication.shared
         let panel = OverlayPanel()
         panel.setFrame(NSRect(x: 100, y: 100, width: 800, height: 500), display: false)
         let root = NSView(frame: NSRect(origin: .zero, size: panel.frame.size))
+        root.wantsLayer = layerBacked
         panel.contentView = root
         let pill = TranscriptionPill(frame: .zero)
         root.addSubview(pill)

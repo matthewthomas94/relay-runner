@@ -107,9 +107,11 @@ final class TranscriptionPill: NSView {
     /// for the next queued reply to come forward.
     private(set) var isFrontCardDismissed = false
 
-    /// Active body-scroll animation timer. Replaced/cancelled when state
-    /// changes or the pill hides.
-    private var bodyScrollTimer: Timer?
+    /// When the teleprompter's reading pause ends and the scroll begins.
+    /// The scroll itself is a Core Animation animation on the label, so it
+    /// runs at the display's rate however busy the main thread is (user,
+    /// 2026-12-20: the text shook while it scrolled).
+    private var bodyScrollStartsAt: CFTimeInterval?
     /// Body text the active scroll is animating through. When showFull is
     /// re-invoked with the same body (e.g. messageWaiting → speaking flips
     /// the title but keeps the preview), we keep the existing scroll going
@@ -732,6 +734,9 @@ final class TranscriptionPill: NSView {
             // Otherwise (TTS, fresh entrance) start at the top and let the
             // teleprompter reveal the rest.
             let isSttPinToBottom = themeMatches(.stt) && bodyContentHeight > maxBodyHeight
+            // Hold a running scroll where it shows now, so the layout below
+            // continues from there.
+            freezeBodyScroll()
             let scrollContinues = scrolledBodyText.map { bodyLabel.stringValue.hasPrefix($0) } ?? false
             // Growing text extends the label downward; keep its top where
             // the reader left it.
@@ -789,6 +794,11 @@ final class TranscriptionPill: NSView {
                     cancelBodyScroll()
                 } else if !scrollContinues {
                     startBodyScroll(targetY: 0)
+                } else {
+                    // The same reply, longer: carry on to its new end, after
+                    // whatever is left of the reading pause.
+                    let pause = max(0, (bodyScrollStartsAt ?? 0) - CACurrentMediaTime())
+                    startBodyScroll(targetY: 0, pause: pause)
                 }
             } else {
                 cancelBodyScroll()
@@ -804,11 +814,11 @@ final class TranscriptionPill: NSView {
 
     /// Fades whichever body edge hides more text: the top once
     /// the reader has scrolled past the start, the bottom while text remains.
-    func updateBodyEdgeFade(containerSize: NSSize? = nil) {
+    func updateBodyEdgeFade(containerSize: NSSize? = nil, edges given: (top: Bool, bottom: Bool)? = nil) {
         let bounds = containerSize.map { NSRect(origin: .zero, size: $0) } ?? bodyContainer.bounds
         let labelY = bounds.height - bodyLabel.frame.maxY
         let overflow = bodyLabel.frame.height - bounds.height
-        let edges = (
+        let edges = given ?? (
             top: overflow > 0.5 && labelY > bounds.height - bodyLabel.frame.height + 0.5,
             bottom: overflow > 0.5 && labelY < -0.5
         )
@@ -842,12 +852,10 @@ final class TranscriptionPill: NSView {
     /// and a fixed 25 px/sec scroll speed — slow enough to read comfortably
     /// alongside TTS narration. One-pass, no looping; if TTS keeps going
     /// past the end, the label just rests at the bottom-aligned position.
-    private func startBodyScroll(targetY: CGFloat) {
+    private func startBodyScroll(targetY: CGFloat, pause pauseSeconds: TimeInterval = 1.0) {
         cancelBodyScroll()
 
-        let scrollSpeed: CGFloat = 25  // px/sec
-        let pauseSeconds: TimeInterval = 1.0
-        let tickInterval: TimeInterval = 1.0 / 60
+        let scrollSpeed: CGFloat = 25  // pt/sec
 
         let initialY = bodyLabelBottomY
         guard initialY < targetY else { return }
@@ -856,6 +864,7 @@ final class TranscriptionPill: NSView {
         // for the same text can detect that the scroll is still valid and
         // preserve position instead of restarting from the top.
         scrolledBodyText = bodyLabel.stringValue
+        bodyScrollStartsAt = CACurrentMediaTime() + pauseSeconds
         let generation = bodyScrollGeneration
 
         DispatchQueue.main.asyncAfter(deadline: .now() + pauseSeconds) { [weak self] in
@@ -863,36 +872,59 @@ final class TranscriptionPill: NSView {
             guard self.bodyScrollGeneration == generation else { return }
             // The state may have changed during the pause; bail if so.
             guard !self.bodyContainer.isHidden, self.bodyContainer.alphaValue > 0.01 else { return }
-            // Use .common runloop mode so the timer keeps firing during
-            // NSAnimationContext-driven layout passes (which run on the
-            // default mode and would otherwise stall the scroll).
-            // Step by the time that really passed, so a late tick on a busy
-            // main thread catches up instead of stuttering.
-            var lastTick = CACurrentMediaTime()
-            let timer = Timer(timeInterval: tickInterval, repeats: true) { [weak self] timer in
-                guard let self else { timer.invalidate(); return }
-                let currentY = self.bodyLabelBottomY
-                if currentY >= targetY {
-                    timer.invalidate()
-                    self.bodyScrollTimer = nil
-                    self.scrolledBodyText = nil
-                    return
-                }
-                let now = CACurrentMediaTime()
-                let step = scrollSpeed * CGFloat(min(now - lastTick, 0.1))
-                lastTick = now
-                self.bodyLabelBottomY = min(currentY + step, targetY)
+            let fromY = self.bodyLabelBottomY
+            guard fromY < targetY else { return }
+            guard let layer = self.bodyLabel.layer else {
+                self.bodyLabelBottomY = targetY
+                self.updateBodyEdgeFade()
+                return
+            }
+            let from = layer.position
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, self.bodyScrollGeneration == generation else { return }
+                self.bodyScrollStartsAt = nil
+                self.scrolledBodyText = nil
                 self.updateBodyEdgeFade()
             }
-            RunLoop.main.add(timer, forMode: .common)
-            self.bodyScrollTimer = timer
+            self.bodyLabelBottomY = targetY
+            let to = layer.position
+            // Linear, in the render server: an even 25 pt/s at the display's
+            // rate, untouched by a busy main thread.
+            let scroll = CABasicAnimation(keyPath: "position")
+            scroll.fromValue = NSValue(point: from)
+            scroll.toValue = NSValue(point: to)
+            scroll.duration = Double((targetY - fromY) / scrollSpeed)
+            scroll.timingFunction = CAMediaTimingFunction(name: .linear)
+            layer.add(scroll, forKey: Self.bodyScrollKey)
+            // Both ends fade while text hides past each; the end clears once
+            // the scroll gets there.
+            self.updateBodyEdgeFade(edges: (top: true, bottom: true))
+            CATransaction.commit()
         }
+    }
+
+    private static let bodyScrollKey = "teleprompter"
+
+    /// Stops the teleprompter where it shows now and keeps that position.
+    private func freezeBodyScroll() {
+        guard let layer = bodyLabel.layer, layer.animation(forKey: Self.bodyScrollKey) != nil else { return }
+        // The removed animation's completion must not end the scroll's text.
+        bodyScrollGeneration &+= 1
+        let shown = layer.presentation()?.frame.minY
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: Self.bodyScrollKey)
+        // The container is flipped, so the layer's y is the view's y.
+        if let shown { bodyLabel.frame.origin.y = shown }
+        CATransaction.commit()
     }
 
     private func cancelBodyScroll() {
         bodyScrollGeneration &+= 1
-        bodyScrollTimer?.invalidate()
-        bodyScrollTimer = nil
+        freezeBodyScroll()
+        bodyScrollStartsAt = nil
         scrolledBodyText = nil
     }
 

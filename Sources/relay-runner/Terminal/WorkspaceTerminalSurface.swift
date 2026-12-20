@@ -83,8 +83,7 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                             let width = rightPane.showsTerminal
                                 ? min(end - x, AgentBrowserTabLayout.compactWidth(toggleWidth: toggleWidth))
                                 : end - x
-                            AgentBrowserTab(width: width, pane: rightPane, toggleWidth: $toggleWidth,
-                                            agentName: tabs.first { $0.id == selectedID }?.name ?? "The agent")
+                            AgentBrowserTab(width: width, pane: rightPane, toggleWidth: $toggleWidth)
                                 .frame(width: width)
                                 .anchorPreference(key: TerminalTabBounds.self, value: .bounds) {
                                     [WorkspaceTerminalLayout.browserTabID: $0]
