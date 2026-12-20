@@ -62,6 +62,7 @@ enum AgentPanelLayout {
 
     /// The Browser | Terminal toggle at the browser bar's end (user,
     /// 2026-12-20): true while the person has the terminal on the right.
+    /// Each agent keeps its own, under this key and its slug.
     static let terminalChosenKey = "agentPanelShowsTerminal"
 
     static func arrangement(live: Bool, terminalInsteadOfChat: Bool, terminalNeeded: Bool,
@@ -104,16 +105,45 @@ enum AgentPanelLayout {
     }
 }
 
+/// Which pane each agent shows on its right, the browser or the terminal
+/// (user, 2026-12-20: every agent has its own), kept across launches.
+@MainActor
+@Observable
+final class AgentPaneChoices {
+    static let shared = AgentPaneChoices()
+
+    private var terminal: [SessionAgent: Bool] = [:]
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    nonisolated static func key(_ agent: SessionAgent) -> String {
+        "\(AgentPanelLayout.terminalChosenKey).\(agent.slug)"
+    }
+
+    func showsTerminal(_ agent: SessionAgent) -> Bool {
+        terminal[agent] ?? defaults.bool(forKey: Self.key(agent))
+    }
+
+    func choose(_ agent: SessionAgent, terminal showsTerminal: Bool) {
+        terminal[agent] = showsTerminal
+        defaults.set(showsTerminal, forKey: Self.key(agent))
+    }
+}
+
 /// One agent's panel. The terminal is the same live view in every
 /// arrangement and keeps its place in the hierarchy, so switching never
 /// remounts it; only its frame changes, and without animation, because each
-/// animated frame would resize the PTY. The browser's page lives in
-/// `AgentBrowser.shared`, so the pane mounts only while it shows.
+/// animated frame would resize the PTY. The browser's page lives in the
+/// agent's `AgentBrowser`, so the pane mounts only while it shows.
 struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     let live: Bool
     /// Settings > Interface: the terminal takes the chat's place.
     var terminalInsteadOfChat = false
-    let agentName: String
+    /// The agent whose panel this is; its own Browser | Terminal choice shows.
+    let agent: SessionAgent
     /// The agent waits on something only its terminal shows: the terminal
     /// pane shows its own input until that is answered.
     var terminalNeeded = false
@@ -122,7 +152,6 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
     @ViewBuilder let terminal: (_ hidesInput: Bool) -> Terminal
     @ViewBuilder let browser: () -> Browser
     @AppStorage(AgentPanelLayout.fractionKey) private var fraction = Double(AgentPanelLayout.chatFraction)
-    @AppStorage(AgentPanelLayout.terminalChosenKey) private var terminalChosen = false
     @State private var dividerHovered = false
     @State private var dragging = false
     /// Where the divider is being dragged to. Only a guide line follows the
@@ -136,7 +165,8 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
             let width = proxy.size.width
             let arrangement = AgentPanelLayout.arrangement(live: live, terminalInsteadOfChat: terminalInsteadOfChat,
                                                            terminalNeeded: terminalNeeded,
-                                                           terminalChosen: terminalChosen, width: width)
+                                                           terminalChosen: AgentPaneChoices.shared.showsTerminal(agent),
+                                                           width: width)
             let chatWidth = AgentPanelLayout.chatWidth(panelWidth: width, fraction: CGFloat(fraction))
             ZStack(alignment: .topLeading) {
                 // The terminal shows only where it is answered or used, so
@@ -181,7 +211,8 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
                     // The browser's tab in the strip lines up with the divider.
                     .preference(key: AgentBrowserDividerX.self, value: AgentRightPane(arrangement, dividerX: chatWidth,
-                                                                                      terminalNeeded: terminalNeeded))
+                                                                                      terminalNeeded: terminalNeeded,
+                                                                                      agent: agent))
                 }
                 if let dragChatWidth {
                     Rectangle()
@@ -241,14 +272,14 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
         HStack(spacing: 8) {
             Text("Terminal")
                 .foregroundStyle(ProgramBoardStyle.primaryText)
-            Text("· \(agentName) · live")
+            Text("· \(agent.name) · live")
                 .foregroundStyle(ProgramBoardStyle.mutedText)
         }
         .font(AppTypography.font(.metadata))
         .lineLimit(1)
         .padding(.leading, AgentPanelLayout.inset - 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Terminal, \(agentName), live")
+        .accessibilityLabel("Terminal, \(agent.name), live")
     }
 }
 

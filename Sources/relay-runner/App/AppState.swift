@@ -6211,9 +6211,9 @@ final class AppState {
         Task { @MainActor [weak self] in self?.notchCard.showSnippet(snippet, agent: agent) }
     }
 
-    /// `open_in_browser`: the page in the Agents page's browser pane.
-    func openRelayAppBrowser(_ url: URL) {
-        Task { @MainActor [weak self] in self?.openInAgentBrowser(url) }
+    /// `open_in_browser`: the page in `agent`'s browser pane, or the shown agent's.
+    func openRelayAppBrowser(_ url: URL, agent: SessionAgent?) {
+        Task { @MainActor [weak self] in self?.openInAgentBrowser(url, agent: agent) }
     }
 
     /// RR-617: a reply's web links, as cards under the notch.

@@ -29,9 +29,12 @@ extension AppState {
         return true
     }
 
-    /// A web page or HTML file from the chat opens in the browser beside it.
-    @MainActor func openInAgentBrowser(_ url: URL) {
-        AgentBrowser.shared.open(url)
+    /// A web page or HTML file opens in `agent`'s browser, by default the
+    /// agent whose panel shows, and that agent's right side turns to it.
+    @MainActor func openInAgentBrowser(_ url: URL, agent: SessionAgent? = nil) {
+        let agent = agent ?? terminalPanelAgent
+        AgentBrowser.of(agent).open(url)
+        AgentPaneChoices.shared.choose(agent, terminal: false)
     }
 
     /// RR-651: how `agent`'s orb in the browser pane moves, by its Settings

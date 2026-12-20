@@ -3,9 +3,10 @@ import SwiftUI
 import WebKit
 
 /// The Agents page's browser (user, 2026-12-15): beside the chat in place of
-/// the terminal, for artifacts, links and pages an agent made. One web view
-/// serves every agent, so a page stays open across tabs and switches, and it
-/// keeps the default website data store, so a sign-in lasts.
+/// the terminal, for artifacts, links and pages an agent made. Each agent has
+/// its own (user, 2026-12-20), made the first time its pane shows, so a page
+/// stays with its agent across tabs and switches. All keep the default
+/// website data store, so a sign-in lasts.
 ///
 /// RR-651: with no page, the pane shows its agent's orb. In the web view's
 /// history the orb is `about:blank`: the first entry when nothing is
@@ -14,8 +15,19 @@ import WebKit
 @MainActor
 @Observable
 final class AgentBrowser: NSObject {
-    static let shared = AgentBrowser()
-    static let lastURLKey = "agentBrowserLastURL"
+    nonisolated static let lastURLKey = "agentBrowserLastURL"
+    private static var browsers: [SessionAgent: AgentBrowser] = [:]
+
+    /// `agent`'s browser, made on first use; its web view waits until its pane shows.
+    static func of(_ agent: SessionAgent) -> AgentBrowser {
+        if let browser = browsers[agent] { return browser }
+        let browser = AgentBrowser(lastURLKey: pageKey(agent))
+        browsers[agent] = browser
+        return browser
+    }
+
+    /// Where `agent`'s last page is kept for the next launch.
+    nonisolated static func pageKey(_ agent: SessionAgent) -> String { "\(lastURLKey).\(agent.slug)" }
     /// RR-651: the history entry that stands for the agent's orb.
     nonisolated static let agentPage = URL(string: "about:blank")!
 
@@ -27,9 +39,11 @@ final class AgentBrowser: NSObject {
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let lastURLKey: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, lastURLKey: String = AgentBrowser.lastURLKey) {
         self.defaults = defaults
+        self.lastURLKey = lastURLKey
         super.init()
     }
 
@@ -50,7 +64,7 @@ final class AgentBrowser: NSObject {
         ]
         // RR-651: a page open before stays; otherwise the orb is the first
         // entry, so back from the first page returns to it.
-        load(defaults.string(forKey: Self.lastURLKey).flatMap(URL.init(string:)) ?? Self.agentPage, in: view)
+        load(defaults.string(forKey: lastURLKey).flatMap(URL.init(string:)) ?? Self.agentPage, in: view)
         return view
     }()
 
@@ -137,9 +151,9 @@ final class AgentBrowser: NSObject {
         isLoading = view.isLoading
         // RR-651: only a page is restored; the orb is where a launch starts.
         if Self.showsAgent(view.url) {
-            if view.url != nil { defaults.removeObject(forKey: Self.lastURLKey) }
+            if view.url != nil { defaults.removeObject(forKey: lastURLKey) }
         } else if let url = view.url {
-            defaults.set(url.absoluteString, forKey: Self.lastURLKey)
+            defaults.set(url.absoluteString, forKey: lastURLKey)
         }
     }
 }
@@ -187,12 +201,20 @@ enum AgentBrowserTabLayout {
 /// (RR-651). Its controls are a raised tab in the agent tab strip over it
 /// (user, 2026-12-19).
 struct AgentBrowserPane: View {
-    @Bindable var browser: AgentBrowser = .shared
     /// RR-651: the agent whose pane this is, and whose orb shows without a page.
     let agent: SessionAgent
+    @Bindable var browser: AgentBrowser
     /// RR-651: what the agent is doing, read as its Settings card reads it.
     var orbActivity: (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// `browser` is the agent's own unless one is given.
+    init(browser: AgentBrowser? = nil, agent: SessionAgent,
+         orbActivity: @escaping (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }) {
+        self.agent = agent
+        self.browser = browser ?? .of(agent)
+        self.orbActivity = orbActivity
+    }
 
     var body: some View {
         page
@@ -230,6 +252,8 @@ struct AgentBrowserPane: View {
 /// browser's bar from the divider, or with the terminal on the right just the
 /// Browser | Terminal toggle at the panel's end (user, 2026-12-20).
 struct AgentRightPane: Equatable {
+    /// The agent whose panel shows; the tab drives its browser and toggle.
+    var agent: SessionAgent = .puck
     /// The pane divider's x in the agent panel; the browser's bar rises from it.
     var dividerX: CGFloat
     /// The terminal, not the browser, is on the right.
@@ -240,7 +264,9 @@ struct AgentRightPane: Equatable {
     /// The agent waits on its terminal, which stays until that is answered.
     var terminalNeeded: Bool
 
-    init?(_ arrangement: AgentPanelLayout.Arrangement, dividerX: CGFloat, terminalNeeded: Bool) {
+    init?(_ arrangement: AgentPanelLayout.Arrangement, dividerX: CGFloat, terminalNeeded: Bool,
+          agent: SessionAgent = .puck) {
+        self.agent = agent
         switch arrangement {
         case .split(let mode):
             self.dividerX = dividerX
@@ -274,17 +300,25 @@ struct AgentBrowserDividerX: PreferenceKey {
 /// it; with the terminal on the right the controls go and the tab is just
 /// the toggle (user, 2026-12-20).
 struct AgentBrowserTab: View {
-    @Bindable var browser: AgentBrowser = .shared
+    /// The agent whose panel shows; the bar drives its browser and its toggle.
+    let agent: SessionAgent
+    @Bindable var browser: AgentBrowser
     /// The tab's width, which the split divider sets.
     let width: CGFloat
     var pane: AgentRightPane?
     /// The toggle's measured width, for the strip to size the tab.
     var toggleWidth: Binding<CGFloat>? = nil
-    var agentName = "The agent"
-    @AppStorage(AgentPanelLayout.terminalChosenKey) private var terminalChosen = false
     @State private var typed = ""
     @FocusState private var addressFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(width: CGFloat, pane: AgentRightPane, toggleWidth: Binding<CGFloat>? = nil) {
+        agent = pane.agent
+        browser = .of(pane.agent)
+        self.width = width
+        self.pane = pane
+        self.toggleWidth = toggleWidth
+    }
 
     private var showsControls: Bool { !(pane?.showsTerminal ?? false) }
     private var measuredToggle: CGFloat {
@@ -302,8 +336,8 @@ struct AgentBrowserTab: View {
             if let pane, pane.toggles {
                 AgentPaneToggle(
                     showsTerminal: pane.showsTerminal,
-                    browserUnavailableReason: pane.terminalNeeded ? "\(agentName) is waiting on its terminal" : nil
-                ) { terminalChosen = $0 }
+                    browserUnavailableReason: pane.terminalNeeded ? "\(agent.name) is waiting on its terminal" : nil
+                ) { AgentPaneChoices.shared.choose(agent, terminal: $0) }
                 .fixedSize()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toggleWidth?.wrappedValue = $0 }
                 .padding(.leading, showsControls ? AgentBrowserTabLayout.spacing * 2 : 0)
@@ -315,6 +349,10 @@ struct AgentBrowserTab: View {
         .foregroundStyle(ProgramBoardStyle.primaryText)
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: showsControls)
         .onAppear { typed = browser.address }
+        .onChange(of: agent) { _, _ in
+            addressFocused = false
+            typed = browser.address
+        }
         .onChange(of: browser.url) { _, _ in
             if !addressFocused { typed = browser.address }
         }

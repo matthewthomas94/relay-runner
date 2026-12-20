@@ -4768,7 +4768,7 @@ struct WorkspaceTerminalPanel: View {
             // the terminal shows in the chat's place when Settings asks, or on
             // the right while the agent waits on it (user, 2026-12-15).
             AgentPanelSplit(live: running, terminalInsteadOfChat: terminalInsteadOfChat,
-                            agentName: appState.terminalPanelAgent.name,
+                            agent: appState.terminalPanelAgent,
                             terminalNeeded: appState.agentChat.terminalNeeds[appState.terminalPanelAgent] != nil) {
                 AgentChatPanel(
                     model: appState.agentChat,

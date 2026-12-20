@@ -450,7 +450,7 @@ final class AgentChatLayoutTests: XCTestCase {
                        terminal: RelayTerminalView) -> some View {
         WorkspaceTerminalSurface(tabs: tabs, selectedID: "project:built-in", addableAgents: [.isabella, .sky]) {
             // The terminal comes to the right while the agent waits on it.
-            AgentPanelSplit(live: true, agentName: "Puck", terminalNeeded: mode == .terminal) {
+            AgentPanelSplit(live: true, agent: .puck, terminalNeeded: mode == .terminal) {
                 self.chat(model)
             } terminal: { hidesInput in
                 TerminalSample(view: terminal, hidesInput: hidesInput)
