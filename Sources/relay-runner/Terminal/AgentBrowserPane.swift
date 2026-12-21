@@ -63,10 +63,16 @@ final class AgentBrowser: NSObject {
             view.observe(\.isLoading) { [weak self] view, _ in MainActor.assumeIsolated { self?.sync(view) } },
         ]
         // RR-651: a page open before stays; otherwise the orb is the first
-        // entry, so back from the first page returns to it.
-        load(defaults.string(forKey: lastURLKey).flatMap(URL.init(string:)) ?? Self.agentPage, in: view)
+        // entry, so back from the first page returns to it. A page being
+        // opened skips the restore: WebKit keeps a file it is still
+        // loading over a web address loaded straight after it.
+        let restored = openingPage ? nil : defaults.string(forKey: lastURLKey).flatMap(URL.init(string:))
+        load(restored ?? Self.agentPage, in: view)
         return view
     }()
+
+    /// `open` is making the web view for its page.
+    @ObservationIgnored private var openingPage = false
 
     /// Web pages and HTML files open here; anything else is the system's.
     nonisolated static func opensHere(_ url: URL) -> Bool {
@@ -93,7 +99,10 @@ final class AgentBrowser: NSObject {
     }
 
     func open(_ url: URL) {
-        load(url, in: webView)
+        openingPage = true
+        let view = webView
+        openingPage = false
+        load(url, in: view)
     }
 
     /// Typed text: an address, with https added when it has no scheme, or a
