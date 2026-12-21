@@ -237,16 +237,43 @@ final class RelaySetupInstaller {
     /// as missing: after an update it is restarting, not gone.
     static let orchestratorRestartGrace: TimeInterval = 10
 
+    /// Just after the Mac starts, macOS starts every login item at once and
+    /// scans each program the first time it runs, so the service can take
+    /// well over `orchestratorRestartGrace` to answer.
+    static let orchestratorBootGrace: TimeInterval = 30
+
+    /// How long after the Mac starts it still counts as just started.
+    static let recentBootWindow: TimeInterval = 5 * 60
+
+    static func orchestratorGrace(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        uptime < recentBootWindow ? orchestratorBootGrace : orchestratorRestartGrace
+    }
+
     /// Blocking, up to `grace`: an installed service that doesn't answer yet
-    /// is asked again until it does or the time is up. Call off the main thread.
+    /// is started, then asked again until it answers or the time is up. Call
+    /// off the main thread.
     static func orchestratorReady(grace: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(grace)
+        var started = false
         while true {
             if orchestratorReady { return true }
             guard FileManager.default.fileExists(atPath: orchestratorPlistPath),
                   Date() < deadline else { return false }
+            if !started {
+                startOrchestrator()
+                started = true
+            }
             Thread.sleep(forTimeInterval: 0.5)
         }
+    }
+
+    /// Loads the service's login item if macOS hasn't, then starts it unless
+    /// it is already running. Blocking.
+    private static func startOrchestrator() {
+        if !launchdJobLoaded {
+            _ = runLaunchctl(["bootstrap", "gui/\(getuid())", orchestratorPlistPath])
+        }
+        _ = runLaunchctl(["kickstart", "gui/\(getuid())/com.relay.orchestrator"])
     }
 
     /// Blocking: runs `launchctl print` and a health request. Call off the
@@ -274,12 +301,13 @@ final class RelaySetupInstaller {
     }
 
     private static var launchdJobLoaded: Bool {
+        runLaunchctl(["print", "gui/\(getuid())/com.relay.orchestrator"])
+    }
+
+    private static func runLaunchctl(_ arguments: [String]) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = [
-            "print",
-            "gui/\(getuid())/com.relay.orchestrator",
-        ]
+        process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
