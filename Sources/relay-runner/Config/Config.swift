@@ -55,9 +55,9 @@ struct SttConfig: Codable, Equatable {
     var input_mode: String = "caps_lock_toggle"
     var push_to_talk_key: String = ""
     var activation_key: String = "Caps Lock"
-    /// How the mic is opened: `ActivationMode.hold` or `.capsLock`. A config
-    /// written before the setting existed has no value and stays on Caps
-    /// Lock; `freshInstall` starts on hold.
+    /// How the mic is opened: `ActivationMode.hold` or `.capsLock`. Every
+    /// install starts on Caps Lock to talk and Control and Option to dictate
+    /// (user, 2026-12-21).
     var activation_mode: String = ActivationMode.capsLock
     var vad_sensitivity: String = "medium"
     /// One-time Phonon migration decision; see `PhononMigration`.
@@ -94,7 +94,6 @@ struct SttConfig: Codable, Equatable {
         phononDefaultActive: Bool = STTModelPolicy.phononDefaultActive
     ) -> SttConfig {
         var stt = SttConfig()
-        stt.activation_mode = ActivationMode.hold
         let model = STTModelPolicy.defaultModel(
             operatingSystem: operatingSystem,
             phononDefaultActive: phononDefaultActive

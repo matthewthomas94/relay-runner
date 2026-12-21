@@ -82,6 +82,22 @@ final class AgentBrowserOrbTests: XCTestCase {
         XCTAssertFalse(browser.showsAgent)
     }
 
+    /// The first page an agent opens after a launch shows, even a web address
+    /// when the restored page was a file: WebKit kept the file it was still
+    /// loading, so a new artifact link left the old artifact on screen
+    /// (user, 2026-12-21).
+    func testTheFirstPageOpenedAfterALaunchReplacesTheRestoredFile() throws {
+        let server = try LocalDownloadServer(body: Data("<html><body>new artifact</body></html>".utf8))
+        defer { server.stop() }
+        let web = server.url(path: "/artifact")
+        defaults.set(pageURL.absoluteString, forKey: AgentBrowser.lastURLKey)
+        let browser = AgentBrowser(defaults: defaults)
+        browser.open(web)
+        waitUntil { browser.url == web && !browser.isLoading }
+        XCTAssertEqual(browser.url, web)
+        XCTAssertEqual(defaults.string(forKey: AgentBrowser.lastURLKey), web.absoluteString)
+    }
+
     /// Every agent has its own browser and its own page (user, 2026-12-20),
     /// none of them loading WebKit until its pane shows.
     func testEachAgentHasItsOwnBrowserAndPage() {

@@ -257,10 +257,10 @@ final class CapsLockGestureTests: XCTestCase {
         XCTAssertNil(gesture.poll(currentSegment: ""))
     }
 
-    /// Hold to talk is the default on a new install; a config written before
-    /// the setting existed keeps Caps Lock.
-    func testActivationModeDefaultsToHoldOnlyOnAFreshInstall() {
-        XCTAssertTrue(SttConfig.freshInstall().holdsToTalk)
+    /// Caps Lock talks and Control and Option dictate by default, on a new
+    /// install as before the setting existed (user, 2026-12-21).
+    func testActivationModeDefaultsToCapsLockToTalk() {
+        XCTAssertFalse(SttConfig.freshInstall().holdsToTalk)
         XCTAssertFalse(SttConfig().holdsToTalk)
         XCTAssertEqual(AwarenessSettingsTab.activationOptions.map(\.value), [
             SttConfig.ActivationMode.hold, SttConfig.ActivationMode.capsLock,
