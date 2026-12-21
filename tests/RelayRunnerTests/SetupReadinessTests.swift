@@ -281,4 +281,12 @@ final class SetupReadinessTests: XCTestCase {
         XCTAssertEqual(gate.providerReady(contextID: "sky"), "key-sky")
         XCTAssertTrue(gate.pending.isEmpty)
     }
+
+    /// Just after a restart the background service gets longer to answer
+    /// before setup counts it as missing.
+    func testBackgroundServiceGetsLongerJustAfterTheMacStarts() {
+        XCTAssertEqual(RelaySetupInstaller.orchestratorGrace(uptime: 40), RelaySetupInstaller.orchestratorBootGrace)
+        XCTAssertEqual(RelaySetupInstaller.orchestratorGrace(uptime: 4 * 60 * 60), RelaySetupInstaller.orchestratorRestartGrace)
+        XCTAssertGreaterThan(RelaySetupInstaller.orchestratorBootGrace, RelaySetupInstaller.orchestratorRestartGrace)
+    }
 }

@@ -207,7 +207,7 @@ enum SetupReadinessItems {
         SetupItem(id: .orchestrator, title: "Relay background service", order: 60, resumeStep: .voiceSetup,
                   makeProbe: {
             {
-                RelaySetupInstaller.orchestratorReady(grace: RelaySetupInstaller.orchestratorRestartGrace)
+                RelaySetupInstaller.orchestratorReady(grace: RelaySetupInstaller.orchestratorGrace())
                     ? .ready : .missing(nil)
             }
         })
