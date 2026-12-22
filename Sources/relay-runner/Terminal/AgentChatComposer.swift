@@ -127,6 +127,8 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
     let placeholder: String
     let accessibilityLabel: String
     var isEnabled = true
+    /// Extra room before the text, for a box with nothing leading it.
+    var textLeadingInset: CGFloat = 0
     let canSend: Bool
     let isDictating: Bool
     /// Why the mic is off, or nil when it can be tapped.
@@ -155,6 +157,7 @@ struct AgentChatTextBox<Leading: View, Above: View, Accessory: View>: View {
                 above()
                 field
             }
+            .padding(.leading, textLeadingInset)
             .padding(.top, AgentChatComposerLayout.textTopInset)
             .padding(.bottom, AgentChatComposerLayout.textBottomInset)
             .frame(maxWidth: .infinity, minHeight: SecondaryIconButtonStyle.size, alignment: .leading)

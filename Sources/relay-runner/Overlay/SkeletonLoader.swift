@@ -530,7 +530,7 @@ final class SkeletonLoaderView: NSView {
         }
 
         // Start Notetaker at the header's right, over the chat.
-        let buttonWidth: CGFloat = 144
+        let buttonWidth: CGFloat = 145
         bones.append(SkeletonBone(
             rect: CGRect(
                 x: detailPanel.maxX - 22 - buttonWidth,

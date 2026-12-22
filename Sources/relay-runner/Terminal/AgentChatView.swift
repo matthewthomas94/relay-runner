@@ -28,6 +28,11 @@ enum AgentChatLayout {
     /// paragraph is its own AppKit view, so a full 200-row chat made every
     /// layout of the window slow (user, 2026-12-15: the app lagged).
     static let feedPage = 20
+    /// Rows past `feedPage` a feed gathers before it goes back to one page.
+    static let feedSlack = 10
+    /// The furthest rows glide for one change: gliding a long reply's whole
+    /// height would read as scrolling.
+    static let riseLimit: CGFloat = 200
 }
 
 /// RR-556: the selected agent's chat, in the Workspace panel where its
@@ -61,8 +66,15 @@ struct AgentChatPanel: View {
 
     /// Whether the feed follows its newest row; a test passes its own to read it.
     @State var follow = AgentChatFollowState()
-    /// How many of the newest messages the feed shows.
-    @State private var shownCount = AgentChatLayout.feedPage
+    /// The oldest message the feed shows. Held by id, so a new message at the
+    /// bottom never takes one off the top as it arrives.
+    @State private var firstShown: AgentChatMessage.ID?
+    /// How far the rows above glide when the feed's end changes, and the
+    /// working row or card when a waiting message arrives under it.
+    @State private var feedRise = AgentChatRise()
+    @State private var waitingRise = AgentChatRise()
+    /// Keeps a working row or card that is leaving with the rows above it.
+    @State private var leavingRise = AgentChatRise()
 
     @FocusState private var composerFocused: Bool
     @State private var pasteMonitor: Any?
@@ -238,50 +250,65 @@ struct AgentChatPanel: View {
             VStack(spacing: AgentChatLayout.rowSpacing) {
                 let screen = screen
                 let all = model.messages(agent)
-                if all.count > shownCount {
-                    Button("Show earlier") { shownCount += AgentChatLayout.feedPage }
+                let shown = Self.shown(all, from: firstShown)
+                Group {
+                    if shown.count < all.count {
+                        Button("Show earlier") {
+                            firstShown = all.suffix(shown.count + AgentChatLayout.feedPage).first?.id
+                        }
                         .buttonStyle(.plain)
                         .font(AppTypography.font(.metadata))
                         .foregroundStyle(ProgramBoardStyle.secondaryText)
                         .padding(.vertical, 4)
+                    }
+                    ForEach(shown) { message in
+                        AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory,
+                                     playback: AgentChatRow.Playback(message.id, screen: screen))
+                            .equatable()
+                            .transition(.relayElement)
+                    }
                 }
-                ForEach(all.suffix(shownCount)) { message in
-                    AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory,
-                                 playback: AgentChatRow.Playback(message.id, screen: screen))
-                        .equatable()
+                .agentChatRise(feedRise, reduceMotion: reduceMotion)
+                Group {
+                    if let card {
+                        // The agent waits on the person, so the card replaces "working".
+                        AgentPromptCardView(
+                            card: card, agentName: agent.name, workingDirectory: workingDirectory,
+                            act: { model.answerPrompt($0, for: agent) },
+                            setOther: { model.setOtherDraft($0, for: agent) },
+                            actOnPanel: { model.actOnPanel($0, for: agent) }
+                        )
                         .transition(.relayElement)
+                    } else if isWorking {
+                        AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
+                                            activity: model.activity(agent),
+                                            orbPhase: Double(agent.order) * 2.3, agent: agent) { model.stop(agent) }
+                            .transition(.relayElement)
+                    }
+                    if card == nil, let menu = model.workStyleMenus[agent] {
+                        AgentWorkStyleMenuView(menu: menu, agentName: agent.name,
+                                               choose: { model.chooseWorkStyle($0, for: agent) },
+                                               close: { model.closeWorkStyleMenu(for: agent) })
+                            .transition(.relayElement)
+                    }
                 }
-                if let card {
-                    // The agent waits on the person, so the card replaces "working".
-                    AgentPromptCardView(
-                        card: card, agentName: agent.name, workingDirectory: workingDirectory,
-                        act: { model.answerPrompt($0, for: agent) },
-                        setOther: { model.setOtherDraft($0, for: agent) },
-                        actOnPanel: { model.actOnPanel($0, for: agent) }
-                    )
-                    .transition(.relayElement)
-                } else if isWorking {
-                    AgentChatWorkingRow(agentName: agent.name, since: model.workingSince[agent],
-                                        activity: model.activity(agent),
-                                        orbPhase: Double(agent.order) * 2.3, agent: agent) { model.stop(agent) }
-                        .transition(.relayElement)
-                }
-                if card == nil, let menu = model.workStyleMenus[agent] {
-                    AgentWorkStyleMenuView(menu: menu, agentName: agent.name,
-                                           choose: { model.chooseWorkStyle($0, for: agent) },
-                                           close: { model.closeWorkStyleMenu(for: agent) })
-                        .transition(.relayElement)
-                }
+                .agentChatRise(waitingRise, reduceMotion: reduceMotion)
+                .agentChatRise(leavingRise, reduceMotion: reduceMotion)
                 // RR-634 (Figma 04): spoken messages still waiting, under the working row.
-                ForEach(model.pending[agent] ?? []) { message in
-                    AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory)
-                        .equatable()
-                        .transition(.relayElement)
+                VStack(spacing: AgentChatLayout.rowSpacing) {
+                    ForEach(model.pending[agent] ?? []) { message in
+                        AgentChatRow(message: message, agentName: agent.name, workingDirectory: workingDirectory)
+                            .equatable()
+                            .transition(.relayElement)
+                    }
+                    // The feed's last points, and what "the newest row" scrolls to.
+                    Color.clear
+                        .frame(height: 8)
+                        .id(Self.bottomID)
                 }
-                // The feed's last points, and what "the newest row" scrolls to.
-                Color.clear
-                    .frame(height: 8)
-                    .id(Self.bottomID)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    waitingRise.resized(to: height, feed: agent.slug, following: follow.isFollowing)
+                }
             }
             .frame(maxWidth: AgentChatLayout.columnMaxWidth)
             .frame(maxWidth: .infinity)
@@ -291,13 +318,14 @@ struct AgentChatPanel: View {
                                   content: geometry.size.height,
                                   viewport: geometry.bounds(of: .scrollView)?.height ?? 0)
             } action: { extent in
+                let feed = riseFeed
+                let hasTail = isWorking || card != nil || model.workStyleMenus[agent] != nil
+                feedRise.resized(to: extent.content, feed: feed, following: follow.isFollowing)
+                leavingRise.resized(to: extent.content, feed: feed, following: follow.isFollowing && !hasTail)
                 // A reply that grows, or a panel that shrinks, under a feed
                 // that is following keeps it on its newest row.
                 if follow.scrolled(to: extent) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: messages.last?.id)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isWorking)
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: card?.prompt.fingerprint)
         }
         .defaultScrollAnchor(.bottom)
         .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
@@ -305,10 +333,43 @@ struct AgentChatPanel: View {
         .onChange(of: messages.last?.text) { _, _ in arrived(proxy) }
         .onChange(of: isWorking) { _, _ in arrived(proxy) }
         .onChange(of: card?.prompt.fingerprint) { _, _ in arrived(proxy) }
+        .onChange(of: model.messages(agent).count, initial: true) { _, _ in holdFirstShown() }
+        .task(id: messages.last?.id) { await trimFeed() }
         .onChange(of: agent) { _, _ in
-            shownCount = AgentChatLayout.feedPage
+            firstShown = nil
+            holdFirstShown()
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
+    }
+
+    static func shown(_ all: [AgentChatMessage], from first: AgentChatMessage.ID?) -> ArraySlice<AgentChatMessage> {
+        if let first, let index = all.firstIndex(where: { $0.id == first }) { return all[index...] }
+        return all.suffix(AgentChatLayout.feedPage)
+    }
+
+    /// The rows whose heights can be compared: another agent's feed, or one
+    /// that gained or lost rows at its top, starts over.
+    private var riseFeed: String {
+        "\(agent.slug) \(Self.shown(model.messages(agent), from: firstShown).first?.id.uuidString ?? "")"
+    }
+
+    private func holdFirstShown() {
+        let first = Self.shown(model.messages(agent), from: firstShown).first?.id
+        if first != firstShown { firstShown = first }
+    }
+
+    /// Once the newest row has settled, a feed being followed goes back to one
+    /// page of rows, which keeps the window's layout quick.
+    private func trimFeed() async {
+        try? await Task.sleep(for: .seconds(1))
+        let all = model.messages(agent)
+        guard !Task.isCancelled, follow.isFollowing,
+              Self.shown(all, from: firstShown).count > AgentChatLayout.feedPage + AgentChatLayout.feedSlack
+        else { return }
+        // Not animated: rows fading out would sit over the ones still shown.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { firstShown = all.suffix(AgentChatLayout.feedPage).first?.id }
     }
 
     /// Something new is at the bottom: follow it, unless the user scrolled up
@@ -318,8 +379,8 @@ struct AgentChatPanel: View {
             follow.hasUnseen = true
             return
         }
-        // Not animated: the row animates in, and an animated scroll starts
-        // from where the feed was before the row, which reads as scrolling up.
+        // Not animated: the feed is at its end at once, and `AgentChatRise`
+        // glides the rows above from where they were.
         proxy.scrollTo(Self.bottomID, anchor: .bottom)
     }
 
@@ -709,6 +770,47 @@ struct AgentChatPanel: View {
         // Sending is the user's own move to the newest row.
         follow.isFollowing = true
         follow.hasUnseen = false
+    }
+}
+
+/// Glides the rows above a feed's newest one to their new places. The feed
+/// itself always sits at its end, so a row that arrives moves the ones above
+/// it by its height in one step; this starts them where they were and eases
+/// them up. Nothing else about the feed's layout animates, so rows never pass
+/// over each other.
+struct AgentChatRise: Equatable {
+    /// Every height the rows have glided, which the view animates towards.
+    private(set) var total: CGFloat = 0
+    private var height: CGFloat = 0
+    private var feed = ""
+
+    /// Takes the height of what sits at the feed's end. A first layout, or a
+    /// feed someone has scrolled up in, lands in place.
+    mutating func resized(to new: CGFloat, feed newFeed: String, following: Bool) {
+        if following, height > 0, feed == newFeed {
+            total += min(max(new - height, -AgentChatLayout.riseLimit), AgentChatLayout.riseLimit)
+        }
+        height = new
+        feed = newFeed
+    }
+}
+
+/// A geometry effect, whose offset is only ever `total` less the animated
+/// value: an `.offset` would be animated a second time.
+private struct AgentChatRiseEffect: GeometryEffect {
+    var animatableData: CGFloat
+    let total: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 0, y: total - animatableData))
+    }
+}
+
+extension View {
+    func agentChatRise(_ rise: AgentChatRise, reduceMotion: Bool) -> some View {
+        modifier(AgentChatRiseEffect(animatableData: rise.total, total: rise.total))
+            .animation(reduceMotion ? nil : RelayMotion.changeCurve.animation(duration: RelayMotion.largeEnterDuration),
+                       value: rise.total)
     }
 }
 

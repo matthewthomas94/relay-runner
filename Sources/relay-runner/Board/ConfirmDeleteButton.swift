@@ -62,19 +62,14 @@ struct ConfirmDeleteButton: View {
                 if !focused { confirmation.disarm() }
             },
             label: {
-                HStack(alignment: .center, spacing: 6) {
-                    LucideImage(.trash, size: AppTypography.definition(for: .action).size)
-                    // Both labels reserve the width, so arming never shifts
-                    // the buttons beside it.
-                    ZStack(alignment: .leading) {
-                        Text(Self.title).hidden()
-                        Text(Self.confirmTitle).hidden()
-                        RelaySwap(label, style: .text, alignment: .leading) { label in
-                            Text(label)
-                        }
+                // Both labels reserve the width, so arming never shifts the
+                // buttons beside it, and each sits in the middle of it.
+                ZStack {
+                    content(Self.title).hidden()
+                    content(Self.confirmTitle).hidden()
+                    RelaySwap(label, style: .text) { label in
+                        content(label)
                     }
-                    .font(AppTypography.font(.action))
-                    .lineLimit(1)
                 }
             }
         )
@@ -94,6 +89,15 @@ struct ConfirmDeleteButton: View {
             try? await Task.sleep(for: .seconds(TwoStepConfirmation.armedDuration))
             guard !Task.isCancelled else { return }
             confirmation.disarm()
+        }
+    }
+
+    private func content(_ label: String) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            LucideImage(.trash, size: AppTypography.definition(for: .action).size)
+            Text(label)
+                .font(AppTypography.font(.action))
+                .lineLimit(1)
         }
     }
 

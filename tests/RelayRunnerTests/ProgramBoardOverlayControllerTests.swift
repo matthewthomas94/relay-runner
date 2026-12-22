@@ -656,8 +656,7 @@ final class ProgramBoardOverlayControllerTests: XCTestCase {
             ProgramNoteToolbarPresentation.resolve(phase: .idle),
             ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
-                help: "Record new note",
-                icon: .mic
+                help: "Record new note"
             )
         )
         XCTAssertEqual(

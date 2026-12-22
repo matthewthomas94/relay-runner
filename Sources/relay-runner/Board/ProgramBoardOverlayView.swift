@@ -419,7 +419,7 @@ struct ProgramBoardOverlayView: View {
                     // Starting is the page's primary action; Stop steps back to secondary.
                     SettingsActionButton(
                         title: note.title,
-                        icon: note.icon,
+                        icon: nil,
                         prominence: ownsNote ? .secondary : .primary,
                         isEnabled: ownsNote || ProgramNoteControlPolicy.canStart(
                             selectedProjectPath: model.selectedSessionProjectPath
@@ -3716,6 +3716,8 @@ struct NoteChatPanel: View {
     /// is one dictation at a time. Nil leaves the mic off.
     var dictation: AgentChatModel? = nil
     @FocusState private var composerFocused: Bool
+    @State private var rise = AgentChatRise()
+    @State private var leavingRise = AgentChatRise()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let answererName = "Notetaker"
@@ -3775,15 +3777,21 @@ struct NoteChatPanel: View {
         ScrollViewReader { proxy in
             RelayFadingScrollView {
                 VStack(alignment: .leading, spacing: NoteChatLayout.rowSpacing) {
-                    ForEach(conversation.messages) { message in
-                        AgentChatRow(message: message.chatRow, agentName: Self.answererName)
-                            .equatable()
-                            .transition(.relayElement)
+                    Group {
+                        ForEach(conversation.messages) { message in
+                            AgentChatRow(message: message.chatRow, agentName: Self.answererName)
+                                .equatable()
+                                .transition(.relayElement)
+                        }
                     }
-                    if conversation.isPending {
-                        AgentChatWorkingRow(agentName: Self.answererName, text: workingText, stop: nil)
-                            .transition(.relayElement)
+                    .agentChatRise(rise, reduceMotion: reduceMotion)
+                    Group {
+                        if conversation.isPending {
+                            AgentChatWorkingRow(agentName: Self.answererName, text: workingText, stop: nil)
+                                .transition(.relayElement)
+                        }
                     }
+                    .agentChatRise(leavingRise, reduceMotion: reduceMotion)
                     if let message = conversation.errorMessage {
                         // Where the next answer would go.
                         HStack(alignment: .center, spacing: 8) {
@@ -3802,9 +3810,11 @@ struct NoteChatPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.messages)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.isPending)
-                .animation(RelayMotion.change(reduceMotion: reduceMotion), value: conversation.errorMessage)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    let feed = conversation.messages.first?.id.uuidString ?? ""
+                    rise.resized(to: height, feed: feed, following: true)
+                    leavingRise.resized(to: height, feed: feed, following: !conversation.isPending)
+                }
             }
             // A short thread sits against the text box, as in any chat.
             .defaultScrollAnchor(.bottom)
@@ -3816,9 +3826,8 @@ struct NoteChatPanel: View {
     }
 
     private func scrollToNewest(_ proxy: ScrollViewProxy) {
-        withAnimation(RelayMotion.change(reduceMotion: reduceMotion)) {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
-        }
+        // Not animated: `AgentChatRise` glides the rows above into place.
+        proxy.scrollTo(Self.bottomID, anchor: .bottom)
     }
 
     private var composer: some View {
@@ -3829,6 +3838,8 @@ struct NoteChatPanel: View {
             draft: draft,
             placeholder: placeholder,
             accessibilityLabel: placeholder,
+            // As far from the edge as from the buttons after it.
+            textLeadingInset: AgentChatComposerLayout.textSpacing - AgentChatComposerLayout.padding,
             canSend: conversation.canSend,
             isDictating: isDictating,
             micUnavailableReason: micReason,
@@ -4778,8 +4789,6 @@ enum ProgramNoteControlPolicy {
 struct ProgramNoteToolbarPresentation: Equatable {
     let title: String
     let help: String
-    /// Start Notetaker leads with the microphone, as the wheel's note slot does.
-    var icon: LucideIcon? = nil
 
     static func resolve(phase: MeetingNoteCoordinatorPhase) -> ProgramNoteToolbarPresentation {
         if phase == .cancelling {
@@ -4795,8 +4804,7 @@ struct ProgramNoteToolbarPresentation: Equatable {
             )
             : ProgramNoteToolbarPresentation(
                 title: "Start Notetaker",
-                help: "Record new note",
-                icon: .mic
+                help: "Record new note"
             )
     }
 }
