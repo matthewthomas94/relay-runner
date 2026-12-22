@@ -149,7 +149,7 @@ start_voice_bridge_daemon
             bridge.write_text(
                 "#!/bin/bash\n"
                 "[ \"${1:-}\" = --rotate-log ] && exit 0\n"
-                "printf '%s\\n' \"$RELAY_RECOVERY_GENERATION\" > \"$HANDOFF_FILE\"\n"
+                "printf '%s %s\\n' \"$RELAY_RECOVERY_GENERATION\" \"$RELAY_BRIDGE_SETUP_CHECKED\" > \"$HANDOFF_FILE\"\n"
                 "python3 - \"$BRIDGE_TEST_SOCK\" <<'PY'\n"
                 "import socket, sys\n"
                 "sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
@@ -192,8 +192,22 @@ start_voice_bridge_daemon
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 handoff.read_text().strip(),
-                "33333333-3333-4333-8333-333333333333",
+                "33333333-3333-4333-8333-333333333333 1",
             )
+
+    def test_the_daemon_does_not_repeat_the_checks_of_the_launch_that_starts_it(self):
+        source = (ROOT / "scripts" / "relay-bridge").read_text()
+        self.assertEqual(source.count('export RELAY_BRIDGE_SETUP_CHECKED=1; "$2" --relay'), 2)
+        harness = shell_function(source, "available_agents_have_mcp") + """
+find_mcp_binary() { echo "$1"; }
+agent_mcp_current() { echo "checked $1"; }
+CLAUDE_BIN=claude CODEX_BIN=codex
+available_agents_have_mcp relay-app relay-app-mcp && echo healthy
+"""
+        for checked, expected in (("true", "healthy\n"), ("false", "checked Claude\nchecked Codex\nhealthy\n")):
+            result = subprocess.run(["/bin/bash", "-uc", f"SETUP_CHECKED={checked}\n" + harness],
+                                    text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout, expected)
 
     def test_running_launchctl_bridge_gets_a_full_cold_start_window(self):
         source = (ROOT / "scripts" / "relay-bridge").read_text()
