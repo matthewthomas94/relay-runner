@@ -39,6 +39,9 @@ struct AgentChatPanel: View {
     let agent: SessionAgent
     /// False while the agent cannot take a message: starting, or stopped.
     var canMessage = true
+    /// The agent's session is starting: a skeleton of the chat stands in for
+    /// it, over a row where the agent powers up.
+    var isStarting = false
     /// Why the text box is off, shown in it.
     var unavailableReason: String?
     /// The session's working folder, which relative paths in a reply are under.
@@ -162,7 +165,34 @@ struct AgentChatPanel: View {
 
     // MARK: Feed
 
+    /// An agent waiting on its terminal is not loading; its banner says why.
+    private var isLoading: Bool { isStarting && need == nil }
+
     private var feed: some View {
+        ZStack {
+            if isLoading {
+                VStack(alignment: .leading, spacing: AgentChatLayout.rowSpacing) {
+                    SkeletonLoader(layout: .agentChat, label: "Loading \(agent.name)'s chat")
+                    AgentChatWorkingRow(agentName: agent.name, orbPhase: Double(agent.order) * 2.3,
+                                        orbActivity: .starting, agent: agent,
+                                        text: "\(agent.name) is powering up", stop: nil)
+                        .padding(.bottom, 8)
+                }
+                .frame(maxWidth: AgentChatLayout.columnMaxWidth)
+                .padding(.top, 8)
+                .transition(.asymmetric(
+                    insertion: .dotDisintegrateReplacing.combined(with: .opacity.animation(RelayMotion.replacingEnter)),
+                    removal: .dotDisintegrateReplacing.combined(with: .opacity.animation(DotPresence.exit))
+                ))
+            } else {
+                conversation.transition(.relayAfterDots(.surface))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isLoading)
+    }
+
+    private var conversation: some View {
         ScrollViewReader { proxy in
             ZStack {
                 if messages.isEmpty, !isWorking, card == nil {
@@ -353,7 +383,7 @@ struct AgentChatPanel: View {
     @ViewBuilder
     private var composer: some View {
         // RR-634 (Figma 03): a stopped agent's box is a bar with Start.
-        RelaySwap(screen.notRunning, style: .surface) { notRunning in
+        RelaySwap(screen.notRunning && !isStarting, style: .surface) { notRunning in
             if notRunning { notRunningBar } else { messageBox }
         }
         .frame(maxWidth: AgentChatLayout.columnMaxWidth)
@@ -966,6 +996,8 @@ struct AgentChatWorkingRow: View {
     var activity: String = "working"
     /// Where this agent's orb starts in its cycle, as on its card.
     var orbPhase: Double = 0
+    /// Thinking, or starting while the session does.
+    var orbActivity: ParticleFieldRenderer.OrbActivity = .thinking
     /// RR-648: the agent whose tools and moments the orb plays.
     var agent: SessionAgent? = nil
     /// RR-639: what the row says instead of "… is working".
@@ -978,7 +1010,7 @@ struct AgentChatWorkingRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion, agent: agent)
+            AgentChatWorkingOrb(phase: orbPhase, reduceMotion: reduceMotion, activity: orbActivity, agent: agent)
                 .frame(width: Self.orbSize.width, height: Self.orbSize.height)
                 .accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -1022,6 +1054,7 @@ struct AgentChatWorkingRow: View {
 struct AgentChatWorkingOrb: NSViewRepresentable {
     let phase: Double
     let reduceMotion: Bool
+    var activity: ParticleFieldRenderer.OrbActivity = .thinking
     var agent: SessionAgent? = nil
 
     func makeNSView(context: Context) -> SettingsAgentParticleHostView {
@@ -1029,7 +1062,7 @@ struct AgentChatWorkingOrb: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: SettingsAgentParticleHostView, context: Context) {
-        nsView.update(theme: .idle, activity: .thinking, reduceMotion: reduceMotion)
+        nsView.update(theme: .idle, activity: activity, reduceMotion: reduceMotion)
     }
 
     static func dismantleNSView(_ nsView: SettingsAgentParticleHostView, coordinator: ()) {

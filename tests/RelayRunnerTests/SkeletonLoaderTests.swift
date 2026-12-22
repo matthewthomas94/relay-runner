@@ -119,6 +119,32 @@ final class SkeletonLoaderTests: XCTestCase {
         }
     }
 
+    /// An agent's chat while its session starts: whole bubbles in the chat's
+    /// column, the newest at the bottom, the user's turns on the right.
+    func testAgentChatSkeletonSketchesAConversation() throws {
+        for size in [CGSize(width: 380, height: 500), CGSize(width: 900, height: 520), CGSize(width: 1_800, height: 900)] {
+            let bounds = CGRect(origin: .zero, size: size)
+            XCTAssertEqual(SkeletonLoaderView.panels(for: .agentChat, in: bounds), [], "The chat sits in the agent's panel")
+            let bones = SkeletonLoaderView.bones(for: .agentChat, in: bounds)
+            let bubbles = bones.filter { $0.style == .outline }.map(\.rect)
+            let width = min(size.width, AgentChatLayout.columnMaxWidth)
+            let column = CGRect(x: bounds.midX - width / 2, y: 0, width: width, height: size.height)
+            XCTAssertGreaterThan(bubbles.count, 2, "\(size)")
+            XCTAssertEqual(try XCTUnwrap(bubbles.first).maxY, bounds.maxY, "The newest bubble sits at the bottom")
+            for (index, bubble) in bubbles.enumerated() {
+                XCTAssertTrue(column.contains(bubble), "\(bubble)")
+                if index.isMultiple(of: 2) {
+                    XCTAssertEqual(bubble.minX, column.minX, accuracy: 0.001, "Replies are on the left")
+                } else {
+                    XCTAssertEqual(bubble.maxX, column.maxX, accuracy: 0.001, "The user's turns are on the right")
+                }
+            }
+            for line in bones where line.style == .fill {
+                XCTAssertTrue(bubbles.contains { $0.contains(line.rect) }, "\(line.rect)")
+            }
+        }
+    }
+
     func testSettingsSkeletonSketchesTheCategoriesSettingsAndAgentCards() throws {
         let bounds = CGRect(x: 0, y: 0, width: 1_400, height: 760)
         let panels = SkeletonLoaderView.panels(for: .settings, in: bounds)
@@ -163,6 +189,7 @@ final class SkeletonLoaderTests: XCTestCase {
             (.notes, CGSize(width: 1_400, height: 760)),
             (.settings, CGSize(width: 1_400, height: 760)),
             (.chat, CGSize(width: 700, height: 420)),
+            (.agentChat, CGSize(width: 900, height: 520)),
         ] {
             let view = SkeletonLoaderView(layout: layout, label: BoardUpdateStatus.workingLabel)
             view.frame = CGRect(origin: .zero, size: size)

@@ -17,6 +17,9 @@ enum SkeletonLoaderLayout: Equatable {
     /// The chat that fills an open note's or ticket's pane while the note
     /// or ticket opens.
     case chat
+    /// An agent's chat while its session starts: a conversation of bubbles,
+    /// the newest at the bottom. Its text box is the real one, below.
+    case agentChat
 }
 
 /// A placeholder shape in a skeleton loader.
@@ -270,7 +273,7 @@ final class SkeletonLoaderView: NSView {
         switch layout {
         case .board(let top):
             return boardPanels(columnTop: top, in: bounds)
-        case .terminal, .chat:
+        case .terminal, .chat, .agentChat:
             return []
         case .notes:
             return listAndChatPanels(in: bounds)
@@ -334,6 +337,8 @@ final class SkeletonLoaderView: NSView {
             return settingsBones(panels: panels(for: layout, in: bounds))
         case .chat:
             return chatBones(in: bounds)
+        case .agentChat:
+            return agentChatBones(in: bounds)
         }
     }
 
@@ -610,6 +615,49 @@ final class SkeletonLoaderView: NSView {
             radius: 4,
             style: .fill
         ))
+        return bones
+    }
+
+    /// The bubbles from the newest up: the user's turns on the right, the
+    /// agent's replies on the left, each as its lines' shares of its width.
+    private static let agentChatBubbles: [(fromUser: Bool, width: CGFloat, lines: [CGFloat])] = [
+        (false, 0.74, [0.94, 0.88, 0.52]),
+        (true, 0.42, [0.8]),
+        (false, 0.82, [0.42, 0.96, 0.9, 0.97, 0.6]),
+        (true, 0.54, [0.95, 0.46]),
+        (false, 0.6, [0.92, 0.7]),
+        (true, 0.34, [0.75]),
+        (false, 0.78, [0.96, 0.9, 0.94, 0.38]),
+        (true, 0.48, [0.9, 0.62]),
+    ]
+
+    /// The chat's own column, bubble widths, corners and row spacing.
+    private static func agentChatBones(in bounds: CGRect) -> [SkeletonBone] {
+        let width = min(bounds.width, AgentChatLayout.columnMaxWidth)
+        guard width > 160 else { return [] }
+        let column = CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: bounds.height)
+        let inset: CGFloat = 16, lineHeight: CGFloat = 10, lineStep: CGFloat = 22
+        var bones: [SkeletonBone] = []
+        var bottom = column.maxY
+        for bubble in agentChatBubbles {
+            let limit = bubble.fromUser ? AgentChatLayout.userBubbleMaxWidth : AgentChatLayout.replyMaxWidth
+            let size = CGSize(width: (min(width, limit) * bubble.width).rounded(),
+                              height: inset * 2 + lineHeight + CGFloat(bubble.lines.count - 1) * lineStep)
+            let rect = CGRect(x: bubble.fromUser ? column.maxX - size.width : column.minX, y: bottom - size.height,
+                              width: size.width, height: size.height)
+            // Only whole bubbles: the conversation ends where the pane does.
+            guard rect.minY >= column.minY else { break }
+            bones.append(SkeletonBone(rect: rect, radius: AgentChatLayout.bubbleCornerRadius, style: .outline))
+            for (index, share) in bubble.lines.enumerated() {
+                bones.append(SkeletonBone(
+                    rect: CGRect(x: rect.minX + inset, y: rect.minY + inset + CGFloat(index) * lineStep,
+                                 width: (rect.width - inset * 2) * share, height: lineHeight),
+                    radius: lineHeight / 2,
+                    style: .fill
+                ))
+            }
+            bottom = rect.minY - AgentChatLayout.rowSpacing
+        }
         return bones
     }
 

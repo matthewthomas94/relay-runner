@@ -10,6 +10,25 @@ extension AppState {
     /// chat would be (user, 2026-12-15).
     var terminalInsteadOfChat: Bool { config.awareness.terminal_instead_of_chat }
 
+    /// The selected agent's session is on its way: from the click that starts
+    /// it, before its process exists, until it takes messages.
+    var panelSessionStarting: Bool {
+        switch embeddedTerminal.phase {
+        case .preparing, .starting: return true
+        case .running, .external: return false
+        case .idle, .ended, .exited, .failed: return isLaunchingSession
+        }
+    }
+
+    /// What the selected agent's start is doing now, for the line under its orb.
+    var panelStartStatus: String? {
+        guard panelSessionStarting else { return nil }
+        let session = embeddedTerminal
+        let step = session.phase.isActive ? session.startStep ?? .settingUp : .settingUp
+        return step.text(agent: terminalPanelAgent.name, provider: config.general.provider.displayName,
+                         resumes: resumingContextIDs.contains(activeContext.id))
+    }
+
     /// The chat's text box keeps the keyboard while a session runs; clicking
     /// the browser still focuses it. With no session, or with the terminal in
     /// the chat's place, the terminal takes it.
@@ -40,6 +59,7 @@ extension AppState {
     /// RR-651: how `agent`'s orb in the browser pane moves, by its Settings
     /// card's rules; the chat's cues refine it on every frame.
     func agentOrbActivity(_ agent: SessionAgent, now: Date) -> ParticleFieldRenderer.OrbActivity {
+        if agent == terminalPanelAgent, panelSessionStarting { return .starting }
         guard let status = agentStatuses.first(where: { $0.agent == agent }) else { return .stopped }
         return SettingsAgentPresentation.activity(
             status, state: stateMachine.state,

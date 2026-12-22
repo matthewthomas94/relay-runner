@@ -111,6 +111,35 @@ final class EmbeddedTerminalSessionTests: XCTestCase {
         }
     }
 
+    /// The line under a starting agent's orb follows the launcher's events.
+    func testStartStepFollowsTheLaunchersEvents() throws {
+        var events = #"{"outcome":"requested","stage":"launch_request","timestamp":"2026-12-22T07:16:27Z"}"# + "\n"
+        XCTAssertNil(AgentStartStep(events: events))
+        let expected: [(String, AgentStartStep)] = [
+            (#"{"outcome":"started","stage":"launcher_start"}"#, .tools),
+            (#"{"outcome":"started","stage":"provider_login"}"#, .signIn),
+            (#"{"outcome":"completed","stage":"provider_login"}"#, .tools),
+            (#"{"exit_status":0,"outcome":"accepted","stage":"launchd_bridge_submission"}"#, .voice),
+            (#"{"outcome":"ready","stage":"bridge_socket_readiness"}"#, .voice),
+            (#"{"outcome":"started","stage":"provider_spawn"}"#, .provider),
+            (#"{"outcome":"ready","stage":"provider_session_start"}"#, .conversation),
+            (#"{"outcome":"#, .conversation),
+        ]
+        for (line, step) in expected {
+            events += line + "\n"
+            XCTAssertEqual(AgentStartStep(events: events), step, line)
+        }
+
+        let process = FakeEmbeddedTerminalProcess()
+        process.autoReady = false
+        let session = EmbeddedTerminalSession(processFactory: { process })
+        try session.beginPreparing(providerName: "Claude", workingDirectory: "/repo")
+        XCTAssertEqual(session.startStep, .updating)
+        try session.start(launch())
+        XCTAssertEqual(session.startStep, .tools)
+        session.end()
+    }
+
     func testLoaderGivesWayToALaunchFailure() throws {
         let process = FakeEmbeddedTerminalProcess()
         process.autoReady = false

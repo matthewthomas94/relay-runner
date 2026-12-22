@@ -4,6 +4,9 @@ import Foundation
 public enum AgentOrbState: String, CaseIterable, Sendable {
     /// The agent is not running: a dimmer, slower orb that looks straight ahead.
     case stopped
+    /// Its session is starting: rings of light run through it from back to
+    /// front, one after another, until it is ready.
+    case starting
     /// Standing by: it glances around every 1–3 s, sometimes back at you.
     case idle
     /// The mic is open for it: it faces you, leans in and brightens with your voice.
@@ -20,6 +23,7 @@ public enum AgentOrbState: String, CaseIterable, Sendable {
     public var motion: AgentOrbMotion {
         switch self {
         case .stopped: return AgentOrbMotion(speed: 1.4, stretch: 0.9, wander: 0.9, spread: 0.85, palette: .grey, cap: 0.74)
+        case .starting: return AgentOrbMotion(speed: 2.6, stretch: 1.2, wander: 1.2, spread: 1, palette: .grey, cap: 1)
         case .idle: return AgentOrbMotion(speed: 1.8, stretch: 1.2, wander: 1.2, spread: 1, palette: .grey, cap: 0.86)
         case .listening: return AgentOrbMotion(speed: 2.4, stretch: 1.6, wander: 1.1, spread: 0.95, palette: .warm, cap: 0.96)
         case .thinking, .working:
@@ -184,6 +188,8 @@ public struct AgentOrbBehaviour: Sendable {
     private var lastToolSide: Double = 0
     private var sameSideRun = 0
     private var clock: Double?
+    /// How long the starting rings have run; they run on while they fade out.
+    private var pulseTime = 0.0
 
     struct Playing: Sendable {
         var moment: AgentOrbMoment
@@ -198,7 +204,7 @@ public struct AgentOrbBehaviour: Sendable {
     }
 
     enum Channel: Int, CaseIterable {
-        case yaw, pitch, roll, focus, lean, scale, spread, glow
+        case yaw, pitch, roll, focus, lean, scale, spread, glow, pulse
 
         var rest: Double {
             switch self {
@@ -217,6 +223,7 @@ public struct AgentOrbBehaviour: Sendable {
             case .scale: return 45
             case .spread: return 40
             case .glow: return 30
+            case .pulse: return 40
             }
         }
     }
@@ -247,6 +254,9 @@ public struct AgentOrbBehaviour: Sendable {
 
     public mutating func setState(_ next: AgentOrbState, now: Double) {
         guard next != state else { return }
+        // Powered up: it perks up and nods at you.
+        if state == .starting, next != .stopped { play(.done, now: now) }
+        if next == .starting { pulseTime = 0 }
         state = next
         stateStart = now
         // Let the new state's pose settle before any business.
@@ -337,7 +347,8 @@ public struct AgentOrbBehaviour: Sendable {
         func x(_ channel: Channel) -> Double { springs[channel.rawValue].x }
         return AgentOrbPose(
             yaw: x(.yaw) + offset.yaw, pitch: x(.pitch) + offset.pitch, roll: x(.roll) + offset.roll,
-            focus: max(0, x(.focus)), lean: x(.lean), scale: x(.scale), spread: x(.spread), glow: x(.glow)
+            focus: max(0, x(.focus)), lean: x(.lean), scale: x(.scale), spread: x(.spread), glow: x(.glow),
+            pulse: min(1, max(0, x(.pulse))), pulseTime: pulseTime
         )
     }
 
@@ -370,6 +381,7 @@ public struct AgentOrbBehaviour: Sendable {
         motion.cap += (target.cap - motion.cap) * blend
         motion.palette = target.palette
         phase += motion.speed * dt
+        pulseTime += dt
 
         let cursorGaze = cursor.map { (yaw: atan2($0.dx, 1.4), pitch: atan2($0.dy, 1.8)) }
         gazeGoals(now: now, cursor: cursorGaze)
@@ -427,7 +439,7 @@ public struct AgentOrbBehaviour: Sendable {
     private mutating func gazeGoals(now: Double, cursor: (yaw: Double, pitch: Double)?) {
         if let cursor {
             goal = (cursor.yaw, cursor.pitch, -cursor.yaw * 0.12)
-        } else if state == .stopped {
+        } else if state == .stopped || state == .starting {
             goal = (0, 0, 0)
         } else if settling {
             settling = false
@@ -450,6 +462,15 @@ public struct AgentOrbBehaviour: Sendable {
         switch state {
         case .stopped, .idle:
             break
+        case .starting:
+            // Turns slowly, so the rings read as running through a body, and
+            // its face brightens and swells a little as each one reaches it.
+            let arrival = AgentOrbPulse.arrival(at: pulseTime)
+            o[.pulse] = 1
+            o[.yaw] = cursor?.yaw ?? 0.5 * sin(t * 0.8)
+            o[.pitch] = cursor?.pitch ?? 0.2 + 0.12 * sin(t * 0.55)
+            o[.scale] = 0.97 + 0.07 * arrival
+            o[.glow] = 0.6 + 0.9 * arrival
         case .listening:
             // Faces you, leans in, tilts with interest, nods along, brightens with your voice.
             let fy = cursor?.yaw ?? 0.08 * sin(t * 0.4), fp = cursor?.pitch ?? 0.05

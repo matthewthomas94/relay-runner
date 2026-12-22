@@ -77,6 +77,10 @@ final class AgentOrbEventsTests: XCTestCase {
         XCTAssertEqual(AgentOrbEvents.cardState(activity: .standingBy, cue: .working), .working,
                        "a background agent's turn shows on its card")
         XCTAssertEqual(AgentOrbEvents.cardState(activity: .standingBy, cue: nil), .idle)
+        XCTAssertEqual(AgentOrbEvents.cardState(activity: .starting, cue: .stopped), .starting,
+                       "it powers up before the chat has caught up")
+        XCTAssertEqual(AgentOrbEvents.cardState(activity: .standingBy, cue: .starting), .starting,
+                       "a background agent's start shows on its card")
     }
 
     /// The chat model posts each new event's moment once, and holds the
@@ -93,6 +97,21 @@ final class AgentOrbEventsTests: XCTestCase {
         model.apply(.toolFinished(id: "t1", failed: true, date: date), to: .sky)
         XCTAssertEqual(cues.cue(.sky).pulses.map(\.moment), [.heard, .read, .failed])
         XCTAssertTrue(cues.cue(.puck).pulses.isEmpty, "only that agent's orb")
+    }
+
+    /// A starting session holds the powering-up state until it takes messages.
+    func testTheChatModelShowsAStartingSession() {
+        let cues = AgentOrbCues()
+        let model = AgentChatModel(store: AgentChatStore(directory: nil), link: SilentChatLink())
+        model.orbCues = cues
+        func refresh(_ phase: AgentTerminalNeed.Phase) {
+            model.refresh([AgentChatSessionSnapshot(agent: .sky, turnActive: false, signals: .init(phase: phase, promptOnScreen: true))])
+        }
+        refresh(.starting)
+        XCTAssertEqual(cues.cue(.sky).state, .starting)
+        XCTAssertEqual(cues.cue(.puck).state, .stopped)
+        refresh(.running)
+        XCTAssertEqual(cues.cue(.sky).state, .idle)
     }
 
     /// The Settings card's orb tracks the cursor in orb half-widths, ×1.3.
@@ -187,7 +206,9 @@ final class AgentOrbEventsTests: XCTestCase {
         typealias Still = (label: String, state: AgentOrbState, moment: AgentOrbMoment?, hold: Bool, at: Double,
                            cursor: (Double, Double)?, reduceMotion: Bool)
         let stills: [Still] = [
-            ("stopped", .stopped, nil, false, 2, nil, false), ("idle", .idle, nil, false, 2.2, nil, false),
+            ("stopped", .stopped, nil, false, 2, nil, false),
+            ("starting, first ring", .starting, nil, false, 1.0, nil, false),
+            ("starting, ring at the face", .starting, nil, false, 1.85, nil, false), ("idle", .idle, nil, false, 2.2, nil, false),
             ("listening", .listening, nil, false, 2, nil, false), ("thinking", .thinking, nil, false, 2, nil, false),
             ("working", .working, nil, false, 2, nil, false), ("responding", .responding, nil, false, 2.4, nil, false),
             ("heard", .listening, .heard, false, 0.3, nil, false), ("question", .idle, .question, false, 1.2, nil, false),

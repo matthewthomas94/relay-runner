@@ -982,7 +982,7 @@ public struct AgentStatus: Codable, Equatable, Sendable {
 /// are `AgentOrbState` and `AgentOrbMoment` raw values; a phone ignores
 /// one it does not know.
 public struct AgentOrbStatus: Codable, Equatable, Sendable {
-    /// The state the orb holds: `stopped`, `idle`, `listening`, `thinking`,
+    /// The state the orb holds: `stopped`, `starting`, `idle`, `listening`, `thinking`,
     /// `working` or `responding`.
     public var state: String
     /// A moment held while something lasts: a running tool, a waiting

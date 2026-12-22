@@ -43,6 +43,17 @@ struct WorkspaceTerminalSurface<Content: View>: View {
     /// How far the agent tabs and "+" reach, so the browser's tab never
     /// runs into them.
     @State private var agentTabsWidth: CGFloat = 0
+    /// The tab outlines last drawn, which hold their place while the strip
+    /// leaves.
+    @State private var drawnTabs: DrawnTabs?
+    /// The strip has been up a moment, so its outlines slide between tabs.
+    /// Before that the first tab rises where it sits.
+    @State private var stripSettled = false
+
+    private struct DrawnTabs: Equatable {
+        var tab: CGRect
+        var browser: CGRect?
+    }
 
     private var contentTop: CGFloat {
         tabs.isEmpty ? 0 : WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
@@ -96,14 +107,22 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                 .frame(height: WorkspaceTerminalLayout.tabHeight)
                 .padding(.horizontal, WorkspaceTerminalLayout.horizontalPadding)
                 .padding(.bottom, WorkspaceTerminalLayout.tabGap)
+                // The tab rises first, then its name and controls fade in on it.
+                .transition(.asymmetric(insertion: .opacity.animation(RelayMotion.replacingEnter),
+                                        removal: .opacity.animation(RelayMotion.exit)))
             }
             content()
         }
         .backgroundPreferenceValue(TerminalTabBounds.self) { anchors in
             GeometryReader { proxy in
-                let frame = selectedID.flatMap { anchors[$0] }.map { proxy[$0] } ?? .zero
-                let browserTab = anchors[WorkspaceTerminalLayout.browserTabID].map { proxy[$0] }
-                let outline = WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop, trailingTabFrame: browserTab)
+                let shown = tabs.isEmpty ? nil : DrawnTabs(
+                    tab: selectedID.flatMap { anchors[$0] }.map { proxy[$0] } ?? .zero,
+                    browser: anchors[WorkspaceTerminalLayout.browserTabID].map { proxy[$0] }
+                )
+                let frame = (shown ?? drawnTabs)?.tab ?? .zero
+                let browserTab = (shown ?? drawnTabs)?.browser
+                let outline = WorkspaceTerminalOutline(tabFrame: frame, contentTop: contentTop, trailingTabFrame: browserTab,
+                                                       slides: stripSettled)
                 outline
                     .fill(BoardDarkSurfaceStyle.panelFill)
                     .overlay {
@@ -114,11 +133,19 @@ struct WorkspaceTerminalSurface<Content: View>: View {
                     }
                     .animation(reduceMotion ? nil : RelayMotion.change, value: frame)
                     .animation(reduceMotion ? nil : RelayMotion.change, value: rightPane?.showsTerminal)
+                    .animation(reduceMotion ? nil : RelayMotion.change, value: contentTop)
+                    .onChange(of: shown) { _, shown in if let shown { drawnTabs = shown } }
             }
             .allowsHitTesting(false)
         }
         .animation(RelayMotion.change(reduceMotion: reduceMotion), value: tabs.map(\.id))
         .onPreferenceChange(AgentBrowserDividerX.self) { rightPane = $0 }
+        .task(id: tabs.isEmpty) {
+            stripSettled = false
+            guard !tabs.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(2 * RelayMotion.changeDuration))
+            if !Task.isCancelled { stripSettled = true }
+        }
     }
 }
 
@@ -134,24 +161,33 @@ private struct TerminalTabBounds: PreferenceKey {
 /// its position and width gives the selection one continuous, liquid contour.
 struct WorkspaceTerminalOutline: Shape {
     var tabFrame: CGRect
-    let contentTop: CGFloat
+    /// How far the panel's top sits under the strip; it grows from 0 as the
+    /// first tab rises out of the panel, and falls back when the last leaves.
+    var contentTop: CGFloat
     /// The browser's tab, which also rises out of the panel; it runs to the
     /// panel's end, so its top right corner is the panel's (user,
     /// 2026-12-19). It grows and shrinks with the Browser | Terminal toggle
     /// (user, 2026-12-20); a drag of the divider moves it once, on release.
     var trailingTabFrame: CGRect? = nil
+    /// False while the strip rises or falls: only `contentTop` animates.
+    var slides = true
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+    typealias Span = AnimatablePair<CGFloat, CGFloat>
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<Span, Span>> {
         get {
-            AnimatablePair(AnimatablePair(tabFrame.minX, tabFrame.width),
-                           AnimatablePair(trailingTabFrame?.minX ?? 0, trailingTabFrame?.width ?? 0))
+            AnimatablePair(contentTop, AnimatablePair(
+                Span(tabFrame.minX, tabFrame.width),
+                Span(trailingTabFrame?.minX ?? 0, trailingTabFrame?.width ?? 0)
+            ))
         }
         set {
-            tabFrame.origin.x = newValue.first.first
-            tabFrame.size.width = newValue.first.second
+            contentTop = newValue.first
+            guard slides else { return }
+            tabFrame.origin.x = newValue.second.first.first
+            tabFrame.size.width = newValue.second.first.second
             if var trailing = trailingTabFrame {
-                trailing.origin.x = newValue.second.first
-                trailing.size.width = newValue.second.second
+                trailing.origin.x = newValue.second.second.first
+                trailing.size.width = newValue.second.second.second
                 trailingTabFrame = trailing
             }
         }
@@ -163,8 +199,10 @@ struct WorkspaceTerminalOutline: Shape {
         let radius = BoardDarkSurfaceStyle.columnCornerRadius - 0.5
         // Stroke centers sit half a point inside each surface. The concave
         // shoulder shares its center with the adjacent tab's convex corner.
-        let shoulder = WorkspaceTerminalLayout.shoulderRadius + 0.5
-        let cap = WorkspaceTerminalLayout.tabCornerRadius - 0.5
+        // Both shrink with a tab still rising, so its curves always fit its height.
+        let risen = min(1, max(0, contentTop / (WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap)))
+        let shoulder = (WorkspaceTerminalLayout.shoulderRadius + 0.5) * risen
+        let cap = (WorkspaceTerminalLayout.tabCornerRadius - 0.5) * risen
         var path = Path()
         path.move(to: CGPoint(x: bounds.minX, y: top + radius))
         path.addArc(tangent1End: CGPoint(x: bounds.minX, y: top), tangent2End: CGPoint(x: bounds.minX + radius, y: top), radius: radius)

@@ -77,9 +77,10 @@ enum AgentOrbEvents {
 
     /// The state an agent holds. Its voice wins; then a turn in progress is
     /// working once a tool has run in it, thinking before.
-    static func state(running: Bool, listening: Bool, speaking: Bool, working: Bool,
+    static func state(running: Bool, starting: Bool = false, listening: Bool, speaking: Bool, working: Bool,
                       toolsThisTurn: Bool) -> AgentOrbState {
         guard running else { return .stopped }
+        if starting { return .starting }
         if listening { return .listening }
         if speaking { return .responding }
         if working { return toolsThisTurn ? .working : .thinking }
@@ -112,6 +113,7 @@ enum AgentOrbEvents {
     static func cardState(activity: ParticleFieldRenderer.OrbActivity, cue: AgentOrbState?) -> AgentOrbState {
         switch activity {
         case .stopped: return .stopped
+        case .starting: return .starting
         case .listening: return .listening
         case .responding: return .responding
         case .thinking:
@@ -129,6 +131,7 @@ extension ParticleFieldRenderer.OrbActivity {
     var orbState: AgentOrbState {
         switch self {
         case .stopped: return .stopped
+        case .starting: return .starting
         case .standingBy: return .idle
         case .listening: return .listening
         case .thinking: return .thinking

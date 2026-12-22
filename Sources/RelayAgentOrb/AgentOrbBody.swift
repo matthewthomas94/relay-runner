@@ -43,9 +43,15 @@ public struct AgentOrbPose: Equatable, Sendable {
     public var scale = 1.0
     public var spread = 1.0
     public var glow = 1.0
+    /// How far the body has dimmed to a shell that rings of light run
+    /// through from back to front, 0...1. Over 0 only while the agent starts.
+    public var pulse = 0.0
+    /// How long the rings have been running, s.
+    public var pulseTime = 0.0
 
     public init(yaw: Double = 0, pitch: Double = 0, roll: Double = 0, focus: Double = 0,
-                lean: Double = 0, scale: Double = 1, spread: Double = 1, glow: Double = 1) {
+                lean: Double = 0, scale: Double = 1, spread: Double = 1, glow: Double = 1,
+                pulse: Double = 0, pulseTime: Double = 0) {
         self.yaw = yaw
         self.pitch = pitch
         self.roll = roll
@@ -54,6 +60,8 @@ public struct AgentOrbPose: Equatable, Sendable {
         self.scale = scale
         self.spread = spread
         self.glow = glow
+        self.pulse = pulse
+        self.pulseTime = pulseTime
     }
 
     /// Facing the viewer, at rest: Reduce Motion's pose.
@@ -257,6 +265,7 @@ public enum AgentOrbBody {
         let levelScale = cap / 0.86
         let levelCap = cap * 1.08
         let lean = Float(pose.lean * 0.12)
+        let rings = pose.pulse > 0.001 ? AgentOrbPulse.rings(at: pose.pulseTime) : []
         let bound = Self.bound, bound2 = bound * bound
         let threshold = surface
         let invScale = Float(1 / scale)
@@ -331,6 +340,15 @@ public enum AgentOrbBody {
                         if toEye < 0.18, !keeps(density: Double(0.05 + toEye), column: column, row: row) { continue }
                         let lit = 0.12 + 0.38 * lambert * (0.55 + 0.45 * toEye) + 0.56 * faceGlow * glow
                         level = min(levelCap, Double(lit) * levelScale)
+                        if pose.pulse > 0.001 {
+                            // The rings run along the body's own axis, to its
+                            // face. The far side shows through, fainter: its
+                            // surface is about as deep as the near one is high.
+                            let far = o + db * (4 - hit)
+                            let light = AgentOrbPulse.light(rings, at: Double(p.z))
+                                + 0.75 * AgentOrbPulse.light(rings, at: Double(far.z))
+                            level = level * (1 - 0.66 * pose.pulse) + 0.8 * pose.pulse * light
+                        }
                     }
                     let step = AgentOrbDither.step(level: level, column: column, row: row)
                     if step > 0 { dots.append(AgentOrbDot(column: column, row: row, step: step)) }
@@ -342,6 +360,53 @@ public enum AgentOrbBody {
     @inline(__always)
     private static func simd_normalize3(_ v: SIMD3<Float>) -> SIMD3<Float> {
         v / (v.x * v.x + v.y * v.y + v.z * v.z).squareRoot()
+    }
+}
+
+/// The rings of light that run through the body from its back to its face
+/// while the agent starts, one after another for as long as that takes.
+public enum AgentOrbPulse {
+    /// A new ring leaves the back this often, s.
+    public static let interval = 1.3
+    /// One ring's way from the back to the face, s.
+    static let travel = 2.3
+    /// Where a ring starts and ends along the body's axis, in body units.
+    static let span = (back: -1.15, front: 1.05)
+    /// A ring's soft edge ahead of it, and the wake it leaves.
+    static let edge = 0.13
+    static let wake = 0.32
+
+    struct Ring {
+        var position: Double
+        var strength: Double
+    }
+
+    /// The rings on their way `time` seconds in, brighter as they near the face.
+    static func rings(at time: Double) -> [Ring] {
+        guard time > 0 else { return [] }
+        let newest = Int(time / interval)
+        return (max(0, newest - Int(travel / interval) - 1)...newest).compactMap { index in
+            let u = (time - Double(index) * interval) / travel
+            guard u > 0, u < 1 else { return nil }
+            let fade = smoothstep(0, 0.18, u) * (1 - smoothstep(0.86, 1, u))
+            return Ring(position: span.back + (span.front - span.back) * u, strength: fade * (0.5 + 0.5 * u))
+        }
+    }
+
+    /// The rings' light at a point along the axis.
+    static func light(_ rings: [Ring], at position: Double) -> Double {
+        rings.reduce(0) { sum, ring in
+            let d = (position - ring.position) / (position > ring.position ? edge : wake)
+            return max(sum, ring.strength * exp(-d * d))
+        }
+    }
+
+    /// How strongly a ring is reaching the face now, 0...1.
+    static func arrival(at time: Double) -> Double {
+        let since = time - travel * 0.86
+        guard since > -0.3 else { return 0 }
+        let c = (since + 0.3).truncatingRemainder(dividingBy: interval)
+        return smoothstep(0, 0.3, c) * (1 - smoothstep(0.3, 0.95, c))
     }
 }
 

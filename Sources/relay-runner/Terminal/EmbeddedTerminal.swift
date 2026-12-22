@@ -124,6 +124,9 @@ final class EmbeddedTerminalSession {
     private(set) var providerInterfaceShown = false
     /// The provider itself started, then exited before interactive readiness.
     private(set) var providerExitedBeforeReadiness = false
+    /// What the latest start has reached; meaningful only while it is under way.
+    private(set) var startStep: AgentStartStep?
+    @ObservationIgnored private var startStepTimer: Timer?
     var deliveryRecoveryMessage: String?
 
     @ObservationIgnored private let processFactory: ProcessFactory
@@ -230,6 +233,27 @@ final class EmbeddedTerminalSession {
             )
             : nil
         phase = .preparing
+        startStep = .updating
+    }
+
+    /// Follows the launcher's events until the session is ready or has failed.
+    /// They come from the launcher's shell as well as this process, into one
+    /// small file, so it is read rather than observed.
+    private func followStartStep() {
+        startStepTimer?.invalidate()
+        startStep = .tools
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self, self.phase == .starting else {
+                timer.invalidate()
+                return
+            }
+            guard let path = self.diagnosticEventPath,
+                  let events = try? String(contentsOfFile: path, encoding: .utf8),
+                  let step = AgentStartStep(events: events), step != self.startStep else { return }
+            self.startStep = step
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        startStepTimer = timer
     }
 
     func start(_ launch: ProcessManager.PreparedSessionLaunch) throws {
@@ -381,6 +405,7 @@ final class EmbeddedTerminalSession {
         providerInterfaceShown = false
         providerExitedBeforeReadiness = false
         phase = .starting
+        followStartStep()
 
         do {
             try next.start(launch)
@@ -4574,6 +4599,8 @@ struct EmbeddedTerminalTab: View {
     var takesFocus = true
     /// RR-632: true in the chat's split, which shows the terminal's output only.
     var hidesInput = false
+    /// False while the panel draws the empty state itself, over its whole surface.
+    var showsEmptyState = true
     @Environment(\.agentTerminalShown) private var shown
     @State private var confirmsRecovery = false
     @State private var confirmedInboxBlocker: InboxRecoveryBlocker?
@@ -4672,8 +4699,8 @@ struct EmbeddedTerminalTab: View {
                     if let loadingStatus = session.loadingStatus {
                         SkeletonLoader(layout: .terminal, label: loadingStatus)
                             .transition(.dotDisintegrateReplacing)
-                    } else if !session.presentsTerminal {
-                        emptyState
+                    } else if !session.presentsTerminal, showsEmptyState {
+                        EmbeddedTerminalEmptyState(session: session, sessionControl: sessionControl)
                             .transition(.relayAfterDots(.surface))
                     }
                 }
@@ -4688,8 +4715,24 @@ struct EmbeddedTerminalTab: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// The Start/End control sits under the copy, as in the Done column.
-    private var emptyState: some View {
+    private var visibleBanners: [Bool] {
+        let failed: Bool
+        if case .failed = session.phase { failed = true } else { failed = false }
+        return [
+            session.inboxRecoveryBlocker != nil && session.isEmbeddedProcessRunning,
+            session.deliveryBlocked,
+            failed,
+        ]
+    }
+}
+
+/// What the Agents page shows with no session: why, and the control that
+/// starts one, under the copy as in the Done column.
+struct EmbeddedTerminalEmptyState: View {
+    let session: EmbeddedTerminalSession
+    var sessionControl: ProgramSessionControl? = nil
+
+    var body: some View {
         VStack(spacing: 10) {
             VStack(spacing: 10) {
                 LucideImage(.squareTerminal, size: 32)
@@ -4718,16 +4761,6 @@ struct EmbeddedTerminalTab: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var visibleBanners: [Bool] {
-        let failed: Bool
-        if case .failed = session.phase { failed = true } else { failed = false }
-        return [
-            session.inboxRecoveryBlocker != nil && session.isEmbeddedProcessRunning,
-            session.deliveryBlocked,
-            failed,
-        ]
-    }
-
     private var emptyStateDetail: String {
         switch session.phase {
         case .external:
@@ -4745,11 +4778,15 @@ struct EmbeddedTerminalTab: View {
 struct WorkspaceTerminalPanel: View {
     @Bindable var appState: AppState
     @Environment(\.workspaceColumnHeight) private var columnHeight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // RR-469: the tab strip shows only while a session runs. RR-523: "+"
         // and the empty state's Start both open the agent menu.
-        let running = appState.sessionRegistry.hasLiveSessions
+        // A session counts from the click that starts it, so the panel turns
+        // to it in one step instead of waiting on the launch.
+        let running = appState.sessionRegistry.hasLiveSessions || appState.isLaunchingSession
+        let starting = appState.panelSessionStarting
         let terminalInsteadOfChat = appState.terminalInsteadOfChat
         let session = appState.embeddedTerminal
         WorkspaceTerminalSurface(
@@ -4774,7 +4811,9 @@ struct WorkspaceTerminalPanel: View {
                     model: appState.agentChat,
                     agent: appState.terminalPanelAgent,
                     canMessage: session.phase == .running,
-                    unavailableReason: Self.unavailableReason(session.phase, agent: appState.terminalPanelAgent),
+                    isStarting: starting,
+                    unavailableReason: Self.unavailableReason(session.phase, starting: starting,
+                                                              agent: appState.terminalPanelAgent),
                     workingDirectory: session.workingDirectory,
                     focusRequest: appState.agentChatFocusRequest,
                     chooseFiles: { appState.chooseChatAttachments(completion: $0) },
@@ -4788,31 +4827,50 @@ struct WorkspaceTerminalPanel: View {
                 EmbeddedTerminalTab(
                     session: session,
                     recoverDelivery: { appState.recoverBlockedVoiceDelivery() },
-                    sessionControl: ProgramSessionControl(
-                        presentation: ProgramSessionToolbarPresentation.resolve(
-                            hasActiveSession: appState.hasActiveSession,
-                            provider: appState.config.general.provider
-                        ),
-                        isEnabled: true,
-                        action: .resolve(hasActiveSession: appState.hasActiveSession,
-                                         end: { appState.endSession() },
-                                         start: { _ = appState.newSession(agent: $0) })
-                    ),
+                    sessionControl: sessionControl,
                     takesFocus: !running || terminalInsteadOfChat,
-                    hidesInput: hidesInput
+                    hidesInput: hidesInput,
+                    showsEmptyState: running
                 )
             } browser: {
                 // RR-651: each agent's pane shows its own orb.
                 let agent = appState.terminalPanelAgent
-                AgentBrowserPane(agent: agent) { appState.agentOrbActivity(agent, now: $0) }
+                AgentBrowserPane(agent: agent, isStarting: starting, startStatus: appState.panelStartStatus) { appState.agentOrbActivity(agent, now: $0) }
             }
+        }
+        // Over the whole surface, so it leaves and arrives in one piece, in
+        // place, while the tab strip and the chat change under it.
+        .overlay {
+            ZStack {
+                if !running, !session.presentsTerminal, session.loadingStatus == nil {
+                    EmbeddedTerminalEmptyState(session: session, sessionControl: sessionControl)
+                        .transition(.relayReplacing(.surface))
+                }
+            }
+            .environment(\.colorScheme, .dark)
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: running)
         }
         .frame(maxWidth: WorkspaceSurfaceSizing.terminalMaxWidth)
         .frame(height: columnHeight, alignment: .top)
     }
 
+    private var sessionControl: ProgramSessionControl {
+        ProgramSessionControl(
+            presentation: ProgramSessionToolbarPresentation.resolve(
+                hasActiveSession: appState.hasActiveSession,
+                provider: appState.config.general.provider
+            ),
+            isEnabled: true,
+            action: .resolve(hasActiveSession: appState.hasActiveSession,
+                             end: { appState.endSession() },
+                             start: { _ = appState.newSession(agent: $0) })
+        )
+    }
+
     /// Why the chat's text box is off; nil while the agent takes messages.
-    static func unavailableReason(_ phase: EmbeddedTerminalSession.Phase, agent: SessionAgent) -> String? {
+    static func unavailableReason(_ phase: EmbeddedTerminalSession.Phase, starting: Bool = false,
+                                  agent: SessionAgent) -> String? {
+        if starting { return "Starting \(agent.name)…" }
         switch phase {
         case .running: return nil
         // RR-634 (Figma 02): the box reads "Starting George…" until it is ready.

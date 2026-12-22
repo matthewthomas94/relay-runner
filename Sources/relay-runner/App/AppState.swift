@@ -295,7 +295,7 @@ final class AppState {
     /// destination context's own session, focused or not.
     @ObservationIgnored private var continuationDestinationOwners: [String: [String: String]] = [:]
     /// Contexts whose provider launched by resuming a saved conversation and isn't ready yet.
-    @ObservationIgnored private var resumingContextIDs: Set<String> = []
+    @ObservationIgnored private(set) var resumingContextIDs: Set<String> = []
     var canClearContextContinuation: Bool { assistantSessionStore.pendingContinuation != nil }
     /// RR-394: the context whose spool the shared voice bridge publishes into.
     /// RR-398: it follows the focused live context via `__FOCUS__`. Voice
@@ -530,7 +530,9 @@ final class AppState {
     private var sessionPromptGate = SessionPromptGate()
     /// Grace period: don't let the watchdog revert a session before the bridge has time to start.
     private var sessionStartTime: Date = .distantPast
-    @ObservationIgnored private var pendingSessionLaunchID: UUID?
+    private var pendingSessionLaunchID: UUID?
+    /// A session was asked for and its process is not up yet.
+    var isLaunchingSession: Bool { pendingSessionLaunchID != nil }
     /// Has the bridge for the current menu-started session been observed alive at least once?
     /// Used to distinguish "still starting up" from "came up and then died".
     private var sessionBridgeSeen = false {
