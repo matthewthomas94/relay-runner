@@ -15,13 +15,15 @@ struct PermissionsSettingsTab: View {
         .screenRecording,
     ]
     static let onboardingSectionTitle = "Onboarding"
-    static let onboardingRowTitle = "Intro walkthrough"
-    static let onboardingRowDescription = "Run the intro again to revisit permissions, coding agent setup, sign-in, and workspace selection."
-    static let onboardingActionTitle = "Redo Onboarding\u{2026}"
+    static let onboardingRowTitle = RelayPermissionReset.rowTitle
+    static let onboardingRowDescription = RelayPermissionReset.rowDescription
+    static let onboardingActionTitle = RelayPermissionReset.buttonTitle
 
     @Bindable var appState: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The confirmation before the permissions are reset.
+    @State private var confirmsPermissionReset = false
     @State private var servicesPresent: Bool = false
     @State private var bridgeAlive: Bool = false
     /// Nudged every 1s so we re-read state that isn't observable on its own
@@ -48,9 +50,20 @@ struct PermissionsSettingsTab: View {
                         title: Self.onboardingActionTitle,
                         icon: .refreshCw
                     ) {
-                        appState.onboarding.showManualRedo()
+                        confirmsPermissionReset = true
                     }
                 }
+                .graphicalAlert(
+                    RelayPermissionReset.confirmTitle,
+                    isPresented: $confirmsPermissionReset,
+                    message: RelayPermissionReset.confirmMessage + "\n\n" + RelayPermissionReset.keptNote,
+                    actions: [
+                        GraphicalDialogAction("Cancel", role: .cancel) {},
+                        GraphicalDialogAction(RelayPermissionReset.confirmAction, role: .destructive) {
+                            RelayPermissionReset.perform(appState: appState)
+                        },
+                    ]
+                )
             }
 
             if !Self.visibleResetPermissions(appState.permissions.resetSinceLastRun).isEmpty {

@@ -70,11 +70,16 @@ enum OnboardingPermissionTreatment {
     static let supportingMaxWidth: CGFloat = 620
     static let promptMinHeight: CGFloat = 560
 
-    static func prompt(for kind: PermissionKind) -> String {
+    static func prompt(for kind: PermissionKind,
+                       operatingSystem: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         switch kind {
         case .microphone:
             return "Let’s start with your mic /"
         case .accessibility:
+            // macOS 27.3 renamed it System & App Protection Override.
+            if PermissionGuide.applies(to: .accessibility, operatingSystem: operatingSystem) {
+                return "Next, Relay Runner needs control of your Mac /"
+            }
             return "Next let’s set up Relay Actions with accessibility /"
         case .inputMonitoring:
             return "Next let’s set up your hotkeys with input monitoring /"
@@ -90,21 +95,29 @@ enum OnboardingPermissionTreatment {
     static let administratorPasswordNote = "On a standard account, macOS may ask for an administrator's name and password."
 
     /// The subtitle on a permission step that's already granted.
-    static func grantedSubtitle(for kind: PermissionKind) -> String {
+    static func grantedSubtitle(for kind: PermissionKind,
+                                operatingSystem: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         switch kind {
         case .microphone: return "Your mic is already on."
-        case .accessibility: return "Accessibility is already on."
+        case .accessibility:
+            return PermissionGuide.applies(to: .accessibility, operatingSystem: operatingSystem)
+                ? "Relay Runner can already control your Mac."
+                : "Accessibility is already on."
         case .inputMonitoring: return "Input monitoring is already on."
         case .screenRecording: return "Screen recording is already on."
         case .camera: return "The camera is already on."
         }
     }
 
-    static func explanation(for kind: PermissionKind) -> String {
+    static func explanation(for kind: PermissionKind,
+                            operatingSystem: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         switch kind {
         case .microphone:
             return "Relay Runner needs to hear you so it can transcribe your speech. Audio stays completely local — nothing is sent off your Mac."
         case .accessibility:
+            if PermissionGuide.applies(to: .accessibility, operatingSystem: operatingSystem) {
+                return "macOS calls this System & App Protection Override. Relay Runner uses it to click, type and read windows for your agents. Voice, the record shortcut and the hotkeys don't need it. \(administratorPasswordNote)"
+            }
             return "Accessibility lets Relay Runner host Relay Actions for clicking, typing, pressing keys, scrolling, and UI automation. Voice, the record shortcut and the hotkeys don't need it. \(administratorPasswordNote)"
         case .inputMonitoring:
             return "Input Monitoring lets Relay Runner notice the record shortcut and its hotkeys (double-tap Shift, Option and Control) in any app. It only listens to the keyboard; it can't type or click. \(administratorPasswordNote)"
@@ -145,10 +158,11 @@ enum OnboardingPermissionTreatment {
     static func presentation(permission: PermissionKind,
                              status: PermissionStatus,
                              explanation: String,
-                             likelyRestricted: Bool) -> OnboardingPermissionPromptPresentation {
+                             likelyRestricted: Bool,
+                             operatingSystem: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> OnboardingPermissionPromptPresentation {
         return OnboardingPermissionPromptPresentation(
             permission: permission,
-            prompt: prompt(for: permission),
+            prompt: prompt(for: permission, operatingSystem: operatingSystem),
             supportingCopy: likelyRestricted ? explanation : nil,
             buttonTitle: status == .granted ? "Continue" : buttonTitle,
             isButtonEnabled: true

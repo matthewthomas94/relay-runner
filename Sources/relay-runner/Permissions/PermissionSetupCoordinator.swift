@@ -686,6 +686,24 @@ struct PermissionCompanionPlacementPlanner {
         return Plan(frame: clamp(fallbackCandidates.last!, to: visibleFrame), anchor: .fallback)
     }
 
+    /// macOS 27.3's guide card: beside System Settings with its top on the
+    /// window's, right first, then left; where neither fits, at the screen's
+    /// edge, over the window but clear of its list.
+    static func planGuide(settingsFrame: CGRect,
+                          visibleFrame: CGRect,
+                          size: CGSize) -> Plan {
+        let top = min(settingsFrame.maxY, visibleFrame.maxY)
+        let right = CGRect(x: settingsFrame.maxX + outsideGap, y: top - size.height,
+                           width: size.width, height: size.height)
+        if visibleFrame.contains(right) { return Plan(frame: right, anchor: .right) }
+        let left = CGRect(x: settingsFrame.minX - outsideGap - size.width, y: top - size.height,
+                          width: size.width, height: size.height)
+        if visibleFrame.contains(left) { return Plan(frame: left, anchor: .left) }
+        let edge = CGRect(x: visibleFrame.maxX - outsideGap - size.width, y: top - size.height,
+                          width: size.width, height: size.height)
+        return Plan(frame: clamp(edge, to: visibleFrame), anchor: .fallback)
+    }
+
     static func pendingDiscoveryFallbackFrame(visibleFrame: CGRect,
                                               companionSize: CGSize = companionSize) -> CGRect {
         CGRect(
@@ -970,6 +988,8 @@ struct PermissionCompanionAppBundleIdentity: Equatable {
 final class PermissionSetupCompanionController: PermissionSetupCompanionControlling {
     private var interactivePanel: NSPanel?
     private var interactiveHostingView: NSHostingView<PermissionCompanionCard>?
+    /// macOS 27.3's guide card, measured once it lays out.
+    private var guideSize: CGSize?
     private var demoPanel: NSPanel?
     private var demoView: PermissionCompanionDemoView?
     private var interactiveFrame: CGRect?
@@ -1023,6 +1043,7 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
         firstShownAt = nil
         hasSeenSettingsWindow = false
         isRealDragActive = false
+        guideSize = nil
         interactionModel = PermissionCompanionInteractionModel()
         onDragStateChanged = nil
         onLifecycleEnded = nil
@@ -1054,7 +1075,8 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
             onHoverChanged: { _ in },
             onDragStateChanged: { _ in },
             onReveal: {},
-            onOpenSettings: {}
+            onOpenSettings: {},
+            guide: Self.guideContent(for: request.permission)
         )
         // Updating the mounted card in place lets its content swap to the
         // granted state with the shared transition.
@@ -1092,11 +1114,20 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
             return
         }
         hasSeenSettingsWindow = true
-        let plan = PermissionCompanionPlacementPlanner.plan(
-            settingsFrame: observation.windowFrame,
-            targetRect: observation.targetRect,
-            visibleFrame: observation.visibleFrame
-        )
+        let plan: PermissionCompanionPlacementPlanner.Plan
+        if Self.guideContent(for: request.permission) != nil {
+            plan = PermissionCompanionPlacementPlanner.planGuide(
+                settingsFrame: observation.windowFrame,
+                visibleFrame: observation.visibleFrame,
+                size: currentGuideSize
+            )
+        } else {
+            plan = PermissionCompanionPlacementPlanner.plan(
+                settingsFrame: observation.windowFrame,
+                targetRect: observation.targetRect,
+                visibleFrame: observation.visibleFrame
+            )
+        }
         showPanels(
             request: request,
             frame: plan.frame,
@@ -1112,7 +1143,9 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
 
     private func showFallbackPosition(for request: PermissionSetupRequest) {
         guard let screen = NSScreen.main else { return }
-        let size = PermissionCompanionPlacementPlanner.companionSize
+        let size = Self.guideContent(for: request.permission) != nil
+            ? currentGuideSize
+            : PermissionCompanionPlacementPlanner.companionSize
         let frame = PermissionCompanionPlacementPlanner.clamp(
             PermissionCompanionPlacementPlanner.pendingDiscoveryFallbackFrame(
                 visibleFrame: screen.visibleFrame,
@@ -1159,7 +1192,9 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
                     guard let request = self?.activeRequest else { return }
                     self?.recordUserActivity()
                     NSWorkspace.shared.open(URL(string: request.permission.settingsURL)!)
-                }
+                },
+                guide: Self.guideContent(for: request.permission),
+                onGuideSizeChange: { [weak self] size in self?.guideSizeChanged(size) }
             )
             let hostingView = NSHostingView(rootView: root)
             panel.contentView = hostingView
@@ -1168,6 +1203,16 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
         let presentsInteractivePanel = !panel.isVisible
         placeInteractivePanel(panel, at: frame)
         interactivePanel = panel
+
+        // The guide card points at System Settings' own controls, so the
+        // drag demo has nothing to show.
+        if Self.guideContent(for: request.permission) != nil {
+            if presentsInteractivePanel {
+                RelayWindowMotion.present(panel, makeKey: false)
+            }
+            panel.orderFrontRegardless()
+            return
+        }
 
         let demo = demoPanel ?? makeDemoPanel(frame: visibleFrame)
         demo.setFrame(visibleFrame, display: true)
@@ -1268,6 +1313,31 @@ final class PermissionSetupCompanionController: PermissionSetupCompanionControll
         return panel
     }
 
+    static func guideContent(for permission: PermissionKind) -> PermissionGuide.Content? {
+        PermissionGuide.applies(to: permission) ? PermissionGuide.content(for: permission) : nil
+    }
+
+    /// The guide card's size before it has measured itself.
+    static let estimatedGuideSize = CGSize(width: PermissionGuideStyle.width, height: 600)
+
+    private var currentGuideSize: CGSize {
+        guideSize ?? Self.estimatedGuideSize
+    }
+
+    /// The card grows when its warnings open: the panel follows, keeping its top.
+    private func guideSizeChanged(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != guideSize else { return }
+        guideSize = size
+        guard let panel = interactivePanel, panel.isVisible else { return }
+        var frame = panel.frame
+        frame.origin.y = frame.maxY - size.height
+        frame.size = size
+        if let screen = panel.screen ?? NSScreen.main {
+            frame = PermissionCompanionPlacementPlanner.clamp(frame, to: screen.visibleFrame)
+        }
+        placeInteractivePanel(panel, at: frame)
+    }
+
     private func makeDemoPanel(frame: CGRect) -> NSPanel {
         let panel = NSPanel(
             contentRect: frame,
@@ -1363,8 +1433,19 @@ private struct PermissionCompanionCard: View {
     let onDragStateChanged: (Bool) -> Void
     let onReveal: () -> Void
     let onOpenSettings: () -> Void
+    /// macOS 27.3: steps to follow in System Settings in place of the tile.
+    var guide: PermissionGuide.Content? = nil
+    var onGuideSizeChange: (CGSize) -> Void = { _ in }
 
     var body: some View {
+        if let guide {
+            PermissionGuideCard(content: guide, isGranted: isGranted, onSizeChange: onGuideSizeChange)
+        } else {
+            tile
+        }
+    }
+
+    private var tile: some View {
         RelaySwap(isGranted) { isGranted in
             content(isGranted: isGranted)
         }
