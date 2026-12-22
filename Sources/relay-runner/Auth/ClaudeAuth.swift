@@ -11,7 +11,7 @@ import Foundation
 enum ClaudeAuth {
 
     static let notInstalledMessage =
-        "Claude Code isn't installed. Choose Redo Onboarding\u{2026} in Settings to set it up, then sign in with your Claude.ai subscription account."
+        "Claude Code isn't installed. Choose Re-run Setup Walkthrough\u{2026} in the menu bar to set it up, then sign in with your Claude.ai subscription account."
 
     /// Install locations checked before asking a shell: the claude.ai
     /// installer symlink, then Homebrew on Apple silicon and Intel.

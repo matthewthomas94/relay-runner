@@ -473,7 +473,8 @@ final class OnboardingProgressTests: XCTestCase {
             permission: .accessibility,
             status: .denied,
             explanation: "Accessibility lets Relay Runner host Relay Actions for clicking and typing.",
-            likelyRestricted: false
+            likelyRestricted: false,
+            operatingSystem: OperatingSystemVersion(majorVersion: 15, minorVersion: 4, patchVersion: 0)
         )
 
         XCTAssertEqual(
@@ -482,6 +483,17 @@ final class OnboardingProgressTests: XCTestCase {
         )
         XCTAssertEqual(presentation.buttonTitle, "Grant permission")
         XCTAssertNil(presentation.supportingCopy)
+    }
+
+    /// macOS 27.3 renamed Accessibility System & App Protection Override.
+    func testAccessibilityAsksForControlOfTheMacFromMacOS27Point3() {
+        let current = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        XCTAssertEqual(OnboardingPermissionTreatment.prompt(for: .accessibility, operatingSystem: current),
+                       "Next, Relay Runner needs control of your Mac /")
+        XCTAssertEqual(OnboardingPermissionTreatment.grantedSubtitle(for: .accessibility, operatingSystem: current),
+                       "Relay Runner can already control your Mac.")
+        XCTAssertTrue(OnboardingPermissionTreatment.explanation(for: .accessibility, operatingSystem: current)
+            .contains("System & App Protection Override"))
     }
 
     func testRestrictedPermissionTreatmentRetainsRecoveryExplanation() {

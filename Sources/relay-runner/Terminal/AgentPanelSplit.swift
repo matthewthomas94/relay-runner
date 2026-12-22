@@ -213,6 +213,9 @@ struct AgentPanelSplit<Chat: View, Terminal: View, Browser: View>: View {
                     .preference(key: AgentBrowserDividerX.self, value: AgentRightPane(arrangement, dividerX: chatWidth,
                                                                                       terminalNeeded: terminalNeeded,
                                                                                       agent: agent))
+                    // With the first session it takes the empty state's place.
+                    .transition(.asymmetric(insertion: .opacity.animation(RelayMotion.replacingEnter),
+                                            removal: .opacity.animation(RelayMotion.exit)))
                 }
                 if let dragChatWidth {
                     Rectangle()

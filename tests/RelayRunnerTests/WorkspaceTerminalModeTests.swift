@@ -147,6 +147,40 @@ final class WorkspaceTerminalModeTests: XCTestCase {
         XCTAssertFalse(flush.contains(CGPoint(x: 500, y: 20)))
     }
 
+    /// With the first session the panel's top slides down and the tab rises
+    /// out of it where it sits; it does not slide in from the strip's start.
+    func testTheFirstTabRisesInPlace() {
+        let full = WorkspaceTerminalLayout.tabHeight + WorkspaceTerminalLayout.tabGap
+        let agentTab = CGRect(x: 36, y: 0, width: 120, height: 40)
+        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 600)
+        var rising = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: full, slides: false)
+        // SwiftUI interpolates from the outline without tabs.
+        var halfway = WorkspaceTerminalOutline(tabFrame: .zero, contentTop: 0).animatableData
+        halfway.first = full / 2
+        rising.animatableData = halfway
+        XCTAssertEqual(rising.contentTop, full / 2)
+        XCTAssertEqual(rising.tabFrame, agentTab)
+        let path = rising.path(in: bounds)
+        XCTAssertTrue(path.contains(CGPoint(x: agentTab.midX, y: 4)), "The tab is up")
+        XCTAssertFalse(path.contains(CGPoint(x: 600, y: full / 2 - 4)), "The panel's top is on its way down")
+        XCTAssertTrue(path.contains(CGPoint(x: 600, y: full / 2 + 4)))
+        for step in stride(from: 0, through: full, by: 1) {
+            rising.contentTop = step
+            XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(rising.path(in: bounds).boundingRect), "\(step)")
+        }
+
+        var sliding = WorkspaceTerminalOutline(tabFrame: agentTab, contentTop: full)
+        sliding.animatableData = halfway
+        XCTAssertEqual(sliding.tabFrame.width, 0, "Between tabs the outline slides")
+    }
+
+    func testAStartingAgentsTextBoxSaysSoFromTheClick() {
+        XCTAssertEqual(WorkspaceTerminalPanel.unavailableReason(.ended, starting: true, agent: .sky), "Starting Sky…")
+        XCTAssertEqual(WorkspaceTerminalPanel.unavailableReason(.starting, agent: .sky), "Starting Sky…")
+        XCTAssertEqual(WorkspaceTerminalPanel.unavailableReason(.ended, agent: .sky), "Sky is not running")
+        XCTAssertNil(WorkspaceTerminalPanel.unavailableReason(.running, agent: .sky))
+    }
+
     private static var surfaceSource: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/relay-runner/Terminal/WorkspaceTerminalSurface.swift")

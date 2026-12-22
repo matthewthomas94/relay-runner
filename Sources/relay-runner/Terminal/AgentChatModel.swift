@@ -762,7 +762,7 @@ final class AgentChatModel {
         scheduleQuickPromptRead()
         updateWorking()
         updateAgentStates(agentStateSource())
-        updateOrbCues(live: live)
+        updateOrbCues(live: live, starting: Set(sessions.filter { $0.signals.phase == .starting }.map(\.agent)))
         if commandAgents.count > 400 {
             let keep = Set(commandAgents.keys.sorted().suffix(200))
             commandAgents = commandAgents.filter { keep.contains($0.key) }
@@ -1091,12 +1091,13 @@ final class AgentChatModel {
 
     /// RR-648: each agent's orb state and held moment, from its session,
     /// its turn, its prompt card and the Mac's voice.
-    private func updateOrbCues(live: Set<SessionAgent>) {
+    private func updateOrbCues(live: Set<SessionAgent>, starting: Set<SessionAgent>) {
         let voice = agentStates.voice
         for agent in SessionAgent.allCases {
             let messages = messages(agent)
             let state = AgentOrbEvents.state(
                 running: live.contains(agent),
+                starting: starting.contains(agent),
                 listening: voice.talking == agent,
                 speaking: voice.playing == agent || voice.preparing == agent,
                 working: working.contains(agent),

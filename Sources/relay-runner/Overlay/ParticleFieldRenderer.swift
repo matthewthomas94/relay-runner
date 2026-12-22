@@ -66,7 +66,7 @@ final class ParticleFieldRenderer {
     /// volume throughout: a little quicker and looser the more the agent does.
     /// RR-648: the motion per state lives with the 3D orb (`AgentOrbState.motion`).
     enum OrbActivity: Hashable {
-        case stopped, standingBy, listening, thinking, responding
+        case stopped, starting, standingBy, listening, thinking, responding
 
         var motion: AgentOrbMotion { orbState.motion }
 

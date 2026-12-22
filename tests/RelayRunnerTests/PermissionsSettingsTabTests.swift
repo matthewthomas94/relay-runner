@@ -5,12 +5,12 @@ final class PermissionsSettingsTabTests: XCTestCase {
 
     func testOnboardingSectionCopyMatchesRedoFlow() {
         XCTAssertEqual(PermissionsSettingsTab.onboardingSectionTitle, "Onboarding")
-        XCTAssertEqual(PermissionsSettingsTab.onboardingRowTitle, "Intro walkthrough")
+        XCTAssertEqual(PermissionsSettingsTab.onboardingRowTitle, "Redo onboarding from scratch")
         XCTAssertEqual(
             PermissionsSettingsTab.onboardingRowDescription,
-            "Run the intro again to revisit permissions, coding agent setup, sign-in, and workspace selection."
+            "Turns off Relay Runner’s permissions, then restarts it into onboarding. Your notes, tickets and settings stay."
         )
-        XCTAssertEqual(PermissionsSettingsTab.onboardingActionTitle, "Redo Onboarding…")
+        XCTAssertEqual(PermissionsSettingsTab.onboardingActionTitle, "Reset Permissions…")
     }
 
     func testPermissionsSourcePromotesSingleOnboardingSectionAheadOfPermissionsAndRuntime() throws {
@@ -29,7 +29,8 @@ final class PermissionsSettingsTabTests: XCTestCase {
                           contents.distance(from: contents.startIndex, to: privacyIndex))
         XCTAssertLessThan(contents.distance(from: contents.startIndex, to: onboardingIndex),
                           contents.distance(from: contents.startIndex, to: runtimeIndex))
-        XCTAssertEqual(contents.components(separatedBy: "showManualRedo()").count - 1, 1)
+        XCTAssertEqual(contents.components(separatedBy: "RelayPermissionReset.perform(").count - 1, 1)
+        XCTAssertFalse(contents.contains("showManualRedo()"), "Settings' only redo resets the permissions first")
         XCTAssertFalse(contents.contains("Re-run Setup Walkthrough"))
     }
 

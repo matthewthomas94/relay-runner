@@ -1,4 +1,4 @@
-import RelayAgentOrb
+@testable import RelayAgentOrb
 import XCTest
 
 /// RR-648: the orb's springs, moments and held states.
@@ -11,6 +11,53 @@ final class AgentOrbBehaviourTests: XCTestCase {
             behaviour.advance(to: time)
             each(time, behaviour.pose)
         }
+    }
+
+    /// Starting sends rings through it for as long as it lasts; ready, they
+    /// fade out and it plays its "done".
+    func testStartingPulsesUntilReady() {
+        var behaviour = AgentOrbBehaviour(state: .stopped, seed: 3, now: 0)
+        behaviour.advance(to: 0)
+        XCTAssertEqual(behaviour.pose.pulse, 0)
+        behaviour.setState(.starting, now: 0)
+        run(&behaviour, from: 0, to: 60)
+        XCTAssertEqual(behaviour.pose.pulse, 1, accuracy: 0.01)
+        XCTAssertFalse(AgentOrbPulse.rings(at: behaviour.pose.pulseTime).isEmpty, "still pulsing after a minute")
+        behaviour.setState(.idle, now: 60)
+        XCTAssertEqual(behaviour.activeMoment, .done)
+        run(&behaviour, from: 60, to: 62)
+        XCTAssertEqual(behaviour.pose.pulse, 0, accuracy: 0.02)
+
+        var stopped = AgentOrbBehaviour(state: .starting, seed: 3, now: 0)
+        stopped.setState(.stopped, now: 1)
+        XCTAssertNil(stopped.activeMoment, "a start that failed is no cause for a nod")
+    }
+
+    /// Each ring runs from the back to the face, brighter as it comes, and
+    /// the next is on its way before it arrives.
+    func testRingsRunFromTheBackToTheFrontWithoutAGap() {
+        let first = [0.3, 0.8, 1.2].compactMap { AgentOrbPulse.rings(at: $0).first }
+        XCTAssertEqual(first.count, 3)
+        XCTAssertLessThan(first[0].position, -0.7)
+        XCTAssertEqual(first.map(\.position), first.map(\.position).sorted())
+        XCTAssertEqual(first.map(\.strength), first.map(\.strength).sorted())
+        for time in stride(from: 0.1, to: 30, by: 0.1) {
+            XCTAssertTrue((1...2).contains(AgentOrbPulse.rings(at: time).count), "\(time)")
+        }
+        XCTAssertGreaterThan(AgentOrbPulse.arrival(at: AgentOrbPulse.travel * 0.86), 0.95)
+    }
+
+    /// The body dims to a shell and the rings light it.
+    func testRingsLightADimmedBody() {
+        let grid = AgentOrbGrid.centred(width: 200, height: 200, pitch: 5, scale: 66)
+        func light(_ pose: AgentOrbPose) -> Int {
+            var dots: [AgentOrbDot] = []
+            AgentOrbBody.render(AgentOrbFrame(pose: pose, motion: AgentOrbState.starting.motion, phase: 1), grid: grid, into: &dots)
+            return dots.reduce(0) { $0 + $1.step }
+        }
+        let shell = light(AgentOrbPose(pulse: 1, pulseTime: 0))
+        XCTAssertLessThan(shell, light(.rest) / 2)
+        XCTAssertGreaterThan(light(AgentOrbPose(pulse: 1, pulseTime: 1.6)), shell * 5 / 4)
     }
 
     func testRestPoseFacesTheViewer() {

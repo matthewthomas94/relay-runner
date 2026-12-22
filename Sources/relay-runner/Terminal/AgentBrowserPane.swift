@@ -213,15 +213,22 @@ struct AgentBrowserPane: View {
     /// RR-651: the agent whose pane this is, and whose orb shows without a page.
     let agent: SessionAgent
     @Bindable var browser: AgentBrowser
+    /// The agent's session is starting: it powers up here, over any page.
+    var isStarting = false
+    /// What it is doing and loading while it starts, under its orb.
+    var startStatus: String?
     /// RR-651: what the agent is doing, read as its Settings card reads it.
     var orbActivity: (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `browser` is the agent's own unless one is given.
-    init(browser: AgentBrowser? = nil, agent: SessionAgent,
+    init(browser: AgentBrowser? = nil, agent: SessionAgent, isStarting: Bool = false,
+         startStatus: String? = nil,
          orbActivity: @escaping (Date) -> ParticleFieldRenderer.OrbActivity = { _ in .standingBy }) {
         self.agent = agent
         self.browser = browser ?? .of(agent)
+        self.isStarting = isStarting
+        self.startStatus = startStatus
         self.orbActivity = orbActivity
     }
 
@@ -235,22 +242,52 @@ struct AgentBrowserPane: View {
             .environment(\.colorScheme, .dark)
     }
 
+    /// Just under the orb, which stays in the pane's centre throughout.
+    private func startLine(_ status: String) -> some View {
+        GeometryReader { proxy in
+            AgentStartStatusLabel(status: status)
+                .padding(.horizontal, 16)
+                .frame(width: proxy.size.width)
+                .padding(.top, proxy.size.height / 2 + ParticleFieldRenderer.OrbFit.pane.side(in: proxy.size) / 2 + 8)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var showsOrb: Bool { isStarting || browser.showsAgent }
+    /// Making a web view holds the main thread, so while the agent starts it
+    /// waits under the orb until the panel's entrance is over.
+    @State private var entranceIsOver = false
+    private static let entrance: Duration = .seconds(1)
+
     private var page: some View {
         ZStack {
-            AgentBrowserWebView(browser: browser)
-                .opacity(browser.showsAgent ? 0 : 1)
-                .allowsHitTesting(!browser.showsAgent)
-            if browser.showsAgent {
+            if !isStarting || entranceIsOver {
+                AgentBrowserWebView(browser: browser)
+                    .opacity(showsOrb ? 0 : 1)
+                    .allowsHitTesting(!showsOrb)
+            }
+            if showsOrb {
                 // RR-651: mounted only while it shows, so a page stops it;
                 // the orb pauses itself in a hidden or covered window.
-                Color.black
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    AgentBrowserOrb(agent: agent, activity: orbActivity(context.date), reduceMotion: reduceMotion)
+                ZStack {
+                    Color.black
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        AgentBrowserOrb(agent: agent, activity: orbActivity(context.date), reduceMotion: reduceMotion)
+                    }
+                    .id(agent)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    if isStarting, let startStatus {
+                        startLine(startStatus).transition(.relayReplacing(.text))
+                    }
                 }
-                .id(agent)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                .transition(.opacity)
             }
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isStarting)
+        .task {
+            try? await Task.sleep(for: Self.entrance)
+            entranceIsOver = true
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: AgentBrowserTabLayout.pageCornerRadius))
