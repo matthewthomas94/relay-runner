@@ -72,6 +72,9 @@ struct SendIconButtonFace<Label: View>: View {
             .scaleEffect(pressed && !reduceMotion ? SecondaryIconButtonStyle.pressedScale : 1)
             .animation(reduceMotion ? nil : RelayMotion.hover, value: pressed)
             .animation(RelayMotion.change(reduceMotion: reduceMotion), value: isEnabled)
+            // Its place in the text box is not part of the change: sending a
+            // long message shortens the box, and the button would fly up into it.
+            .geometryGroup()
     }
 }
 
