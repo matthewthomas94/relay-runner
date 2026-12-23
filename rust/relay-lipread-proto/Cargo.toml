@@ -1,0 +1,27 @@
+[package]
+name = "relay-lipread-proto"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+# One feature per runtime, so each one's build cost and binary size can be measured alone.
+[features]
+mlx = ["dep:mlx-rs"]
+candle = ["dep:candle-core", "dep:candle-nn", "dep:candle-metal-kernels", "dep:objc2-metal"]
+onnx = ["dep:ort"]
+
+[dependencies]
+libc = "=0.2.177"
+safetensors = "=0.7.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+
+mlx-rs = { version = "=0.34.0", optional = true }
+candle-core = { version = "=0.11.1", features = ["metal"], optional = true }
+candle-nn = { version = "=0.11.1", features = ["metal"], optional = true }
+candle-metal-kernels = { version = "=0.11.1", optional = true }
+objc2-metal = { version = "=0.3.2", optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "coreml"], optional = true }
