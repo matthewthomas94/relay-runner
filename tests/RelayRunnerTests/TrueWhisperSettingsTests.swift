@@ -132,12 +132,14 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
     private func model(
         permission: FakeCameraPermission = FakeCameraPermission(.granted),
         templates: [Template] = [],
-        evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) }
+        evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) },
+        isSentenceModelInstalled: @escaping () -> Bool = { false }
     ) throws -> TrueWhisperSettingsModel {
         let store = TemplateStore(url: dir.appendingPathComponent("templates.json"))
         try store.save(templates)
         return TrueWhisperSettingsModel(
-            permission: permission, enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate)
+            permission: permission, enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate,
+            isSentenceModelInstalled: isSentenceModelInstalled)
     }
 
     func testReadoutNeedsTwoWordsWithThreeTakesAndRunsOffMain() async throws {
@@ -233,6 +235,35 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         XCTAssertEqual(changes, 2)
     }
 
+    func testSentencesCannotBeTurnedOnWithoutItsModel() throws {
+        var installed = false
+        let model = try model(isSentenceModelInstalled: { installed })
+        model.onAppear()
+        XCTAssertFalse(model.isSentenceModelInstalled)
+        let off = SttConfig()
+        XCTAssertFalse(model.allows(enabled: false, mode: .sentences, from: off))
+        XCTAssertTrue(model.allows(enabled: true, mode: .commands, from: off))
+
+        // The model went away after the mode was chosen.
+        var sentences = off
+        sentences.true_whisper_mode = .sentences
+        XCTAssertFalse(model.allows(enabled: true, mode: .sentences, from: sentences))
+        sentences.true_whisper = true
+        XCTAssertTrue(model.allows(enabled: false, mode: .sentences, from: sentences))
+        XCTAssertTrue(model.allows(enabled: true, mode: .commands, from: sentences))
+
+        installed = true
+        XCTAssertTrue(model.allows(enabled: false, mode: .sentences, from: off))
+        XCTAssertTrue(model.isSentenceModelInstalled)
+    }
+
+    func testSentencesDescriptions() {
+        let description = TrueWhisperSettingsModel.toggleDescription(isReady: false, mode: .sentences)
+        XCTAssertTrue(description.contains("without making a sound"))
+        XCTAssertFalse(description.contains("enrolled"))
+        XCTAssertTrue(TrueWhisperSettingsModel.sentenceModelDescription(isInstalled: false).contains("missing"))
+    }
+
     func testDescriptions() {
         XCTAssertTrue(TrueWhisperSettingsModel.toggleDescription(isReady: false).hasSuffix("at least two words are enrolled below."))
         XCTAssertTrue(TrueWhisperSettingsModel.toggleDescription(isReady: true).hasSuffix("no video is stored."))
@@ -263,6 +294,55 @@ final class TrueWhisperConfigTests: XCTestCase {
         // Missing key in an existing [stt] table keeps the default.
         try "[stt]\nmodel = \"parakeet-tdt-v2\"\n".write(to: manager.configPath, atomically: true, encoding: .utf8)
         XCTAssertFalse(manager.load().stt.true_whisper)
+    }
+
+    func testModeDefaultsToCommandsAndRoundTrips() throws {
+        let configDir = FileManager.default.temporaryDirectory.appendingPathComponent("tw-mode-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: configDir) }
+        let manager = ConfigManager(configDir: configDir)
+        var config = manager.load()
+        XCTAssertEqual(config.stt.true_whisper_mode, .commands)
+
+        config.stt.true_whisper_mode = .sentences
+        try manager.save(config)
+        XCTAssertTrue(try String(contentsOf: manager.configPath, encoding: .utf8).contains("true_whisper_mode = \"sentences\""))
+        XCTAssertEqual(manager.load().stt.true_whisper_mode, .sentences)
+
+        for text in ["true_whisper = true", "true_whisper = true\ntrue_whisper_mode = \"poems\""] {
+            try "[stt]\n\(text)\n".write(to: manager.configPath, atomically: true, encoding: .utf8)
+            XCTAssertTrue(manager.load().stt.true_whisper)
+            XCTAssertEqual(manager.load().stt.true_whisper_mode, .commands)
+        }
+    }
+
+    func testRelayAppSetsTheModeOnlyWithItsModel() throws {
+        let sentences: [String: Any] = ["stt": ["true_whisper_mode": "sentences"]]
+        let (next, changed) = try RelayAppSettings.applying(sentences, to: AppConfig(), isSentenceModelInstalled: { true })
+        XCTAssertEqual(next.stt.true_whisper_mode, .sentences)
+        XCTAssertEqual(changed, ["stt.true_whisper_mode"])
+        XCTAssertThrowsError(try RelayAppSettings.applying(sentences, to: AppConfig(), isSentenceModelInstalled: { false }))
+        XCTAssertThrowsError(try RelayAppSettings.applying(["stt": ["true_whisper": true]], to: next, isSentenceModelInstalled: { false }))
+        XCTAssertNoThrow(try RelayAppSettings.applying(["stt": ["vad_sensitivity": "low"]], to: next, isSentenceModelInstalled: { false }))
+        XCTAssertThrowsError(try RelayAppSettings.applying(["stt": ["true_whisper_mode": "poems"]], to: AppConfig()))
+    }
+
+    func testInstalledModelNeedsEveryFileInFull() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tw-files-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        XCTAssertFalse(LipReadingModel.isInstalled(in: dir))
+        for file in LipReadingModel.files {
+            // Sparse, so the sizes cost no disk space.
+            let url = dir.appendingPathComponent(file.name)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(file.bytes))
+            try handle.close()
+        }
+        XCTAssertTrue(LipReadingModel.isInstalled(in: dir))
+        try Data("half".utf8).write(to: dir.appendingPathComponent("encoder.safetensors"))
+        XCTAssertFalse(LipReadingModel.isInstalled(in: dir))
+        XCTAssertEqual(LipReadingModel.directory(environment: ["RELAY_LIPREAD_MODEL_DIR": "/m"]).path, "/m")
     }
 
     func testTrueWhisperParticipatesInSettingsDraftChanges() {

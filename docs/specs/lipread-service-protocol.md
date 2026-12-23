@@ -1,6 +1,6 @@
 # Lip-reading service protocol
 
-**Status:** Implemented (RR-656, punctuation RR-660). Nothing starts the service in the app yet.
+**Status:** Implemented (RR-656, punctuation RR-660). The app's client is `LipReadingClient` and `LipReadingProcess` in `Sources/relay-runner/STT` (RR-658), for True Whisper's sentences mode.
 
 `relay-lipread serve` turns camera frames into text. The app sends each frame with the face anchors it found; the service cuts the crops, finds phrases, and answers with live previews and final texts. It also punctuates a finished text on request. What happens to a frame on the way is in [the pipeline note](lipread-pipeline.md). This document describes the process and its socket, as checked by `tests/contract/test_lipread_contract.py`, which starts the service as an opaque command in its [test mode](#test-mode).
 

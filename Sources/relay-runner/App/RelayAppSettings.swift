@@ -44,7 +44,11 @@ enum RelayAppSettings {
     }
 
     /// The config with `patch` applied, and the `section.key` paths whose value changed.
-    static func applying(_ patch: [String: Any], to current: AppConfig) throws -> (config: AppConfig, changed: [String]) {
+    static func applying(
+        _ patch: [String: Any],
+        to current: AppConfig,
+        isSentenceModelInstalled: () -> Bool = { LipReadingModel.isInstalled() }
+    ) throws -> (config: AppConfig, changed: [String]) {
         guard !patch.isEmpty else {
             throw RelayAppCommandError(#"settings must name at least one setting, for example {"tts": {"rate": 1.2}}."#)
         }
@@ -121,6 +125,13 @@ enum RelayAppSettings {
                 let new = (effective[section] as? [String: Any])?[key]
                 if !same(old, new) { changed.append("\(section).\(key)") }
             }
+        }
+        // Settings does not turn on True Whisper's sentences without its model either.
+        let stt = candidate.stt
+        if stt.true_whisper_mode == .sentences,
+           changed.contains("stt.true_whisper_mode") || (stt.true_whisper && changed.contains("stt.true_whisper")),
+           !isSentenceModelInstalled() {
+            throw RelayAppCommandError("'stt.true_whisper_mode' cannot be 'sentences': the lip-reading model is not installed.")
         }
         return (candidate, changed)
     }
