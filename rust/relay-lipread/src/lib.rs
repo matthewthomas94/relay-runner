@@ -1,5 +1,6 @@
 //! Open-vocabulary lip reading with FLARE Large (RR-654): normalised pixels in, text out; and
-//! the service that turns camera frames into those pixels (RR-656).
+//! the service that turns camera frames into those pixels (RR-656) and punctuates the text
+//! (RR-660).
 //!
 //! The model and every constant are described in docs/specs/lipread-pipeline.md, and the
 //! choice of MLX in spikes/lipread-runtime/REPORT.md.
@@ -9,8 +10,10 @@ mod capture;
 mod decoder;
 mod encoder;
 mod files;
+mod punctuation;
 mod search;
 mod service;
+mod tokenizer;
 mod weights;
 
 use std::collections::HashMap;
@@ -21,6 +24,7 @@ use mlx_rs::{Array, Dtype};
 pub use align::{Anchors, CROP_SIDE, Crop, Image};
 pub use capture::{Capture, Event, Face, TimedCrop, at_25_fps, clip};
 pub use files::default_model_dir;
+pub use punctuation::Punctuator;
 pub use search::{Scorer, VOCAB, beam_search, step_limit};
 pub use service::serve;
 

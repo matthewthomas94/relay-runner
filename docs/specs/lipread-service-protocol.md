@@ -1,8 +1,8 @@
 # Lip-reading service protocol
 
-**Status:** Implemented (RR-656). Nothing starts the service in the app yet.
+**Status:** Implemented (RR-656, punctuation RR-660). Nothing starts the service in the app yet.
 
-`relay-lipread serve` turns camera frames into text. The app sends each frame with the face anchors it found; the service cuts the crops, finds phrases, and answers with live previews and final texts. What happens to a frame on the way is in [the pipeline note](lipread-pipeline.md). This document describes the process and its socket, as checked by `tests/contract/test_lipread_contract.py`, which starts the service as an opaque command in its [test mode](#test-mode).
+`relay-lipread serve` turns camera frames into text. The app sends each frame with the face anchors it found; the service cuts the crops, finds phrases, and answers with live previews and final texts. It also punctuates a finished text on request. What happens to a frame on the way is in [the pipeline note](lipread-pipeline.md). This document describes the process and its socket, as checked by `tests/contract/test_lipread_contract.py`, which starts the service as an opaque command in its [test mode](#test-mode).
 
 Frames, crops and text stay in memory. The service writes no files, opens no network connection, and never puts text or image data in its diagnostics.
 
@@ -20,7 +20,7 @@ relay-lipread serve --socket <path> [--model-dir <dir>]
 
 | Exit status | When |
 | --- | --- |
-| 0 | After `shutdown`, when the client closes the connection, when the parent process exits, and on `SIGTERM` or `SIGINT`. Phrases without a final text are dropped. |
+| 0 | After `shutdown`, when the client closes the connection, when the parent process exits, and on `SIGTERM` or `SIGINT`. Phrases without a final text and `format` requests without an answer are dropped. |
 | 1 | It cannot listen, the model cannot be loaded, the reader failed, or the client sent a message over the limit. Except when it cannot listen, an `error` event says why. |
 | 2 | The command line is wrong. |
 
@@ -73,13 +73,26 @@ A JSON object with `op`. Unknown fields are ignored.
 | `end_phrase` | Ends the phrase in progress, with every frame sent so far. Answered at once with `boundary`; the final text follows. |
 | `finish_now` | The same, but its final text is read faster (beam 4 instead of 10). Answered with `boundary` when every phrase has its final text, so what came before it is all there is. |
 | `reset` | Drops the phrase in progress and every phrase that has no final text yet. Answered with `reset`, after which nothing more is said about them; a `finish_now` that was not answered yet gets no `boundary`. |
+| `format` | Punctuates and capitalises `text`, a string. Answered with `formatted`, which repeats `id`, a whole number from 0 that the client chooses. See [Punctuation](#punctuation). |
+| `warm_punctuation` | Loads the punctuation model, so that the next `format` need not wait for it. No answer. |
+| `release_punctuation` | Unloads the punctuation model. The next `format` or `warm_punctuation` loads it again. No answer. |
 | `shutdown` | Ends the service. No answer. |
 
 After `end_phrase`, `finish_now` and `reset`, a new phrase needs new mouth movement.
 
+### Punctuation
+
+The lip-reading model writes lowercase text without punctuation. `format` turns `where are all of the unicorns` into `Where are all of the unicorns?`, with a model of its own: `english.onnx` and `english.model` in the model directory, as described in [the pipeline note](lipread-pipeline.md#10-punctuation-punctuationpy). It is meant for a finished text, which may join several phrases.
+
+- Only capitals and one `.`, `,` or `?` after a word are ever added. Words that have a capital or a digit already keep their spelling.
+- The text comes back as it was when it is over 4,096 characters or 256 tokens, when a word is not plain (letters and digits, with single apostrophes between them, and one space between words), or when the model would change anything else.
+- It also does when the two files are not installed or the model fails. There is no `error` event; a failure is noted on stderr, without the text.
+- The model is loaded by the first `format` or `warm_punctuation`, on a thread of its own. These requests are done in the order they came, and never hold up frames, previews or finals. They work before `ready` too, and `reset` does not affect them.
+- The loaded model takes about 190 MB. macOS 27 keeps freed memory in the process for later use, so after `release_punctuation` the service's footprint stays where it was. To have the memory returned at once, start the service with `MallocLargeCache=0` in its environment.
+
 ## Service to client
 
-UTF-8 JSON objects, one per line. Every event has `event` and `id`. `id` is the number of the phrase the event is about, or `0` when it is about none. Phrases count from 1 for the life of the process, also across `reset`.
+UTF-8 JSON objects, one per line. Every event has `event` and `id`. Except in `formatted`, `id` is the number of the phrase the event is about, or `0` when it is about none. Phrases count from 1 for the life of the process, also across `reset`.
 
 | `event` | Fields | Meaning |
 | --- | --- | --- |
@@ -90,6 +103,7 @@ UTF-8 JSON objects, one per line. Every event has `event` and `id`. `id` is the 
 | `final` | `text` | The phrase's text, lowercase and without punctuation as the model writes it. Empty when nothing was said. |
 | `boundary` | `op` | The answer to `end_phrase` or `finish_now`, which `op` repeats. `id` is the newest phrase, ended by this request or before. |
 | `reset` | | The answer to `reset`. `id` is the newest phrase dropped or finished; later ones are new. |
+| `formatted` | `text` | The answer to `format`: its text punctuated, or as it was. `id` is the request's. |
 | `error` | `code`, `message` | See [Errors](#errors). |
 
 A phrase always goes `partial`\*, `pending`, `final`, unless `reset` cuts it off. Phrases normally get their finals in order, but one that needs no reading (nothing was said, or too many are waiting) gets its final at once, so join texts by `id`.
@@ -103,14 +117,14 @@ A phrase always goes `partial`\*, `pending`, `final`, unless `reset` cuts it off
 | `message_too_large` | A message claims to be over 16 MiB. The next message cannot be found. | Exits 1 |
 | `decode_failed` | The phrase `id` could not be read. Its `final` follows, with the last preview as its text. | Goes on |
 | `invalid_frame` | The pixels do not match the width and height, or a face value is not a number or beyond ±100,000. | Skips the message |
-| `invalid_request` | The payload is not a JSON object with an `op`. | Skips the message |
+| `invalid_request` | The payload is not a JSON object with an `op`, or a `format` has no usable `id` and `text`. | Skips the message |
 | `unknown_op`, `unknown_message` | An `op` or message type the service does not know. | Skips the message |
 
 A preview that cannot be read is only noted on stderr.
 
 ## Scheduling
 
-- One thread takes frames and finds phrases, another runs the model. Reading a preview or a final never holds up frames.
+- One thread takes frames and finds phrases, another runs the model, a third [punctuates](#punctuation). Reading a preview or a final never holds up frames.
 - The encoder cannot be interrupted, so a final may wait for the preview being encoded: up to 0.7 s for the longest phrase, and longer while other apps keep the GPU busy.
 - A phrase is offered for a preview every 0.46 s, once it has 10 frames and 0.76 s. Only the newest offer is kept. A preview is dropped when its phrase ends.
 - Finals go before previews, in the order the phrases ended. Three can wait while one is read; a phrase that ends then gets its last preview as its final text. `finish_now` always gets its phrase read.
@@ -118,13 +132,21 @@ A preview that cannot be read is only noted on stderr.
 
 ## Test mode
 
-`RELAY_LIPREAD_TEST_MODE=1` replaces the model and nothing else: no weights are needed, and every preview and final reads
+`RELAY_LIPREAD_TEST_MODE=1` replaces the models and nothing else: no weights are needed, and every preview and final reads
 
 ```text
 frames <F> lip <L> face <A> beam <B>
 ```
 
 with the number of frames at 25 a second, the mean pixel value of the lip and face crops, and the beam. `ready` then has `test_mode: true`.
+
+Every `formatted` reads
+
+```text
+load <N> text <the request's text>
+```
+
+where the punctuation model has been loaded `N` times: more than once only after `release_punctuation`.
 
 ## Differences from Speechless
 
@@ -135,7 +157,9 @@ The service ports `Engine/live.py` and `Engine/flcrops.py` of Speechless at the 
 - Speechless reads a preview and a final at the same time, taking turns at the encoder. Here one thread does both. A final still waits no longer: at most for the encoder to finish with a preview, which then stops at its next token.
 - `face` has the detector's own measure as `motion`. Speechless sends an animation level for its overlay instead, with the head's position (`x`, `y`), which needs landmarks the app does not send.
 - An unusable message is reported and skipped, where Speechless stops.
-- There is no text formatting yet (RR-660), and no "Practice" mode.
+- The punctuation model is not loaded at the start, only for the first request that needs it.
+- An unusable `format` is reported, where Speechless ignores it.
+- There is no "Practice" mode.
 
 ## Running the suite
 

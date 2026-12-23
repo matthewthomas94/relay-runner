@@ -935,6 +935,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "mlx-rs",
+ "ort",
  "serde_json",
 ]
 

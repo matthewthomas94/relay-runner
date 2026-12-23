@@ -2,8 +2,8 @@
 //! protocol is docs/specs/lipread-service-protocol.md. How previews and finals are scheduled is
 //! ported from `Engine` in Speechless `Engine/live.py` (MIT).
 //!
-//! One thread reads the connection and finds phrases, one runs the model, one writes. Frames and
-//! text stay in memory and are never logged.
+//! One thread reads the connection and finds phrases, one runs the model, one punctuates finished
+//! text, one writes. Frames and text stay in memory and are never logged.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufReader, ErrorKind, Read, Write};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::align::{Crop, Image};
 use crate::capture::{Capture, Event, Face, TimedCrop, at_25_fps, clip};
-use crate::{Model, Precision, Result};
+use crate::{Model, Precision, Punctuator, Result};
 
 const PROTOCOL: u32 = 1;
 /// The type byte of a message from the client.
@@ -103,6 +103,74 @@ impl Reader for TestReader {
         let (lip, face) = (mean(|crop| &crop.lip), mean(|crop| &crop.face));
         let frames = crops.len();
         Ok(format!("frames {frames} lip {lip} face {face} beam {beam}"))
+    }
+}
+
+/// Punctuates a text. It stays on one thread.
+trait Formatter {
+    fn format(&mut self, text: &str) -> Result<String>;
+}
+
+impl Formatter for Punctuator {
+    fn format(&mut self, text: &str) -> Result<String> {
+        Punctuator::format(self, text)
+    }
+}
+
+/// `None` when the model is not installed.
+type Loaded = Result<Option<Box<dyn Formatter>>>;
+
+/// The punctuation model's stand-in in test mode. Its text says how often it was loaded.
+struct TestFormatter {
+    loads: u32,
+}
+
+impl Formatter for TestFormatter {
+    fn format(&mut self, text: &str) -> Result<String> {
+        Ok(format!("load {} text {text}", self.loads))
+    }
+}
+
+/// Work for the punctuation model.
+enum Punctuation {
+    Warm,
+    Release,
+    Format { id: u64, text: String },
+}
+
+/// Does the requests about punctuation in their order, for as long as the process lives. The
+/// model is loaded for the first that needs it. Without it, or when it fails, a text comes back
+/// as it was.
+fn punctuate(
+    requests: &Receiver<Punctuation>,
+    out: &Sender<Option<Value>>,
+    mut load: impl FnMut() -> Loaded,
+) {
+    let mut formatter = None;
+    for request in requests {
+        if let Punctuation::Release = request {
+            formatter = None;
+            continue;
+        }
+        if formatter.is_none() {
+            formatter = load().unwrap_or_else(|error| {
+                eprintln!("relay-lipread: loading the punctuation model failed: {error}");
+                None
+            });
+        }
+        let mut format = |text: &str| {
+            let formatted = formatter.as_mut()?.format(text);
+            formatted
+                .inspect_err(|error| eprintln!("relay-lipread: punctuating failed: {error}"))
+                .ok()
+        };
+        if let Punctuation::Format { id, text } = request {
+            let text = format(&text).unwrap_or(text);
+            let _ = out.send(Some(json!({"event": "formatted", "id": id, "text": text})));
+        } else {
+            // The first inference is slower than the others.
+            format("hello");
+        }
     }
 }
 
@@ -355,9 +423,11 @@ enum End {
 }
 
 /// Reads the client's messages until the connection ends.
-fn intake(mut connection: impl Read, engine: &Engine) -> End {
+fn intake(mut connection: impl Read, engine: &Engine, punctuation: &Sender<Punctuation>) -> End {
     let mut capture = Capture::default();
     let mut message = vec![];
+    // The receiver lives as long as the process.
+    let ask = |request| drop(punctuation.send(request));
     loop {
         let mut head = [0; 5];
         if connection.read_exact(&mut head).is_err() {
@@ -399,6 +469,15 @@ fn intake(mut connection: impl Read, engine: &Engine) -> End {
                         capture.clear();
                         engine.reset(capture.last_id());
                     }
+                    Some("format") => match format_request(request.as_ref()) {
+                        Some(request) => ask(request),
+                        None => {
+                            let text = "A format request needs a whole number as id and a text.";
+                            engine.error(current, "invalid_request", text);
+                        }
+                    },
+                    Some("warm_punctuation") => ask(Punctuation::Warm),
+                    Some("release_punctuation") => ask(Punctuation::Release),
                     Some("shutdown") => return End::Normal,
                     Some(_) => engine.error(current, "unknown_op", "Unknown op."),
                     None => {
@@ -410,6 +489,14 @@ fn intake(mut connection: impl Read, engine: &Engine) -> End {
             _ => engine.error(current, "unknown_message", "Unknown message type."),
         }
     }
+}
+
+fn format_request(request: Option<&Value>) -> Option<Punctuation> {
+    let request = request?;
+    Some(Punctuation::Format {
+        id: request["id"].as_u64()?,
+        text: request["text"].as_str()?.to_owned(),
+    })
 }
 
 /// A frame message: its time in seconds, its image and the face in it.
@@ -557,6 +644,22 @@ fn serve_client(socket: &Path, model_dir: PathBuf, parent: i32) -> std::io::Resu
     let test_mode = environment("RELAY_LIPREAD_TEST_MODE").as_deref() == Some("1");
     let (out, events) = channel();
     let engine = Arc::new(Engine::new(out.clone()));
+    let (punctuation, requests) = channel();
+    {
+        let (out, model_dir) = (out.clone(), model_dir.clone());
+        let mut loads = 0;
+        let load = move || -> Loaded {
+            if test_mode {
+                loads += 1;
+                return Ok(Some(Box::new(TestFormatter { loads })));
+            }
+            if !Punctuator::is_installed(&model_dir) {
+                return Ok(None);
+            }
+            Ok(Some(Box::new(Punctuator::load(&model_dir)?)))
+        };
+        spawn("punctuation", move || punctuate(&requests, &out, load))?;
+    }
     let model = {
         let engine = engine.clone();
         spawn("model", move || run_model(&engine, &model_dir, test_mode))?
@@ -575,7 +678,7 @@ fn serve_client(socket: &Path, model_dir: PathBuf, parent: i32) -> std::io::Resu
     let intake = {
         let engine = engine.clone();
         let connection = BufReader::with_capacity(1 << 16, connection);
-        spawn("frames", move || intake(connection, &engine))?
+        spawn("frames", move || intake(connection, &engine, &punctuation))?
     };
     let status = loop {
         if stopped(parent) {
@@ -652,5 +755,35 @@ mod tests {
             told[2],
             json!({"event": "final", "id": 7, "text": "so far"})
         );
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_punctuated_comes_back_as_it_was() {
+        struct BrokenFormatter;
+        impl Formatter for BrokenFormatter {
+            fn format(&mut self, _: &str) -> Result<String> {
+                Err("no".into())
+            }
+        }
+        let loads: [fn() -> Loaded; 3] = [
+            // Not installed, unusable, and failing at the text.
+            || Ok(None),
+            || Err("no".into()),
+            || Ok(Some(Box::new(BrokenFormatter))),
+        ];
+        for load in loads {
+            let (out, events) = channel();
+            let (requests, queue) = channel();
+            requests.send(Punctuation::Warm).unwrap();
+            let text = "as it was".to_owned();
+            requests.send(Punctuation::Format { id: 3, text }).unwrap();
+            drop(requests);
+            punctuate(&queue, &out, load);
+            let told: Vec<Value> = events.try_iter().flatten().collect();
+            assert_eq!(
+                told,
+                [json!({"event": "formatted", "id": 3, "text": "as it was"})]
+            );
+        }
     }
 }
