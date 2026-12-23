@@ -2,7 +2,9 @@
 
 The reference for Relay Runner's open-vocabulary lip reading: what the Python engine does from camera frame to text, with its constants, so the Rust port (RR-653 to RR-662) can be written and checked without the Python source. The runtime choice is in [`spikes/lipread-runtime/REPORT.md`](../../spikes/lipread-runtime/REPORT.md).
 
-Steps 7 to 9 are ported in `rust/relay-lipread` (RR-654), in FP16 on MLX. `relay-lipread decode --input <case>.safetensors [--model-dir <dir>] [--beam N]` runs them on one fixture and prints the text, tokens and times as JSON. macOS can drop MLX's compiled shaders between runs, not only after an install, so loading takes from under a second to many seconds; `Model::warm_up` pays that before the first phrase. Nothing described here ships in the app yet.
+Steps 7 to 9 are ported in `rust/relay-lipread` (RR-654), in FP16 on MLX. `relay-lipread decode --input <case>.safetensors [--model-dir <dir>] [--beam N]` runs them on one fixture and prints the text, tokens and times as JSON. macOS can drop MLX's compiled shaders between runs, not only after an install, so loading takes from under a second to many seconds; `Model::warm_up` pays that before the first phrase.
+
+Steps 2 to 6 are ported in the same crate as a service (RR-656): `relay-lipread serve` takes frames with their anchors and answers with text, as [`lipread-service-protocol.md`](lipread-service-protocol.md) describes. Nothing described here ships in the app yet.
 
 ## Pinned sources
 
@@ -44,6 +46,8 @@ eval "$REF fixtures"   # run the Python engine and write the fixtures
 - `index.json`: the pins, the token prefix, and each case's beam-search tokens and text at beam 4 and beam 10.
 - `punctuation.json`: for 34 sentences, the token ids with BOS and EOS, and the formatted text.
 
+`reference.py live` writes to `lipread-reference/live` in the same folder. It needs `model` and then `scripts/lipread/anchors.py`, whose clips and Vision anchors it feeds to Speechless's own `Capture`: four stretches of three clips, with uneven frame times and dropped frames. Each case has `<case>.frames` (the luma frames sent, one after the other), `<case>.crops` (the lip and face crops of each phrase at 25 fps) and an entry in `index.json` with the frame times, face values and texts. `cargo test --release --locked -p relay-lipread --test live -- --nocapture` compares the service with them.
+
 The cache also holds the checkpoint, the Speechless source and the clip. Deleting the folder is safe; nothing in it is committed.
 
 ## Frames from the app
@@ -64,7 +68,7 @@ The app replaces step 1 below and the landmark averaging in step 2. It finds the
 - `FaceAnchors` has already applied the correction to the mouth anchor. The service must not correct again.
 - The anchors are not smoothed. Smoothing (step 2), motion and phrase detection (step 4, with the same thresholds) belong to the service.
 
-How these are encoded is up to RR-656.
+[`lipread-service-protocol.md`](lipread-service-protocol.md#frame) defines how they are encoded.
 
 ## From frame to text
 
@@ -94,7 +98,7 @@ The frame is converted to grayscale. A similarity transform (rotation, uniform s
 - **Lip crop**: 96×96 pixels of the canvas around the transformed mouth anchor, its centre clamped to 48…208 and rounded half to even.
 - **Face crop**: the whole canvas shrunk to 96×96 with area averaging.
 
-Live, a crop is first made from the frame's own anchors for an immediate preview and replaced once enough later frames have arrived to smooth it. At the end of a phrase the last six frames get the shorter windows.
+Live, a crop is first made from the frame's own anchors for an immediate preview and replaced once enough later frames have arrived to smooth it. At the end of a phrase the last six frames get the shorter windows. The live engine does not fill in anchors for frames without a face, unlike `flanchors.interpolate`, which only the offline path uses: such frames get no crop, and step 5 repeats the crops around them.
 
 ### 4. Phrase detection (`Capture`)
 

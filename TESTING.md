@@ -15,7 +15,7 @@ python3 -m unittest discover -s tests/contract
 
 Use a Python 3.10–3.13 interpreter for the Python tests and build tooling. The app itself runs no Python (RR-487). Contributor tests should not mutate the installed app or the user's Relay Runner Application Support state.
 
-The black-box contract suites in `tests/contract/` run the Rust binaries a `cargo build` leaves in `rust/target/debug` (`relay-rs`, `relay-speech`, `relay-orchestrator`). `RELAY_RUST_BIN_DIR` names another folder, such as an installed app's `Contents/MacOS`; a case whose binary is missing skips with a note. `RELAY_HOOK_CMD`, `RELAY_REPLY_CMD`, `RELAY_VOICE_BRIDGE_CMD`, `RELAY_SPEECH_SERVICE_CMD`, `RELAY_ORCHESTRATOR_CMD` and `RELAY_ARTIFACT_MIGRATION_CMD` still replace one command each.
+The black-box contract suites in `tests/contract/` run the Rust binaries a `cargo build` leaves in `rust/target/debug` (`relay-rs`, `relay-speech`, `relay-orchestrator`, `relay-lipread`). `RELAY_RUST_BIN_DIR` names another folder, such as an installed app's `Contents/MacOS`; a case whose binary is missing skips with a note. `RELAY_HOOK_CMD`, `RELAY_REPLY_CMD`, `RELAY_VOICE_BRIDGE_CMD`, `RELAY_SPEECH_SERVICE_CMD`, `RELAY_ORCHESTRATOR_CMD` and `RELAY_ARTIFACT_MIGRATION_CMD` still replace one command each.
 
 `tests/contract/test_orchestrator_contract_base_mac_git.py` runs the daemon as if on a Mac without Apple's command line developer tools: the `git` on its PATH stands in for Apple's launcher and records every call, `RELAY_GIT_SEARCH_PATH` and `RELAY_XCODE_SELECT` hide the developer tools from the Git resolver, and `RELAY_BUNDLED_GIT` names Relay's own Git. It needs that Git built once with `scripts/build-git.sh` (cached in `.build/git/`), or a build named by `RELAY_TEST_GIT`, and skips without one.
 
@@ -78,6 +78,12 @@ The workspace also holds `relay-intents`, the library crate for the intent inbox
 
 ```bash
 cargo test --release --locked -p relay-lipread --test parity -- --nocapture
+```
+
+`relay-lipread serve` is the live service (RR-656), described in [its protocol](docs/specs/lipread-service-protocol.md). `tests/contract/test_lipread_contract.py` checks the protocol against `rust/target/debug/relay-lipread` in a test mode that needs no model, and skips when that binary is not built. The `live` test compares the service with Speechless's live engine on real clips, and skips like the parity test:
+
+```bash
+cargo test --release --locked -p relay-lipread --test live -- --nocapture
 ```
 
 After adding, removing or updating a crate, commit `rust/Cargo.lock` and run `scripts/rust-licenses` to regenerate the Rust section of `THIRD_PARTY_NOTICES.md`. It refuses a crate whose license is outside the allow list at the top of that script; GPL-family licenses must not be added to it.

@@ -933,6 +933,7 @@ dependencies = [
 name = "relay-lipread"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "mlx-rs",
  "serde_json",
 ]

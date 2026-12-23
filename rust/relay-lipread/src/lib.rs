@@ -1,12 +1,16 @@
-//! Open-vocabulary lip reading with FLARE Large (RR-654): normalised pixels in, text out.
+//! Open-vocabulary lip reading with FLARE Large (RR-654): normalised pixels in, text out; and
+//! the service that turns camera frames into those pixels (RR-656).
 //!
 //! The model and every constant are described in docs/specs/lipread-pipeline.md, and the
 //! choice of MLX in spikes/lipread-runtime/REPORT.md.
 
+mod align;
+mod capture;
 mod decoder;
 mod encoder;
 mod files;
 mod search;
+mod service;
 mod weights;
 
 use std::collections::HashMap;
@@ -14,8 +18,11 @@ use std::path::Path;
 
 use mlx_rs::{Array, Dtype};
 
+pub use align::{Anchors, CROP_SIDE, Crop, Image};
+pub use capture::{Capture, Event, Face, TimedCrop, at_25_fps, clip};
 pub use files::default_model_dir;
 pub use search::{Scorer, VOCAB, beam_search, step_limit};
+pub use service::serve;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
