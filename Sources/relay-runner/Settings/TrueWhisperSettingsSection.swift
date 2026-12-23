@@ -56,8 +56,9 @@ final class TrueWhisperSettingsModel {
     /// the inline note even while the toggle is off.
     private(set) var cameraRequested = false
 
+    @ObservationIgnored let voiceInput: VoiceInputSwitch
     /// The sentence model's files, their download and what waits for them.
-    @ObservationIgnored let sentences: LipReadingModelInstall
+    var sentences: LipReadingModelInstall { voiceInput.model }
     @ObservationIgnored let permission: TrueWhisperCameraPermission
     @ObservationIgnored private let evaluate: @Sendable ([Template]) -> Evaluation?
     @ObservationIgnored private var readoutTask: Task<Void, Never>?
@@ -67,13 +68,13 @@ final class TrueWhisperSettingsModel {
 
     init(
         permission: TrueWhisperCameraPermission,
-        sentences: LipReadingModelInstall,
+        voiceInput: VoiceInputSwitch,
         enrollment: TrueWhisperEnrollment? = nil,
         evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) },
         onTemplatesChanged: @escaping () -> Void = {}
     ) {
         self.permission = permission
-        self.sentences = sentences
+        self.voiceInput = voiceInput
         self.onTemplatesChanged = onTemplatesChanged
         self.enrollment = enrollment ?? TrueWhisperEnrollment()
         self.evaluate = evaluate
@@ -88,21 +89,13 @@ final class TrueWhisperSettingsModel {
     /// RR-661: True Whisper is chosen and downloaded, and waits only for a
     /// camera macOS has not asked about yet, as after Skip in onboarding.
     var waitsForCameraPrompt: Bool {
-        sentences.choice == .sentencesOn && sentences.isInstalled && permission.camera == .notDetermined
+        voiceInput.pending != nil && sentences.isInstalled && permission.camera == .notDetermined
     }
 
     func showsPermissionNote(enabled: Bool) -> Bool {
         if waitsForCameraPrompt { return true }
         guard enabled || cameraRequested else { return false }
         return permission.camera == .denied || permission.camera == .restricted
-    }
-
-    /// Turning True Whisper on asks for the camera when it is not granted.
-    /// The toggle keeps whatever the user set, granted or not.
-    func enabledChanged(_ enabled: Bool) {
-        guard enabled, permission.camera != .granted else { return }
-        cameraRequested = true
-        permission.requestCameraPrompt { _ in }
     }
 
     func record(_ word: String) {
@@ -160,44 +153,30 @@ final class TrueWhisperSettingsModel {
         await readoutTask?.value
     }
 
-    // The controls show what the user chose. While the sentence model is
-    // missing that is ahead of `config`, which changes once it is downloaded.
+    // The controls show what the user chose. While the sentence model or the
+    // camera is missing that is ahead of `config`.
 
-    func showsEnabled(_ config: SttConfig) -> Bool {
-        config.true_whisper || sentences.choice == .sentencesOn
-    }
+    func shownInput(_ config: SttConfig) -> VoiceInput { voiceInput.selected(in: config) }
 
+    /// Which of True Whisper's modes is chosen.
     func shownMode(_ config: SttConfig) -> SttConfig.TrueWhisperMode {
-        sentences.choice == nil ? config.true_whisper_mode : .sentences
+        voiceInput.pending == nil ? config.true_whisper_mode : .sentences
     }
 
-    func setEnabled(_ enabled: Bool, in config: inout SttConfig) {
-        if !enabled {
-            sentences.leaveOff()
-        } else if shownMode(config) == .sentences {
-            sentences.refresh()
-            guard sentences.isInstalled else {
-                sentences.choose(turningOn: true)
-                return
-            }
-        }
-        config.true_whisper = enabled
+    /// Choosing True Whisper or Both asks for the camera when it is not granted.
+    func setInput(_ input: VoiceInput, in config: inout SttConfig) {
+        guard input != shownInput(config) else { return }
+        if input != .voice, permission.camera != .granted { cameraRequested = true }
+        voiceInput.choose(input, in: &config)
     }
 
     func setMode(_ mode: SttConfig.TrueWhisperMode, in config: inout SttConfig) {
         guard mode != shownMode(config) else { return }
-        let enabled = showsEnabled(config)
-        if mode == .sentences {
-            sentences.refresh()
-            guard sentences.isInstalled else {
-                sentences.choose(turningOn: false)
-                return
-            }
+        if mode == .commands {
+            voiceInput.chooseCommands(in: &config)
         } else {
-            sentences.cancel()
+            voiceInput.chooseSentences(in: &config)
         }
-        config.true_whisper_mode = mode
-        config.true_whisper = enabled
     }
 
     var sentenceModelState: TrueWhisperSentenceModelState {
@@ -213,7 +192,7 @@ final class TrueWhisperSettingsModel {
     static func modeDescription(_ mode: SttConfig.TrueWhisperMode) -> String {
         switch mode {
         case .commands: return "Commands recognises the words you enrol below."
-        case .sentences: return "Sentences reads anything you mouth. It needs no enrolment."
+        case .sentences, .both: return "Sentences reads anything you mouth. It needs no enrolment."
         }
     }
 
@@ -223,19 +202,33 @@ final class TrueWhisperSettingsModel {
         let total = RelayDownloadError.size(totalBytes)
         let received = RelayDownloadError.size(receivedBytes)
         switch state {
-        case .missing: return "Choosing Sentences downloads its model, \(total)."
-        case .partial: return "\(received) of \(total) is downloaded. Choose Sentences to finish it."
-        case .downloading: return "Downloading \(received) of \(total). Sentences turns on when it is done."
+        case .missing: return "Choosing True Whisper or Both downloads its model, \(total)."
+        case .partial: return "\(received) of \(total) is downloaded. Choose True Whisper or Both to finish it."
+        case .downloading: return "Downloading \(received) of \(total). Voice input stays as it is until it is done."
         case .failed(let reason): return reason
         case .installed:
             return "Reads the sentences on this Mac. It is loaded on the first use and uses about 3 GB of memory until five minutes after the last one."
         }
     }
 
-    static func toggleDescription(isReady: Bool, mode: SttConfig.TrueWhisperMode = .commands) -> String {
-        if mode == .sentences {
+    static func inputDescription(
+        _ input: VoiceInput, mode: SttConfig.TrueWhisperMode, isReady: Bool,
+        memory: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> String {
+        switch input {
+        case .voice:
+            return "Relay Runner listens through the microphone. The camera stays off."
+        case .both:
+            let base = "Speak, or mouth the words without making a sound. Relay Runner turns the microphone and the camera on while you talk to an agent and uses whichever got each phrase. When someone else talks and your lips are still, it leaves that out. The video stays on this Mac and is not stored."
+            return VoiceInputSwitch.bothMemoryNote(memory: memory).map { "\(base) \($0)" } ?? base
+        case .trueWhisper where mode != .commands:
             return "While you talk to an agent, Relay Runner turns the camera on and reads your lips. Mouth the words without making a sound. The microphone stays off. The video stays on this Mac and is not stored."
+        case .trueWhisper:
+            return commandsDescription(isReady: isReady)
         }
+    }
+
+    private static func commandsDescription(isReady: Bool) -> String {
         let base = "While Caps Lock is held, Relay Runner turns the camera on and recognises the enrolled words from your mouth. The microphone stays off. Only lip geometry is kept; no video is stored."
         return isReady ? base : base + " Takes effect once at least two words are enrolled below."
     }
@@ -269,17 +262,19 @@ struct TrueWhisperSettingsSection: View {
     @State private var confirmClear = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, sentences: LipReadingModelInstall, onTemplatesChanged: @escaping () -> Void = {}) {
+    init(config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, voiceInput: VoiceInputSwitch, onTemplatesChanged: @escaping () -> Void = {}) {
         _config = config
         _model = State(initialValue: TrueWhisperSettingsModel(
-            permission: permission, sentences: sentences, onTemplatesChanged: onTemplatesChanged))
+            permission: permission, voiceInput: voiceInput, onTemplatesChanged: onTemplatesChanged))
     }
 
     private var enrollment: TrueWhisperEnrollment { model.enrollment }
-    private var enabled: Bool { model.showsEnabled(config) }
+    private var input: VoiceInput { model.shownInput(config) }
     private var mode: SttConfig.TrueWhisperMode { model.shownMode(config) }
-    private var enabledBinding: Binding<Bool> {
-        Binding(get: { enabled }, set: { model.setEnabled($0, in: &config) })
+    /// The four-word mode, whose words are enrolled here.
+    private var showsCommands: Bool { input == .trueWhisper && mode == .commands }
+    private var inputBinding: Binding<VoiceInput> {
+        Binding(get: { input }, set: { model.setInput($0, in: &config) })
     }
     private var modeBinding: Binding<SttConfig.TrueWhisperMode> {
         Binding(get: { mode }, set: { model.setMode($0, in: &config) })
@@ -289,16 +284,16 @@ struct TrueWhisperSettingsSection: View {
     var body: some View {
         SettingsSection("True Whisper", badge: "Experimental") {
             SettingsControlRow(
-                "Read lips instead of listening",
-                description: TrueWhisperSettingsModel.toggleDescription(isReady: enrollment.isReady, mode: mode)
+                "Voice input",
+                description: TrueWhisperSettingsModel.inputDescription(input, mode: mode, isReady: enrollment.isReady)
             ) {
-                Toggle("Read lips instead of listening", isOn: enabledBinding)
+                SettingsSegmentedPicker("Voice input", selection: inputBinding, options: VoiceInput.allCases.map { (label: $0.title, value: $0) })
             }
 
-            if model.showsPermissionNote(enabled: enabled) {
+            if model.showsPermissionNote(enabled: input != .voice) {
                 SettingsRow {
                     Text(model.waitsForCameraPrompt
-                        ? "True Whisper turns on once Relay Runner can use the camera."
+                        ? "\(input.title) turns on once Relay Runner can use the camera."
                         : "Camera access is off for Relay Runner. Allow it in System Settings to use True Whisper.")
                         .font(AppTypography.font(.settingsDescription))
                         .foregroundStyle(SettingsSurfaceColor.error)
@@ -317,13 +312,16 @@ struct TrueWhisperSettingsSection: View {
                 .transition(.relayElement)
             }
 
-            SettingsDivider()
+            if input == .trueWhisper {
+                SettingsDivider()
 
-            SettingsControlRow("Mode", description: TrueWhisperSettingsModel.modeDescription(mode)) {
-                SettingsSegmentedPicker("Mode", selection: modeBinding, options: [
-                    (label: "Commands", value: .commands),
-                    (label: "Sentences", value: .sentences),
-                ])
+                SettingsControlRow("Mode", description: TrueWhisperSettingsModel.modeDescription(mode)) {
+                    SettingsSegmentedPicker("Mode", selection: modeBinding, options: [
+                        (label: "Commands", value: .commands),
+                        (label: "Sentences", value: .sentences),
+                    ])
+                }
+                .transition(.relayElement)
             }
 
             SettingsDivider()
@@ -336,20 +334,20 @@ struct TrueWhisperSettingsSection: View {
                 RelaySwap(model.sentenceModelState, alignment: .trailing) { sentenceModelControl($0) }
             }
 
-            if mode == .commands {
+            if showsCommands {
                 commandRows
                     .transition(.relayElement)
             }
         }
+        .animation(motion, value: input)
         .animation(motion, value: mode)
-        .animation(motion, value: model.showsPermissionNote(enabled: enabled))
+        .animation(motion, value: model.showsPermissionNote(enabled: input != .voice))
         .animation(motion, value: enrollment.failure)
         .animation(motion, value: model.readout)
         .onAppear { model.onAppear() }
         .onDisappear { enrollment.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in enrollment.stop() }
-        .onChange(of: enabled) { _, on in model.enabledChanged(on) }
-        .onChange(of: mode) { _, mode in if mode == .sentences { enrollment.stop() } }
+        .onChange(of: showsCommands) { _, shows in if !shows { enrollment.stop() } }
         .graphicalAlert(
             "Clear all takes?",
             isPresented: $confirmClear,

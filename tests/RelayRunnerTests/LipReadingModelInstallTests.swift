@@ -66,7 +66,11 @@ final class LipReadingModelInstallTests: XCTestCase {
     private func settings(
         _ install: LipReadingModelInstall, camera: PermissionStatus = .granted
     ) -> TrueWhisperSettingsModel {
-        TrueWhisperSettingsModel(permission: FixedCamera(camera: camera), sentences: install)
+        TrueWhisperSettingsModel(
+            permission: FixedCamera(camera: camera),
+            voiceInput: VoiceInputSwitch(model: install, environment: .init(
+                currentConfig: { self.config }, apply: { self.config = $0 }, camera: { camera },
+                requestCamera: {}, hasEnrolledWords: { false })))
     }
 
     private func waitUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -127,19 +131,21 @@ final class LipReadingModelInstallTests: XCTestCase {
 
     // MARK: - Choosing the mode
 
-    func testChoosingSentencesDownloadsAndThenTurnsTheModeOn() async throws {
+    func testChoosingTrueWhisperOrBothDownloadsAndThenTurnsItOn() async throws {
         let install = launch()
         let settings = settings(install)
         XCTAssertEqual(settings.sentenceModelState, .missing)
-        config.true_whisper = true
 
-        settings.setMode(.sentences, in: &config)
+        settings.setInput(.trueWhisper, in: &config)
 
-        XCTAssertEqual(config.true_whisper_mode, .commands, "voice input stays as it was")
+        XCTAssertEqual(config.voiceInput, .voice, "voice input stays as it was")
+        XCTAssertEqual(settings.shownInput(config), .trueWhisper)
         XCTAssertEqual(settings.shownMode(config), .sentences)
         XCTAssertEqual(settings.sentenceModelState, .downloading)
-        try await waitUntil("the mode") { config.true_whisper_mode == .sentences }
-        XCTAssertTrue(config.true_whisper)
+        // Changing the choice meanwhile goes on with the same download.
+        settings.setInput(.both, in: &config)
+        XCTAssertEqual(settings.shownInput(config), .both)
+        try await waitUntil("the change") { config.voiceInput == .both }
         XCTAssertNil(install.choice)
         XCTAssertEqual(settings.sentenceModelState, .installed)
         for file in files {
@@ -149,34 +155,28 @@ final class LipReadingModelInstallTests: XCTestCase {
         XCTAssertEqual(server.requests.map(\.target), ["/encoder", "/decoder"])
     }
 
-    func testTheModeLeavesTheSwitchOffUnlessTheUserTurnsItOn() async throws {
+    /// Saved by a version from before the three choices.
+    func testAChoiceOfTheModeAloneLeavesTrueWhisperOff() async throws {
+        defaults.set("sentences", forKey: LipReadingModelInstall.choiceKey)
         let install = launch()
-        let settings = settings(install)
-        settings.setMode(.sentences, in: &config)
-        settings.setEnabled(true, in: &config)
-        XCTAssertTrue(settings.showsEnabled(config))
-        XCTAssertFalse(config.true_whisper, "it waits for the model too")
-        settings.setEnabled(false, in: &config)
-        XCTAssertFalse(settings.showsEnabled(config))
+        install.resumeIfChosen()
         try await waitUntil("the mode") { config.true_whisper_mode == .sentences }
-        XCTAssertFalse(config.true_whisper)
-
-        install.remove()
-        settings.setMode(.sentences, in: &config)
-        settings.setEnabled(true, in: &config)
-        try await waitUntil("the mode") { config.true_whisper_mode == .sentences }
-        XCTAssertTrue(config.true_whisper)
+        XCTAssertEqual(config.voiceInput, .voice)
     }
 
-    func testInstalledModelTurnsTheModeOnAtOnce() throws {
+    func testInstalledModelTurnsTheChoiceOnAtOnce() throws {
         try placeFiles()
         let settings = settings(launch())
-        settings.setMode(.sentences, in: &config)
+        settings.setInput(.trueWhisper, in: &config)
         XCTAssertEqual(config.true_whisper_mode, .sentences)
-        settings.setEnabled(true, in: &config)
         XCTAssertTrue(config.true_whisper)
+        settings.setInput(.both, in: &config)
+        XCTAssertEqual(config.voiceInput, .both)
+        settings.setInput(.trueWhisper, in: &config)
+        XCTAssertEqual(config.true_whisper_mode, .sentences)
         settings.setMode(.commands, in: &config)
         XCTAssertEqual(config.true_whisper_mode, .commands)
+        XCTAssertEqual(config.voiceInput, .trueWhisper)
         XCTAssertTrue(server.requests.isEmpty)
     }
 
@@ -184,15 +184,14 @@ final class LipReadingModelInstallTests: XCTestCase {
         server.plan = [.stallAfter(half)]
         let install = launch()
         let settings = settings(install)
-        settings.setMode(.sentences, in: &config)
-        settings.setEnabled(true, in: &config)
+        settings.setInput(.trueWhisper, in: &config)
         try await waitUntil("half a file") { RelayDownloader.fileSize(files[0].partial) == Int64(half) }
 
         settings.setMode(.commands, in: &config)
 
         XCTAssertNil(install.choice)
         XCTAssertEqual(settings.shownMode(config), .commands)
-        XCTAssertTrue(config.true_whisper, "the switch stays as it was shown")
+        XCTAssertEqual(settings.shownInput(config), .trueWhisper, "the choice stays as it was shown")
         XCTAssertEqual(settings.sentenceModelState, .partial)
         XCTAssertEqual(install.bytesOnDisk, Int64(half))
 
@@ -209,7 +208,7 @@ final class LipReadingModelInstallTests: XCTestCase {
         server.plan = [.cutAfter(half)]
         let install = launch()
         let settings = settings(install)
-        settings.setMode(.sentences, in: &config)
+        settings.setInput(.trueWhisper, in: &config)
         try await waitUntil("the failure") { hasFailed(install) }
 
         guard case .failed(let reason) = settings.sentenceModelState else { return XCTFail("not failed") }
@@ -226,20 +225,21 @@ final class LipReadingModelInstallTests: XCTestCase {
         XCTAssertEqual(server.requests.map(\.range), [nil, "bytes=\(half)-", nil])
     }
 
-    func testGoingBackToCommandsPutsAwayAFailure() async throws {
+    func testGoingBackPutsAwayAFailure() async throws {
         server.plan = [.status(404)]
         let install = launch()
         let settings = settings(install)
-        settings.setMode(.sentences, in: &config)
+        settings.setInput(.both, in: &config)
         try await waitUntil("the failure") { hasFailed(install) }
-        settings.setMode(.commands, in: &config)
+        settings.setInput(.voice, in: &config)
+        XCTAssertNil(install.choice)
         XCTAssertEqual(settings.sentenceModelState, .missing)
     }
 
     func testADownloadCutShortByQuittingResumesAtTheNextLaunch() async throws {
         server.plan = [.stallAfter(half)]
         let quit = launch()
-        quit.choose(turningOn: true)
+        quit.choose(.sentencesOn)
         try await waitUntil("half a file") { RelayDownloader.fileSize(files[0].partial) == Int64(half) }
         // Quitting ends the request without telling the install.
         quit.download.cancel()
@@ -277,7 +277,7 @@ final class LipReadingModelInstallTests: XCTestCase {
     func testVoiceInputStaysTheMicrophoneUntilTheModeMayTurnOn() async throws {
         canTurnOn = false
         let install = launch()
-        install.choose(turningOn: true)
+        install.choose(.sentencesOn)
         try await waitUntil("the files") { install.isInstalled }
         XCTAssertEqual(config, SttConfig(), "onboarding or a missing camera holds the mode back")
         XCTAssertEqual(launch().choice, .sentencesOn, "the choice is kept, also across a relaunch")
@@ -295,12 +295,12 @@ final class LipReadingModelInstallTests: XCTestCase {
         try placeFiles()
         try body.prefix(half).write(to: files[1].destination)
         let install = launch()
-        install.choose(turningOn: true)
+        install.choose(.sentencesOn)
         try await waitUntil("the mode") { config.true_whisper }
         XCTAssertEqual(server.requests.map(\.target), ["/decoder"])
 
         config = SttConfig()
-        launch().choose(turningOn: true)
+        launch().choose(.sentencesOn)
         XCTAssertTrue(config.true_whisper, "with every file in place it turns on at once")
         XCTAssertEqual(server.requests.count, 1)
     }
@@ -310,7 +310,7 @@ final class LipReadingModelInstallTests: XCTestCase {
         config.true_whisper = true
         config.true_whisper_mode = .sentences
         let install = launch()
-        install.choose(turningOn: true)
+        install.choose(.sentencesOn)
         try await waitUntil("the request") { server.requests.count == 1 }
 
         install.turnOff()
@@ -327,13 +327,13 @@ final class LipReadingModelInstallTests: XCTestCase {
         try placeFiles()
         canTurnOn = false
         let install = launch()
-        install.choose(turningOn: true)
+        install.choose(.sentencesOn)
         let asked = settings(install, camera: .notDetermined)
         XCTAssertTrue(asked.waitsForCameraPrompt)
-        XCTAssertTrue(asked.showsPermissionNote(enabled: asked.showsEnabled(config)))
+        XCTAssertTrue(asked.showsPermissionNote(enabled: asked.shownInput(config) != .voice))
         let denied = settings(install, camera: .denied)
         XCTAssertFalse(denied.waitsForCameraPrompt, "System Settings is the way back after a denial")
-        XCTAssertTrue(denied.showsPermissionNote(enabled: denied.showsEnabled(config)))
+        XCTAssertTrue(denied.showsPermissionNote(enabled: denied.shownInput(config) != .voice))
         XCTAssertFalse(settings(install).showsPermissionNote(enabled: true))
     }
 
@@ -351,7 +351,7 @@ final class LipReadingModelInstallTests: XCTestCase {
 
         install.remove()
 
-        XCTAssertEqual(config.true_whisper_mode, .commands)
+        XCTAssertEqual(config, SttConfig(), "back to the microphone")
         XCTAssertEqual(serviceStops, 1)
         XCTAssertFalse(files.contains { exists($0.destination) || exists($0.partial) })
         XCTAssertTrue(exists(other), "only the model's own files go")
@@ -362,8 +362,10 @@ final class LipReadingModelInstallTests: XCTestCase {
         launch().resumeIfChosen()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(server.requests.isEmpty)
-        settings.setMode(.sentences, in: &config)
-        try await waitUntil("the mode") { config.true_whisper_mode == .sentences }
+        settings.setInput(.both, in: &config)
+        try await waitUntil("the change") { config.voiceInput == .both }
+        install.remove()
+        XCTAssertEqual(config, SttConfig())
     }
 
     func testRemoveDeletesAStoppedDownload() async throws {
@@ -382,9 +384,9 @@ final class LipReadingModelInstallTests: XCTestCase {
         func text(_ state: TrueWhisperSentenceModelState) -> String {
             TrueWhisperSettingsModel.sentenceModelDescription(state, receivedBytes: 250_000_000, totalBytes: 1_011_401_853)
         }
-        XCTAssertEqual(text(.missing), "Choosing Sentences downloads its model, 1.01 GB.")
-        XCTAssertEqual(text(.partial), "250 MB of 1.01 GB is downloaded. Choose Sentences to finish it.")
-        XCTAssertEqual(text(.downloading), "Downloading 250 MB of 1.01 GB. Sentences turns on when it is done.")
+        XCTAssertEqual(text(.missing), "Choosing True Whisper or Both downloads its model, 1.01 GB.")
+        XCTAssertEqual(text(.partial), "250 MB of 1.01 GB is downloaded. Choose True Whisper or Both to finish it.")
+        XCTAssertEqual(text(.downloading), "Downloading 250 MB of 1.01 GB. Voice input stays as it is until it is done.")
         XCTAssertEqual(text(.failed("No space.")), "No space.")
         XCTAssertTrue(text(.installed).contains("on this Mac"))
     }

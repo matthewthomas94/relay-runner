@@ -137,15 +137,22 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         let store = TemplateStore(url: dir.appendingPathComponent("templates.json"))
         try store.save(templates)
         return TrueWhisperSettingsModel(
-            permission: permission, sentences: sentences, enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate)
+            permission: permission, voiceInput: voiceInput(permission), enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate)
     }
 
     /// No files to get; `LipReadingModelInstallTests` covers those.
-    private var sentences: LipReadingModelInstall {
-        LipReadingModelInstall(
-            environment: .init(currentConfig: { SttConfig() }, apply: { _ in }, stopService: {},
-                               defaults: UserDefaults(suiteName: "tw-model-tests")!),
-            download: VoiceModelDownload(files: []))
+    private func voiceInput(_ permission: FakeCameraPermission) -> VoiceInputSwitch {
+        let suite = "tw-model-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return VoiceInputSwitch(
+            model: LipReadingModelInstall(
+                environment: .init(currentConfig: { SttConfig() }, apply: { _ in }, stopService: {},
+                                   canTurnOn: { permission.camera == .granted }, defaults: defaults),
+                download: VoiceModelDownload(files: [])),
+            environment: .init(
+                currentConfig: { SttConfig() }, apply: { _ in }, camera: { permission.camera },
+                requestCamera: { permission.requestCameraPrompt { _ in } }, hasEnrolledWords: { false }))
     }
 
     func testReadoutNeedsTwoWordsWithThreeTakesAndRunsOffMain() async throws {
@@ -179,17 +186,22 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         XCTAssertEqual(mainFlags.values, [false])
     }
 
-    func testToggleOnWithUndeterminedCameraRequestsAccess() throws {
+    func testChoosingTheLipsWithAnUndeterminedCameraRequestsAccess() throws {
         let permission = FakeCameraPermission(.notDetermined)
         let model = try model(permission: permission)
-        model.enabledChanged(false)
+        var config = SttConfig()
+        model.setInput(.voice, in: &config)
         XCTAssertEqual(permission.requests, 0)
-        model.enabledChanged(true)
+        model.setInput(.both, in: &config)
         XCTAssertEqual(permission.requests, 1)
-        XCTAssertFalse(model.showsPermissionNote(enabled: true))
+        XCTAssertEqual(config.voiceInput, .voice, "voice input stays the microphone until the camera is allowed")
+        XCTAssertEqual(model.shownInput(config), .both)
+        XCTAssertTrue(model.waitsForCameraPrompt)
 
         permission.respond(granted: false)
+        XCTAssertFalse(model.waitsForCameraPrompt)
         XCTAssertTrue(model.showsPermissionNote(enabled: true))
+        XCTAssertEqual(model.shownInput(config), .both, "the picker keeps what the user chose")
     }
 
     func testDeniedCameraShowsNoteOnlyWhenRelevant() throws {
@@ -199,14 +211,17 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         XCTAssertTrue(model.showsPermissionNote(enabled: true))
 
         let granted = try self.model(permission: FakeCameraPermission(.granted))
-        granted.enabledChanged(true)
         XCTAssertFalse(granted.showsPermissionNote(enabled: true))
     }
 
-    func testGrantedToggleDoesNotPrompt() throws {
+    func testAGrantedCameraIsNotAskedForAgain() throws {
         let permission = FakeCameraPermission(.granted)
         let model = try model(permission: permission)
-        model.enabledChanged(true)
+        var config = SttConfig()
+        for input in [VoiceInput.trueWhisper, .both] {
+            model.setInput(input, in: &config)
+            XCTAssertEqual(config.voiceInput, input)
+        }
         XCTAssertEqual(permission.requests, 0)
     }
 
@@ -231,7 +246,7 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
             speak: { _ in }
         )
         let model = TrueWhisperSettingsModel(
-            permission: FakeCameraPermission(.granted), sentences: sentences, enrollment: enrollment, onTemplatesChanged: { changes += 1 })
+            permission: FakeCameraPermission(.granted), voiceInput: voiceInput(FakeCameraPermission(.granted)), enrollment: enrollment, onTemplatesChanged: { changes += 1 })
 
         model.record("stop")
         for _ in 0..<200 where changes == 0 { try await Task.sleep(for: .milliseconds(10)) }
@@ -241,15 +256,18 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         XCTAssertEqual(changes, 2)
     }
 
-    func testSentencesDescriptions() {
-        let description = TrueWhisperSettingsModel.toggleDescription(isReady: false, mode: .sentences)
-        XCTAssertTrue(description.contains("without making a sound"))
-        XCTAssertFalse(description.contains("enrolled"))
-    }
-
     func testDescriptions() {
-        XCTAssertTrue(TrueWhisperSettingsModel.toggleDescription(isReady: false).hasSuffix("at least two words are enrolled below."))
-        XCTAssertTrue(TrueWhisperSettingsModel.toggleDescription(isReady: true).hasSuffix("no video is stored."))
+        func text(_ input: VoiceInput, _ mode: SttConfig.TrueWhisperMode = .sentences, isReady: Bool = false, gigabytes: UInt64 = 16) -> String {
+            TrueWhisperSettingsModel.inputDescription(input, mode: mode, isReady: isReady, memory: gigabytes << 30)
+        }
+        XCTAssertTrue(text(.trueWhisper).contains("without making a sound"))
+        XCTAssertFalse(text(.trueWhisper).contains("enrolled"))
+        XCTAssertTrue(text(.trueWhisper, .commands).hasSuffix("at least two words are enrolled below."))
+        XCTAssertTrue(text(.trueWhisper, .commands, isReady: true).hasSuffix("no video is stored."))
+        XCTAssertTrue(text(.voice).contains("camera stays off"))
+        XCTAssertTrue(text(.both).hasPrefix("Speak, or mouth"))
+        XCTAssertFalse(text(.both).contains("2.5 GB"))
+        XCTAssertTrue(text(.both, gigabytes: 8).contains("2.5 GB"))
         XCTAssertTrue(TrueWhisperEnrollment.isReady(["stop": 3, "cancel": 10]))
         XCTAssertFalse(TrueWhisperEnrollment.isReady(["stop": 3, "cancel": 2, "play": 2]))
     }
@@ -296,6 +314,34 @@ final class TrueWhisperConfigTests: XCTestCase {
             XCTAssertTrue(manager.load().stt.true_whisper)
             XCTAssertEqual(manager.load().stt.true_whisper_mode, .commands)
         }
+    }
+
+    /// Saves from before the three choices, and Both.
+    func testTheThreeChoicesReadWhatIsSaved() throws {
+        let configDir = FileManager.default.temporaryDirectory.appendingPathComponent("tw-input-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: configDir) }
+        let manager = ConfigManager(configDir: configDir)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        for (text, input) in [
+            ("model = \"parakeet-tdt-v2\"", VoiceInput.voice),
+            ("true_whisper = false\ntrue_whisper_mode = \"sentences\"", .voice),
+            ("true_whisper = true\ntrue_whisper_mode = \"sentences\"", .trueWhisper),
+            ("true_whisper = true", .trueWhisper),
+            ("true_whisper = false\ntrue_whisper_mode = \"both\"", .voice),
+            ("true_whisper = true\ntrue_whisper_mode = \"both\"", .both),
+        ] {
+            try "[stt]\n\(text)\n".write(to: manager.configPath, atomically: true, encoding: .utf8)
+            let config = manager.load()
+            XCTAssertEqual(config.stt.voiceInput, input, text)
+            try manager.save(config)
+            XCTAssertEqual(manager.load().stt, config.stt, text)
+        }
+    }
+
+    func testRelayAppSetsBothOnlyWithItsModel() throws {
+        let both: [String: Any] = ["stt": ["true_whisper": true, "true_whisper_mode": "both"]]
+        XCTAssertEqual(try RelayAppSettings.applying(both, to: AppConfig(), isSentenceModelInstalled: { true }).config.stt.voiceInput, .both)
+        XCTAssertThrowsError(try RelayAppSettings.applying(both, to: AppConfig(), isSentenceModelInstalled: { false }))
     }
 
     func testRelayAppSetsTheModeOnlyWithItsModel() throws {

@@ -1,18 +1,22 @@
 import Foundation
 import Observation
 
-/// RR-659: gets the lip-reading model when the user chooses True Whisper's
-/// sentences mode, and turns the mode on once every file is in place. The
-/// choice is remembered until then, so a download the app's quit or a failure
-/// cut short goes on at the next launch. Use from the main thread.
+/// RR-659: gets the lip-reading model when the user chooses voice input that
+/// reads sentences from the lips, and turns it on once every file is in place.
+/// The choice is remembered until then, so a download the app's quit or a
+/// failure cut short goes on at the next launch. `VoiceInputSwitch` is where
+/// the user's choices are made. Use from the main thread.
 @Observable
 final class LipReadingModelInstall {
     /// What the user chose while the files were missing.
     enum Choice: String {
-        /// Sentences mode, with True Whisper left on or off as it is.
+        /// Sentences mode, with True Whisper left on or off as it is. Only
+        /// saved by versions before RR-663.
         case sentences
         /// Sentences mode, and True Whisper on.
         case sentencesOn
+        /// The microphone and sentences from the lips.
+        case both
     }
 
     struct Environment {
@@ -52,10 +56,12 @@ final class LipReadingModelInstall {
         bytesOnDisk = RelayDownloader.bytesOnDisk(download.files)
     }
 
-    /// Downloads the files and then turns on sentences mode, and True Whisper
-    /// itself when `turningOn`. Voice input stays as it is until then.
-    func choose(turningOn: Bool) {
-        choice = turningOn ? .sentencesOn : .sentences
+    var canTurnOn: Bool { environment.canTurnOn() }
+
+    /// Downloads the files and then turns the choice on. Voice input stays as
+    /// it is until then.
+    func choose(_ choice: Choice) {
+        self.choice = choice
         start()
     }
 
@@ -67,11 +73,6 @@ final class LipReadingModelInstall {
         config.true_whisper = false
         if !isInstalled { config.true_whisper_mode = .commands }
         if config != environment.currentConfig() { environment.apply(config) }
-    }
-
-    /// The user turned True Whisper off while the files download.
-    func leaveOff() {
-        if choice != nil { choice = .sentences }
     }
 
     /// Continues a download that failed.
@@ -91,16 +92,18 @@ final class LipReadingModelInstall {
         refresh()
         // A failure stays on screen until Retry or the next launch.
         if case .failed = download.state, !isInstalled { return }
-        let modeLacksFiles = environment.currentConfig().true_whisper_mode == .sentences && !isInstalled
+        let modeLacksFiles = environment.currentConfig().true_whisper_mode != .commands && !isInstalled
         if choice != nil || modeLacksFiles { start() }
     }
 
-    /// Turns sentences mode off, stops the service and deletes the files.
+    /// Goes back to the microphone when the files were in use, stops the
+    /// service and deletes them.
     func remove() {
         choice = nil
         var config = environment.currentConfig()
-        if config.true_whisper_mode == .sentences {
+        if config.true_whisper_mode != .commands {
             config.true_whisper_mode = .commands
+            config.true_whisper = false
             environment.apply(config)
         }
         environment.stopService()
@@ -124,8 +127,8 @@ final class LipReadingModelInstall {
         guard choice == .sentences || environment.canTurnOn() else { return }
         self.choice = nil
         var config = environment.currentConfig()
-        config.true_whisper_mode = .sentences
-        if choice == .sentencesOn { config.true_whisper = true }
+        config.true_whisper_mode = choice == .both ? .both : .sentences
+        if choice != .sentences { config.true_whisper = true }
         environment.apply(config)
     }
 }

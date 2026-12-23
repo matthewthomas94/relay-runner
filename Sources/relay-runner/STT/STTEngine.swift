@@ -32,6 +32,9 @@ struct STTEngineDependencies {
     /// the client of the lip-reading service.
     var makeSentenceFrameSource: () -> SentenceFrameSource = { SentenceCaptureSession() }
     var makeLipReader: () -> LipReadingClient = { LipReadingClient() }
+    /// Like `transcribe`, with the time of each word, for voice input from the
+    /// microphone and the lips at once.
+    var transcribeWords: (_ manager: AsrManager, _ audio: [Float]) async throws -> [PhraseArbiter.Word] = STTEngine.transcribeWords
     /// Start, capture and gesture-gate diagnostics. Live builds write them to
     /// the unified log; lines carry states and errors, never transcripts.
     var log: (String) -> Void = RelayUnifiedLog.sink(category: "STTEngine")
@@ -384,6 +387,9 @@ final class STTEngine: @unchecked Sendable {
     /// Non-nil when True Whisper reads whole sentences: like `trueWhisper`, but
     /// the text comes from the lip-reading service.
     @ObservationIgnored private let lipReader: LipReadingClient?
+    /// RR-663: the microphone listens too, and each phrase comes from the one
+    /// `PhraseArbiter` chooses.
+    @ObservationIgnored private let readsLipsAndListens: Bool
 
     // MARK: - Init
 
@@ -400,6 +406,7 @@ final class STTEngine: @unchecked Sendable {
         self.recordingChunkSamples = sampleRate * 25
         self.recordingKeepSamples = sampleRate
         self.lipReader = Self.makeLipReader(config: config, dependencies: dependencies)
+        self.readsLipsAndListens = lipReader != nil && config.true_whisper_mode == .both
         self.trueWhisper = Self.makeTrueWhisperClassifier(config: config, dependencies: dependencies)
         self.audioCapture = dependencies.makeCapture(
             { [weak self] samples in
@@ -445,17 +452,21 @@ final class STTEngine: @unchecked Sendable {
     /// The sentences mode never falls back to the microphone: without its model
     /// or service each capture says so instead.
     private static func makeLipReader(config: SttConfig, dependencies: STTEngineDependencies) -> LipReadingClient? {
-        guard config.true_whisper, config.true_whisper_mode == .sentences else { return nil }
+        guard config.true_whisper, config.true_whisper_mode != .commands else { return nil }
         guard config.input_mode == "caps_lock_toggle" else {
             dependencies.log("[STTEngine] True Whisper needs Caps Lock input; using the microphone.")
             return nil
         }
-        dependencies.log("[STTEngine] True Whisper active: reads sentences from the lips.")
+        dependencies.log("[STTEngine] True Whisper active: reads sentences from the lips"
+            + (config.true_whisper_mode == .both ? " and listens." : "."))
         return dependencies.makeLipReader()
     }
 
     /// True when Caps Lock captures from the camera rather than the microphone.
-    var usesTrueWhisper: Bool { trueWhisper != nil || lipReader != nil }
+    var usesTrueWhisper: Bool { readsLips && !readsLipsAndListens }
+
+    /// True when Caps Lock turns the camera on, with or without the microphone.
+    var readsLips: Bool { trueWhisper != nil || lipReader != nil }
 
     /// Stops the lip-reading service and drops a capture it is reading.
     func stopLipReading() { lipReader?.stop() }
@@ -670,7 +681,16 @@ final class STTEngine: @unchecked Sendable {
             setCaptureReady(true)
             return
         }
-        if let route = try audioCapture.start() {
+        let route: AudioInputRoute?
+        do {
+            route = try audioCapture.start()
+        } catch where readsLipsAndListens && !fieldDictationCaptureOpen {
+            // The lips can still be read; each capture says what is missing.
+            setCaptureReady(false)
+            dependencies.log("[STTEngine] Audio capture start failed, lips only: \(error)")
+            return
+        }
+        if let route {
             setCaptureReady(true)
             audioBuffer.accepting = inputMode != "caps_lock_toggle"
             dependencies.log(
@@ -1162,11 +1182,13 @@ final class STTEngine: @unchecked Sendable {
         var mediaSettleDeadline: Date?
         var lipCapture: LipCapture?
         var sentenceCapture: SentenceCapture?
+        var bothCapture: BothCapture?
         /// RR-633: the chat dictation in progress, owned by this loop.
         var dictation: TranscriptAccumulator?
         defer {
             if let lipCapture { _ = stopLipCapture(lipCapture) }
             sentenceCapture?.source.stop()
+            bothCapture?.end(stoppingService: true)
             lipReader?.stop()
         }
 
@@ -1189,6 +1211,21 @@ final class STTEngine: @unchecked Sendable {
                !captureEpochIsCurrent(capture.epoch) || !isCaptureAllowed
                 || !(capture.isFinishing || gesture.isActivationHeld) {
                 endSentenceCapture(&sentenceCapture)
+            }
+
+            if let capture = bothCapture {
+                if capture.hasLips, isRecording, !captureEpochIsCurrent(capture.epoch), let interruption = takeCaptureInterruption() {
+                    // The microphone changed or went away: read on without it.
+                    captureInterruptionLock.lock()
+                    routeCancellationNoticePending = false
+                    capture.epoch = captureInterruptionEpoch
+                    captureInterruptionLock.unlock()
+                    loseMicrophone(of: capture, reason: interruption.reasons.sorted().joined(separator: ","))
+                }
+                if !captureEpochIsCurrent(capture.epoch) || !isCaptureAllowed
+                    || !(capture.isFinishing || gesture.isActivationHeld) {
+                    endBothCapture(&bothCapture)
+                }
             }
 
             // A dictation ended from outside the loop (the session's end, a
@@ -1254,6 +1291,15 @@ final class STTEngine: @unchecked Sendable {
                     cancelSentenceCapture(&sentenceCapture)
                 } else {
                     updateSentenceCapture(&sentenceCapture)
+                }
+                continue
+            }
+
+            if bothCapture?.isFinishing == true {
+                if gesture.takeCancel() {
+                    cancelBothCapture(&bothCapture)
+                } else {
+                    try await deliverBothCapture(&bothCapture)
                 }
                 continue
             }
@@ -1340,7 +1386,8 @@ final class STTEngine: @unchecked Sendable {
                         captureOwnerRequestedSerial += 1
                         continue
                     }
-                    guard isCaptureReady() else {
+                    // Both goes on with the lips when there is no microphone.
+                    guard readsLipsAndListens || isCaptureReady() else {
                         dependencies.log("[STTEngine] Activation ignored: microphone capture not ready")
                         gesture.reset()
                         resetRecordingBuffer()
@@ -1358,6 +1405,11 @@ final class STTEngine: @unchecked Sendable {
                     writeVoiceOutput("__TTS_STOP__")
                     if let targetKey = stampRecordingVoiceTarget() {
                         writeVoiceOutput("__VOICE_TARGET__:\(targetKey)")
+                    }
+                    if readsLipsAndListens {
+                        transcribeCounter = 0
+                        startBothCapture(&bothCapture)
+                        continue
                     }
                     if lipReader != nil {
                         startSentenceCapture(&sentenceCapture)
@@ -1405,6 +1457,20 @@ final class STTEngine: @unchecked Sendable {
                     mediaSettleDeadline = nil
                     endFieldDictationCapture()
 
+                case .stopRecording(_) where readsLipsAndListens, .interrupt where readsLipsAndListens:
+                    do {
+                        try await bothCapture?.finish()
+                    } catch {
+                        try microphoneFailed(bothCapture, error)
+                        try await bothCapture?.finish()
+                    }
+                    try await deliverBothCapture(&bothCapture)
+                    continue
+
+                case .cancel where bothCapture != nil:
+                    cancelBothCapture(&bothCapture)
+                    continue
+
                 case .stopRecording(_) where lipReader != nil, .interrupt where lipReader != nil:
                     // The key was released: the camera goes off, and the loop
                     // delivers the text once the service has it.
@@ -1448,6 +1514,7 @@ final class STTEngine: @unchecked Sendable {
 
                 case .cancel, .discard:
                     endSentenceCapture(&sentenceCapture)
+                    endBothCapture(&bothCapture)
                     if let capture = lipCapture {
                         _ = stopLipCapture(capture)
                         lipCapture = nil
@@ -1522,6 +1589,14 @@ final class STTEngine: @unchecked Sendable {
 
             if sentenceCapture != nil {
                 updateSentenceCapture(&sentenceCapture)
+                continue
+            }
+
+            if let capture = bothCapture {
+                transcribeCounter += 1
+                let listens = transcribeCounter >= stepMs / pollMs
+                if listens { transcribeCounter = 0 }
+                try await updateBothCapture(&bothCapture, capture, listens: listens)
                 continue
             }
 
@@ -1794,6 +1869,179 @@ final class STTEngine: @unchecked Sendable {
         resetRecordingBuffer()
         isRecording = false
         partialTranscription = ""
+    }
+
+    // MARK: - The microphone and the lips at once (RR-663)
+
+    private func startBothCapture(_ capture: inout BothCapture?) {
+        let listens = isCaptureReady()
+        let manager = asrManager
+        let transcribe = dependencies.transcribeWords
+        let new = BothCapture(
+            source: dependencies.makeSentenceFrameSource(), reader: lipReader!, audio: audioBuffer,
+            hasMicrophone: listens && manager != nil, minimumLevel: vadThreshold, epoch: currentCaptureEpoch(),
+            transcribe: { audio in
+                guard let manager else { return [] }
+                return try await transcribe(manager, audio)
+            }
+        )
+        var lipsFailure: String?
+        do {
+            try new.startLips()
+            NSLog("[STTEngine] True Whisper camera on")
+        } catch {
+            dependencies.log("[STTEngine] True Whisper capture failed to start: \(error)")
+            lipsFailure = (error as? LipReadingClient.Failure)?.message ?? "camera unavailable"
+        }
+        guard new.hasLips || new.hasMicrophone else {
+            gesture.reset()
+            resetRecordingBuffer()
+            isRecording = false
+            partialTranscription = ""
+            writeVoiceOutput("__CONTINUITY__:capture_failed")
+            reportTrueWhisperStatus("No microphone, and True Whisper: \(lipsFailure ?? "camera unavailable")")
+            return
+        }
+        capture = new
+        if new.hasMicrophone {
+            audioBuffer.setMaxSamples(nil)
+            audioBuffer.accepting = true
+            audioBuffer.clear()
+            new.settlesAt = CACurrentMediaTime() + Double(mediaSettleMs) / 1000
+        }
+        isRecording = true
+        recordingStartedSerial += 1
+        partialTranscription = "Preparing\u{2026}"
+        writeVoiceOutput("__STATUS__:preparing...")
+        if let lipsFailure { reportTrueWhisperStatus("True Whisper: \(lipsFailure). Using the microphone") }
+        if !new.hasMicrophone { reportTrueWhisperStatus("Microphone unavailable. Reading your lips") }
+    }
+
+    /// Shows the phrases so far, each from the source that is ahead.
+    private func updateBothCapture(_ stored: inout BothCapture?, _ capture: BothCapture, listens: Bool) async throws {
+        checkLips(of: capture)
+        guard capture.hasLips || capture.hasMicrophone else {
+            // A Caps Lock left on starts nothing until pressed again.
+            gesture.reset()
+            endBothCapture(&stored)
+            return
+        }
+        if let settlesAt = capture.settlesAt {
+            guard CACurrentMediaTime() >= settlesAt else { return }
+            audioBuffer.clear()
+            capture.settlesAt = nil
+            partialTranscription = ""
+            writeVoiceOutput("__STATUS__:recording...")
+        }
+        if listens {
+            do {
+                try await capture.listen()
+            } catch {
+                try microphoneFailed(capture, error)
+            }
+            guard captureEpochIsCurrent(capture.epoch) else { return }
+        }
+        let text = PhraseArbiter.text(of: capture.phrases)
+        guard text != partialTranscription else { return }
+        partialTranscription = text
+        speechDetectedSerial += 1
+        writeVoiceOutput("__STATUS__:(refining) \(text)")
+    }
+
+    /// Sends the text once every phrase is decided.
+    private func deliverBothCapture(_ stored: inout BothCapture?) async throws {
+        guard let capture = stored, captureEpochIsCurrent(capture.epoch) else {
+            endBothCapture(&stored)
+            return
+        }
+        checkLips(of: capture)
+        // Every phrase is known a moment after the request; most are decided by then.
+        for _ in 0..<8 where capture.settled == nil { try await Task.sleep(for: .milliseconds(5)) }
+        guard let phrases = capture.settled else {
+            partialTranscription = PhraseArbiter.text(of: capture.phrases)
+            return
+        }
+        for (index, phrase) in phrases.enumerated() {
+            dependencies.log(
+                "[STTEngine] Phrase \(index + 1)/\(phrases.count) source=\(phrase.source.rawValue) "
+                    + "reason=\(phrase.reason.rawValue) " + String(format: "seconds=%.1f", phrase.end - phrase.start)
+            )
+        }
+        let text = await capture.text(of: phrases)
+        guard captureEpochIsCurrent(capture.epoch) else {
+            endBothCapture(&stored)
+            return
+        }
+        if text.isEmpty {
+            // Someone else's speech was left out, so silence would puzzle.
+            let ignored = phrases.contains { $0.reason == .mouthStill }
+            reportTrueWhisperStatus(ignored ? "Not sent: your lips did not move" : "Nothing heard or read")
+        } else if tutorialActive {
+            tutorialTranscriptSerial += 1
+            NSLog("[STTEngine] Tutorial transcript consumed locally")
+        } else if writeVoiceOutput(text) {
+            deliveredTranscriptSerial += 1
+            onTranscriptDelivered?(text, recordingVoiceTargetSessionKey)
+        }
+        endBothCapture(&stored)
+    }
+
+    /// Says once when lip reading failed; the microphone goes on.
+    private func checkLips(of capture: BothCapture) {
+        guard let failure = capture.lipsFailure else { return }
+        dependencies.log("[STTEngine] True Whisper failed during a capture: \(failure)")
+        capture.loseLips()
+        reportTrueWhisperStatus("True Whisper: \(failure)" + (capture.hasMicrophone ? ". Using the microphone" : ""))
+    }
+
+    /// Says once when the microphone failed; lip reading goes on.
+    private func loseMicrophone(of capture: BothCapture, reason: String) {
+        dependencies.log("[STTEngine] Microphone lost during a capture: \(reason)")
+        guard capture.hasMicrophone else { return }
+        capture.loseMicrophone()
+        audioBuffer.accepting = false
+        if capture.settlesAt != nil {
+            capture.settlesAt = nil
+            partialTranscription = ""
+        }
+        reportTrueWhisperStatus(capture.hasLips ? "Microphone unavailable. Reading your lips" : "Microphone unavailable")
+    }
+
+    private func microphoneFailed(_ capture: BothCapture?, _ error: Error) throws {
+        if error is CancellationError { throw error }
+        writeVoiceOutput("__CONTINUITY__:transcription_failed")
+        if let capture { loseMicrophone(of: capture, reason: "\(error)") }
+    }
+
+    /// Double-tap Control, as in a spoken recording.
+    private func cancelBothCapture(_ capture: inout BothCapture?) {
+        writeVoiceOutput("__CANCEL__")
+        NSLog("[STTEngine] Cancelled (2x Ctrl)")
+        // A Caps Lock left on starts nothing until pressed again.
+        if capture?.isFinishing == false { gesture.reset() }
+        wasCancelled = true
+        endBothCapture(&capture)
+    }
+
+    private func endBothCapture(_ capture: inout BothCapture?) {
+        guard let ended = capture else { return }
+        capture = nil
+        ended.end(stoppingService: !isCaptureAllowed)
+        resetRecordingBuffer()
+        isRecording = false
+        partialTranscription = ""
+    }
+
+    static func transcribeWords(_ manager: AsrManager, _ audio: [Float]) async throws -> [PhraseArbiter.Word] {
+        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        let result = try await manager.transcribe(audio, decoderState: &decoderState)
+        let words = buildWordTimings(from: result.tokenTimings ?? [])
+        guard !words.isEmpty else {
+            // Without times the text is one stretch of speech.
+            guard !result.text.isEmpty else { return [] }
+            return [.init(text: result.text, start: 0, end: Double(audio.count) / AudioBuffer.sampleRate)]
+        }
+        return words.map { .init(text: $0.word, start: $0.startTime, end: $0.endTime) }
     }
 
     private func reportTrueWhisperStatus(_ message: String) {

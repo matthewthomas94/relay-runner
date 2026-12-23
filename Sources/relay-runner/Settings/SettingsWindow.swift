@@ -340,7 +340,7 @@ private struct SettingsContent: View {
                 migrationState: appState.phononMigration?.state,
                 onRetryMigration: { appState.phononMigration?.retry() },
                 cameraPermission: appState.permissions,
-                lipReadingModel: appState.lipReadingModel,
+                voiceInput: appState.voiceInput,
                 onTrueWhisperTemplatesChanged: { appState.trueWhisperTemplatesChanged() }
             )
         case .textToSpeech:

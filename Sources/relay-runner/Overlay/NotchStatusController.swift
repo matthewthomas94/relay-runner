@@ -518,13 +518,15 @@ enum NotchStatusSurfaceShape {
 /// What the notch says after a session wheel switch. Only a switch that
 /// happened is ever claimed as one. `leftoversStopped` is the one-line
 /// Start Session notice that the daemon stopped leftover processes (RR-508).
-/// `trueWhisperOn` says voice input moved to the camera by itself (RR-661).
+/// `trueWhisperOn` says voice input moved to the camera by itself (RR-661),
+/// `voiceAndTrueWhisperOn` that it now uses both (RR-663).
 enum SessionSwitchNotice: Equatable {
     case switched(to: String)
     case nextRecording(to: String)
     case pending(to: String)
     case leftoversStopped(count: Int)
     case trueWhisperOn
+    case voiceAndTrueWhisperOn
 
     static let displayDuration: TimeInterval = 2
     static let leftoversDisplayDuration: TimeInterval = 4
@@ -539,7 +541,7 @@ enum SessionSwitchNotice: Equatable {
     var duration: TimeInterval {
         switch self {
         case .leftoversStopped: return Self.leftoversDisplayDuration
-        case .trueWhisperOn: return Self.trueWhisperDisplayDuration
+        case .trueWhisperOn, .voiceAndTrueWhisperOn: return Self.trueWhisperDisplayDuration
         case .switched, .nextRecording, .pending: return Self.displayDuration
         }
     }
@@ -563,6 +565,7 @@ enum SessionSwitchNotice: Equatable {
         case .leftoversStopped(let count):
             return "Stopped \(count) leftover \(count == 1 ? "process" : "processes")"
         case .trueWhisperOn: return "True Whisper is on, microphone off"
+        case .voiceAndTrueWhisperOn: return "Speak or mouth, both are on"
         }
     }
 }

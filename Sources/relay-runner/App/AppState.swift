@@ -224,17 +224,31 @@ final class AppState {
     /// One-time Parakeet v2 → Phonon 2 migration, gated by
     /// `STTModelPolicy.phononDefaultActive`.
     private(set) var phononMigration: STTPhononMigration?
-    /// RR-659: the model of True Whisper's sentences mode: its download, its
-    /// removal, and turning the mode on once it is there.
+    /// RR-663: the one place to read and change what voice input listens to.
+    @ObservationIgnored lazy var voiceInput = VoiceInputSwitch(model: lipReadingModel, environment: .init(
+        currentConfig: { [weak self] in self?.config.stt ?? SttConfig() },
+        apply: { [weak self] stt in
+            guard let self else { return }
+            var next = self.config
+            next.stt = stt
+            self.saveConfig(next)
+        },
+        camera: { [weak self] in self?.permissions.camera ?? .notDetermined },
+        requestCamera: { [weak self] in self?.permissions.requestCameraPrompt { _ in } },
+        hasEnrolledWords: { TrueWhisperEnrollment.hasEnrolledWords() }
+    ))
+
+    /// RR-659: the model that reads sentences from the lips: its download, its
+    /// removal, and turning on the voice input that waits for it.
     @ObservationIgnored lazy var lipReadingModel = LipReadingModelInstall(environment: .init(
         currentConfig: { [weak self] in self?.config.stt ?? SttConfig() },
         apply: { [weak self] stt in
             guard let self else { return }
-            let turnsOn = stt.true_whisper && !self.config.stt.true_whisper
+            let changes = stt.voiceInput != self.config.stt.voiceInput
             var next = self.config
             next.stt = stt
             self.saveConfig(next)
-            if turnsOn { self.announceTrueWhisper() }
+            if changes { self.announceVoiceInput(stt.voiceInput) }
         },
         stopService: { [weak self] in self?.sttEngine?.stopLipReading() },
         canTurnOn: { [weak self] in
@@ -263,12 +277,13 @@ final class AppState {
         lipReadingModel.resumeIfChosen()
     }
 
-    /// Voice input has moved from the microphone to the camera by itself, so
-    /// the notch says so once, when the engine has changed over.
-    private func announceTrueWhisper() {
+    /// Voice input has changed by itself, because its model or the camera is
+    /// there now. The notch says so once, when the engine has changed over.
+    private func announceVoiceInput(_ input: VoiceInput) {
+        guard input != .voice else { return }
         Task { @MainActor [weak self] in
             await self?.pendingSTTRestartTask?.value
-            self?.showNoticeAfterStartup(.trueWhisperOn)
+            self?.showNoticeAfterStartup(input == .both ? .voiceAndTrueWhisperOn : .trueWhisperOn)
         }
     }
 
@@ -398,9 +413,9 @@ final class AppState {
             trueWhisper: OnboardingTrueWhisper(
                 isOn: { [weak self] in
                     guard let self else { return false }
-                    return self.config.stt.true_whisper || self.lipReadingModel.choice == .sentencesOn
+                    return self.voiceInput.selected(in: self.config.stt) != .voice
                 },
-                use: { [weak self] in self?.lipReadingModel.choose(turningOn: true) },
+                use: { [weak self] in self?.lipReadingModel.choose(.both) },
                 leaveOff: { [weak self] in self?.lipReadingModel.turnOff() }
             ),
             // RR-565: the last probe, so resuming never blocks the main thread.
@@ -739,7 +754,7 @@ final class AppState {
         }
         // True Whisper gives way to the microphone for onboarding, and comes
         // back after it.
-        if isRunning, config.stt.true_whisper, sttEngine?.usesTrueWhisper == onboardingKeepsMicrophone {
+        if isRunning, config.stt.true_whisper, sttEngine?.readsLips == onboardingKeepsMicrophone {
             restartSTTAfterCurrentRecording()
         }
     }

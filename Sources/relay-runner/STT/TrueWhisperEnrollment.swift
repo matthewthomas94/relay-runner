@@ -69,7 +69,12 @@ final class TrueWhisperEnrollment {
     /// At least two words have enough takes for the classifier to choose between.
     var isReady: Bool { Self.isReady(counts) }
 
-    static func isReady(_ counts: [String: Int]) -> Bool {
+    /// The saved takes are enough for the four-word mode.
+    nonisolated static func hasEnrolledWords(in store: TemplateStore = TemplateStore()) -> Bool {
+        isReady(Dictionary(grouping: store.load(), by: \.label).mapValues(\.count))
+    }
+
+    nonisolated static func isReady(_ counts: [String: Int]) -> Bool {
         counts.values.filter { $0 >= enrolledTakes }.count >= 2
     }
 
