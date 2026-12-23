@@ -220,6 +220,14 @@ cp "$RUST_DIR/target/$RUST_TARGET/release/relay-speech" "$APP_DIR/Contents/MacOS
 # Orchestrator daemon: relay-orchestrator, from the same workspace (RR-500).
 # scripts/relay-orchestrator runs it under launchd.
 cp "$RUST_DIR/target/$RUST_TARGET/release/relay-orchestrator" "$APP_DIR/Contents/MacOS/relay-orchestrator"
+# Lip-reading service: relay-lipread, from the same workspace (RR-657). MLX and
+# ONNX Runtime are linked statically. MLX's shaders are the one file it needs
+# besides; they go in Resources, where the binary looks for them, because
+# codesign takes every file in Contents/MacOS for code. The build puts them
+# where MLX_RS_METAL_PATH in rust/.cargo/config.toml says. The model is not
+# bundled.
+cp "$RUST_DIR/target/$RUST_TARGET/release/relay-lipread" "$APP_DIR/Contents/MacOS/relay-lipread"
+cp "$RUST_DIR/target/mlx/mlx.metallib" "$APP_DIR/Contents/Resources/mlx.metallib"
 
 # Keep Awake power helper (RR-437). A root launchd daemon registered with
 # SMAppService from Contents/Library/LaunchDaemons; its BundleProgram points at
@@ -339,6 +347,22 @@ fi
 # agent-desktop is a downloaded release, not a SwiftPM checkout, so its
 # verified LICENSE is copied from the fetch cache.
 cp "$AGENT_DESKTOP_DIR/LICENSE" "$THIRD_PARTY_LICENSES_DIR/agent-desktop.txt"
+
+# MLX and the C++ it compiles into relay-lipread are fetched by its build, so
+# their licenses are copied from the sources that build used: the newest, when
+# an earlier build of another version is still there. PocketFFT's is only in
+# THIRD_PARTY_NOTICES.md, as it comes without a license file.
+MLX_BUILD_DIR="$(ls -td "$RUST_DIR/target/$RUST_TARGET/release/build"/mlx-sys-*/out/build | sed -n 1p)"
+MLX_C_DIR="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$MLX_BUILD_DIR/CMakeCache.txt")"
+cp "$MLX_C_DIR/LICENSE" "$THIRD_PARTY_LICENSES_DIR/mlx-c.txt"
+for MLX_SOURCE in mlx fmt json metal_cpp gguflib; do
+    MLX_LICENSE="$(find "$MLX_BUILD_DIR/_deps/$MLX_SOURCE-src" -maxdepth 1 -type f -iname 'LICENSE*' -print -quit)"
+    if [ -z "$MLX_LICENSE" ]; then
+        echo "error: no license found for $MLX_SOURCE, which relay-lipread links" >&2
+        exit 1
+    fi
+    cp "$MLX_LICENSE" "$THIRD_PARTY_LICENSES_DIR/$MLX_SOURCE.txt"
+done
 
 # Relay's Git (GPLv2, run as a separate program). The tree carries COPYING,
 # LGPL-2.1 and SOURCE.txt with the source link; the exact source tarball goes
@@ -460,6 +484,11 @@ if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --timestamp --options runtime \
         --sign "$SIGN_IDENTITY" \
         "$APP_DIR/Contents/MacOS/relay-orchestrator"
+    # relay-lipread is built here too. It needs no entitlement: Metal compiles
+    # its shaders in a system process.
+    codesign --force --timestamp --options runtime \
+        --sign "$SIGN_IDENTITY" \
+        "$APP_DIR/Contents/MacOS/relay-lipread"
     # relay-speech is built here too, and is signed the same way.
     codesign --force --timestamp --options runtime \
         --sign "$SIGN_IDENTITY" \
@@ -495,8 +524,9 @@ fi
 # would otherwise be rejected at notarisation / Gatekeeper time.
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 # The helper's launchd metadata must match the identifiers compiled into the
-# app and helper, and relay-rs must run and report this bundle's version; a
-# signed build also checks both helpers' Developer ID identities.
+# app and helper, relay-rs must run and report this bundle's version, and
+# relay-lipread must start and answer in its test mode; a signed build also
+# checks the helpers' Developer ID identities.
 python3 "$PROJECT_ROOT/services/app_signing.py" check-helper "$APP_DIR"
 if [ -n "$SIGN_IDENTITY" ]; then
     python3 "$PROJECT_ROOT/services/app_signing.py" verify "$APP_DIR"

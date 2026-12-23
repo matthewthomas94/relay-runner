@@ -4,7 +4,7 @@ The reference for Relay Runner's open-vocabulary lip reading: what the Python en
 
 Steps 7 to 9 are ported in `rust/relay-lipread` (RR-654), in FP16 on MLX. `relay-lipread decode --input <case>.safetensors [--model-dir <dir>] [--beam N]` runs them on one fixture and prints the text, tokens and times as JSON. macOS can drop MLX's compiled shaders between runs, not only after an install, so loading takes from under a second to many seconds; `Model::warm_up` pays that before the first phrase.
 
-Steps 2 to 6 are ported in the same crate as a service (RR-656): `relay-lipread serve` takes frames with their anchors and answers with text, as [`lipread-service-protocol.md`](lipread-service-protocol.md) describes. Nothing described here ships in the app yet.
+Steps 2 to 6 are ported in the same crate as a service (RR-656): `relay-lipread serve` takes frames with their anchors and answers with text, as [`lipread-service-protocol.md`](lipread-service-protocol.md) describes. The app bundle ships the binary (RR-657), without the model; nothing starts it yet.
 
 ## Pinned sources
 
