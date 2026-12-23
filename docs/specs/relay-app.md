@@ -58,7 +58,7 @@ Every user-facing control, and its headless route. "Orchestrator" means `mcp__re
 | Session wheel | Workspace, Settings, Notetaker, Terminal slots | `navigate` |
 | Session wheel | Start, Switch to an agent | `start_session`, `switch_agent` (the wheel no longer stops agents; `stop_agent` does) |
 | Session wheel | Start Notetaker / Save note, Pause / Resume, Cancel | `notetaker` |
-| Session wheel | Particles intensity, Autoplay | `set_settings` (`awareness.glow_intensity`, `tts.auto_play`) |
+| Session wheel | Voice input, Autoplay | `set_settings` (`stt.true_whisper` and `stt.true_whisper_mode`, `tts.auto_play`) |
 | Session wheel | Keep Awake | `keep_awake` |
 | Session wheel | Close Workspace | `close_workspace` |
 | Menu bar | End Session | `end_session` |

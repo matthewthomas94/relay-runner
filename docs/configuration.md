@@ -29,7 +29,7 @@ The legacy `working_directory` key can still be read for migration, but registry
 - **Talk** (Settings > Interface > Activation) — the key that talks to the active agent, saved as `[stt] activation_mode`. `hold` (the default on a new install): hold Control and Option to record and release to send; pressing another key during the hold makes it a shortcut and drops the recording. `caps_lock`: press Caps Lock to open the mic and again to send. An install that predates the setting stays on Caps Lock until changed.
 - **Dictate** — always the other key: Caps Lock when Talk holds Control and Option, and hold Control and Option when Talk is Caps Lock (or a legacy custom key). Dictated words are typed at the cursor of the focused text field in any app, through Accessibility or, if the field refuses, a paste that puts your clipboard back. They never reach an agent, need no running session, and press no Return. With no text field focused, or without Accessibility, the words are copied to the clipboard instead. Double-tap Control cancels a dictation. Changing either row flips both; nothing extra is saved.
 - **VAD sensitivity** — Low, Medium, or High voice-activity sensitivity.
-- **Voice input** (experimental; Settings > Transcription > True Whisper) — what a recording listens to. Choosing True Whisper or Both downloads the lip-reading model (1.01 GB, into `~/Library/Application Support/relay-runner/models/lipread`) when it is missing and asks for the camera when macOS has not yet; until both are there voice input stays as it was. The camera is on only during a recording. Dictation at the cursor always uses the microphone.
+- **Voice input** (experimental; Settings > Transcription > True Whisper) — what a recording listens to. Choosing True Whisper or Both downloads the lip-reading model (1.01 GB, into `~/Library/Application Support/relay-runner/models/lipread`) when it is missing and asks for the camera when macOS has not yet; until both are there voice input stays as it was. The same three choices are on the session wheel's Settings submenu (RR-662). The camera is on only during a recording. Dictation at the cursor always uses the microphone.
   - **Voice** (the default) — the microphone. The camera stays off.
   - **True Whisper** — the lips, read through the camera. The microphone and the speech model stay off. If lip reading fails, the recording ends with a message and nothing is sent.
   - **Both** (RR-663) — the microphone and the lips at once, so you can speak or mouth. Each phrase comes from one of the two, chosen by the rules in [Voice input from both](specs/voice-input-both.md). If one side fails, the recording goes on with the other and says so. Onboarding's **Use True Whisper** turns this on once its model is downloaded, onboarding is finished and the camera is allowed.
@@ -60,7 +60,7 @@ Kokoro model and voice files download during setup to `~/.local/share/kokoro/`.
 
 ## Interface (`[awareness]`)
 
-- Screen glow and particle intensity (also adjustable from the session wheel's Settings submenu)
+- Screen glow and particle intensity
 - Live transcription
 - Response preview and captions
 - On-screen session state

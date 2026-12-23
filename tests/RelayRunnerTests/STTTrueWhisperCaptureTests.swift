@@ -230,6 +230,7 @@ final class STTTrueWhisperCaptureTests: XCTestCase {
         templates += Self.templates.filter { $0.label == "cancel" }.prefix(2)
         let engine = makeEngine(templates: templates, frames: [])
         XCTAssertFalse(engine.usesTrueWhisper)
+        XCTAssertEqual(engine.voiceInput, .voice)
         try await engine.start()
         engine.setCaptureAllowed(true)
         XCTAssertEqual(backend.starts, 1, "fallback opens the microphone as today")

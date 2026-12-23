@@ -289,6 +289,7 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
     func testPreviewsShowAndSendDeliversTheFormattedFinalsOnce() async throws {
         let engine = try await makeEngine(frames: (0..<5).map { Self.frame($0) })
         XCTAssertTrue(engine.usesTrueWhisper)
+        XCTAssertEqual(engine.voiceInput, .trueWhisper)
         try await press(engine)
         XCTAssertEqual(engine.partialTranscription, "Preparing\u{2026}")
         XCTAssertTrue(sources[0].isRunning)

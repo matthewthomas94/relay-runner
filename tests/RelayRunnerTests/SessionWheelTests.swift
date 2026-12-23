@@ -7,6 +7,9 @@ final class SessionWheelTests: XCTestCase {
     private func makeController() -> SessionWheelController {
         SessionWheelController(haptics: .init(perform: { _ in }))
     }
+    private func shortestTurn(from start: CGFloat, to end: CGFloat) -> CGFloat {
+        atan2(sin(end - start), cos(end - start))
+    }
     private func session(_ id: String) -> SessionWheelSession { .init(id: id, name: id) }
     private let agents = SessionAgent.allCases
     private var bounds: CGRect { CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter)) }
@@ -171,7 +174,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(SessionWheelShortcut.noteTaker.title, "Notetaker")
         XCTAssertEqual(SessionWheelSessionSlot.title, "Agents")
         XCTAssertEqual(SessionWheelSessionSlot.symbol, .messageCircle)
-        XCTAssertEqual(SessionWheelIntensity.slot, 1)
+        XCTAssertEqual(SessionWheelShortcut.settings.rawValue, 1)
         model.refresh(sessions: [session("a")])
         XCTAssertEqual(model.slots[0]?.id, "a")
         XCTAssertTrue([1, 2, 3].allSatisfy { model.slots[$0] == nil })
@@ -617,7 +620,7 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertFalse(source[button.lowerBound..<end.lowerBound].contains("rotationEffect"), "Submenu icons are upright")
         let half = SessionWheelView.submenuIconSize / 2 + 2
         for slot in 0..<geometry.slotCount {
-            for (subdivisions, indices) in [(3, Array(0..<3)), (SessionWheelSettingsControl.subdivisionCount, [4, 5])] {
+            for (subdivisions, indices) in [(3, Array(0..<3)), (SessionWheelSettingsControl.subdivisionCount, [3, 4, 5])] {
                 for index in indices {
                     let center = geometry.position(slot: slot, radius: geometry.actionRadius,
                                                    offset: geometry.actionOffset(index, subdivisions: subdivisions))
@@ -848,7 +851,7 @@ final class SessionWheelTests: XCTestCase {
             // reading order, and its outline stays inside the band.
             XCTAssertEqual(layout.glyphs.count, text.count)
             for letter in layout.glyphs {
-                XCTAssertEqual(SessionWheelIntensity.shortestTurn(from: layout.label.rotation, to: letter.rotation),
+                XCTAssertEqual(shortestTurn(from: layout.label.rotation, to: letter.rotation),
                                geometry.sessionArcOffset(at: letter.point) - label,
                                accuracy: 0.01, "Each letter follows the arc")
                 XCTAssertEqual(hypot(letter.point.x - geometry.center.x, letter.point.y - geometry.center.y),
@@ -874,7 +877,7 @@ final class SessionWheelTests: XCTestCase {
         }
         // One orientation round the ring: neighbours differ only by the arc between them.
         for index in 1..<rotations.count {
-            XCTAssertEqual(SessionWheelIntensity.shortestTurn(from: rotations[index - 1], to: rotations[index]),
+            XCTAssertEqual(shortestTurn(from: rotations[index - 1], to: rotations[index]),
                            geometry.sessionItemArc(index).width, accuracy: 0.0001, "No turn-over before item \(index)")
         }
         // RR-615: the ring is centred on the top-right quadrant, its names
@@ -930,73 +933,16 @@ final class SessionWheelTests: XCTestCase {
         geometry.position(slot: 0, radius: radius ?? geometry.actionRadius, offset: angle - geometry.sliceAngle / 2)
     }
 
-    func testSettingsArcMapsHalfToIntensityAndClampsWithoutWraparound() {
-        let intensity = SessionWheelIntensity.self
-        let slot = SessionWheelShortcut.settings.rawValue
-        XCTAssertEqual(intensity.slot, slot)
-        XCTAssertEqual(geometry.angle(at: arcPoint(1)), 1, accuracy: 0.0001)
-        // RR-645: the slider keeps half; Remote mode and the two toggles share the rest.
-        XCTAssertEqual(SessionWheelSettingsControl.intensity.span, 3)
-        XCTAssertEqual(intensity.lowEnd, CGFloat(slot) * geometry.sliceAngle + geometry.sliceAngle / 2, accuracy: 0.0001)
-        XCTAssertGreaterThan(intensity.maxAngle, CGFloat(slot) * geometry.sliceAngle)
-        XCTAssertLessThan(intensity.minAngle, intensity.lowEnd)
-        XCTAssertGreaterThan(intensity.minAngle, intensity.lowEnd - 0.1, "The low end sits beside Remote mode")
-        XCTAssertLessThan(geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)).y,
-                          geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(2)).y,
-                          "The high end sits at the top, towards Terminal; the toggles below it")
-        XCTAssertGreaterThan(geometry.position(slot: slot, radius: geometry.actionRadius).x, geometry.center.x, "On the right")
-
-        for (angle, expected) in [(intensity.maxAngle, 1.0), (intensity.minAngle, 0.1),
-                                  (intensity.maxAngle - 0.3, 1.0), (intensity.minAngle + 0.3, 0.1),
-                                  ((intensity.maxAngle + intensity.minAngle) / 2, 0.55)] {
-            let model = SessionWheelModel()
-            XCTAssertEqual(model.adjustIntensity(to: arcPoint(angle)), expected, accuracy: 0.0001, "\(angle)")
-        }
-        var previous = 1.0
-        for step in 0...200 {
-            let angle = intensity.maxAngle + (intensity.minAngle - intensity.maxAngle) * CGFloat(step) / 200
-            let value = intensity.value(forAngle: angle)
-            XCTAssertLessThanOrEqual(value, previous)
-            XCTAssertEqual(value, intensity.quantized(value))
-            XCTAssertEqual((value * 20).rounded(), value * 20, accuracy: 0.0001, "Stays on 0.05 steps")
-            XCTAssertEqual(intensity.angle(for: value), intensity.angle(for: intensity.quantized(value)))
-            previous = value
-        }
-        for value in stride(from: 0.1, through: 1.0, by: 0.05) {
-            XCTAssertEqual(intensity.value(forAngle: intensity.angle(for: value)), intensity.quantized(value), accuracy: 0.0001)
-        }
-        XCTAssertEqual(intensity.quantized(0), 0.1)
-        XCTAssertEqual(intensity.quantized(1.4), 1.0)
-        XCTAssertEqual(intensity.quantized(0.62), 0.6)
-        XCTAssertEqual(intensity.percent(0.65), "65%")
+    private func settingsPoint(_ control: SessionWheelSettingsControl) -> CGPoint {
+        geometry.position(slot: SessionWheelShortcut.settings.rawValue, radius: geometry.actionRadius,
+                          offset: geometry.actionOffset(control.rawValue, subdivisions: 6))
     }
 
-    func testIntensityDragIsContinuousAndNeverJumpsAcrossTheEnds() {
-        let intensity = SessionWheelIntensity.self
-        let middle = (intensity.maxAngle + intensity.minAngle) / 2
-        for direction in [-1.0, 1.0] as [CGFloat] {
-            let model = SessionWheelModel()
-            var previous = model.adjustIntensity(to: arcPoint(middle))
-            XCTAssertTrue(model.isAdjustingIntensity)
-            // Circle the whole wheel past an end, including far from the arc and near the centre.
-            for step in 1...144 {
-                let radius: CGFloat = step % 3 == 0 ? 40 : step % 3 == 1 ? 330 : geometry.actionRadius
-                let value = model.adjustIntensity(to: arcPoint(middle + direction * CGFloat(step) * .pi / 72, radius: radius))
-                XCTAssertTrue(direction < 0 ? value >= previous : value <= previous, "step \(step)")
-                previous = value
-            }
-            XCTAssertEqual(previous, direction < 0 ? 1.0 : 0.1)
-            // Reversing leaves the clamped end immediately.
-            let end = direction < 0 ? intensity.maxAngle : intensity.minAngle
-            model.adjustIntensity(to: arcPoint(end))
-            let back = model.adjustIntensity(to: arcPoint(end - direction * 0.1))
-            XCTAssertNotEqual(back, previous)
-            model.endAdjustingIntensity()
-            XCTAssertFalse(model.isAdjustingIntensity)
-        }
-    }
-
-    func testSettingsSubmenuRevealsSliderAndBothTogglesAndPinsHoverWhileDragging() {
+    /// RR-662: the switch fills the slider's three cells, Voice nearest
+    /// Terminal, and the other three controls keep theirs.
+    func testSettingsSubmenuHasTheVoiceInputSwitchThenTheThreeControls() {
+        XCTAssertEqual(SessionWheelSettingsControl.allCases.map(\.voiceInput), [.voice, .trueWhisper, .both, nil, nil, nil])
+        XCTAssertEqual([SessionWheelSettingsControl.keepAwake, .autoPlay, .remoteMode].map(\.rawValue), [3, 4, 5])
         let model = SessionWheelModel()
         let slot = SessionWheelShortcut.settings.rawValue
         model.hover(at: geometry.position(slot: slot, radius: 119))
@@ -1005,46 +951,185 @@ final class SessionWheelTests: XCTestCase {
         model.hover(at: geometry.position(slot: slot, radius: geometry.wheelRadius + 4))
         XCTAssertEqual(model.submenuSlot, slot, "Hover continues across the gap")
         XCTAssertNil(model.hoveredSettingsControl)
-        for (index, control) in [(0, SessionWheelSettingsControl.intensity), (1, .intensity), (2, .intensity),
-                                 (3, .keepAwake), (4, .autoPlay), (5, .remoteMode)] {
-            model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
-                                              offset: geometry.actionOffset(index, subdivisions: 6)))
+        for control in SessionWheelSettingsControl.allCases {
+            model.hover(at: settingsPoint(control))
             XCTAssertEqual(model.hoveredSettingsControl, control)
             XCTAssertNil(model.hoveredNoteAction)
             XCTAssertNil(model.hoveredSessionItem)
         }
-        let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                       outerRadius: geometry.actionOuterRadius, subdivision: 0, span: 3, subdivisions: 6)
-        let bounds = CGRect(origin: .zero, size: CGSize(width: 528, height: 528))
-        for index in [0, 1, 2] {
-            XCTAssertTrue(shape.path(in: bounds).contains(
-                geometry.position(slot: slot, radius: geometry.actionRadius,
-                                  offset: geometry.actionOffset(index, subdivisions: 6))))
-        }
-        for boundary in [-geometry.sliceAngle / 3, -geometry.sliceAngle / 6] {
-            XCTAssertTrue(shape.path(in: bounds).contains(
-                geometry.position(slot: slot, radius: geometry.actionRadius, offset: boundary)),
-                "One continuous slider across the subdivision boundary")
-        }
-        XCTAssertFalse(shape.path(in: bounds).contains(
-            geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6))),
-            "Keep Awake has its own cell")
+        let heights = SessionWheelSettingsControl.allCases.map { settingsPoint($0).y }
+        XCTAssertEqual(heights, heights.sorted(), "Voice is at the top, towards Terminal")
+        XCTAssertGreaterThan(settingsPoint(.voice).x, geometry.center.x)
+    }
 
-        model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
-        model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius))
-        model.hover(at: geometry.position(slot: sessionSlot, radius: 119))
-        model.refresh(sessions: [session("a")])
-        XCTAssertEqual(model.submenuSlot, slot, "A drag keeps the submenu open wherever the pointer goes")
-        model.endAdjustingIntensity()
-        model.hover(at: geometry.position(slot: sessionSlot, radius: 119))
-        XCTAssertEqual(model.hoveredSession?.id, "a")
-        XCTAssertNil(model.hoveredSettingsControl)
+    /// The highlight and each name stay inside the track, and the name inside
+    /// the highlight.
+    func testVoiceInputHighlightAndNamesFitTheTrack() {
+        typealias Highlight = SessionWheelVoiceInputHighlight
+        let bounds = CGRect(origin: .zero, size: CGSize(width: 528, height: 528))
+        func points(_ path: CGPath) -> [CGPoint] {
+            var points: [CGPoint] = []
+            path.applyWithBlock { element in
+                // Only points on the outline: a curve's control points may lie outside it.
+                switch element.pointee.type {
+                case .moveToPoint, .addLineToPoint: points.append(element.pointee.points[0])
+                case .addQuadCurveToPoint: points.append(element.pointee.points[1])
+                case .addCurveToPoint: points.append(element.pointee.points[2])
+                default: break
+                }
+            }
+            return points
+        }
+        let track = Highlight.track.path(in: bounds)
+        for input in VoiceInput.allCases {
+            let highlight = Highlight(input).path(in: bounds)
+            let edge = points(highlight.cgPath)
+            XCTAssertFalse(edge.isEmpty)
+            XCTAssertTrue(edge.allSatisfy { track.contains($0) }, "\(input) highlight stays on the track")
+            XCTAssertTrue(highlight.contains(Highlight.position(of: input)))
+            let label = SessionWheelVoiceInputCell(input: input).label
+            XCTAssertEqual(label.count, input.title.filter { $0 != " " }.count, "The full name")
+            for letter in label {
+                XCTAssertTrue(points(letter.outline).allSatisfy { highlight.contains($0) }, "\(input.title) fits its highlight")
+            }
+            // Upright: the names read like the submenu's other lower-half labels.
+            XCTAssertTrue(label.allSatisfy { cos($0.rotation) >= -0.1 }, input.title)
+        }
+        // Room either side of the longest line.
+        let cell = SessionWheelVoiceInputCell.self
+        let longest = geometry.trackedLetters("Whisper", size: cell.labelSize, tracking: cell.labelTracking).width
+        XCTAssertGreaterThan(Highlight.width * geometry.actionRadius - longest, 6)
+
+        // It glides along the arc: half way it sits between two choices.
+        var gliding = Highlight(.voice)
+        gliding.animatableData = 0.5
+        let middle = geometry.position(slot: Highlight.slot, radius: geometry.actionRadius,
+                                       offset: (Highlight.offset(of: .voice) + Highlight.offset(of: .trueWhisper)) / 2)
+        XCTAssertTrue(gliding.path(in: bounds).contains(middle))
+        XCTAssertFalse(gliding.path(in: bounds).contains(Highlight.position(of: .both)))
+    }
+
+    /// What each choice shows and does in every state it can be in.
+    func testVoiceInputChoicesNameWhatAClickDoesOrWhatTheyWaitFor() {
+        typealias State = SessionWheelVoiceInput
+        func check(_ state: State, _ input: VoiceInput, _ hover: String, clicks: Bool, symbol: LucideIcon? = nil,
+                   line: UInt = #line) {
+            XCTAssertEqual(state.hoverAction(for: input), hover, line: line)
+            XCTAssertEqual(state.takesClicks(input), clicks, line: line)
+            XCTAssertEqual(state.symbol(for: input), symbol, line: line)
+            XCTAssertTrue(NotchHoverDescriptor.isValid(hover), hover, line: line)
+        }
+        let ready = State()
+        check(ready, .voice, "Voice active", clicks: false)
+        check(ready, .trueWhisper, "Use True Whisper", clicks: true)
+        check(ready, .both, "Use both", clicks: true)
+        check(State(current: .trueWhisper), .trueWhisper, "True Whisper active", clicks: false)
+        check(State(current: .both), .voice, "Use voice", clicks: true)
+
+        let recording = State(current: .voice, pending: .both)
+        check(recording, .both, "After this recording", clicks: false, symbol: .hourglass)
+        check(recording, .voice, "Keep voice", clicks: true)
+        check(recording, .trueWhisper, "Use True Whisper", clicks: true)
+
+        check(State(availability: [.both: .needsDownload]), .both, "Downloads model first", clicks: true)
+        let downloading = State(pending: .both, availability: [.both: .downloading, .trueWhisper: .downloading])
+        check(downloading, .both, "Downloading model", clicks: false, symbol: .hourglass)
+        check(downloading, .trueWhisper, "Use True Whisper", clicks: true)
+        let failed = State(pending: .both, availability: [.both: .downloadFailed("offline")])
+        check(failed, .both, "Download failed", clicks: true, symbol: .circleExclamationPoint)
+        XCTAssertEqual(failed.accessibilityHint(for: .both), "Download failed. Click to try again")
+        check(State(current: .both, availability: [.both: .downloadFailed("offline")]), .both, "Download failed", clicks: true)
+
+        check(State(availability: [.both: .needsCamera]), .both, "Asks for camera", clicks: true)
+        check(State(availability: [.both: .cameraDenied]), .both, "Camera needed", clicks: true)
+        check(State(pending: .both, availability: [.both: .cameraDenied]), .both, "Camera needed", clicks: true, symbol: .hand)
+        check(State(current: .trueWhisper, availability: [.trueWhisper: .cameraDenied]), .trueWhisper, "Camera needed", clicks: true)
+        check(State(pending: .trueWhisper, availability: [.trueWhisper: .needsWords]), .trueWhisper, "Enrol words first",
+              clicks: false, symbol: .hourglass)
+
+        let small = State(availability: [.both: .notOffered])
+        check(small, .both, "Needs more memory", clicks: false)
+        XCTAssertFalse(small.isOffered(.both))
+        XCTAssertTrue(small.isOffered(.trueWhisper))
+    }
+
+    /// A click asks for the choice and keeps the wheel open; the highlight
+    /// moves only when a refresh reports the choice in effect.
+    @MainActor
+    func testVoiceInputSwitchFollowsWhatIsInEffect() {
+        _ = NSApplication.shared
+        var pulses = 0
+        let controller = SessionWheelController(haptics: .init(perform: { _ in pulses += 1 }))
+        defer { controller.dismiss() }
+        var state = SessionWheelVoiceInput()
+        var picks: [VoiceInput] = []
+        var answer = VoiceInputSwitch.Pick.accepted
+        controller.refresh = { $0.voiceInput = state }
+        controller.voiceInputAction = { input in
+            picks.append(input)
+            if answer == .accepted { state = SessionWheelVoiceInput(pending: input) }
+            return answer
+        }
+        controller.performVoiceInput(.both)
+        XCTAssertEqual(picks, [], "A closed wheel cannot change the setting")
+        controller.toggle()
+        let settings = SessionWheelShortcut.settings.rawValue
+        controller.model.hover(at: geometry.position(slot: settings, radius: 119))
+        controller.performVoiceInput(.voice)
+        XCTAssertEqual(picks, [], "Already in effect")
+
+        controller.performVoiceInput(.both)
+        XCTAssertEqual(picks, [.both])
+        XCTAssertEqual(controller.model.voiceInput.current, .voice, "Never claims a choice that is not in effect")
+        XCTAssertEqual(controller.model.voiceInput.pending, .both)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.model.submenuSlot, settings)
+        controller.performVoiceInput(.both)
+        XCTAssertEqual(picks, [.both], "A pending choice ignores repeat clicks")
+        state = SessionWheelVoiceInput(current: .both)
+        controller.refresh?(controller.model)
+        XCTAssertEqual(controller.model.voiceInput.current, .both)
+        XCTAssertEqual(pulses, 1)
+
+        answer = .refused
+        controller.performVoiceInput(.trueWhisper)
+        XCTAssertEqual(controller.model.notice, "Voice input unavailable")
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(pulses, 1, "A refused click does not confirm with a haptic")
+        state = SessionWheelVoiceInput(availability: [.both: .notOffered])
+        controller.refresh?(controller.model)
+        controller.performVoiceInput(.both)
+        XCTAssertEqual(picks, [.both, .trueWhisper], "A dimmed choice takes no clicks")
+
+        answer = .askedForCamera
+        controller.performVoiceInput(.trueWhisper)
+        XCTAssertFalse(controller.isVisible, "The wheel would cover macOS's prompt")
+    }
+
+    /// VoiceOver gets three options in one group, and the Settings segment's
+    /// actions; Reduce Motion fades the highlight.
+    func testVoiceInputSwitchAccessibility() throws {
+        let source = try String(contentsOfFile: #filePath
+            .replacingOccurrences(of: "tests/RelayRunnerTests/SessionWheelTests.swift",
+                                  with: "Sources/relay-runner/Board/SessionWheelView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private var voiceInputSwitch"))
+        let end = try XCTUnwrap(source.range(of: "private var remoteModeButton", range: start.upperBound..<source.endIndex))
+        let view = source[start.lowerBound..<end.lowerBound]
+        for part in [".accessibilityLabel(\"Voice input\")", ".accessibilityLabel(input.title)",
+                     ".accessibilityAddTraits(isCurrent ? .isSelected : [])", "if reduceMotion {"] {
+            XCTAssertTrue(view.contains(part), part)
+        }
+        XCTAssertEqual(VoiceInput.allCases.map(SessionWheelVoiceInput.actionTitle),
+                       ["Voice input: Voice", "Voice input: True Whisper", "Voice input: Both"])
+        for removed in ["intensity", "Intensity", "SessionWheelThumb", "DragGesture"] {
+            XCTAssertFalse(source.contains(removed), "\(removed) left the wheel")
+        }
     }
 
     /// Submenu controls name themselves in the notch, so every caption is a
     /// valid one-to-three-word hover descriptor and no caption is drawn on the wheel.
     func testSubmenuControlCaptionsAreShortNotchDescriptors() throws {
-        var captions = SessionWheelSettingsControl.allCases.map(\.caption)
+        var captions: [String] = []
         for phase in [MeetingNoteCoordinatorPhase.idle, .recording, .paused] {
             captions += SessionWheelNoteAction.allCases.map { $0.caption(for: phase) }
         }
@@ -1074,8 +1159,6 @@ final class SessionWheelTests: XCTestCase {
             XCTAssertNil(text.range(of: #"\bS(ession )?[0-9]"#, options: .regularExpression), text)
         }
         XCTAssertEqual(SessionWheelNoteAction.pause.caption(for: .recording), "Pause note")
-        XCTAssertEqual(SessionWheelSettingsControl.keepAwake.caption, "Keep awake")
-        XCTAssertEqual(SessionWheelSettingsControl.remoteMode.caption, "Remote")
         for mode in [SessionWheelRemoteMode.unavailable, .off, .on] {
             XCTAssertTrue(NotchHoverDescriptor.isValid(mode.hoverAction), mode.hoverAction)
         }
@@ -1134,11 +1217,11 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(model.hoverDescriptor(at: remote), "Turn on Remote")
         model.remoteMode = .on
         XCTAssertEqual(model.hoverDescriptor(at: remote), "Turn off Remote")
-        XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
-                            offset: geometry.actionOffset(0, subdivisions: 6)), "Adjust particle intensity")
-        model.particleFieldEnabled = false
-        XCTAssertEqual(model.hoverDescriptor(at: geometry.position(slot: settings, radius: geometry.actionRadius)),
-                       "Particles turned off")
+        // RR-662: each choice of the voice input switch names itself.
+        for (index, expected) in ["Voice active", "Use True Whisper", "Use both"].enumerated() {
+            XCTAssertEqual(hint(slot: settings, radius: geometry.actionRadius,
+                                offset: geometry.actionOffset(index, subdivisions: 6)), expected)
+        }
 
         let noteTaker = SessionWheelShortcut.noteTaker.rawValue
         _ = hint(slot: noteTaker)
@@ -1173,7 +1256,7 @@ final class SessionWheelTests: XCTestCase {
         let outside = CGPoint(x: -30, y: -30)
         model.hover(at: outside)
         XCTAssertNil(model.hoverDescriptor(at: outside))
-        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake", "Adjust particle intensity",
+        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake",
                      "No phone connected", "Turn on Remote", "Turn off Remote"] {
             XCTAssertTrue(NotchHoverDescriptor.isValid(hint), hint)
         }
@@ -1183,10 +1266,11 @@ final class SessionWheelTests: XCTestCase {
         let bounds = CGRect(origin: .zero, size: CGSize(width: 528, height: 528))
         let controls = SessionWheelSettingsControl.allCases
         let settings = SessionWheelShortcut.settings.rawValue
-        let paths = controls.map {
-            SessionWheelSector(slot: settings, innerRadius: geometry.actionInnerRadius,
-                               outerRadius: geometry.actionOuterRadius, subdivision: $0.rawValue,
-                               span: $0.span, subdivisions: 6).path(in: bounds)
+        let paths = controls.map { control in
+            control.voiceInput.map { SessionWheelVoiceInputCell(input: $0).path(in: bounds) }
+                ?? SessionWheelSector(slot: settings, innerRadius: geometry.actionInnerRadius,
+                                      outerRadius: geometry.actionOuterRadius, subdivision: control.rawValue,
+                                      subdivisions: 6).path(in: bounds)
         }
         // Every point belongs to at most one control, and no hit target escapes Settings.
         for degrees in 0..<360 {
@@ -1199,134 +1283,19 @@ final class SessionWheelTests: XCTestCase {
             }
         }
         for (index, control) in controls.enumerated() {
-            let offset = control == .intensity ? -geometry.sliceAngle / 6
-                : geometry.actionOffset(control.rawValue, subdivisions: 6)
-            let point = geometry.position(slot: settings, radius: geometry.actionRadius, offset: offset)
-            XCTAssertTrue(paths[index].contains(point), "\(control) has a reachable centre")
+            XCTAssertTrue(paths[index].contains(settingsPoint(control)), "\(control) has a reachable centre")
         }
-        // The splits between the slider and the three tiles remain gaps, not accidental clicks.
+        // The switch's choices meet, without a dead strip between them.
+        for boundary in [1.0, 2.0] as [CGFloat] {
+            for side in [-0.01, 0.01] as [CGFloat] {
+                let point = arcPoint(geometry.sliceAngle * (CGFloat(settings) + (boundary + side) / 6))
+                XCTAssertEqual(paths.filter { $0.contains(point) }.count, 1)
+            }
+        }
+        // The splits between the switch and the three tiles remain gaps, not accidental clicks.
         for boundary in [3.0, 4.0, 5.0] as [CGFloat] {
             XCTAssertTrue(paths.allSatisfy { !$0.contains(arcPoint(geometry.sliceAngle * (CGFloat(settings) + boundary / 6))) })
         }
-    }
-
-    @MainActor
-    func testIntensityDragPreviewsLiveCommitsOnceAndKeepsTheWheelOpen() {
-        _ = NSApplication.shared
-        var pulses: [NSHapticFeedbackManager.FeedbackPattern] = []
-        let controller = SessionWheelController(haptics: .init(perform: { pulses.append($0) }))
-        defer { controller.dismiss() }
-        var saved = 0.6
-        var previews: [Double] = []
-        var commits: [Double] = []
-        var shortcuts: [SessionWheelShortcut] = []
-        controller.refresh = { model in
-            if !model.isAdjustingIntensity { model.particleIntensity = saved }
-        }
-        controller.previewIntensity = { previews.append($0) }
-        controller.commitIntensity = { commits.append($0); saved = $0 }
-        controller.openShortcut = { shortcuts.append($0) }
-        controller.toggle()
-        let intensity = SessionWheelIntensity.self
-        let settings = SessionWheelShortcut.settings.rawValue
-        controller.model.hover(at: geometry.position(slot: settings, radius: 119))
-        for step in 0...60 {
-            controller.adjustIntensity(to: arcPoint(intensity.minAngle + 0.2 - CGFloat(step) * 0.02))
-            controller.refresh?(controller.model)
-        }
-        XCTAssertEqual(previews.last, 1.0)
-        XCTAssertEqual(previews, previews.sorted(), "Preview follows the drag")
-        XCTAssertEqual(Set(previews).count, previews.count, "Only changed values are previewed")
-        XCTAssertTrue(commits.isEmpty, "Nothing persists mid-drag")
-        XCTAssertTrue(pulses.isEmpty, "No haptic spam while dragging")
-        controller.finishIntensity()
-        XCTAssertEqual(commits, [1.0])
-        XCTAssertEqual(pulses, [.generic])
-        XCTAssertTrue(controller.isVisible)
-        XCTAssertEqual(controller.model.submenuSlot, settings)
-
-        controller.stepIntensity(1)
-        XCTAssertEqual(commits, [1.0], "Clamped at the top")
-        controller.stepIntensity(-1)
-        XCTAssertEqual(commits, [1.0, 0.95])
-        controller.model.particleFieldEnabled = false
-        controller.adjustIntensity(to: arcPoint(intensity.minAngle))
-        controller.stepIntensity(-1)
-        XCTAssertEqual(commits, [1.0, 0.95], "Disabled with the particle field off")
-
-        controller.selectSlot(SessionWheelShortcut.settings.rawValue, fromPointer: false)
-        XCTAssertEqual(shortcuts, [.settings], "The main Settings wedge still opens Settings")
-
-        controller.model.particleFieldEnabled = true
-        controller.adjustIntensity(to: arcPoint(intensity.minAngle))
-        controller.dismiss()
-        XCTAssertEqual(commits.last, 0.1, "Dismissal mid-drag still saves")
-        XCTAssertFalse(controller.model.isAdjustingIntensity)
-        XCTAssertEqual(pulses.count, 3, "Dismissal does not pulse")
-    }
-
-    @MainActor
-    func testSliderHoverAndDragPreviewParticlesUntilReleasedOrDismissed() {
-        _ = NSApplication.shared
-        let controller = SessionWheelController(haptics: .init(perform: { _ in }))
-        defer { controller.dismiss() }
-        var previews: [Bool] = []
-        var values: [Double] = []
-        controller.previewParticles = { previews.append($0) }
-        controller.previewIntensity = { values.append($0) }
-        controller.toggle()
-        let slot = SessionWheelShortcut.settings.rawValue
-        let slider = geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(0))
-        let keepAwake = geometry.position(slot: slot, radius: geometry.actionRadius,
-                                         offset: geometry.actionOffset(3, subdivisions: 6))
-        let session = geometry.position(slot: sessionSlot, radius: 119)
-        func hover(_ point: CGPoint?) {
-            if let point { controller.model.hover(at: point) } else { controller.model.clearHover() }
-            controller.hoverFeedback(at: point, target: nil)
-        }
-        // The pointer reaches the outer arc through the Settings wedge.
-        func enterSlider() {
-            hover(geometry.position(slot: slot, radius: 119))
-            hover(slider)
-        }
-
-        hover(geometry.position(slot: slot, radius: 119))
-        XCTAssertEqual(previews, [], "Opening Settings alone does not preview")
-        hover(slider)
-        hover(slider)
-        hover(geometry.position(slot: slot, radius: geometry.actionRadius, offset: geometry.actionOffset(1)))
-        XCTAssertEqual(previews, [true], "Repeated hover ticks never restart the entrance")
-        XCTAssertTrue(values.isEmpty, "Hover previews the current intensity")
-        hover(keepAwake)
-        XCTAssertEqual(previews, [true, false])
-
-        enterSlider()
-        controller.adjustIntensity(to: slider)
-        controller.adjustIntensity(to: session)
-        XCTAssertEqual(previews, [true, false, true], "Dragging off the arc keeps the preview")
-        XCTAssertFalse(values.isEmpty, "Dragging updates the previewed intensity live")
-        controller.finishIntensity(at: session)
-        XCTAssertEqual(previews, [true, false, true, false], "Releasing off the slider ends it")
-        XCTAssertFalse(controller.model.isHoveringSettings)
-
-        enterSlider()
-        controller.adjustIntensity(to: slider)
-        controller.finishIntensity(at: slider)
-        XCTAssertEqual(previews.last, true, "Releasing on the slider keeps hovering it")
-        hover(nil)
-        XCTAssertEqual(previews.last, false)
-
-        controller.model.particleFieldEnabled = false
-        enterSlider()
-        XCTAssertEqual(previews.last, false, "No preview while the particle field is off")
-        controller.model.particleFieldEnabled = true
-        hover(slider)
-        XCTAssertEqual(previews.last, true)
-        let count = previews.count
-        controller.dismiss()
-        XCTAssertEqual(previews.count, count + 1)
-        XCTAssertEqual(previews.last, false, "Dismissal ends the preview")
-        XCTAssertFalse(controller.isPreviewingParticles)
     }
 
     @MainActor
@@ -1497,11 +1466,13 @@ final class SessionWheelTests: XCTestCase {
                       "agents-none", "agents-all", "agents-two-running",
                       "shortcuts-empty", "start-unavailable", "notes-idle", "notes-recording", "notes-paused", "notes-saving",
                       "overflow-sessions",
-                      "settings-min", "settings-max", "settings-keep-awake-off", "settings-keep-awake-on",
+                      "settings-voice", "settings-true-whisper", "settings-both", "settings-voice-both-pending",
+                      "settings-voice-both-failed", "settings-voice-both-not-offered",
+                      "settings-keep-awake-off", "settings-keep-awake-on",
                       "settings-keep-awake-off-idle", "settings-keep-awake-on-idle",
                       "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                       "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
-                      "settings-restore", "settings-particles-off", "settings-dragging",
+                      "settings-restore",
                       "settings-remote-unavailable", "settings-remote-off", "settings-remote-on",
                       "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project"]
             + geometry.sessionSlots.map({ "contour-\($0)" }) {
@@ -1537,16 +1508,22 @@ final class SessionWheelTests: XCTestCase {
                     : state == "notes-paused" ? .paused
                     : state == "notes-saving" ? .transcribing : .idle
                 model.hover(at: geometry.position(slot: SessionWheelShortcut.noteTaker.rawValue, radius: 119))
-            case "settings-min", "settings-max", "settings-keep-awake-off", "settings-keep-awake-on",
+            case "settings-voice", "settings-true-whisper", "settings-both", "settings-voice-both-pending",
+                 "settings-voice-both-failed", "settings-voice-both-not-offered",
+                 "settings-keep-awake-off", "settings-keep-awake-on",
                  "settings-keep-awake-off-idle", "settings-keep-awake-on-idle",
                  "settings-auto-play-off", "settings-auto-play-on", "settings-auto-play-on-idle",
                  "settings-keep-awake-pending", "settings-keep-awake-approval", "settings-keep-awake-failed",
-                 "settings-restore", "settings-particles-off", "settings-dragging",
+                 "settings-restore",
                  "settings-remote-unavailable", "settings-remote-off", "settings-remote-on":
                 model.reset(at: geometry.center)
                 model.notePhase = .idle
-                model.particleFieldEnabled = state != "settings-particles-off"
-                model.particleIntensity = state == "settings-min" ? 0.1 : state == "settings-max" ? 1.0 : 0.6
+                model.voiceInput = SessionWheelVoiceInput(
+                    current: state == "settings-true-whisper" ? .trueWhisper : state == "settings-both" ? .both : .voice,
+                    pending: ["settings-voice-both-pending", "settings-voice-both-failed"].contains(state) ? .both : nil,
+                    availability: state == "settings-voice-both-pending" ? [.both: .downloading]
+                        : state == "settings-voice-both-failed" ? [.both: .downloadFailed("offline")]
+                        : state == "settings-voice-both-not-offered" ? [.both: .notOffered] : [:])
                 model.autoPlay = state.hasPrefix("settings-auto-play-on")
                 model.keepAwake = state.hasPrefix("settings-keep-awake-on") ? .on(ownsSleepSetting: true)
                     : state == "settings-keep-awake-pending" ? .enabling
@@ -1561,14 +1538,8 @@ final class SessionWheelTests: XCTestCase {
                 let hoversKeepAwake = ["settings-keep-awake-off", "settings-keep-awake-on"].contains(state)
                 let hoversAutoPlay = ["settings-auto-play-off", "settings-auto-play-on"].contains(state)
                 let hoversRemote = state.hasPrefix("settings-remote-")
-                model.hover(at: geometry.position(slot: slot, radius: geometry.actionRadius,
-                                                  offset: geometry.actionOffset(hoversKeepAwake ? 4 : hoversAutoPlay ? 5
-                                                                                : hoversRemote ? 3 : 0,
-                                                                                subdivisions: 6)))
-                if state == "settings-dragging" {
-                    model.adjustIntensity(to: geometry.position(slot: slot, radius: geometry.actionRadius,
-                                                                offset: -geometry.sliceAngle / 6))
-                    model.endAdjustingIntensity()
+                if hoversKeepAwake || hoversAutoPlay || hoversRemote {
+                    model.hover(at: settingsPoint(hoversKeepAwake ? .keepAwake : hoversAutoPlay ? .autoPlay : .remoteMode))
                 }
             case "wheel-closed", "workspace-submenu", "workspace-ticket-hover", "workspace-no-project":
                 // RR-614's visual evidence: no submenu, then the Workspace submenu.

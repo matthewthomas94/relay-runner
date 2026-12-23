@@ -468,6 +468,9 @@ final class STTEngine: @unchecked Sendable {
     /// True when Caps Lock turns the camera on, with or without the microphone.
     var readsLips: Bool { trueWhisper != nil || lipReader != nil }
 
+    /// What a capture listens to.
+    var voiceInput: VoiceInput { readsLipsAndListens ? .both : readsLips ? .trueWhisper : .voice }
+
     /// Stops the lip-reading service and drops a capture it is reading.
     func stopLipReading() { lipReader?.stop() }
 

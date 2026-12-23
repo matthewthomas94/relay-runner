@@ -76,6 +76,15 @@ final class SessionSwitchNoticeTests: XCTestCase {
         )
     }
 
+    func testAWheelChoiceThatDidNotComeOnSaysWhy() {
+        for (notice, label) in [(SessionSwitchNotice.cameraNeeded(for: .trueWhisper), "True Whisper needs the camera"),
+                                (.cameraNeeded(for: .both), "Both needs the camera"),
+                                (.trueWhisperDownloadFailed, "True Whisper download failed")] {
+            XCTAssertEqual(NotchActivityLabelPlanner.labels(for: .idle, switchNotice: notice), [label])
+            XCTAssertEqual(notice.duration, SessionSwitchNotice.leftoversDisplayDuration)
+        }
+    }
+
     func testStartingUpStillWinsOverTheNotice() {
         let presentation = NotchVisualLabelAllowlist.presentation(
             for: .idle,
