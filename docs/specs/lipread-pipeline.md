@@ -29,7 +29,7 @@ eval "$REF model"      # fetch, verify, convert, install
 eval "$REF fixtures"   # run the Python engine and write the fixtures
 ```
 
-`model` fetches Speechless at its commit, downloads the checkpoint (resuming a partial download), checks its SHA-256, converts it with Speechless's `script/convert_flare.py`, which also fetches the punctuation files and checks everything against `script/flare.sha256`, then checks each file again and installs it. The model directory is `--model-dir`, else `RELAY_LIPREAD_MODEL_DIR`, else `~/Library/Application Support/relay-runner/models/lipread`:
+`model` fetches Speechless at its commit, downloads the checkpoint (resuming a partial download), checks its SHA-256, converts it with Speechless's `script/convert_flare.py`, which also fetches the punctuation files and checks everything against `script/flare.sha256`, then checks each file again and installs it. The model directory is `--model-dir`, else `RELAY_LIPREAD_MODEL_DIR`, else `~/Library/Application Support/relay-runner/models/lipread`. The app does not use this script: it downloads the converted files, pinned in `LipReadingModel` (`Sources/relay-runner/Onboarding/VoiceModelDownload.swift`), when the user chooses True Whisper's sentences mode (RR-659):
 
 | File | Bytes | SHA-256 |
 |---|---|---|

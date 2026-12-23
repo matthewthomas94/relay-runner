@@ -224,6 +224,18 @@ final class AppState {
     /// One-time Parakeet v2 → Phonon 2 migration, gated by
     /// `STTModelPolicy.phononDefaultActive`.
     private(set) var phononMigration: STTPhononMigration?
+    /// RR-659: the model of True Whisper's sentences mode: its download, its
+    /// removal, and turning the mode on once it is there.
+    @ObservationIgnored lazy var lipReadingModel = LipReadingModelInstall(environment: .init(
+        currentConfig: { [weak self] in self?.config.stt ?? SttConfig() },
+        apply: { [weak self] stt in
+            guard let self else { return }
+            var next = self.config
+            next.stt = stt
+            self.saveConfig(next)
+        },
+        stopService: { [weak self] in self?.sttEngine?.stopLipReading() }
+    ))
 
     var serviceLifecycleMessage: String?
 
@@ -1359,6 +1371,7 @@ final class AppState {
             } else {
                 self.statusText = launchPlan.statusText ?? self.statusText
             }
+            self.lipReadingModel.resumeIfChosen()
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
             if launchPlan.startsAwareness { self.startAgentOnLaunch() }

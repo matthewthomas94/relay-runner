@@ -132,14 +132,20 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
     private func model(
         permission: FakeCameraPermission = FakeCameraPermission(.granted),
         templates: [Template] = [],
-        evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) },
-        isSentenceModelInstalled: @escaping () -> Bool = { false }
+        evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) }
     ) throws -> TrueWhisperSettingsModel {
         let store = TemplateStore(url: dir.appendingPathComponent("templates.json"))
         try store.save(templates)
         return TrueWhisperSettingsModel(
-            permission: permission, enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate,
-            isSentenceModelInstalled: isSentenceModelInstalled)
+            permission: permission, sentences: sentences, enrollment: TrueWhisperEnrollment(store: store), evaluate: evaluate)
+    }
+
+    /// No files to get; `LipReadingModelInstallTests` covers those.
+    private var sentences: LipReadingModelInstall {
+        LipReadingModelInstall(
+            environment: .init(currentConfig: { SttConfig() }, apply: { _ in }, stopService: {},
+                               defaults: UserDefaults(suiteName: "tw-model-tests")!),
+            download: VoiceModelDownload(files: []))
     }
 
     func testReadoutNeedsTwoWordsWithThreeTakesAndRunsOffMain() async throws {
@@ -225,7 +231,7 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
             speak: { _ in }
         )
         let model = TrueWhisperSettingsModel(
-            permission: FakeCameraPermission(.granted), enrollment: enrollment, onTemplatesChanged: { changes += 1 })
+            permission: FakeCameraPermission(.granted), sentences: sentences, enrollment: enrollment, onTemplatesChanged: { changes += 1 })
 
         model.record("stop")
         for _ in 0..<200 where changes == 0 { try await Task.sleep(for: .milliseconds(10)) }
@@ -235,33 +241,10 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
         XCTAssertEqual(changes, 2)
     }
 
-    func testSentencesCannotBeTurnedOnWithoutItsModel() throws {
-        var installed = false
-        let model = try model(isSentenceModelInstalled: { installed })
-        model.onAppear()
-        XCTAssertFalse(model.isSentenceModelInstalled)
-        let off = SttConfig()
-        XCTAssertFalse(model.allows(enabled: false, mode: .sentences, from: off))
-        XCTAssertTrue(model.allows(enabled: true, mode: .commands, from: off))
-
-        // The model went away after the mode was chosen.
-        var sentences = off
-        sentences.true_whisper_mode = .sentences
-        XCTAssertFalse(model.allows(enabled: true, mode: .sentences, from: sentences))
-        sentences.true_whisper = true
-        XCTAssertTrue(model.allows(enabled: false, mode: .sentences, from: sentences))
-        XCTAssertTrue(model.allows(enabled: true, mode: .commands, from: sentences))
-
-        installed = true
-        XCTAssertTrue(model.allows(enabled: false, mode: .sentences, from: off))
-        XCTAssertTrue(model.isSentenceModelInstalled)
-    }
-
     func testSentencesDescriptions() {
         let description = TrueWhisperSettingsModel.toggleDescription(isReady: false, mode: .sentences)
         XCTAssertTrue(description.contains("without making a sound"))
         XCTAssertFalse(description.contains("enrolled"))
-        XCTAssertTrue(TrueWhisperSettingsModel.sentenceModelDescription(isInstalled: false).contains("missing"))
     }
 
     func testDescriptions() {
@@ -324,25 +307,6 @@ final class TrueWhisperConfigTests: XCTestCase {
         XCTAssertThrowsError(try RelayAppSettings.applying(["stt": ["true_whisper": true]], to: next, isSentenceModelInstalled: { false }))
         XCTAssertNoThrow(try RelayAppSettings.applying(["stt": ["vad_sensitivity": "low"]], to: next, isSentenceModelInstalled: { false }))
         XCTAssertThrowsError(try RelayAppSettings.applying(["stt": ["true_whisper_mode": "poems"]], to: AppConfig()))
-    }
-
-    func testInstalledModelNeedsEveryFileInFull() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tw-files-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        XCTAssertFalse(LipReadingModel.isInstalled(in: dir))
-        for file in LipReadingModel.files {
-            // Sparse, so the sizes cost no disk space.
-            let url = dir.appendingPathComponent(file.name)
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: url)
-            try handle.truncate(atOffset: UInt64(file.bytes))
-            try handle.close()
-        }
-        XCTAssertTrue(LipReadingModel.isInstalled(in: dir))
-        try Data("half".utf8).write(to: dir.appendingPathComponent("encoder.safetensors"))
-        XCTAssertFalse(LipReadingModel.isInstalled(in: dir))
-        XCTAssertEqual(LipReadingModel.directory(environment: ["RELAY_LIPREAD_MODEL_DIR": "/m"]).path, "/m")
     }
 
     func testTrueWhisperParticipatesInSettingsDraftChanges() {

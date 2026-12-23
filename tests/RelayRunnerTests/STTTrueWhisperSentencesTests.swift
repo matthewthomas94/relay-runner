@@ -496,6 +496,16 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
         XCTAssertEqual(texts, [])
     }
 
+    /// RR-659: Remove in Settings, also during a capture.
+    func testRemovingTheModelStopsTheServiceAndTheCapture() async throws {
+        let engine = try await makeEngine()
+        try await press(engine)
+        engine.stopLipReading()
+        XCTAssertFalse(services[0].isRunning)
+        try await waitUntil("the capture's end") { !engine.isRecording && !sources[0].isRunning }
+        XCTAssertEqual(texts, [])
+    }
+
     func testSwitchingToCommandsStopsTheService() async throws {
         var sentences = SttConfig()
         sentences.true_whisper = true

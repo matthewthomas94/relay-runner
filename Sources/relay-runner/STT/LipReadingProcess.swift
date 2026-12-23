@@ -17,33 +17,6 @@ protocol LipReadingTransport: AnyObject {
     func stop()
 }
 
-/// The sentence model's files, as `rust/relay-lipread/src/files.rs` checks them.
-enum LipReadingModel {
-    static let files: [(name: String, bytes: Int)] = [
-        ("encoder.safetensors", 686_293_816),
-        ("decoder.safetensors", 114_976_376),
-        ("manifest.json", 1_030),
-        ("dict.wrd.txt", 9_801),
-    ]
-
-    static func directory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
-        if let path = environment["RELAY_LIPREAD_MODEL_DIR"], !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/relay-runner/models/lipread", isDirectory: true)
-    }
-
-    /// Every file is there in full. A partial download is not installed.
-    static func isInstalled(in directory: URL = directory()) -> Bool {
-        files.allSatisfy { file in
-            let path = directory.appendingPathComponent(file.name).resolvingSymlinksInPath().path
-            let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int
-            return size == file.bytes
-        }
-    }
-}
-
 /// Client messages of docs/specs/lipread-service-protocol.md.
 enum LipReadingWire {
     static func request(_ request: [String: Any]) -> Data {
