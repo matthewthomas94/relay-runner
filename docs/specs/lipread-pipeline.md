@@ -46,6 +46,26 @@ eval "$REF fixtures"   # run the Python engine and write the fixtures
 
 The cache also holds the checkpoint, the Speechless source and the clip. Deleting the folder is safe; nothing in it is committed.
 
+## Frames from the app
+
+The app replaces step 1 below and the landmark averaging in step 2. It finds the face with Apple Vision, whose anchors are close enough to MediaPipe's that the model reads as well with either ([`ANCHORS.md`](../../spikes/lipread-runtime/ANCHORS.md)), so the Rust service needs no landmark model. For each camera frame the service should expect:
+
+| Field | Meaning |
+|---|---|
+| Capture time | seconds, strictly increasing |
+| Image | the unmirrored frame; only its grayscale is used |
+| `rightEye`, `leftEye`, `noseBase`, `mouth` | the four anchors of step 2, `x` and `y` each. `rightEye` is the subject's, on the image left |
+| `lipOpening` | distance between the middles of the inner lips (13 to 14 in step 4) |
+| `mouthWidth` | distance between the mouth corners (61 to 291) |
+| `eyeDistance` | distance between the outer eye corners (33 to 263) |
+
+- All positions and distances are pixels of the image sent, as fractional numbers, with the origin at the top left. If the image is scaled down, scale them with it.
+- The seven landmark values come from `FaceAnchors` in `Sources/TrueWhisper` and are all present or all absent. A frame without a face is still sent, without them, because phrase detection counts the time without a face.
+- `FaceAnchors` has already applied the correction to the mouth anchor. The service must not correct again.
+- The anchors are not smoothed. Smoothing (step 2), motion and phrase detection (step 4, with the same thresholds) belong to the service.
+
+How these are encoded is up to RR-656.
+
 ## From frame to text
 
 ### 1. Capture and landmarks (`live.py`, `flface.py`)
