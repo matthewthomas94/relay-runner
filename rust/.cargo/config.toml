@@ -1,0 +1,7 @@
+# Only relay-lipread needs these: its runtime, MLX, is C++ that mlx-sys builds
+# with CMake. A value already in the environment wins.
+[env]
+# Fetches the pinned CMake on first use and pins the sources MLX downloads.
+CMAKE = { value = "relay-lipread/native/cmake", relative = true }
+# Where MLX puts its shaders, mlx.metallib; the default is in ~/.mlx.
+MLX_RS_METAL_PATH = { value = "target/mlx", relative = true }

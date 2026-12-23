@@ -2,7 +2,7 @@
 
 The reference for Relay Runner's open-vocabulary lip reading: what the Python engine does from camera frame to text, with its constants, so the Rust port (RR-653 to RR-662) can be written and checked without the Python source. The runtime choice is in [`spikes/lipread-runtime/REPORT.md`](../../spikes/lipread-runtime/REPORT.md).
 
-Nothing described here ships in the app yet.
+Steps 7 to 9 are ported in `rust/relay-lipread` (RR-654), in FP16 on MLX. `relay-lipread decode --input <case>.safetensors [--model-dir <dir>] [--beam N]` runs them on one fixture and prints the text, tokens and times as JSON. macOS can drop MLX's compiled shaders between runs, not only after an install, so loading takes from under a second to many seconds; `Model::warm_up` pays that before the first phrase. Nothing described here ships in the app yet.
 
 ## Pinned sources
 
