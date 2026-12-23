@@ -67,7 +67,7 @@ struct STTSettingsTab: View {
             }
 
             TrueWhisperSettingsSection(
-                enabled: $config.true_whisper,
+                config: $config,
                 permission: cameraPermission,
                 onTemplatesChanged: onTrueWhisperTemplatesChanged
             )

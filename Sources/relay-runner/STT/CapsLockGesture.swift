@@ -299,6 +299,13 @@ final class CapsLockGesture {
         return pendingAgentCycle
     }
 
+    /// Takes a pending double-tap Control the same way, for while a sent
+    /// recording is still being read and new recordings have to wait.
+    func takeCancel() -> Bool {
+        defer { pendingCancel = false }
+        return pendingCancel
+    }
+
     /// Drops modifier shortcuts (play, cancel, Workspace, agent switch) pressed
     /// while Relay Remote held the mic, so none replays when the Mac takes it back.
     func clearPendingGestures() {

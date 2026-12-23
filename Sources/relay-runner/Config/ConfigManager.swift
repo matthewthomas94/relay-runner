@@ -70,6 +70,9 @@ final class ConfigManager {
                 config.stt.phonon_migration_previous_model = v
             }
             if let v = tomlBool(stt, "true_whisper") { config.stt.true_whisper = v }
+            if let v = tomlString(stt, "true_whisper_mode") {
+                config.stt.true_whisper_mode = SttConfig.TrueWhisperMode(rawValue: v) ?? .commands
+            }
         }
 
         // TTS
@@ -178,6 +181,7 @@ final class ConfigManager {
         lines.append("phonon_migration = \"\(c.stt.phonon_migration)\"")
         lines.append("phonon_migration_previous_model = \"\(c.stt.phonon_migration_previous_model)\"")
         lines.append("true_whisper = \(c.stt.true_whisper)")
+        lines.append("true_whisper_mode = \"\(c.stt.true_whisper_mode.rawValue)\"")
         lines.append("")
 
         lines.append("[tts]")

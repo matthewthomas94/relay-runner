@@ -701,12 +701,12 @@ mod tests {
 
     #[test]
     fn the_file_swift_writes_reads_back() {
-        let text = "[stt]\nmodel = \"phonon-2\"\ntrue_whisper = false\n\n\
+        let text = "[stt]\nmodel = \"phonon-2\"\ntrue_whisper = false\ntrue_whisper_mode = \"sentences\"\n\n\
                     [tts]\nrate = 1.3\nauto_play = true\n\n\
                     [awareness]\nglow_intensity = 0.75\n";
         assert_eq!(
             json(text),
-            r#"{"stt": {"model": "phonon-2", "true_whisper": false}, "tts": {"rate": 1.3, "auto_play": true}, "awareness": {"glow_intensity": 0.75}}"#
+            r#"{"stt": {"model": "phonon-2", "true_whisper": false, "true_whisper_mode": "sentences"}, "tts": {"rate": 1.3, "auto_play": true}, "awareness": {"glow_intensity": 0.75}}"#
         );
     }
 

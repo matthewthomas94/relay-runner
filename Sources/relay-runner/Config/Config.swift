@@ -64,9 +64,18 @@ struct SttConfig: Codable, Equatable {
     var phonon_migration: String = PhononMigration.pending
     /// Model active before the automatic migration, kept for rollback.
     var phonon_migration_previous_model: String = ""
-    /// Experimental True Whisper lip reading. Takes effect only once at least
-    /// two words are enrolled; templates live in `TemplateStore`, not here.
+    /// Experimental True Whisper lip reading. Commands take effect only once at
+    /// least two words are enrolled; templates live in `TemplateStore`, not here.
     var true_whisper: Bool = false
+    /// What True Whisper reads.
+    var true_whisper_mode: TrueWhisperMode = .commands
+
+    enum TrueWhisperMode: String, Codable {
+        /// The four enrolled words.
+        case commands
+        /// Whole sentences, through the lip-reading service and its model.
+        case sentences
+    }
 
     enum ActivationMode {
         /// Hold Control and Option to record; release to send.

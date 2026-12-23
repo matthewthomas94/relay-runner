@@ -80,7 +80,7 @@ The workspace also holds `relay-intents`, the library crate for the intent inbox
 cargo test --release --locked -p relay-lipread --test parity -- --nocapture
 ```
 
-`relay-lipread serve` is the live service (RR-656), described in [its protocol](docs/specs/lipread-service-protocol.md). `tests/contract/test_lipread_contract.py` checks the protocol against `rust/target/debug/relay-lipread` in a test mode that needs no model, and skips when that binary is not built. The `live` test compares the service with Speechless's live engine on real clips, and skips like the parity test:
+`relay-lipread serve` is the live service (RR-656), described in [its protocol](docs/specs/lipread-service-protocol.md). `tests/contract/test_lipread_contract.py` checks the protocol against `rust/target/debug/relay-lipread` in a test mode that needs no model, and skips when that binary is not built. So does `STTTrueWhisperSentencesTests.testEndToEndWithTheRealServiceInTestMode` in `swift test`, which sends frames through the app's own client; `RELAY_RUST_BIN_DIR` names another folder for both. The `live` test compares the service with Speechless's live engine on real clips, and skips like the parity test:
 
 ```bash
 cargo test --release --locked -p relay-lipread --test live -- --nocapture
