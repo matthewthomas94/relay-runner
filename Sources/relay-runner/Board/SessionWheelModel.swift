@@ -175,23 +175,111 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// Settings' outer arc, read from its far end: Remote mode, voice autoplay,
-/// Keep Awake, then the intensity slider over the other half.
+/// Settings' outer arc, clockwise from Terminal's end: the voice input switch
+/// over half of it, Keep Awake, voice autoplay, then Remote mode.
 enum SessionWheelSettingsControl: Int, CaseIterable {
-    case intensity = 0, keepAwake = 3, autoPlay = 4, remoteMode = 5
+    case voice = 0, trueWhisper = 1, both = 2, keepAwake = 3, autoPlay = 4, remoteMode = 5
 
-    static let subdivisionCount = 6
-    init(subdivision: Int) { self = Self(rawValue: subdivision) ?? .intensity }
-    var span: Int { self == .intensity ? 3 : 1 }
+    static let subdivisionCount = allCases.count
 
-    /// One or two short words that fit under Settings.
-    var caption: String {
-        switch self {
-        case .intensity: return "Particles"
-        case .remoteMode: return "Remote"
-        case .keepAwake: return "Keep awake"
-        case .autoPlay: return "Autoplay"
+    init(_ input: VoiceInput) {
+        switch input {
+        case .voice: self = .voice
+        case .trueWhisper: self = .trueWhisper
+        case .both: self = .both
         }
+    }
+
+    /// The voice input switch's choice in this cell.
+    var voiceInput: VoiceInput? { VoiceInput.allCases.first { Self($0) == self } }
+}
+
+/// RR-662: what the voice input switch shows, from `VoiceInputSwitch`.
+struct SessionWheelVoiceInput: Equatable {
+    /// What voice input is in now. The highlight sits on it.
+    var current: VoiceInput = .voice
+    /// Chosen, and not in effect yet.
+    var pending: VoiceInput?
+    private var availability: [VoiceInput: VoiceInputSwitch.Availability] = [:]
+
+    init(current: VoiceInput = .voice, pending: VoiceInput? = nil,
+         availability: [VoiceInput: VoiceInputSwitch.Availability] = [:]) {
+        self.current = current
+        self.pending = pending
+        self.availability = availability
+    }
+
+    /// `recording` is what the capture running now listens to, nil without
+    /// one: a change waits for its end.
+    init(_ input: VoiceInputSwitch, recording: VoiceInput?) {
+        availability = Dictionary(uniqueKeysWithValues: VoiceInput.allCases.map { ($0, input.availability(of: $0)) })
+        // Without enrolled words the four-word mode listens to the microphone.
+        current = recording ?? (availability[.trueWhisper] == .needsWords ? .voice : input.current)
+        pending = input.pending ?? (input.current == current ? nil : input.current)
+    }
+
+    func availability(of input: VoiceInput) -> VoiceInputSwitch.Availability { availability[input] ?? .ready }
+
+    func isOffered(_ input: VoiceInput) -> Bool { availability(of: input) != .notOffered }
+
+    /// Chosen already, and nothing a click could do would bring it on sooner.
+    func isSettling(_ input: VoiceInput) -> Bool {
+        guard input == pending else { return false }
+        switch availability(of: input) {
+        case .ready, .downloading, .needsWords: return true
+        case .needsDownload, .downloadFailed, .needsCamera, .cameraDenied, .notOffered: return false
+        }
+    }
+
+    /// Whether a click does anything: not on the choice in effect, unless it
+    /// takes back another or lacks its files or the camera.
+    func takesClicks(_ input: VoiceInput) -> Bool {
+        guard isOffered(input), !isSettling(input) else { return false }
+        guard input == current, pending == nil else { return true }
+        return ![.ready, .downloading].contains(availability(of: input))
+    }
+
+    /// Drawn in place of a pending choice's name, with Keep Awake's symbols:
+    /// waiting, waiting for the user's approval, or failed.
+    func symbol(for input: VoiceInput) -> LucideIcon? {
+        guard input == pending else { return nil }
+        switch availability(of: input) {
+        case .downloadFailed: return .circleExclamationPoint
+        case .needsCamera, .cameraDenied: return .hand
+        default: return .hourglass
+        }
+    }
+
+    /// The notch hover descriptor, three words at most: what a click does, or
+    /// what the choice waits for.
+    func hoverAction(for input: VoiceInput) -> String {
+        // Going back to the choice in effect never needs anything.
+        if input == current, let pending, pending != input { return "Keep \(Self.name(input))" }
+        switch availability(of: input) {
+        case .notOffered: return "Needs more memory"
+        case .needsWords: return "Enrol words first"
+        case .downloadFailed: return "Download failed"
+        case .downloading where input == pending || input == current: return "Downloading model"
+        case .needsDownload: return "Downloads model first"
+        case .needsCamera: return "Asks for camera"
+        case .cameraDenied: return "Camera needed"
+        case .ready, .downloading:
+            if input == pending { return "After this recording" }
+            return input == current ? "\(input.title) active" : "Use \(Self.name(input))"
+        }
+    }
+
+    /// What VoiceOver adds to the choice's name.
+    func accessibilityHint(for input: VoiceInput) -> String {
+        if case .downloadFailed = availability(of: input), takesClicks(input) { return "Download failed. Click to try again" }
+        return hoverAction(for: input)
+    }
+
+    /// The VoiceOver action on the Settings segment.
+    static func actionTitle(_ input: VoiceInput) -> String { "Voice input: \(input.title)" }
+
+    private static func name(_ input: VoiceInput) -> String {
+        input == .trueWhisper ? input.title : input.title.lowercased()
     }
 }
 
@@ -229,53 +317,8 @@ enum SessionWheelRemoteMode: Equatable {
     }
 }
 
-/// Maps the curved slider to `awareness.glow_intensity`. Angles use `SessionWheelGeometry.angle(at:)`,
-/// so they already have the wheel's rotation taken out: the slider's high end is at the slice's
-/// clockwise start and its low end meets Remote mode.
+/// The label of the particle intensity slider in Settings.
 enum SessionWheelIntensity {
-    static let range: ClosedRange<Double> = 0.1...1.0
-    static let step = 0.05
-    static let slot = SessionWheelShortcut.settings.rawValue
-    /// Keep the thumb clear of the rounded ends.
-    static let inset = (SessionWheelGeometry.segmentGap / 2 + 3) / SessionWheelGeometry.actionRadius
-    static var maxAngle: CGFloat { CGFloat(slot) * SessionWheelGeometry.sliceAngle + inset }
-    /// RR-645: the slider spans three of the six subdivisions.
-    static var lowEnd: CGFloat {
-        let control = SessionWheelSettingsControl.intensity
-        return CGFloat(slot) * SessionWheelGeometry.sliceAngle
-            + SessionWheelGeometry.sliceAngle * CGFloat(control.span) / CGFloat(SessionWheelSettingsControl.subdivisionCount)
-    }
-    static var minAngle: CGFloat { lowEnd - inset }
-
-    static func quantized(_ value: Double) -> Double {
-        let clamped = min(max(value, range.lowerBound), range.upperBound)
-        return ((clamped / step).rounded() * step * 100).rounded() / 100
-    }
-
-    static func clamped(angle: CGFloat) -> CGFloat {
-        min(max(angle, maxAngle), minAngle)
-    }
-
-    static func value(forAngle angle: CGFloat) -> Double {
-        let fraction = Double((minAngle - clamped(angle: angle)) / (minAngle - maxAngle))
-        return quantized(range.lowerBound + fraction * (range.upperBound - range.lowerBound))
-    }
-
-    static func angle(for value: Double) -> CGFloat {
-        let fraction = CGFloat((quantized(value) - range.lowerBound) / (range.upperBound - range.lowerBound))
-        return minAngle - (minAngle - maxAngle) * fraction
-    }
-
-    /// The signed difference from the slider's middle, so a point never wraps to the far end.
-    static func unwrappedAngle(at point: CGPoint) -> CGFloat {
-        let middle = (minAngle + maxAngle) / 2
-        return middle + shortestTurn(from: middle, to: SessionWheelGeometry.angle(at: point))
-    }
-
-    static func shortestTurn(from start: CGFloat, to end: CGFloat) -> CGFloat {
-        atan2(sin(end - start), cos(end - start))
-    }
-
     static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
 }
 
@@ -382,12 +425,13 @@ enum SessionWheelGeometry {
     /// A label's letters on a straight, tracked baseline in the wheel's
     /// semibold caption-size font: each one's outline (y up, from its
     /// origin), advance and origin along the baseline, the label's width,
-    /// and the cap height.
-    static func trackedLetters(_ text: String)
+    /// and the cap height. `size` replaces the font's own.
+    static func trackedLetters(_ text: String, size: CGFloat? = nil, tracking: CGFloat = agentLabelTracking)
         -> (letters: [(outline: CGPath, x: CGFloat, advance: CGFloat)], width: CGFloat, capHeight: CGFloat) {
-        let font = AppTypography.appKitFont(.status) as CTFont
+        let base = AppTypography.appKitFont(.status)
+        let font = (size.map(base.withSize) ?? base) as CTFont
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
-            .font: font, .kern: agentLabelTracking, .ligature: 0,
+            .font: font, .kern: tracking, .ligature: 0,
         ]))
         var letters: [(outline: CGPath, x: CGFloat, advance: CGFloat)] = []
         var width: CGFloat = 0
@@ -410,26 +454,21 @@ enum SessionWheelGeometry {
         return (letters, width, CTFontGetCapHeight(font))
     }
 
-    /// Where agent segment `index` draws its label, centred in the segment.
-    /// The label curves with the cell: `glyphs` sets each letter's outline on
-    /// the arc, and `label` is the label's middle.
-    static func sessionAgentLayout(_ index: Int, label: String)
-        -> (label: (point: CGPoint, rotation: CGFloat), glyphs: [Glyph], attentionDot: CGPoint) {
-        let slot = sessionSlots.first ?? 0
-        let arc = sessionItemArc(index)
-        let centre = arc.start + arc.width / 2
-        let rotation = sessionLabelRotation(offset: centre)
-        // Reading order runs clockwise, or anticlockwise where sessionLabelRotation turns labels over.
+    /// Sets `text` along the submenu arc, centred on `centre` from slot
+    /// `slot`'s centre: `glyphs` places each letter's outline, and `place`
+    /// gives the point and rotation a distance along the text from its middle.
+    static func arcLabel(_ label: String, slot: Int, centre: CGFloat, rotation: CGFloat, radius: CGFloat = actionRadius,
+                         size: CGFloat? = nil, tracking: CGFloat = agentLabelTracking)
+        -> (glyphs: [Glyph], width: CGFloat, place: (CGFloat) -> (point: CGPoint, rotation: CGFloat)) {
+        // Reading order runs clockwise, or anticlockwise where the rotation turns labels over.
         let direction: CGFloat = cos(rotation - screenAngle(slot: slot, offset: centre)) >= 0 ? 1 : -1
-        let text = trackedLetters(label)
+        let text = trackedLetters(label, size: size, tracking: tracking)
         func place(_ distance: CGFloat) -> (point: CGPoint, rotation: CGFloat) {
-            let offset = centre + direction * distance / actionRadius
-            return (position(slot: slot, radius: actionRadius, offset: offset), rotation + offset - centre)
+            let offset = centre + direction * distance / radius
+            return (position(slot: slot, radius: radius, offset: offset), rotation + offset - centre)
         }
-        let start = -text.width / 2
-        let middle = place(0)
         let glyphs = text.letters.map { letter in
-            let placement = place(start + letter.x + letter.advance / 2)
+            let placement = place(-text.width / 2 + letter.x + letter.advance / 2)
             // Centre the letter on its point, flip the font's y-up outline,
             // and drop it so the cap height straddles the arc.
             var transform = CGAffineTransform(translationX: placement.point.x, y: placement.point.y)
@@ -439,9 +478,21 @@ enum SessionWheelGeometry {
             return Glyph(outline: letter.outline.copy(using: &transform) ?? letter.outline,
                          point: placement.point, rotation: placement.rotation)
         }
+        return (glyphs, text.width, place)
+    }
+
+    /// Where agent segment `index` draws its label, centred in the segment.
+    /// The label curves with the cell: `glyphs` sets each letter's outline on
+    /// the arc, and `label` is the label's middle.
+    static func sessionAgentLayout(_ index: Int, label: String)
+        -> (label: (point: CGPoint, rotation: CGFloat), glyphs: [Glyph], attentionDot: CGPoint) {
+        let arc = sessionItemArc(index)
+        let centre = arc.start + arc.width / 2
+        let text = arcLabel(label, slot: sessionSlots.first ?? 0, centre: centre,
+                            rotation: sessionLabelRotation(offset: centre))
         // The attention dot sits just after the label's last letter.
-        let dot = place(start + text.width + agentAttentionDotGap + agentAttentionDotDiameter / 2).point
-        return (middle, glyphs, dot)
+        let dot = text.place(text.width / 2 + agentAttentionDotGap + agentAttentionDotDiameter / 2).point
+        return (text.place(0), text.glyphs, dot)
     }
 
     /// One segment's start and width, relative to the session cell's centre.
@@ -509,17 +560,13 @@ final class SessionWheelModel {
         return slots
     }
     var notePhase: MeetingNoteCoordinatorPhase = .idle
-    var particleIntensity = 0.6
-    var particleFieldEnabled = true
+    var voiceInput = SessionWheelVoiceInput()
     /// RR-614: whether the Workspace has a project a new ticket could go in.
     var canCreateTicket = true
     var keepAwake: KeepAwakeState = .off
     var remoteMode: SessionWheelRemoteMode = .unavailable
     var autoPlay = false
     var autoPlayActionTitle: String { autoPlay ? "Turn off voice autoplay" : "Turn on voice autoplay" }
-    /// A slider drag pins hover so the submenu stays open wherever the pointer travels.
-    private(set) var isAdjustingIntensity = false
-    private var intensityDragAngle: (raw: CGFloat, unwrapped: CGFloat) = (0, 0)
     /// Why no agent can start now, such as one already starting; nil when one can.
     var startUnavailableReason: String?
     var canStartSession: Bool { startUnavailableReason == nil }
@@ -580,15 +627,11 @@ final class SessionWheelModel {
     var isHoveringNoteTaker: Bool { hoveredSlot == SessionWheelShortcut.noteTaker.rawValue }
     var isHoveringSettings: Bool { hoveredSlot == SessionWheelShortcut.settings.rawValue }
     var hoveredSettingsControl: SessionWheelSettingsControl? {
-        isHoveringSettings ? hoveredControl.map(SessionWheelSettingsControl.init(subdivision:)) : nil
+        isHoveringSettings ? hoveredControl.flatMap(SessionWheelSettingsControl.init(rawValue:)) : nil
     }
     var isHoveringSession: Bool { hoveredSlot == SessionWheelGeometry.sessionSlots.first }
     var submenuSlot: Int? {
         isHoveringSession || isHoveringNoteTaker || isHoveringSettings || isHoveringWorkspace ? hoveredSlot : nil
-    }
-    /// Hovering or dragging the enabled slider previews the particle field.
-    var isPreviewingIntensity: Bool {
-        particleFieldEnabled && (isAdjustingIntensity || hoveredSettingsControl == .intensity)
     }
 
     func shortcut(at index: Int) -> SessionWheelShortcut? {
@@ -608,8 +651,9 @@ final class SessionWheelModel {
         if let action = hoveredWorkspaceAction { return action.caption }
         if let control = hoveredSettingsControl {
             switch control {
-            case .intensity:
-                return particleFieldEnabled ? "Adjust particle intensity" : "Particles turned off"
+            case .voice: return voiceInput.hoverAction(for: .voice)
+            case .trueWhisper: return voiceInput.hoverAction(for: .trueWhisper)
+            case .both: return voiceInput.hoverAction(for: .both)
             case .remoteMode: return remoteMode.hoverAction
             case .keepAwake: return keepAwake.hoverAction
             case .autoPlay: return autoPlay ? "Turn off autoplay" : "Turn on autoplay"
@@ -657,7 +701,6 @@ final class SessionWheelModel {
     }
 
     func hover(at pointer: CGPoint) {
-        guard !isAdjustingIntensity else { return }
         if !pointerActivated {
             guard hypot(pointer.x - pointerOrigin.x, pointer.y - pointerOrigin.y) >= 8 else { return }
             pointerActivated = true
@@ -682,23 +725,5 @@ final class SessionWheelModel {
             hoveredControl = min(subdivisions - 1, Int(localAngle / (geometry.sliceAngle / CGFloat(subdivisions))))
         }
         // The radial gap retains its parent, so travelling into the submenu is continuous.
-    }
-
-    /// Follows the pointer's angular travel from the previous drag point and clamps it,
-    /// so passing an end or circling the wheel never wraps to the other end.
-    @discardableResult
-    func adjustIntensity(to pointer: CGPoint) -> Double {
-        let raw = SessionWheelGeometry.angle(at: pointer)
-        let unwrapped = isAdjustingIntensity
-            ? intensityDragAngle.unwrapped + SessionWheelIntensity.shortestTurn(from: intensityDragAngle.raw, to: raw)
-            : SessionWheelIntensity.unwrappedAngle(at: pointer)
-        isAdjustingIntensity = true
-        intensityDragAngle = (raw, SessionWheelIntensity.clamped(angle: unwrapped))
-        particleIntensity = SessionWheelIntensity.value(forAngle: intensityDragAngle.unwrapped)
-        return particleIntensity
-    }
-
-    func endAdjustingIntensity() {
-        isAdjustingIntensity = false
     }
 }

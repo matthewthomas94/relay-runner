@@ -152,7 +152,7 @@ final class TrueWhisperSettingsModelTests: XCTestCase {
                 download: VoiceModelDownload(files: [])),
             environment: .init(
                 currentConfig: { SttConfig() }, apply: { _ in }, camera: { permission.camera },
-                requestCamera: { permission.requestCameraPrompt { _ in } }, hasEnrolledWords: { false }))
+                requestCamera: { permission.requestCameraPrompt(completion: $0) }, hasEnrolledWords: { false }))
     }
 
     func testReadoutNeedsTwoWordsWithThreeTakesAndRunsOffMain() async throws {

@@ -28,6 +28,8 @@ final class LipReadingModelInstall {
         /// whose tutorial teaches speaking, and without camera access, when True
         /// Whisper could hear nothing. The choice waits for `resumeIfChosen`.
         var canTurnOn: () -> Bool = { true }
+        /// RR-662: the download the user's choice waits for has failed.
+        var downloadFailed: () -> Void = {}
         var defaults: UserDefaults = .standard
     }
 
@@ -123,7 +125,11 @@ final class LipReadingModelInstall {
 
     private func finished(_ result: Result<Void, Error>) {
         refresh()
-        guard case .success = result, let choice else { return }
+        guard let choice else { return }
+        guard case .success = result else {
+            environment.downloadFailed()
+            return
+        }
         guard choice == .sentences || environment.canTurnOn() else { return }
         self.choice = nil
         var config = environment.currentConfig()

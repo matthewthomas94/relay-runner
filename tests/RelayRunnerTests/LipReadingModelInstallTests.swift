@@ -70,7 +70,7 @@ final class LipReadingModelInstallTests: XCTestCase {
             permission: FixedCamera(camera: camera),
             voiceInput: VoiceInputSwitch(model: install, environment: .init(
                 currentConfig: { self.config }, apply: { self.config = $0 }, camera: { camera },
-                requestCamera: {}, hasEnrolledWords: { false })))
+                requestCamera: { _ in }, hasEnrolledWords: { false })))
     }
 
     private func waitUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {

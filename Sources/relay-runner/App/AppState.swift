@@ -234,7 +234,7 @@ final class AppState {
             self.saveConfig(next)
         },
         camera: { [weak self] in self?.permissions.camera ?? .notDetermined },
-        requestCamera: { [weak self] in self?.permissions.requestCameraPrompt { _ in } },
+        requestCamera: { [weak self] answer in self?.permissions.requestCameraPrompt(completion: answer) },
         hasEnrolledWords: { TrueWhisperEnrollment.hasEnrolledWords() }
     ))
 
@@ -254,6 +254,11 @@ final class AppState {
         canTurnOn: { [weak self] in
             guard let self else { return false }
             return !self.onboardingKeepsMicrophone && self.permissions.camera == .granted
+        },
+        downloadFailed: { [weak self] in
+            // Onboarding lists the failure in its setup step.
+            guard let self, !self.onboardingKeepsMicrophone else { return }
+            self.showNoticeAfterStartup(.trueWhisperDownloadFailed)
         }
     ))
 
@@ -1335,19 +1340,12 @@ final class AppState {
             case .addProject: self.addExistingProject()
             }
         }
-        sessionWheel.previewIntensity = { [weak self] value in
-            guard let self else { return }
-            var awareness = self.config.awareness
-            awareness.glow_intensity = value
-            self.overlayController?.updateConfig(awareness)
+        sessionWheel.voiceInputAction = { [weak self] input in
+            guard let self else { return .refused }
+            return self.voiceInput.pick(input) { [weak self] in
+                self?.showNoticeAfterStartup(.cameraNeeded(for: input))
+            }
         }
-        sessionWheel.commitIntensity = { [weak self] value in
-            guard let self, self.config.awareness.glow_intensity != value else { return }
-            var next = self.config
-            next.awareness.glow_intensity = value
-            self.saveConfig(next)
-        }
-        sessionWheel.previewParticles = { [weak self] in self?.overlayController?.setParticlePreview($0) }
         sessionWheel.keepAwakeAction = { [weak self] in self?.keepAwake.toggle() ?? false }
         sessionWheel.remoteModeAction = { [weak self] enabled in
             guard let self, let target = self.remoteModeTarget else { return false }
@@ -3952,9 +3950,10 @@ final class AppState {
         model.keepAwake = keepAwake.state
         model.remoteMode = remoteModeTarget.map { $0.isOn ? .on : .off } ?? .unavailable
         model.autoPlay = config.tts.auto_play
-        model.particleFieldEnabled = config.awareness.screen_glow
+        // RR-662: a change waits for the capture running now.
+        model.voiceInput = SessionWheelVoiceInput(
+            voiceInput, recording: sttEngine.flatMap { $0.isRecording ? $0.voiceInput : nil })
         model.canCreateTicket = programBoardOverlay.canCreateTicket
-        if !model.isAdjustingIntensity { model.particleIntensity = config.awareness.glow_intensity }
         if pendingSessionLaunchID != nil {
             model.startUnavailableReason = "Agent starting"
         } else if meetingNoteSnapshot.phase.ownsForeground {

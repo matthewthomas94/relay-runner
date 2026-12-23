@@ -103,15 +103,6 @@ final class OverlayController {
         pill.setStackDepth(depth)
     }
 
-    /// The wheel's intensity slider previews the message-playback particles while no
-    /// state shows its own. It never touches the StateMachine, pill, or media.
-    private var previewsParticles = false
-    static let particlePreviewTheme = OverlayState.speaking.particleTheme
-
-    func setParticlePreview(_ active: Bool) {
-        previewsParticles = active
-    }
-
     /// Hold Control and Option to talk, rather than the Caps Lock toggle.
     /// Only changes the key the pill's hints name.
     var holdsToTalk = false
@@ -419,8 +410,7 @@ final class OverlayController {
             pill.dismissFrontCard()
         }
         let holdsReplyQueue = replyQueueHoldUntil != nil
-        let stateTheme = (holdsReplyQueue ? replyQueueHoldTheme : state.particleTheme)
-            ?? (previewsParticles ? Self.particlePreviewTheme : nil)
+        let stateTheme = holdsReplyQueue ? replyQueueHoldTheme : state.particleTheme
 
         // Particle field
         let particleTheme = voiceMotion.update(

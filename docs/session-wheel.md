@@ -45,23 +45,32 @@ registered project.
   other unavailable controls. These controls reuse the
   app's recorder and its existing session restrictions without another capture
   or provider process. The wheel remains open throughout.
-- Hover Settings to reveal one continuous curved **Particle intensity** slider
-  across the upper two thirds of its outer arc, nearest Terminal, and **Keep Awake**
-  and **Autoplay** in the lower third. Click or drag anywhere along the slider: the thumb follows the
-  pointer's travel around the wheel and stops at 10% and 100% instead of wrapping.
-  Hovering the slider animates in the message-playback particle field at the current
-  intensity, even when the overlay is idle, as a preview. It stays up while dragging,
-  including when the pointer drifts off the arc, and follows the value live. Leaving
-  the slider, releasing a drag elsewhere, or dismissing the wheel animates it away and
-  restores the real overlay. The preview only changes the particles: it shows no reply
-  pill, plays nothing, pauses no media, and never covers a real recording or playback
-  field, which keeps its own theme. It respects Reduce Motion and the Particle field
-  setting. The final value is saved to
-  `awareness.glow_intensity` (0.1–1.0 in 0.05 steps) when the drag ends, so
-  **Settings → Interface → Intensity** shows the same value at once, even while
-  Settings is open. A drag keeps the
-  submenu open wherever the pointer goes. The slider is disabled while the particle
-  field is off. VoiceOver exposes it as an adjustable control with a percentage.
+- Hover Settings to reveal, from the end nearest Terminal, the **voice input switch**
+  over the first half of its outer arc, then **Keep Awake**, **Autoplay** and
+  **Remote mode**. Particle intensity is changed only in
+  **Settings → Interface → Particle Field**.
+- The **voice input switch** (RR-662) chooses what a recording listens to: **Voice**,
+  **True Whisper** or **Both**. It is
+  one track with a highlight on the choice in effect, which glides to the next, or
+  fades under Reduce Motion. It changes the same saved setting as
+  **Settings → Transcription → True Whisper → Voice input**, through
+  `VoiceInputSwitch`, so the two always agree. The highlight never moves to a choice
+  before voice input is in it. Until then the choice shows a symbol in place of its
+  name, as Keep Awake does, and the notch says what it waits for:
+  - An hourglass while the lip-reading model downloads (*Downloading model*), or until
+    the recording running now ends (*After this recording*). Voice input stays as it
+    was. Picking another choice drops the change.
+  - A warning icon when the download failed. The notch says so when it happens and on
+    hover; a click tries again.
+  - A raised hand when a choice made in Settings waits for the camera.
+
+  When macOS has not asked for the camera, a click closes the wheel, which would cover
+  the prompt, and macOS asks; the choice changes once it is allowed. When the camera is
+  denied nothing changes and the notch says the camera is needed. A choice this Mac
+  cannot hold is dimmed (*Needs more memory*). None is today: Both is offered on every
+  Mac, see [Voice input from both](specs/voice-input-both.md). VoiceOver reads the
+  switch as three options with the one in effect selected, and the Settings segment has
+  an action for each of the others.
 - **Keep Awake** keeps the Mac awake, including idle periods and with the lid
   closed, until it is switched off or Relay Runner quits. While it is on and the lid
   is closed, the built-in display is dimmed to zero. It is the same control as
@@ -275,8 +284,8 @@ env -u SDKROOT swift test --filter 'FourFingerTapGestureTests|SessionWheelTests|
 ```
 
 Run `KeepAwakeControllerTests|KeepAwakePowerHelperTests|ConfigManagerTests|GeneralConfigTests`
-for Keep Awake and intensity persistence, and `OverlayPresentationMotionTests` for the
-slider's particle preview. Keep Awake tests use an in-memory pmset, helper
+for Keep Awake, and `VoiceInputSwitchTests|LipReadingModelInstallTests|TrueWhisperSettingsTests`
+for the voice input switch. Keep Awake tests use an in-memory pmset, helper
 registration, lid, and display. The helper tests run its real XPC service on an
 in-process anonymous listener. They cover peer rejection, connection limits, leases
 released on disconnect, bounded replies, and approval reuse, denial and revocation.
@@ -297,8 +306,8 @@ and dismiss across displays, reject swipes and pinches, navigate to every outer
 control, start each agent from its plus with and without a session running, switch
 agents, stop them from their X and start them again to check each resumes its own conversation
 with each provider, and repeat after
-sleep or reconnecting a trackpad. Drag the intensity slider past
-both ends while watching the particle field, then reopen Settings.
+sleep or reconnecting a trackpad. Pick each voice
+input choice, also during a recording, and check that Settings shows the same one.
 Keep Awake requires its own manual checks on the installed app. Automated tests and
 rendered fixtures cover the controller, helper, and dimmer with fakes. They do not
 establish the macOS approval, privileged, closed-lid, brightness, or audible outcomes.

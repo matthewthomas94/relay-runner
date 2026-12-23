@@ -314,6 +314,7 @@ final class STTBothCaptureTests: XCTestCase {
         XCTAssertFalse(log.lines.contains { $0.lowercased().contains("door") }, "the log never has the text")
         XCTAssertFalse(engine.usesTrueWhisper)
         XCTAssertTrue(engine.readsLips)
+        XCTAssertEqual(engine.voiceInput, .both)
     }
 
     func testMouthingWithoutASoundComesFromTheLipsFormatted() async throws {

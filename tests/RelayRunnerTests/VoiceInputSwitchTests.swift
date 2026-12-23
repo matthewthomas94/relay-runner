@@ -9,6 +9,10 @@ final class VoiceInputSwitchTests: XCTestCase {
     private var camera = PermissionStatus.granted
     private var cameraRequests = 0
     private var hasEnrolledWords = false
+    private var offersBoth = true
+    private var cameraAnswers: [(Bool) -> Void] = []
+    private var cameraNotices = 0
+    private var downloadFailures = 0
     private var defaults: UserDefaults!
     private var suite: String!
     private var folder: URL!
@@ -34,12 +38,16 @@ final class VoiceInputSwitchTests: XCTestCase {
         policy.maxFailuresWithoutProgress = 1
         let model = LipReadingModelInstall(
             environment: .init(currentConfig: { self.config }, apply: apply, stopService: {},
-                               canTurnOn: { self.camera == .granted }, defaults: defaults),
+                               canTurnOn: { self.camera == .granted },
+                               downloadFailed: { self.downloadFailures += 1 }, defaults: defaults),
             download: VoiceModelDownload(files: installed ? [] : [missing],
                                          downloader: RelayDownloader(policy: policy, availableCapacity: { _ in nil }, sleep: { _ in })))
         return VoiceInputSwitch(model: model, environment: .init(
             currentConfig: { self.config }, apply: apply, camera: { self.camera },
-            requestCamera: { self.cameraRequests += 1 }, hasEnrolledWords: { self.hasEnrolledWords }))
+            requestCamera: {
+                self.cameraRequests += 1
+                self.cameraAnswers.append($0)
+            }, hasEnrolledWords: { self.hasEnrolledWords }, offersBoth: { self.offersBoth }))
     }
 
     func testEachChoiceIsSavedOnceAndReadsBack() {
@@ -113,6 +121,167 @@ final class VoiceInputSwitchTests: XCTestCase {
         let sentences = makeSwitch()
         sentences.choose(.trueWhisper)
         XCTAssertEqual(config.true_whisper_mode, .sentences)
+    }
+
+    // MARK: RR-662, the session wheel
+
+    private func pick(_ choice: VoiceInput, on input: VoiceInputSwitch) -> VoiceInputSwitch.Pick {
+        input.pick(choice) { self.cameraNotices += 1 }
+    }
+
+    private func answerCamera(_ status: PermissionStatus) {
+        camera = status
+        cameraAnswers.removeFirst()(status == .granted)
+    }
+
+    private func wheel(_ input: VoiceInputSwitch, recording: VoiceInput? = nil) -> SessionWheelVoiceInput {
+        SessionWheelVoiceInput(input, recording: recording)
+    }
+
+    func testAWheelClickChangesTheSettingAndSettingsChangesTheWheel() {
+        let input = makeSwitch()
+        for choice in [VoiceInput.trueWhisper, .both, .voice] {
+            XCTAssertEqual(pick(choice, on: input), .accepted)
+            XCTAssertEqual(config.voiceInput, choice)
+            XCTAssertEqual(input.selected(in: config), choice, "what Settings shows")
+            XCTAssertEqual(wheel(input).current, choice)
+            XCTAssertNil(wheel(input).pending)
+        }
+        XCTAssertEqual(saves, 3)
+        input.choose(.both, in: &config)
+        XCTAssertEqual(wheel(input).current, .both)
+        // A relaunch reads the saved setting.
+        XCTAssertEqual(wheel(makeSwitch()).current, .both)
+    }
+
+    func testAClickDuringACaptureWaitsForItsEnd() {
+        let input = makeSwitch()
+        XCTAssertEqual(pick(.both, on: input), .accepted)
+        let during = wheel(input, recording: .voice)
+        XCTAssertEqual(during.current, .voice, "the capture still listens to the microphone")
+        XCTAssertEqual(during.pending, .both)
+        XCTAssertEqual(during.hoverAction(for: .both), "After this recording")
+        XCTAssertEqual(wheel(input).current, .both, "the capture has ended")
+        XCTAssertNil(wheel(input).pending)
+
+        // Back again before it ends: nothing is left to change.
+        XCTAssertEqual(pick(.voice, on: input), .accepted)
+        XCTAssertEqual(wheel(input, recording: .voice), SessionWheelVoiceInput(input, recording: nil))
+    }
+
+    func testAWheelClickWithoutTheModelDownloadsAndAnotherTriesAgain() async throws {
+        let input = makeSwitch(installed: false)
+        XCTAssertEqual(pick(.both, on: input), .accepted)
+        XCTAssertEqual(wheel(input).current, .voice)
+        XCTAssertEqual(wheel(input).pending, .both)
+        XCTAssertEqual(wheel(input).availability(of: .both), .downloading)
+        try await waitForFailure(of: input)
+        XCTAssertEqual(downloadFailures, 1, "the notch says so once")
+        XCTAssertEqual(wheel(input).symbol(for: .both), .circleExclamationPoint)
+        XCTAssertEqual(pick(.both, on: input), .accepted)
+        XCTAssertEqual(wheel(input).availability(of: .both), .downloading, "a click tries again")
+
+        XCTAssertEqual(pick(.voice, on: input), .accepted)
+        XCTAssertNil(wheel(input).pending)
+        XCTAssertEqual(config, SttConfig())
+        XCTAssertEqual(downloadFailures, 1, "stopping a download is not a failure")
+    }
+
+    /// The model's files were deleted while its choice was on.
+    func testAChoiceInEffectWithoutItsFilesDownloadsThemAgain() {
+        config.true_whisper = true
+        config.true_whisper_mode = .both
+        let input = makeSwitch(installed: false)
+        XCTAssertEqual(wheel(input).current, .both)
+        XCTAssertTrue(wheel(input).takesClicks(.both))
+        XCTAssertEqual(pick(.both, on: input), .accepted)
+        XCTAssertEqual(wheel(input).availability(of: .both), .downloading)
+        XCTAssertEqual(config.voiceInput, .both)
+    }
+
+    private func waitForFailure(of input: VoiceInputSwitch) async throws {
+        for _ in 0..<500 {
+            if case .downloadFailed = input.availability(of: .both) { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("no failure")
+    }
+
+    func testAWheelClickAsksForTheCameraAndChangesOnlyOnceItIsAllowed() {
+        camera = .notDetermined
+        let input = makeSwitch()
+        XCTAssertEqual(pick(.both, on: input), .askedForCamera)
+        XCTAssertEqual(cameraRequests, 1)
+        XCTAssertEqual(wheel(input).current, .voice)
+        XCTAssertNil(wheel(input).pending)
+        answerCamera(.granted)
+        XCTAssertEqual(wheel(input).current, .both)
+        XCTAssertEqual(cameraRequests, 1)
+        XCTAssertEqual(cameraNotices, 0)
+    }
+
+    func testADeniedCameraChangesNothingAndSaysSo() {
+        // Also without the model: there is nothing to download for.
+        for installed in [true, false] {
+            camera = .notDetermined
+            cameraNotices = 0
+            let input = makeSwitch(installed: installed)
+            XCTAssertEqual(pick(.trueWhisper, on: input), .askedForCamera)
+            answerCamera(.denied)
+            XCTAssertEqual(cameraNotices, 1)
+            XCTAssertNil(input.pending)
+            XCTAssertEqual(config, SttConfig())
+
+            let requests = cameraRequests
+            XCTAssertEqual(pick(.both, on: input), .refused)
+            XCTAssertEqual(cameraNotices, 2)
+            XCTAssertEqual(cameraRequests, requests, "macOS does not ask twice")
+            XCTAssertNil(input.pending)
+            XCTAssertEqual(config, SttConfig())
+            XCTAssertEqual(pick(.voice, on: input), .accepted, "Voice needs no camera")
+        }
+        XCTAssertEqual(saves, 0)
+    }
+
+    func testTheLastClickWinsOverALateCameraAnswer() {
+        camera = .notDetermined
+        let input = makeSwitch()
+        XCTAssertEqual(pick(.both, on: input), .askedForCamera)
+        XCTAssertEqual(pick(.trueWhisper, on: input), .askedForCamera)
+        answerCamera(.granted)
+        XCTAssertEqual(input.current, .voice)
+        answerCamera(.granted)
+        XCTAssertEqual(input.current, .trueWhisper)
+    }
+
+    func testBothThatThisMacCannotHoldIsNotOffered() {
+        offersBoth = false
+        let input = makeSwitch()
+        XCTAssertFalse(wheel(input).isOffered(.both))
+        XCTAssertTrue(wheel(input).isOffered(.trueWhisper))
+        XCTAssertEqual(pick(.both, on: input), .refused)
+        XCTAssertEqual(input.current, .voice)
+        XCTAssertEqual(saves, 0)
+    }
+
+    func testTheFourWordModeWithoutWordsListensToTheMicrophone() {
+        config.true_whisper = true
+        config.true_whisper_mode = .commands
+        let input = makeSwitch()
+        XCTAssertEqual(wheel(input).current, .voice)
+        XCTAssertEqual(wheel(input).pending, .trueWhisper)
+        XCTAssertEqual(wheel(input).hoverAction(for: .trueWhisper), "Enrol words first")
+        XCTAssertEqual(pick(.trueWhisper, on: input), .refused)
+        hasEnrolledWords = true
+        XCTAssertEqual(wheel(input).current, .trueWhisper)
+
+        // Leaving the four words for sentences waits for the model.
+        let sentences = makeSwitch(installed: false)
+        sentences.chooseSentences(in: &config)
+        XCTAssertEqual(wheel(sentences).availability(of: .trueWhisper), .downloading)
+        XCTAssertEqual(wheel(sentences).pending, .trueWhisper)
+        XCTAssertEqual(pick(.voice, on: sentences), .accepted)
+        XCTAssertEqual(wheel(sentences).current, .voice)
     }
 
     func testBothHasANoteOnAMacWithLittleMemory() {

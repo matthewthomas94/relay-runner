@@ -112,9 +112,9 @@ final class SessionWheelHapticsTests: XCTestCase {
         }
 
         _ = target(slot: settings)
-        for (index, expected) in [(0, 0), (1, 0), (2, 0), (3, 3), (4, 4)] {
+        for index in 0..<5 {
             XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(index, subdivisions: 6)),
-                           .action(slot: settings, index: expected), "The slider is one target across its subdivisions")
+                           .action(slot: settings, index: index), "Each choice of the voice input switch is a target")
         }
         // RR-645: Remote mode is silent with no phone connected.
         XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(5, subdivisions: 6)))
@@ -125,8 +125,13 @@ final class SessionWheelHapticsTests: XCTestCase {
         XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(3, subdivisions: 6)))
         XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(4, subdivisions: 6)),
                        .action(slot: settings, index: 4), "Auto-play is independent of Keep Awake approval")
-        model.particleFieldEnabled = false
-        XCTAssertNil(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(0)))
+        // RR-662: silent while a choice is pending or not offered.
+        model.voiceInput = SessionWheelVoiceInput(pending: .trueWhisper,
+                                                  availability: [.trueWhisper: .downloading, .both: .notOffered])
+        for (index, expected) in [(0, true), (1, false), (2, false)] {
+            XCTAssertEqual(target(slot: settings, radius: geometry.actionRadius, offset: geometry.actionOffset(index, subdivisions: 6)),
+                           expected ? .action(slot: settings, index: index) : nil)
+        }
 
         XCTAssertEqual(target(slot: session), .slot(session))
         XCTAssertEqual(target(slot: SessionWheelShortcut.workspace.rawValue), .slot(SessionWheelShortcut.workspace.rawValue),

@@ -41,19 +41,31 @@ final class VoiceInputSwitch {
         case needsCamera
         /// Only System Settings can allow the camera now.
         case cameraDenied
+        /// The four-word mode is on without enough words to choose between, so
+        /// the microphone listens until they are enrolled in Settings.
+        case needsWords
+        /// This Mac cannot hold it.
+        case notOffered
     }
 
     struct Environment {
         var currentConfig: () -> SttConfig
         var apply: (SttConfig) -> Void
         var camera: () -> PermissionStatus
-        var requestCamera: () -> Void
+        /// Answers on the main thread with whether the camera is allowed.
+        var requestCamera: (@escaping (Bool) -> Void) -> Void
         /// Enough words are enrolled for the four-word mode.
         var hasEnrolledWords: () -> Bool
+        /// RR-663 measured that Both fits every Mac Relay Runner runs on, with
+        /// `bothMemoryNote` on the smallest, so nothing turns it down yet.
+        var offersBoth: () -> Bool = { true }
     }
 
     let model: LipReadingModelInstall
     private let environment: Environment
+    /// Counts the choices, so an answer to the camera prompt that comes after
+    /// another choice is dropped.
+    private var choices = 0
 
     init(model: LipReadingModelInstall, environment: Environment) {
         self.model = model
@@ -77,17 +89,59 @@ final class VoiceInputSwitch {
 
     func availability(of input: VoiceInput) -> Availability {
         guard input != .voice else { return .ready }
-        if input == .both || !keepsCommands(environment.currentConfig()), !model.isInstalled {
-            switch model.download.state {
-            case .downloading: return .downloading
-            case .failed(let reason): return .downloadFailed(reason)
-            case .idle, .finished: return .needsDownload
-            }
-        }
+        if input == .both, !environment.offersBoth() { return .notOffered }
+        // The camera comes first: without it there is nothing to download for.
         switch environment.camera() {
-        case .granted: return .ready
+        case .granted: break
         case .notDetermined: return .needsCamera
         default: return .cameraDenied
+        }
+        let config = environment.currentConfig()
+        if input == .trueWhisper, pending != .trueWhisper, config.true_whisper_mode == .commands {
+            if environment.hasEnrolledWords() { return .ready }
+            if config.true_whisper { return .needsWords }
+        }
+        guard !model.isInstalled else { return .ready }
+        switch model.download.state {
+        case .downloading: return .downloading
+        case .failed(let reason): return .downloadFailed(reason)
+        case .idle, .finished: return .needsDownload
+        }
+    }
+
+    enum Pick: Equatable {
+        /// In effect, or waiting for its model or for the capture to end.
+        case accepted
+        /// macOS is asking. The choice is made when the camera is allowed.
+        case askedForCamera
+        case refused
+    }
+
+    /// RR-662: a click on the session wheel. Unlike `choose`, it changes
+    /// nothing while the camera is not allowed, and `cameraDenied` says so,
+    /// now or once the user has answered macOS.
+    func pick(_ input: VoiceInput, cameraDenied: @escaping () -> Void) -> Pick {
+        choices += 1
+        switch availability(of: input) {
+        case .notOffered, .needsWords:
+            return .refused
+        case .cameraDenied:
+            cameraDenied()
+            return .refused
+        case .needsCamera:
+            let choice = choices
+            environment.requestCamera { [weak self] granted in
+                guard let self, self.choices == choice else { return }
+                if granted { self.choose(input) } else { cameraDenied() }
+            }
+            return .askedForCamera
+        case .needsDownload, .downloadFailed:
+            // Chosen already, so only its files are missing.
+            if input == selected(in: environment.currentConfig()) { model.retry() } else { choose(input) }
+            return .accepted
+        case .ready, .downloading:
+            choose(input)
+            return .accepted
         }
     }
 
@@ -100,6 +154,7 @@ final class VoiceInputSwitch {
     /// Changes `config`, or leaves the change `pending`. Choosing what is
     /// pending again retries a failed download.
     func choose(_ input: VoiceInput, in config: inout SttConfig) {
+        choices += 1
         guard input != config.voiceInput else {
             model.cancel()
             return
@@ -142,7 +197,7 @@ final class VoiceInputSwitch {
     }
 
     private func requestCameraIfNeeded() {
-        if environment.camera() != .granted { environment.requestCamera() }
+        if environment.camera() != .granted { environment.requestCamera { _ in } }
     }
 
     /// Someone who uses the four-word mode gets it back when they turn True
