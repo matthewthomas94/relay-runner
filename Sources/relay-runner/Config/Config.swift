@@ -75,6 +75,8 @@ struct SttConfig: Codable, Equatable {
         case commands
         /// Whole sentences, through the lip-reading service and its model.
         case sentences
+        /// Sentences from the lips and the microphone at once (RR-663).
+        case both
     }
 
     enum ActivationMode {

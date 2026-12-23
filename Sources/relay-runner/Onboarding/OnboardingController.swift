@@ -43,7 +43,8 @@ extension RelaySetupInstaller: OnboardingRuntimeInstalling {}
 struct OnboardingTrueWhisper {
     /// The current setting, shown as the answer when onboarding runs again.
     var isOn: () -> Bool
-    /// Fetches the missing models, then turns sentences mode on.
+    /// Fetches the missing models, then turns on voice input from the
+    /// microphone and the lips at once (RR-663).
     var use: () -> Void
     /// Turns True Whisper off and fetches nothing.
     var leaveOff: () -> Void

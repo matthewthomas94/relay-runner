@@ -270,7 +270,9 @@ impl Engine {
                     state.preview = None;
                     state.pending.insert(id);
                     let draft = std::mem::take(&mut state.draft);
-                    state.emit(json!({"event": "pending", "id": id, "text": draft}));
+                    let mut pending = json!({"event": "pending", "id": id, "text": draft});
+                    add_span(&mut pending, &crops);
+                    state.emit(pending);
                     let is_final = |job: &&Job| matches!(job, Job::Final { .. });
                     let waiting = state.jobs.iter().filter(is_final).count();
                     if !readable {
@@ -286,13 +288,24 @@ impl Engine {
                         });
                     }
                 }
-                Event::Face { id, found, motion } => state.emit(json!({
-                    "event": "face",
-                    "id": id.unwrap_or(0),
-                    "found": found,
-                    "active": id.is_some(),
-                    "motion": motion,
-                })),
+                Event::Face {
+                    id,
+                    start,
+                    found,
+                    motion,
+                } => {
+                    let mut face = json!({
+                        "event": "face",
+                        "id": id.unwrap_or(0),
+                        "found": found,
+                        "active": id.is_some(),
+                        "motion": motion,
+                    });
+                    if let Some(start) = start {
+                        face["start"] = json!(micros(start));
+                    }
+                    state.emit(face);
+                }
             }
             self.work.notify_one();
         }
@@ -400,13 +413,27 @@ impl Engine {
             Ok(text) => {
                 let mut state = self.lock();
                 if !stale(&state) && !text.is_empty() && text != state.draft {
-                    state.emit(json!({"event": "partial", "id": id, "text": text}));
+                    let mut partial = json!({"event": "partial", "id": id, "text": text});
+                    add_span(&mut partial, crops);
+                    state.emit(partial);
                     state.draft = text;
                 }
             }
             Err(error) => eprintln!("relay-lipread: reading a preview failed: {error}"),
         }
     }
+}
+
+/// When the phrase's first and last frame so far were captured, in the client's microseconds.
+fn add_span(event: &mut Value, crops: &[TimedCrop]) {
+    if let (Some(first), Some(last)) = (crops.first(), crops.last()) {
+        event["start"] = json!(micros(first.0));
+        event["end"] = json!(micros(last.0));
+    }
+}
+
+fn micros(seconds: f64) -> u64 {
+    (seconds * 1e6).round() as u64
 }
 
 fn boundary(id: u64, op: &str) -> Value {
@@ -456,10 +483,17 @@ fn intake(mut connection: impl Read, engine: &Engine, punctuation: &Sender<Punct
                 let request: Option<Value> = serde_json::from_slice(&message).ok();
                 match request.as_ref().and_then(|request| request["op"].as_str()) {
                     Some("end_phrase") => {
-                        engine.take(capture.finish(), FINAL_BEAM);
-                        engine
-                            .lock()
-                            .emit(boundary(capture.last_id(), "end_phrase"));
+                        let at = request.as_ref().and_then(|request| request["at"].as_u64());
+                        let before = capture.current();
+                        let events = match at {
+                            Some(at) => capture.split(at as f64 * 1e-6),
+                            None => capture.finish(),
+                        };
+                        // Cut in the past, the phrase that ended is not the newest one.
+                        let split = at.is_some() && !events.is_empty();
+                        let ended = before.filter(|_| split).unwrap_or(capture.last_id());
+                        engine.take(events, FINAL_BEAM);
+                        engine.lock().emit(boundary(ended, "end_phrase"));
                     }
                     Some("finish_now") => {
                         engine.take(capture.finish(), QUICK_BEAM);

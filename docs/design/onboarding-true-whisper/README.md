@@ -1,5 +1,7 @@
 # Onboarding: True Whisper and its camera access (RR-661)
 
+The text of the choice is RR-663's, now that Use True Whisper turns on both the microphone and the lips.
+
 The two steps between Screen Recording and the coding agent choice, and the setup step's download list. Rendered from the app's own views in a test host window, not photographed on a fresh Mac.
 
 | Image | Step |

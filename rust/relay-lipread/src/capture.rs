@@ -48,9 +48,10 @@ pub enum Event {
         readable: bool,
     },
     /// Shows that the camera and the face tracker work, at most 30 times a second. `id` is the
-    /// phrase in progress.
+    /// phrase in progress and `start` the time of its first frame.
     Face {
         id: Option<u64>,
+        start: Option<f64>,
         found: bool,
         motion: f64,
     },
@@ -175,6 +176,7 @@ impl Capture {
         if now >= self.next_face_event {
             events.push(Event::Face {
                 id: self.current(),
+                start: self.phrase.as_ref().map(|phrase| phrase.crops[0].0),
                 found: face.is_some(),
                 motion,
             });
@@ -195,10 +197,35 @@ impl Capture {
         self.clear();
         let idle = Event::Face {
             id: None,
+            start: None,
             found: false,
             motion: 0.0,
         };
         ended.into_iter().chain([idle]).collect()
+    }
+
+    /// Ends the phrase in progress at `at`, some time ago. The frames since then go on as the next
+    /// phrase, without waiting for new movement. Nothing happens when `at` is not inside the phrase.
+    pub fn split(&mut self, at: f64) -> Vec<Event> {
+        let Some(phrase) = &mut self.phrase else {
+            return vec![];
+        };
+        let kept = phrase.crops.partition_point(|crop| crop.0 < at);
+        if kept == 0 || kept == phrase.crops.len() {
+            return vec![];
+        }
+        let crops = phrase.crops.split_off(kept);
+        let next = Phrase {
+            started: crops[0].0,
+            last_motion: phrase.last_motion.max(crops[0].0),
+            last_preview: crops[0].0,
+            crops,
+        };
+        let mut ended = std::mem::replace(phrase, next);
+        ended.last_motion = ended.last_motion.min(at);
+        let (id, weak) = (self.last_id, ended.is_weak());
+        self.last_id += 1;
+        vec![ended.end(id, weak), Event::Started { id: self.last_id }]
     }
 
     /// Forgets everything but the phrase numbers, the phrase in progress included. The next
@@ -602,6 +629,34 @@ mod tests {
         camera.finish();
         let (_, id, _, _, readable) = camera.ended()[1];
         assert_eq!((id, readable), (3, false));
+    }
+
+    #[test]
+    fn a_phrase_can_be_ended_in_the_past() {
+        let mut camera = Camera::default();
+        camera.still(1.0);
+        camera.talk(3.0);
+        let events = camera.capture.split(2.5);
+        camera.keep(camera.now(), events);
+        let (_, id, first, last, readable) = camera.ended()[0];
+        assert_eq!((id, readable), (1, true));
+        near(first, camera.started()[0] - 0.48);
+        near(last, 2.5);
+        // The rest is a phrase of its own, with no frame lost or doubled between them.
+        assert_eq!(camera.capture.current(), Some(2));
+        camera.talk(0.5);
+        camera.finish();
+        let (_, id, next, last_of_all, readable) = camera.ended()[1];
+        assert_eq!((id, readable), (2, true));
+        near(next - last, 1.0 / FPS);
+        assert_eq!(last_of_all, camera.now());
+
+        // Not inside a phrase.
+        assert!(camera.capture.split(camera.now()).is_empty());
+        camera.talk(1.0);
+        assert!(camera.capture.split(1.0).is_empty());
+        assert!(camera.capture.split(camera.now() + 1.0).is_empty());
+        assert_eq!(camera.capture.current(), Some(3));
     }
 
     #[test]

@@ -83,7 +83,7 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         XCTAssertTrue(mac.daemonHealthy())
     }
 
-    // MARK: - RR-661: True Whisper, from the choice in onboarding to sentences mode
+    // MARK: - RR-661: True Whisper, from the choice in onboarding to Both
 
     func testUsingTrueWhisperFetchesItsModelsLastAndTurnsItOnAfterOnboarding() throws {
         OnboardingResumeState.clear()
@@ -124,7 +124,7 @@ final class BaseMacSetupHarnessTests: XCTestCase {
                 use: { [mac] in
                     othersWereInPlace = mac!.voiceFiles.allSatisfy { RelayDownloader.fileSize($0.destination) == $0.size }
                         && FileManager.default.isExecutableFile(atPath: mac!.claudeBinary.path)
-                    model.choose(turningOn: true)
+                    model.choose(.both)
                 },
                 leaveOff: { model.turnOff() }
             ),
@@ -169,8 +169,7 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         intro.skip?()
         wait("the end", timeout: 10) { FileManager.default.fileExists(atPath: flags.onboarded.path) }
         model.resumeIfChosen()
-        XCTAssertTrue(config.true_whisper)
-        XCTAssertEqual(config.true_whisper_mode, .sentences)
+        XCTAssertEqual(config.voiceInput, .both, "the microphone stays, and the lips are read too")
         for file in mac.lipFiles { XCTAssertEqual(try Data(contentsOf: file.destination), mac.lipBody) }
         XCTAssertEqual(mac.lipServer.requests.count, 3)
         mac.assertBaseMacUntouched()

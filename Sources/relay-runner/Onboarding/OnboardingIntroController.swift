@@ -2037,8 +2037,8 @@ struct OnboardingIntroTrueWhisperPromptView: View {
     let useAction: () -> Void
     let notNowAction: () -> Void
 
-    static let detail = "Mouth your words without making a sound and Relay reads your lips through the camera. "
-        + "While it\u{2019}s on, your microphone stays off."
+    static let detail = "Speak, or mouth your words without making a sound. "
+        + "Relay listens and reads your lips through the camera."
 
     var body: some View {
         OnboardingIntroPromptContentLayout {

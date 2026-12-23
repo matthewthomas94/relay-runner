@@ -160,7 +160,7 @@ class EventTests(LipreadCase):
         self.service.still(1.3)
         final = self.service.wait("final")
 
-        self.assertEqual(set(partial), {"event", "id", "text"})
+        self.assertEqual(set(partial), {"event", "id", "text", "start", "end"})
         self.assertEqual(partial["id"], 1)
         # The uniform frame fills both crops.
         self.assertRegex(partial["text"], rf"^frames \d+ lip {LUMA} face {LUMA} beam 4$")
@@ -169,8 +169,13 @@ class EventTests(LipreadCase):
         # 0.48 s before the start, 1.5 s of talking, and 0.33 s after the last movement.
         self.assertAlmostEqual(frames_read(final["text"]) / 25, 2.4, delta=0.15)
         pending = self.service.wait("pending")
+        self.assertEqual(set(pending), {"event", "id", "text", "start", "end"})
         # The last preview stands in until the final text.
-        self.assertEqual(pending, {"event": "pending", "id": 1, "text": self.service.named("partial")[-1]["text"]})
+        self.assertEqual(pending["text"], self.service.named("partial")[-1]["text"])
+        # The capture times of its first and last frame: the camera started at 1 s, talking 0.6 s later.
+        self.assertEqual(partial["start"], pending["start"])
+        self.assertAlmostEqual(pending["start"] / 1e6, 1.6 - 0.48, delta=0.1)
+        self.assertAlmostEqual(pending["end"] / 1e6, 1.6 + 1.5 + 0.33, delta=0.2)
         self.assertEqual(self.service.story(), [("pending", 1), ("final", 1)])
 
     def test_face_events_follow_the_camera(self):
@@ -181,8 +186,10 @@ class EventTests(LipreadCase):
         self.service.request("end_phrase")
         self.service.wait("boundary")
         faces = self.service.named("face")
+        self.assertEqual({event["start"] for event in faces if event["active"]}, {self.service.wait("pending")["start"]})
         for event in faces:
-            self.assertEqual(set(event), {"event", "id", "found", "active", "motion"})
+            started = {"start"} if event["active"] else set()
+            self.assertEqual(set(event), {"event", "id", "found", "active", "motion"} | started)
             self.assertEqual(event["active"], event["id"] == 1)
         states = [(event["found"], event["active"]) for event in faces]
         changes = [state for i, state in enumerate(states) if i == 0 or states[i - 1] != state]
@@ -282,6 +289,32 @@ class RequestTests(LipreadCase):
         # Every frame counts, also those after the last movement.
         self.assertAlmostEqual(frames_read(text) / 25, 1.5, delta=0.1)
         self.assertEqual(self.service.story(), [("pending", 1), ("boundary", 1), ("final", 1)])
+
+    def test_end_phrase_can_cut_a_phrase_in_the_past(self):
+        self.service.start()
+        self.service.still(0.6)
+        start = self.service.micros
+        self.service.talk(3)
+        self.service.request("end_phrase", at=start + 2_000_000)
+        self.assertEqual(self.service.wait("boundary"), {"event": "boundary", "id": 1, "op": "end_phrase"})
+        self.service.request("finish_now")
+        self.assertEqual(self.service.wait("boundary", op="finish_now")["id"], 2)
+        first, second = self.service.named("pending")
+        self.assertAlmostEqual(first["end"], start + 2_000_000, delta=40_000)
+        self.assertAlmostEqual(second["start"] - first["end"], 1_000_000 / 30, delta=1_000)
+        lengths = [frames_read(final["text"]) / 25 for final in self.service.named("final")]
+        self.assertAlmostEqual(lengths[0], 2.4, delta=0.15)
+        self.assertAlmostEqual(lengths[1], 1.0, delta=0.1)
+
+    def test_end_phrase_at_a_time_outside_the_phrase_changes_nothing(self):
+        self.service.start()
+        self.service.still(0.6)
+        self.service.talk(1)
+        self.service.request("end_phrase", at=1)
+        self.assertEqual(self.service.wait("boundary")["id"], 1)
+        self.service.request("finish_now")
+        self.service.wait("boundary", op="finish_now")
+        self.assertEqual([event["id"] for event in self.service.named("final")], [1])
 
     def test_finish_now_answers_when_every_phrase_has_its_text(self):
         self.service.start(RELAY_LIPREAD_TEST_DECODE_MS="300")

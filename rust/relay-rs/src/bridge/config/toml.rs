@@ -710,6 +710,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn voice_input_from_both_reads_back() {
+        assert_eq!(
+            json("[stt]\ntrue_whisper = true\ntrue_whisper_mode = \"both\"\n"),
+            r#"{"stt": {"true_whisper": true, "true_whisper_mode": "both"}}"#
+        );
+    }
+
     // The expected text below is `json.dumps(tomllib.loads(text))` on
     // Python 3.14.
     #[test]

@@ -302,7 +302,7 @@ final class OnboardingTrueWhisperTests: XCTestCase {
                        ["\(RelayDownloadError.size(0)) of \(RelayDownloadError.size(1 << 20))"])
 
         server.plan = [.stallAfter(1 << 19)]
-        install.choose(turningOn: true)
+        install.choose(.both)
         wait("half of it") { RelayDownloader.fileSize(file.partial) == 1 << 19 }
         assertNothingWaits("running")
         guard case .installing = model.snapshot.state(of: .trueWhisperModel) else { return XCTFail("not running") }
@@ -312,7 +312,7 @@ final class OnboardingTrueWhisperTests: XCTestCase {
         settle()
 
         server.plan = [.status(404), .status(404)]
-        install.choose(turningOn: true)
+        install.choose(.both)
         wait("the failure") { if case .failed = install.download.state { return true } else { return false } }
         assertNothingWaits("failed")
         XCTAssertEqual(SetupDownloadOverview.make(model.snapshot).rows.map(OnboardingSetupDownloadsView.detail(for:)),
@@ -372,7 +372,7 @@ final class OnboardingTrueWhisperTests: XCTestCase {
     // MARK: - The tutorial teaches speaking
 
     func testOnboardingRunsTheEngineOnTheMicrophoneWhateverTheSetting() {
-        for mode in [SttConfig.TrueWhisperMode.commands, .sentences] {
+        for mode in [SttConfig.TrueWhisperMode.commands, .sentences, .both] {
             var stt = SttConfig()
             stt.true_whisper = true
             stt.true_whisper_mode = mode

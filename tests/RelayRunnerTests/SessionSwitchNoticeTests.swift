@@ -70,6 +70,10 @@ final class SessionSwitchNoticeTests: XCTestCase {
             ["True Whisper is on, microphone off"]
         )
         XCTAssertEqual(SessionSwitchNotice.trueWhisperOn.duration, SessionSwitchNotice.trueWhisperDisplayDuration)
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .voiceAndTrueWhisperOn),
+            ["Speak or mouth, both are on"]
+        )
     }
 
     func testStartingUpStillWinsOverTheNotice() {

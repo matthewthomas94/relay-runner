@@ -1,6 +1,6 @@
 # Lip-reading service protocol
 
-**Status:** Implemented (RR-656, punctuation RR-660). The app's client is `LipReadingClient` and `LipReadingProcess` in `Sources/relay-runner/STT` (RR-658), for True Whisper's sentences mode.
+**Status:** Implemented (RR-656, punctuation RR-660). The app's client is `LipReadingClient` and `LipReadingProcess` in `Sources/relay-runner/STT` (RR-658), for True Whisper's sentences mode and for voice input from both the microphone and the lips (RR-663).
 
 `relay-lipread serve` turns camera frames into text. The app sends each frame with the face anchors it found; the service cuts the crops, finds phrases, and answers with live previews and final texts. It also punctuates a finished text on request. What happens to a frame on the way is in [the pipeline note](lipread-pipeline.md). This document describes the process and its socket, as checked by `tests/contract/test_lipread_contract.py`, which starts the service as an opaque command in its [test mode](#test-mode).
 
@@ -70,7 +70,7 @@ A JSON object with `op`. Unknown fields are ignored.
 
 | `op` | Effect |
 | --- | --- |
-| `end_phrase` | Ends the phrase in progress, with every frame sent so far. Answered at once with `boundary`; the final text follows. |
+| `end_phrase` | Ends the phrase in progress, with every frame sent so far. Answered at once with `boundary`; the final text follows. With `at`, a capture time in microseconds, the phrase ends at that time instead, and its frames since then go on as the next phrase; `boundary` names the one that ended. An `at` outside the phrase in progress changes nothing. |
 | `finish_now` | The same, but its final text is read faster (beam 4 instead of 10). Answered with `boundary` when every phrase has its final text, so what came before it is all there is. |
 | `reset` | Drops the phrase in progress and every phrase that has no final text yet. Answered with `reset`, after which nothing more is said about them; a `finish_now` that was not answered yet gets no `boundary`. |
 | `format` | Punctuates and capitalises `text`, a string. Answered with `formatted`, which repeats `id`, a whole number from 0 that the client chooses. See [Punctuation](#punctuation). |
@@ -78,7 +78,7 @@ A JSON object with `op`. Unknown fields are ignored.
 | `release_punctuation` | Unloads the punctuation model. The next `format` or `warm_punctuation` loads it again. No answer. |
 | `shutdown` | Ends the service. No answer. |
 
-After `end_phrase`, `finish_now` and `reset`, a new phrase needs new mouth movement.
+After `end_phrase` without `at`, `finish_now` and `reset`, a new phrase needs new mouth movement.
 
 ### Punctuation
 
@@ -97,14 +97,16 @@ UTF-8 JSON objects, one per line. Every event has `event` and `id`. Except in `f
 | `event` | Fields | Meaning |
 | --- | --- | --- |
 | `ready` | `protocol` (`1`), `pid`, `test_mode` | The model is loaded. Sent once. |
-| `face` | `found`, `active`, `motion` | A frame was handled; at most 30 a second. `found`: it had a face. `active`: a phrase is in progress, and `id` is its number. `motion`: how much the mouth moved in the last 0.19 s, as a share of the eye distance; a phrase starts above 0.032. One with `found: false` also follows `end_phrase`, `finish_now` and `reset`. |
-| `partial` | `text` | A preview of the phrase in progress, replacing the one before. Sent only when it differs. |
-| `pending` | `text` | The phrase has ended. `text` is its last preview, or empty. |
+| `face` | `found`, `active`, `motion`, `start` | A frame was handled; at most 30 a second. `found`: it had a face. `active`: a phrase is in progress, `id` is its number and `start` is there. `motion`: how much the mouth moved in the last 0.19 s, as a share of the eye distance; a phrase starts above 0.032. One with `found: false` also follows `end_phrase`, `finish_now` and `reset`. |
+| `partial` | `text`, `start`, `end` | A preview of the phrase in progress, replacing the one before. Sent only when it differs. |
+| `pending` | `text`, `start`, `end` | The phrase has ended. `text` is its last preview, or empty. |
 | `final` | `text` | The phrase's text, lowercase and without punctuation as the model writes it. Empty when nothing was said. |
-| `boundary` | `op` | The answer to `end_phrase` or `finish_now`, which `op` repeats. `id` is the newest phrase, ended by this request or before. |
+| `boundary` | `op` | The answer to `end_phrase` or `finish_now`, which `op` repeats. `id` is the newest phrase, ended by this request or before; after an `at` inside a phrase, the phrase that ended there. |
 | `reset` | | The answer to `reset`. `id` is the newest phrase dropped or finished; later ones are new. |
 | `formatted` | `text` | The answer to `format`: its text punctuated, or as it was. `id` is the request's. |
 | `error` | `code`, `message` | See [Errors](#errors). |
+
+`start` and `end` are the capture times, in microseconds, of the first and the last frame of the phrase that were read. A phrase starts up to 0.48 s before the mouth moved.
 
 A phrase always goes `partial`\*, `pending`, `final`, unless `reset` cuts it off. Phrases normally get their finals in order, but one that needs no reading (nothing was said, or too many are waiting) gets its final at once, so join texts by `id`.
 
