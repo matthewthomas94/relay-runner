@@ -37,6 +37,16 @@ enum TrueWhisperReadout: Equatable {
     }
 }
 
+/// The state of the sentence model's files, as its row shows it.
+enum TrueWhisperSentenceModelState: Hashable {
+    case missing
+    /// A download was stopped part way.
+    case partial
+    case downloading
+    case failed(String)
+    case installed
+}
+
 @MainActor
 @Observable
 final class TrueWhisperSettingsModel {
@@ -46,11 +56,9 @@ final class TrueWhisperSettingsModel {
     /// the inline note even while the toggle is off.
     private(set) var cameraRequested = false
 
-    /// The sentence model's files are all there.
-    private(set) var isSentenceModelInstalled = false
-
+    /// The sentence model's files, their download and what waits for them.
+    @ObservationIgnored let sentences: LipReadingModelInstall
     @ObservationIgnored let permission: TrueWhisperCameraPermission
-    @ObservationIgnored private let checkSentenceModel: () -> Bool
     @ObservationIgnored private let evaluate: @Sendable ([Template]) -> Evaluation?
     @ObservationIgnored private var readoutTask: Task<Void, Never>?
     /// Called after a recording or Clear changes the saved templates, so the
@@ -59,20 +67,20 @@ final class TrueWhisperSettingsModel {
 
     init(
         permission: TrueWhisperCameraPermission,
+        sentences: LipReadingModelInstall,
         enrollment: TrueWhisperEnrollment? = nil,
         evaluate: @escaping @Sendable ([Template]) -> Evaluation? = { Evaluation.run(templates: $0, permutations: 100) },
-        isSentenceModelInstalled: @escaping () -> Bool = { LipReadingModel.isInstalled() },
         onTemplatesChanged: @escaping () -> Void = {}
     ) {
         self.permission = permission
-        self.checkSentenceModel = isSentenceModelInstalled
+        self.sentences = sentences
         self.onTemplatesChanged = onTemplatesChanged
         self.enrollment = enrollment ?? TrueWhisperEnrollment()
         self.evaluate = evaluate
     }
 
     func onAppear() {
-        isSentenceModelInstalled = checkSentenceModel()
+        sentences.resumeIfChosen()
         enrollment.reloadCounts()
         refreshReadout()
     }
@@ -145,12 +153,54 @@ final class TrueWhisperSettingsModel {
         await readoutTask?.value
     }
 
-    /// Whether the switch and the mode may change to these values. Sentences
-    /// cannot be turned on without its model.
-    func allows(enabled: Bool, mode: SttConfig.TrueWhisperMode, from current: SttConfig) -> Bool {
-        guard mode == .sentences, mode != current.true_whisper_mode || (enabled && !current.true_whisper) else { return true }
-        isSentenceModelInstalled = checkSentenceModel()
-        return isSentenceModelInstalled
+    // The controls show what the user chose. While the sentence model is
+    // missing that is ahead of `config`, which changes once it is downloaded.
+
+    func showsEnabled(_ config: SttConfig) -> Bool {
+        config.true_whisper || sentences.choice == .sentencesOn
+    }
+
+    func shownMode(_ config: SttConfig) -> SttConfig.TrueWhisperMode {
+        sentences.choice == nil ? config.true_whisper_mode : .sentences
+    }
+
+    func setEnabled(_ enabled: Bool, in config: inout SttConfig) {
+        if !enabled {
+            sentences.leaveOff()
+        } else if shownMode(config) == .sentences {
+            sentences.refresh()
+            guard sentences.isInstalled else {
+                sentences.choose(turningOn: true)
+                return
+            }
+        }
+        config.true_whisper = enabled
+    }
+
+    func setMode(_ mode: SttConfig.TrueWhisperMode, in config: inout SttConfig) {
+        guard mode != shownMode(config) else { return }
+        let enabled = showsEnabled(config)
+        if mode == .sentences {
+            sentences.refresh()
+            guard sentences.isInstalled else {
+                sentences.choose(turningOn: false)
+                return
+            }
+        } else {
+            sentences.cancel()
+        }
+        config.true_whisper_mode = mode
+        config.true_whisper = enabled
+    }
+
+    var sentenceModelState: TrueWhisperSentenceModelState {
+        switch sentences.download.state {
+        case .downloading: return .downloading
+        case .failed(let reason) where !sentences.isInstalled: return .failed(reason)
+        case .idle, .failed, .finished:
+            if sentences.isInstalled { return .installed }
+            return sentences.bytesOnDisk > 0 ? .partial : .missing
+        }
     }
 
     static func modeDescription(_ mode: SttConfig.TrueWhisperMode) -> String {
@@ -160,10 +210,19 @@ final class TrueWhisperSettingsModel {
         }
     }
 
-    static func sentenceModelDescription(isInstalled: Bool) -> String {
-        isInstalled
-            ? "Reads the sentences on this Mac. It is loaded on the first use and uses about 3 GB of memory until five minutes after the last one."
-            : "The model is missing, so Sentences cannot be turned on."
+    static func sentenceModelDescription(
+        _ state: TrueWhisperSentenceModelState, receivedBytes: Int64, totalBytes: Int64
+    ) -> String {
+        let total = RelayDownloadError.size(totalBytes)
+        let received = RelayDownloadError.size(receivedBytes)
+        switch state {
+        case .missing: return "Choosing Sentences downloads its model, \(total)."
+        case .partial: return "\(received) of \(total) is downloaded. Choose Sentences to finish it."
+        case .downloading: return "Downloading \(received) of \(total). Sentences turns on when it is done."
+        case .failed(let reason): return reason
+        case .installed:
+            return "Reads the sentences on this Mac. It is loaded on the first use and uses about 3 GB of memory until five minutes after the last one."
+        }
     }
 
     static func toggleDescription(isReady: Bool, mode: SttConfig.TrueWhisperMode = .commands) -> String {
@@ -203,23 +262,20 @@ struct TrueWhisperSettingsSection: View {
     @State private var confirmClear = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, onTemplatesChanged: @escaping () -> Void = {}) {
+    init(config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, sentences: LipReadingModelInstall, onTemplatesChanged: @escaping () -> Void = {}) {
         _config = config
-        _model = State(initialValue: TrueWhisperSettingsModel(permission: permission, onTemplatesChanged: onTemplatesChanged))
+        _model = State(initialValue: TrueWhisperSettingsModel(
+            permission: permission, sentences: sentences, onTemplatesChanged: onTemplatesChanged))
     }
 
     private var enrollment: TrueWhisperEnrollment { model.enrollment }
-    private var enabled: Bool { config.true_whisper }
-    private var mode: SttConfig.TrueWhisperMode { config.true_whisper_mode }
+    private var enabled: Bool { model.showsEnabled(config) }
+    private var mode: SttConfig.TrueWhisperMode { model.shownMode(config) }
     private var enabledBinding: Binding<Bool> {
-        Binding(get: { config.true_whisper }, set: { on in
-            if model.allows(enabled: on, mode: mode, from: config) { config.true_whisper = on }
-        })
+        Binding(get: { enabled }, set: { model.setEnabled($0, in: &config) })
     }
     private var modeBinding: Binding<SttConfig.TrueWhisperMode> {
-        Binding(get: { config.true_whisper_mode }, set: { mode in
-            if model.allows(enabled: enabled, mode: mode, from: config) { config.true_whisper_mode = mode }
-        })
+        Binding(get: { mode }, set: { model.setMode($0, in: &config) })
     }
     private var motion: Animation { RelayMotion.change(reduceMotion: reduceMotion) }
 
@@ -259,13 +315,10 @@ struct TrueWhisperSettingsSection: View {
 
             SettingsControlRow(
                 "Sentences model",
-                description: TrueWhisperSettingsModel.sentenceModelDescription(isInstalled: model.isSentenceModelInstalled)
+                description: TrueWhisperSettingsModel.sentenceModelDescription(
+                    model.sentenceModelState, receivedBytes: sentenceModelBytes, totalBytes: download.totalBytes)
             ) {
-                SettingsInlineStatus(
-                    text: model.isSentenceModelInstalled ? "Installed" : "Not installed",
-                    semanticColor: model.isSentenceModelInstalled ? .success : .idle,
-                    reservedWidth: 130
-                )
+                RelaySwap(model.sentenceModelState, alignment: .trailing) { sentenceModelControl($0) }
             }
 
             if mode == .commands {
@@ -288,6 +341,32 @@ struct TrueWhisperSettingsSection: View {
             message: "This deletes every recorded True Whisper take. You will need to enrol words again.",
             actions: [GraphicalDialogAction("Clear", role: .destructive) { model.clearAll() }]
         )
+    }
+
+    private var download: VoiceModelDownload { model.sentences.download }
+    private var sentenceModelBytes: Int64 {
+        model.sentenceModelState == .downloading ? download.receivedBytes : model.sentences.bytesOnDisk
+    }
+
+    @ViewBuilder
+    private func sentenceModelControl(_ state: TrueWhisperSentenceModelState) -> some View {
+        switch state {
+        case .missing:
+            SettingsInlineStatus(text: "Not installed", semanticColor: .idle, reservedWidth: 130)
+        case .downloading:
+            ProgressView(value: Double(download.receivedBytes), total: Double(download.totalBytes))
+                .progressViewStyle(.graphical)
+                .frame(width: 130)
+                .accessibilityLabel("Sentences model download")
+        case .failed:
+            SettingsActionButton(
+                title: "Retry", icon: .refreshCw, accessibilityLabel: "Retry the Sentences model download"
+            ) { model.sentences.retry() }
+        case .partial, .installed:
+            SettingsActionButton(
+                title: "Remove", icon: .trash, accessibilityLabel: "Remove the Sentences model"
+            ) { model.sentences.remove() }
+        }
     }
 
     /// Enrolment and its test, which only the commands mode uses.

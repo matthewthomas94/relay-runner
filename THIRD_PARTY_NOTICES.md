@@ -194,7 +194,7 @@ The app bundle ships `relay-rs`, `relay-speech`, `relay-orchestrator` and `relay
 
 ## Lip reading (relay-lipread)
 
-`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its model weights are neither in this repository nor in the app.
+`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its models are neither in this repository nor in the app: the app downloads them when the user chooses True Whisper's sentences mode (RR-659), and they are listed under [Downloaded speech models](#downloaded-speech-models).
 
 The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works:
 
@@ -218,11 +218,7 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 | [JSON for Modern C++](https://github.com/nlohmann/json) | 3.11.3, Copyright (c) 2013-2022 Niels Lohmann | MIT License |
 | [gguflib](https://github.com/antirez/gguf-tools) | `8fa6eb65`, Copyright (c) 2022 Georgi Gerganov; its `fp16.c` is from [FP16](https://github.com/Maratyszcza/FP16), Copyright (c) 2017 Facebook Inc. and Georgia Institute of Technology, Copyright 2019 Google LLC | MIT License |
 
-`relay-lipread` also links ONNX Runtime, the same static library as `relay-speech` and under the same terms (see [Rust crates](#rust-crates)). It runs this punctuation model, which is not in this repository either:
-
-| Model | Source | License |
-| --- | --- | --- |
-| `english.onnx` and `english.model` (upstream `punct_cap_seg_en.onnx` and `spe_32k_lc_en.model`) | [1-800-BAD-CODE/punctuation_fullstop_truecase_english](https://huggingface.co/1-800-BAD-CODE/punctuation_fullstop_truecase_english), revision `b26fd1c40e88678859048898218ea4edcc24c84a`, unchanged | Apache License 2.0 |
+`relay-lipread` also links ONNX Runtime, the same static library as `relay-speech` and under the same terms (see [Rust crates](#rust-crates)). It runs the punctuation model.
 
 The Apache License 2.0 text is under [Rune Icons](#rune-icons). The MIT License text, for each copyright holder named above:
 
@@ -296,6 +292,8 @@ Since RR-487 Relay Runner installs no Python packages and downloads no Python in
 | Parakeet TDT v2 Core ML | [FluidInference/parakeet-tdt-0.6b-v2-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml) | Creative Commons Attribution 4.0; converted by Fluid Inference from NVIDIA Parakeet |
 | Parakeet TDT v3 Core ML | [FluidInference/parakeet-tdt-0.6b-v3-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | Creative Commons Attribution 4.0; converted by Fluid Inference from NVIDIA Parakeet |
 | Kokoro v1.0 ONNX and voice data | [fastrtc/kokoro-onnx](https://huggingface.co/fastrtc/kokoro-onnx) and [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Preserve the download repository's notice and the upstream Kokoro Apache License 2.0 attribution |
+| FLARE Large lip-reading model: `encoder.safetensors`, `decoder.safetensors`, `manifest.json` and `dict.wrd.txt` | Hosted copy: [hidmat/relay-lipread](https://huggingface.co/hidmat/relay-lipread), revision `f7a1b3bc9e8ab3f31bd005cdb85cd580ea4e2a96`. Original weights: [Anony94/FLARE-checkpoints](https://huggingface.co/Anony94/FLARE-checkpoints), revision `4274a85d71186eda7ac425e13e0de27596b3265a`; code: [jxzhanggg/FLARE](https://github.com/jxzhanggg/FLARE) | MIT License, Copyright (c) 2026 Jing-Xuan Zhang. An unofficial conversion for Relay Runner: only the encoder and decoder weights, as 16-bit floats. Part of the video it was trained on (LRS2 and AVYT-talking) is licensed for non-commercial research only |
+| Punctuation model for lip reading: `english.onnx` and `english.model` (upstream `punct_cap_seg_en.onnx` and `spe_32k_lc_en.model`) | [1-800-BAD-CODE/punctuation_fullstop_truecase_english](https://huggingface.co/1-800-BAD-CODE/punctuation_fullstop_truecase_english), revision `b26fd1c40e88678859048898218ea4edcc24c84a`, downloaded from there unchanged | Apache License 2.0 |
 
 Models download to user storage and are not committed to this repository. Model cards are the authoritative source for use restrictions, attribution wording, and changes made after this inventory date.
 

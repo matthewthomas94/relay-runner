@@ -457,6 +457,9 @@ final class STTEngine: @unchecked Sendable {
     /// True when Caps Lock captures from the camera rather than the microphone.
     var usesTrueWhisper: Bool { trueWhisper != nil || lipReader != nil }
 
+    /// Stops the lip-reading service and drops a capture it is reading.
+    func stopLipReading() { lipReader?.stop() }
+
     /// Caps Lock key events the gesture's monitors have seen (no key contents).
     var capsLockKeyEventCount: Int { gesture.capsLockKeyEventCount }
 

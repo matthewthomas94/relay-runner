@@ -131,7 +131,7 @@ enum RelayAppSettings {
         if stt.true_whisper_mode == .sentences,
            changed.contains("stt.true_whisper_mode") || (stt.true_whisper && changed.contains("stt.true_whisper")),
            !isSentenceModelInstalled() {
-            throw RelayAppCommandError("'stt.true_whisper_mode' cannot be 'sentences': the lip-reading model is not installed.")
+            throw RelayAppCommandError("'stt.true_whisper_mode' cannot be 'sentences': the lip-reading model is not installed. Choosing Sentences in Settings > Transcription downloads it.")
         }
         return (candidate, changed)
     }
