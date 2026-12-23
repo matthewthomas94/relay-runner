@@ -64,10 +64,13 @@ only:
   `.onboarded`, `.onboarding-architecture-version`, `.onboarding-started`,
   `.agent-choice-v1`, `.onboarding-manual-redo`, plus `config.toml`'s provider;
 - the `com.relayrunner.app` defaults `com.relayrunner.onboarding.resume.*`
-  (step, provider, permissions skipped, microphone prompt after relaunch);
+  (step, provider, permissions skipped, True Whisper answer, microphone or
+  camera prompt after relaunch);
 - live state: TCC status, and the setup readiness probes (`SetupReadiness`:
   Git, the Kokoro voice model, the FluidAudio speech model, the provider CLI
   plus Relay skills, the provider sign-in, and the orchestrator launch agent).
+  True Whisper's model is listed there too when it was chosen, but nothing
+  waits for it (RR-661).
 
 With `.onboarded` present the launch shows nothing. The menu bar shows Finish
 setup while any readiness item is unfinished, and it opens setup at that item:

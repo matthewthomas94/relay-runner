@@ -4445,7 +4445,7 @@ extension OnboardingIntroTests {
     /// flow from before the project registry.
     private func everyStep(registryV2: Bool) -> [OnboardingStepID] {
         [.welcome, .microphone, .inputMonitoring, .parentAccessibility, .parentScreenRecording,
-         .agentChoice, .voiceSetup, .agentLogin]
+         .trueWhisper, .camera, .agentChoice, .voiceSetup, .agentLogin]
             + (registryV2 ? [] : [.ready])
             + [.tutorialIntro, .tutorialRecording, .tutorialRecordingActive, .tutorialPlayback,
                .tutorialCancellation, .tutorialWorkspace]
@@ -4460,6 +4460,7 @@ extension OnboardingIntroTests {
             switch parts[0] {
             case "cinematic": step = .welcome
             case "permission": step = PermissionKind(rawValue: parts[1]).flatMap(OnboardingStepID.init(permission:))
+            case "trueWhisper": step = .trueWhisper
             case "agentChoice": step = .agentChoice
             case "runtime": step = .voiceSetup
             case "login", "loginTerminal": step = .agentLogin
@@ -4489,6 +4490,7 @@ extension OnboardingIntroTests {
             setWorkingDirectory: { _ in },
             usesProjectRegistryV2: registryV2,
             permissionStatus: { _ in .granted },
+            trueWhisper: OnboardingTrueWhisper(isOn: { false }, use: {}, leaveOff: {}),
             makeIntroController: { intro },
             makeSetupInstaller: { installer },
             runtimeAlreadyInstalled: { _ in true },
@@ -4506,9 +4508,11 @@ extension OnboardingIntroTests {
     }
 
     /// Presses through the rest of the run the way a person would: Continue
-    /// on each permission, an agent, Continue on sign-in, the folder (before
-    /// the registry only) and the tutorial.
+    /// on each permission, Not now on True Whisper, an agent, Continue on
+    /// sign-in, the folder (before the registry only) and the tutorial.
     private func walkRemainingSteps(_ controller: OnboardingController, intro: CapturingIntroPresenter) {
+        intro.continueThroughPermissions()
+        intro.performTrueWhisperNotNow()
         intro.continueThroughPermissions()
         intro.performCodexAction()
         waitForMainQueue(after: 0.1)
@@ -4644,6 +4648,10 @@ extension OnboardingIntroTests {
         XCTAssertEqual(intro.skipOfferedEvents.last, "permission:microphone")
         intro.performSkip()
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone], "Skip passes every permission")
+        // RR-661: True Whisper is a choice of its own, so it still shows.
+        intro.performTrueWhisperNotNow()
+        XCTAssertEqual(intro.permissionPrompts.last?.permission, .camera)
+        intro.continueThroughPermissions()
         XCTAssertEqual(intro.agentChoiceSelectedProviders, [.codex])
 
         intro.performCodexAction()
@@ -4842,6 +4850,20 @@ private final class CapturingIntroPresenter: OnboardingIntroPresenting {
             performPermissionAction()
             presses += 1
         }
+    }
+
+    private var trueWhisperNotNowAction: (() -> Void)?
+
+    func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
+                                  useAction: @escaping () -> Void,
+                                  notNowAction: @escaping () -> Void) {
+        events.append("trueWhisper:\(selected?.rawValue ?? "none")")
+        skipAction = nil
+        trueWhisperNotNowAction = notNowAction
+    }
+
+    func performTrueWhisperNotNow() {
+        trueWhisperNotNowAction?()
     }
 
     func performCodexAction() {
@@ -5245,7 +5267,7 @@ private func waitForMainQueue(after delay: TimeInterval,
     XCTAssertEqual(result, .completed, file: file, line: line)
 }
 
-private extension OnboardingFlagURLs {
+extension OnboardingFlagURLs {
     static func testURLs(in directory: URL) -> OnboardingFlagURLs {
         OnboardingFlagURLs(
             onboarded: directory.appendingPathComponent(".onboarded"),

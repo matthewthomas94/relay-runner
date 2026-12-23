@@ -28,15 +28,32 @@ struct OnboardingFlagURLs {
 
 protocol OnboardingRuntimeInstalling: AnyObject {
     var status: RelaySetupInstaller.Status { get }
+    /// The voice model and the provider's CLI are in place.
+    var downloadsFinished: Bool { get }
     func install(for provider: GeneralConfig.AgentProvider?, reinstall: Bool)
+}
+
+extension OnboardingRuntimeInstalling {
+    var downloadsFinished: Bool { status == .succeeded }
 }
 
 extension RelaySetupInstaller: OnboardingRuntimeInstalling {}
 
+/// RR-661: what onboarding's True Whisper step reads and does.
+struct OnboardingTrueWhisper {
+    /// The current setting, shown as the answer when onboarding runs again.
+    var isOn: () -> Bool
+    /// Fetches the missing models, then turns sentences mode on.
+    var use: () -> Void
+    /// Turns True Whisper off and fetches nothing.
+    var leaveOff: () -> Void
+}
+
 /// Owns the intro onboarding presentation and the first-launch flag file.
 ///
 /// Lifecycle:
-///  * First launch ever → cinematic, live permissions, agent choice, setup, login, workspace.
+///  * First launch ever → cinematic, live permissions, True Whisper and its camera
+///    access, agent choice, setup, login, workspace.
 ///  * Subsequent launches with all required setup complete and an agent choice
 ///    recorded → nothing shows.
 ///  * Previously-onboarded upgrades without the versioned agent-choice flag
@@ -87,6 +104,8 @@ final class OnboardingController {
     private let shouldDeferPermissionAdvance: (PermissionKind) -> Bool
     private let permissionStatus: (PermissionKind) -> PermissionStatus
     private let permissionLikelyRestricted: (PermissionKind) -> Bool
+    /// Nil leaves the True Whisper and camera steps out.
+    private let trueWhisper: OnboardingTrueWhisper?
     private let makeIntroController: () -> any OnboardingIntroPresenting
     private let makeSetupInstaller: () -> any OnboardingRuntimeInstalling
     private let runtimeAlreadyInstalled: (GeneralConfig.AgentProvider) -> Bool
@@ -153,6 +172,9 @@ final class OnboardingController {
     private var shownDownloadIDs: Set<SetupItemID> = []
     /// RR-571: sign-in tries this onboarding, for the support journal.
     private var signInAttempt = 0
+    /// RR-661: this run has started the True Whisper download, so a failure
+    /// is not retried on every poll.
+    private var trueWhisperDownloadStarted = false
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
     private var tutorialRecordingTimer: Timer?
     private var tutorialKeyMonitorTimer: Timer?
@@ -233,6 +255,7 @@ final class OnboardingController {
          shouldDeferPermissionAdvance: @escaping (PermissionKind) -> Bool = { _ in false },
          permissionStatus: ((PermissionKind) -> PermissionStatus)? = nil,
          permissionLikelyRestricted: ((PermissionKind) -> Bool)? = nil,
+         trueWhisper: OnboardingTrueWhisper? = nil,
          makeIntroController: @escaping () -> any OnboardingIntroPresenting = { OnboardingIntroController() },
          makeSetupInstaller: @escaping () -> any OnboardingRuntimeInstalling = { RelaySetupInstaller() },
          runtimeAlreadyInstalled: @escaping (GeneralConfig.AgentProvider) -> Bool = { _ in false },
@@ -301,6 +324,7 @@ final class OnboardingController {
         self.shouldDeferPermissionAdvance = shouldDeferPermissionAdvance
         self.permissionStatus = permissionStatus ?? { permissions.status(for: $0) }
         self.permissionLikelyRestricted = permissionLikelyRestricted ?? { permissions.likelyRestricted.contains($0) }
+        self.trueWhisper = trueWhisper
         self.makeIntroController = makeIntroController
         self.makeSetupInstaller = makeSetupInstaller
         self.setupInstaller = makeSetupInstaller()
@@ -564,7 +588,12 @@ final class OnboardingController {
         if !isContinuingExistingIntro {
             setOnboardingNotchOverrideActive(true)
         }
-        guard !OnboardingResumeState.permissionsSkipped else {
+        let saved = OnboardingResumeState.load()?.step
+        if saved == .trueWhisper, trueWhisper != nil {
+            showTrueWhisperChoice()
+            return
+        }
+        guard !OnboardingResumeState.permissionsSkipped || saved == .camera else {
             completeFreshPermissionSequence()
             return
         }
@@ -572,7 +601,6 @@ final class OnboardingController {
         // returns to the permission step it was on; one saved past the
         // permissions has shown them all already, unless the microphone,
         // which setup can't go on without, has since been turned off.
-        let saved = OnboardingResumeState.load()?.step
         if let saved, saved.permission == nil, Self.setupStepRank(saved) > 0,
            permissionStatus(.microphone) == .granted {
             completeFreshPermissionSequence()
@@ -588,7 +616,7 @@ final class OnboardingController {
             advanceFreshPermission(from: resumed)
             return
         }
-        showFreshPermission(saved?.permission ?? PermissionKind.guidedSetupOrder.first)
+        showFreshPermission(saved?.permission ?? .microphone)
     }
 
     /// The permission step after `permission`, in setup order.
@@ -599,27 +627,78 @@ final class OnboardingController {
     }
 
     private func advanceFreshPermission(from permission: PermissionKind) {
-        showFreshPermission(Self.freshPermission(after: permission))
+        if let next = Self.freshPermission(after: permission) {
+            showFreshPermission(next)
+        } else {
+            endFreshPermissions(after: permission)
+        }
     }
 
-    /// Makes `permission` the current step, or ends the permissions when nil.
-    private func showFreshPermission(_ permission: PermissionKind?) {
-        guard let permission else {
-            cancelExternalHandoff()
+    /// RR-661: True Whisper comes after the other permissions, then the
+    /// camera, whose step ends the sequence.
+    private func endFreshPermissions(after permission: PermissionKind?) {
+        cancelExternalHandoff()
+        if trueWhisper != nil, permission != .camera {
+            showTrueWhisperChoice()
+        } else {
             completeFreshPermissionSequence()
-            return
         }
+    }
+
+    /// RR-661: use True Whisper or not. The answer is saved at once. Neither
+    /// is chosen in advance on a first run; a Mac that finished onboarding
+    /// before starts from its current setting.
+    private func showTrueWhisperChoice() {
+        guard let trueWhisper, let intro = introController else { return }
+        freshPermissionState?.activePermission = nil
+        saveFreshStep(.trueWhisper)
+        let answer = OnboardingResumeState.trueWhisperAnswer
+            ?? (hasOnboarded ? (trueWhisper.isOn() ? .use : .notNow) : nil)
+        intro.presentTrueWhisperPrompt(
+            selected: answer,
+            useAction: { [weak self] in self?.answerTrueWhisper(.use) },
+            notNowAction: { [weak self] in self?.answerTrueWhisper(.notNow) }
+        )
+    }
+
+    private func answerTrueWhisper(_ answer: OnboardingResumeState.TrueWhisperAnswer) {
+        guard freshPermissionState != nil, freshPermissionState?.activePermission == nil,
+              OnboardingResumeState.load()?.step == .trueWhisper else { return }
+        diagnosticLog("[Onboarding] True Whisper answer=\(answer.rawValue)")
+        OnboardingResumeState.trueWhisperAnswer = answer
+        trueWhisperDownloadStarted = false
+        if answer == .notNow { trueWhisper?.leaveOff() }
+        installFreshPermissionObservers()
+        showFreshPermission(.camera)
+    }
+
+    /// Starts the models' download for someone who chose to use True Whisper,
+    /// once the voice model and the coding agent's CLI are in place. Setup
+    /// never waits for it.
+    private func startTrueWhisperDownload() {
+        guard let trueWhisper, OnboardingResumeState.trueWhisperAnswer == .use,
+              !trueWhisperDownloadStarted else { return }
+        trueWhisperDownloadStarted = true
+        trueWhisper.use()
+    }
+
+    private func saveFreshStep(_ step: OnboardingStepID) {
+        OnboardingResumeState.save(
+            step: step,
+            provider: OnboardingResumeState.load()?.provider ?? getAgentProvider(),
+            parentPermissionsReviewed: false
+        )
+    }
+
+    /// Makes `permission` the current step.
+    private func showFreshPermission(_ permission: PermissionKind) {
         var state = freshPermissionState ?? FreshPermissionState()
         if state.activePermission != permission { state.itRequestCopied = false }
         state.activePermission = permission
         state.requestInFlight = false
         freshPermissionState = state
         if let step = OnboardingStepID(permission: permission) {
-            OnboardingResumeState.save(
-                step: step,
-                provider: OnboardingResumeState.load()?.provider ?? getAgentProvider(),
-                parentPermissionsReviewed: false
-            )
+            saveFreshStep(step)
         }
         showCurrentFreshPermission()
     }
@@ -647,6 +726,10 @@ final class OnboardingController {
         if alreadyGranted {
             prompt.supportingCopy = OnboardingPermissionTreatment.grantedSubtitle(for: permission)
             prompt.autoAdvances = true
+        } else if permission == .camera {
+            prompt.supportingCopy = OnboardingPermissionTreatment.cameraExplanation(
+                usesTrueWhisper: OnboardingResumeState.trueWhisperAnswer == .use
+            )
         }
         var managedActions: OnboardingPermissionManagedActions?
         if !alreadyGranted, OnboardingPermissionTreatment.canContinueWithout(permission),
@@ -656,8 +739,10 @@ final class OnboardingController {
                 itRequestCopied: state.itRequestCopied
             )
             prompt.continueTitle = OnboardingPermissionTreatment.continueWithoutTitle(for: permission)
+            // A PPPC profile can't allow the camera, so there is nothing to ask IT for.
             managedActions = OnboardingPermissionManagedActions(
-                copyITRequest: { [weak self] in self?.copyManagedPermissionRequest(permission) },
+                copyITRequest: permission == .camera
+                    ? nil : { [weak self] in self?.copyManagedPermissionRequest(permission) },
                 continueWithout: { [weak self] in self?.continueWithoutFreshPermission(permission) }
             )
         }
@@ -676,21 +761,21 @@ final class OnboardingController {
             }
             return
         }
-        if permission == .microphone, OnboardingResumeState.consumeMicrophonePromptAfterRelaunch() {
+        if OnboardingResumeState.consumePromptAfterRelaunch(permission) {
             startFreshPermissionSetup(permission)
         }
     }
 
     /// RR-514: Skip on a permission step moves past every permission. The
     /// skip is kept in the resume state so a relaunch does not bring them
-    /// back; each one can still be granted later from Settings.
+    /// back; each one can still be granted later from Settings. True Whisper
+    /// is a choice of its own, so it and its camera step still show.
     private func skipFreshPermissions() {
-        guard freshPermissionState != nil else { return }
+        guard let state = freshPermissionState else { return }
         diagnosticLog("[Onboarding] permissions skipped")
         cancelPermissionSetup(.onboarding)
-        cancelExternalHandoff()
-        OnboardingResumeState.markPermissionsSkipped()
-        completeFreshPermissionSequence()
+        if state.activePermission != .camera { OnboardingResumeState.markPermissionsSkipped() }
+        endFreshPermissions(after: state.activePermission)
     }
 
     private func copyManagedPermissionRequest(_ permission: PermissionKind) {
@@ -729,8 +814,9 @@ final class OnboardingController {
         let request: () -> Void = { [weak self] in
             self?.requestPermissionSetup(permission, .onboarding, purpose)
         }
-        guard permission != .microphone else {
-            // A denied mic relaunches Relay Runner, which asks again here.
+        guard permission != .microphone, permission != .camera else {
+            // Apple's prompt shows over the step. A denied mic or camera
+            // relaunches Relay Runner, which asks again here.
             request()
             return
         }
@@ -1059,6 +1145,8 @@ final class OnboardingController {
         )
         runtimeStepToken = UUID()
         shownDownloadIDs = []
+        // Try again tries this download again too.
+        trueWhisperDownloadStarted = false
         // RR-620: onboarding installs everything again, even what is in place.
         // Finish setup installs only what is missing.
         setupInstaller.install(for: state.provider, reinstall: isFullOnboardingRun)
@@ -1107,6 +1195,7 @@ final class OnboardingController {
         guard agentSetupState?.provider == provider,
               introController != nil else { return }
         let status = setupInstaller.status
+        if setupInstaller.downloadsFinished { startTrueWhisperDownload() }
         switch status {
         case .succeeded:
             stopRuntimePolling()
@@ -1186,6 +1275,8 @@ final class OnboardingController {
               introController != nil else { return }
         runtimeStepToken = nil
         stopRuntimePolling()
+        // A run resumed past the setup step goes on with it here.
+        startTrueWhisperDownload()
         OnboardingResumeState.save(
             step: .agentLogin,
             provider: state.provider,
@@ -1560,6 +1651,7 @@ final class OnboardingController {
             workspaceOpenedAfterTutorial = false
             tutorialWorkspaceHandoffInProgress = false
         }
+        startTrueWhisperDownload()
         let intro = introController ?? makeIntroController()
         introController = intro
         setOnboardingNotchOverrideActive(true)
@@ -1854,7 +1946,7 @@ final class OnboardingController {
             action: { [weak self] in self?.askForTutorialMicrophone() },
             skipAction: { [weak self] in self?.skipSessionControlsTutorial() }
         )
-        if OnboardingResumeState.consumeMicrophonePromptAfterRelaunch() {
+        if OnboardingResumeState.consumePromptAfterRelaunch(.microphone) {
             askForTutorialMicrophone()
         }
     }
@@ -2145,7 +2237,7 @@ final class OnboardingController {
         saved: OnboardingStepID,
         readiness: SetupReadinessSnapshot
     ) -> OnboardingStepID {
-        guard let unfinished = readiness.entries
+        guard let unfinished = readiness.required
             .first(where: { !$0.state.isReady && !$0.state.isUnknown })?.resumeStep else { return saved }
         return setupStepRank(saved) > setupStepRank(unfinished) ? unfinished : saved
     }
@@ -2159,7 +2251,7 @@ final class OnboardingController {
         case .tutorialIntro, .tutorialRecording, .tutorialRecordingActive, .tutorialPlayback,
              .tutorialCancellation, .tutorialWorkspace, .tutorialSessionRetry: return 5
         case .welcome, .microphone, .inputMonitoring, .parentAccessibility,
-             .parentScreenRecording, .parentPermissions: return 0
+             .parentScreenRecording, .parentPermissions, .trueWhisper, .camera: return 0
         }
     }
 

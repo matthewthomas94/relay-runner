@@ -80,6 +80,11 @@ protocol OnboardingIntroPresenting: AnyObject {
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,
                                   codexAction: @escaping () -> Void,
                                   claudeAction: @escaping () -> Void)
+    /// RR-661: `selected` is the saved answer or the current setting; nil
+    /// chooses neither in advance.
+    func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
+                                  useAction: @escaping () -> Void,
+                                  notNowAction: @escaping () -> Void)
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void)
     /// RR-565: a failed runtime step also offers Finish later.
@@ -118,6 +123,11 @@ protocol OnboardingIntroPresenting: AnyObject {
 extension OnboardingIntroPresenting {
     /// Presenters without a window ignore it.
     func setWindowCloseHandler(_ handler: @escaping () -> Void) {}
+
+    /// Only presenters given an `OnboardingTrueWhisper` are asked to show it.
+    func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
+                                  useAction: @escaping () -> Void,
+                                  notNowAction: @escaping () -> Void) {}
 
     /// Presenters without a Finish later button ignore it.
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
@@ -190,6 +200,7 @@ enum OnboardingPromptTransitionPolicy: Equatable {
 
 enum OnboardingPromptPhase: CaseIterable, Equatable {
     case permission
+    case trueWhisper
     case agentChoice
     case runtime
     case agentLogin
@@ -204,6 +215,7 @@ enum OnboardingPromptPhase: CaseIterable, Equatable {
 enum OnboardingIntroPromptCopy {
     static let agentChoice = "Which coding agent should Relay Runner start with? /"
     static let workspace = "Choose your workspace /"
+    static let trueWhisper = "True Whisper /"
 
     static func runtime(_ presentation: OnboardingRuntimePromptPresentation) -> String {
         switch presentation.status {
@@ -843,6 +855,26 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         reveal(surface.container)
     }
 
+    func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
+                                  useAction: @escaping () -> Void,
+                                  notNowAction: @escaping () -> Void) {
+        timelineTimer?.invalidate()
+        timelineTimer = nil
+        removeSkipMonitors()
+
+        let surface = ensureSurface()
+        surface.rootView.showTrueWhisperPrompt(
+            selected: selected,
+            transitionFrom: lastPromptText,
+            useAction: useAction,
+            notNowAction: notNowAction
+        )
+        lastPromptText = OnboardingIntroPromptCopy.trueWhisper
+
+        guard surface.didCreate else { return }
+        reveal(surface.container)
+    }
+
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void) {
         presentRuntimePrompt(presentation, retryAction: retryAction, finishLaterAction: nil)
@@ -1280,6 +1312,26 @@ final class OnboardingIntroRootView: NSView {
                     selectedProvider: selectedProvider,
                     codexAction: codexAction,
                     claudeAction: claudeAction
+                )
+            )
+        )
+    }
+
+    func showTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
+                               transitionFrom: String,
+                               useAction: @escaping () -> Void,
+                               notNowAction: @escaping () -> Void) {
+        runtimeModel = nil
+        setSkipAction(nil)
+        showPrompt(
+            phase: .trueWhisper,
+            title: OnboardingIntroPromptCopy.trueWhisper,
+            transitionFrom: transitionFrom,
+            content: AnyView(
+                OnboardingIntroTrueWhisperPromptView(
+                    selected: selected,
+                    useAction: useAction,
+                    notNowAction: notNowAction
                 )
             )
         )
@@ -1979,6 +2031,48 @@ struct OnboardingIntroAgentChoicePromptView: View {
     }
 }
 
+/// RR-661: use True Whisper or not.
+struct OnboardingIntroTrueWhisperPromptView: View {
+    let selected: OnboardingResumeState.TrueWhisperAnswer?
+    let useAction: () -> Void
+    let notNowAction: () -> Void
+
+    static let detail = "Mouth your words without making a sound and Relay reads your lips through the camera. "
+        + "While it\u{2019}s on, your microphone stays off."
+
+    var body: some View {
+        OnboardingIntroPromptContentLayout {
+            VStack(spacing: 24) {
+                Text(Self.detail)
+                    .font(AppTypography.font(.body))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: OnboardingPermissionTreatment.supportingMaxWidth)
+                HStack(spacing: 18) {
+                    button("Use True Whisper", answer: .use, action: useAction)
+                    button("Not now", answer: .notNow, action: notNowAction)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Both answers look the same until one is selected.
+    private func button(
+        _ title: String,
+        answer: OnboardingResumeState.TrueWhisperAnswer,
+        action: @escaping () -> Void
+    ) -> some View {
+        OnboardingIntroWhiteActionButton(
+            title: title,
+            accessibilityLabel: selected == answer ? "\(title), currently selected" : title,
+            prominence: selected == nil || selected == answer ? .primary : .secondary,
+            action: action
+        )
+    }
+}
+
 private enum OnboardingRuntimeVisualPhase: Equatable {
     case idle
     case indeterminate
@@ -2185,7 +2279,8 @@ struct OnboardingSetupDownloadsView: View {
     }
 
     static func detail(for row: SetupDownloadOverview.Row) -> String {
-        row.done
+        if row.failed { return "Stopped. Retry it in Settings" }
+        return row.done
             ? "Done"
             : "\(RelayDownloadError.size(row.receivedBytes)) of \(RelayDownloadError.size(row.totalBytes))"
     }
@@ -2507,8 +2602,10 @@ private struct OnboardingIntroPermissionControlsView: View {
                                 .frame(maxWidth: OnboardingPermissionTreatment.supportingMaxWidth)
                         }
                         HStack(spacing: 28) {
-                            Button(ManagedPermissionRequest.copyTitle, action: managedActions.copyITRequest)
-                                .accessibilityHint("Copies the bundle ID, code requirement and services for your IT team")
+                            if let copyITRequest = managedActions.copyITRequest {
+                                Button(ManagedPermissionRequest.copyTitle, action: copyITRequest)
+                                    .accessibilityHint("Copies the bundle ID, code requirement and services for your IT team")
+                            }
                             if let continueTitle = presentation.continueTitle {
                                 Button(continueTitle, action: managedActions.continueWithout)
                             }
@@ -2536,6 +2633,7 @@ struct OnboardingIntroWhiteActionButton: View {
     let title: String
     var accessibilityLabel: String?
     var width: CGFloat = OnboardingPermissionTreatment.buttonSize.width
+    var prominence: SharedActionButtonProminence = .primary
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -2543,11 +2641,11 @@ struct OnboardingIntroWhiteActionButton: View {
     /// kept at the onboarding step's width.
     var body: some View {
         SharedActionButtonChrome(
-            prominence: .primary,
+            prominence: prominence,
             isEnabled: isEnabled,
             accessibilityLabel: accessibilityLabel ?? title,
             helpText: "",
-            palette: .settingsPrimary,
+            palette: prominence == .primary ? .settingsPrimary : .settingsSecondary,
             action: action
         ) {
             RelaySwap(title, style: .text, alignment: .center) { title in

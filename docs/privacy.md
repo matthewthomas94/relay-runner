@@ -24,7 +24,7 @@ Relay Runner does not provide a hosted speech, repository, or ticket service.
 - Relay Actions results, orchestrator summaries, and public worker progress can become provider context.
 - Git content leaves the Mac when the user or an agent explicitly pushes or syncs it.
 - Project-note transcripts are intentional Git-backed project content and can leave the Mac through the project's configured artifact sync. Starting capture does not itself start a provider or send transcript text to one.
-- First-run setup downloads provider tools when missing, Kokoro files, and Parakeet models. Sparkle checks the configured GitHub update feed.
+- First-run setup downloads provider tools when missing, Kokoro files, and Parakeet models. True Whisper's lip-reading and punctuation models (about 1 GB) are downloaded only if you choose to use it. Sparkle checks the configured GitHub update feed.
 
 OpenAI and Anthropic process data under their own product settings and terms. Relay Runner cannot change provider retention, training, organization, or regional settings.
 
@@ -36,6 +36,7 @@ OpenAI and Anthropic process data under their own product settings and terms. Re
 | Accessibility | Host Relay Desktop accessibility-tree reads and headless actions, Relay Actions clicks, typing, keys, scrolling, window automation, and global shortcut observation. | Voice can still use the menu-bar control; Relay Desktop, Relay Actions and some shortcuts are unavailable. |
 | Input Monitoring | Listen-only fallback for global shortcuts, including non-modifier activation keys and the Workspace hotkey when Accessibility is absent. | Caps Lock and menu controls still provide reduced voice operation; affected global shortcuts are unavailable. |
 | Screen Recording | Capture the selected display when Relay Vision is explicitly invoked, or computer/meeting audio when the user explicitly starts Note Taker. | Relay Vision returns a permission error and Note Taker visibly reports that computer audio is unavailable; microphone capture, ordinary voice, and Relay Actions can continue independently. |
+| Camera | Read your lips for True Whisper, an input mode that is off until you turn it on. Onboarding asks for access whether or not you choose to use it, so that it can be turned on later. The camera is on only while you record with True Whisper; the video is read on this Mac and is not stored. | True Whisper is unavailable; voice input keeps using the microphone. |
 
 Accessibility and Screen Recording belong to Relay Runner.app because the app hosts the privileged operation. macOS may require the app to relaunch after a grant or revoke. Settings shows the current permission state and recovery routes.
 

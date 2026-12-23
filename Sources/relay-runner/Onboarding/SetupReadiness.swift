@@ -7,7 +7,9 @@ import Observation
 ///
 /// Each required item registers itself (`SetupReadinessModel.register`) with
 /// an off-main-thread probe and the onboarding step that fixes it; nothing
-/// switches over the item list, so a new item needs no edit here.
+/// switches over the item list, so a new item needs no edit here. An item
+/// registered with `isRequired` false is only listed (RR-661): it never holds
+/// up onboarding, Start Session or the Finish setup label.
 enum SetupItemState: Equatable {
     /// Not probed yet.
     case unknown
@@ -42,6 +44,7 @@ struct SetupItemID: RawRepresentable, Hashable {
     static let providerCLI = SetupItemID(rawValue: "provider-cli")
     static let providerSignIn = SetupItemID(rawValue: "provider-sign-in")
     static let orchestrator = SetupItemID(rawValue: "orchestrator")
+    static let trueWhisperModel = SetupItemID(rawValue: "true-whisper-model")
     /// RR-571: Relay's skills and MCP registrations, which a setup failure
     /// can name; not a readiness item of its own.
     static let relayTools = SetupItemID(rawValue: "relay-tools")
@@ -60,10 +63,11 @@ struct SetupItemDownload: Equatable {
     }
 }
 
-/// One required item.
+/// One item, required unless it says otherwise.
 struct SetupItem {
     let id: SetupItemID
     let title: String
+    var isRequired = true
     /// Items are listed, and setup resumes, in ascending order.
     let order: Int
     /// The onboarding step that installs or fixes the item.
@@ -85,20 +89,24 @@ struct SetupReadinessSnapshot: Equatable {
         let resumeStep: OnboardingStepID
         let state: SetupItemState
         var download: SetupItemDownload? = nil
+        var isRequired = true
     }
 
-    /// In setup order.
+    /// In setup order, with the items that are only listed.
     let entries: [Entry]
 
-    var isReady: Bool { entries.allSatisfy(\.state.isReady) }
+    /// The items setup waits for.
+    var required: [Entry] { entries.filter(\.isRequired) }
 
-    var hasUnknown: Bool { entries.contains { $0.state.isUnknown } }
+    var isReady: Bool { required.allSatisfy(\.state.isReady) }
 
-    /// The first item that is not ready, in setup order.
-    var firstUnfinished: Entry? { entries.first { !$0.state.isReady } }
+    var hasUnknown: Bool { required.contains { $0.state.isUnknown } }
+
+    /// The first required item that is not ready, in setup order.
+    var firstUnfinished: Entry? { required.first { !$0.state.isReady } }
 
     func unfinished(at step: OnboardingStepID) -> [Entry] {
-        entries.filter { $0.resumeStep == step && !$0.state.isReady }
+        required.filter { $0.resumeStep == step && !$0.state.isReady }
     }
 
     func state(of id: SetupItemID) -> SetupItemState? {
@@ -201,6 +209,8 @@ struct SetupDownloadOverview: Equatable {
         let receivedBytes: Int64
         let totalBytes: Int64
         let done: Bool
+        /// Only an item setup doesn't wait for stays listed after a failure.
+        var failed = false
 
         var fraction: Double {
             done ? 1 : SetupItemDownload(receivedBytes: receivedBytes, totalBytes: totalBytes).fraction
@@ -219,12 +229,15 @@ struct SetupDownloadOverview: Equatable {
             guard let download = entry.download, !entry.state.isUnknown,
                   !entry.state.isReady || shown.contains(entry.id) else { return nil }
             let done = entry.state.isReady
+            var failed = false
+            if !entry.isRequired, case .failed = entry.state { failed = true }
             return Row(
                 id: entry.id,
                 title: entry.title,
                 receivedBytes: done ? download.totalBytes : download.receivedBytes,
                 totalBytes: download.totalBytes,
-                done: done
+                done: done,
+                failed: failed
             )
         })
     }
@@ -268,7 +281,8 @@ final class SetupReadinessModel {
                 title: item.title,
                 resumeStep: item.resumeStep,
                 state: item.current(probed[item.id] ?? .unknown),
-                download: item.download()
+                download: item.download(),
+                isRequired: item.isRequired
             )
         })
     }

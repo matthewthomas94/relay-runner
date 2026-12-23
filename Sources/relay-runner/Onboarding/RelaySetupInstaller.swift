@@ -124,6 +124,13 @@ final class RelaySetupInstaller {
 
     private(set) var status: Status = .idle
 
+    /// RR-661: the voice model and the provider's CLI are in place, so a
+    /// download setup doesn't wait for can start without slowing them.
+    var downloadsFinished: Bool { status == .succeeded || installScriptStarted }
+
+    @ObservationIgnored
+    private var installScriptStarted = false
+
     @ObservationIgnored
     private var process: Process?
 
@@ -327,6 +334,7 @@ final class RelaySetupInstaller {
     func install(for provider: GeneralConfig.AgentProvider? = nil, reinstall: Bool = false) {
         if case .running = status { return }
         let previous = status
+        installScriptStarted = false
         // RR-565: the check runs `launchctl`, a health request and a shell
         // lookup, so it stays off the main thread.
         status = .running(message: "Checking setup\u{2026}", progress: nil)
@@ -506,6 +514,7 @@ final class RelaySetupInstaller {
         retryAttempt: Int,
         correlationID: String
     ) {
+        installScriptStarted = true
         guard let scriptPath = scriptPath() else {
             let failure = SetupFailure(item: .setup, reason: .componentMissing)
             incident.fail(failure)

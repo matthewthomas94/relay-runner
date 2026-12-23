@@ -13,6 +13,7 @@ final class LipReadingModelInstallTests: XCTestCase {
     private var suite: String!
     private var config = SttConfig()
     private var serviceStops = 0
+    private var canTurnOn = true
     private let body = Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
     private var half: Int { body.count / 2 }
 
@@ -23,6 +24,7 @@ final class LipReadingModelInstallTests: XCTestCase {
         defaults = UserDefaults(suiteName: suite)
         config = SttConfig()
         serviceStops = 0
+        canTurnOn = true
     }
 
     override func tearDown() async throws {
@@ -53,6 +55,7 @@ final class LipReadingModelInstallTests: XCTestCase {
                 currentConfig: { self.config },
                 apply: { self.config = $0 },
                 stopService: { self.serviceStops += 1 },
+                canTurnOn: { self.canTurnOn },
                 defaults: defaults
             ),
             download: VoiceModelDownload(files: files, downloader: RelayDownloader(
@@ -60,8 +63,10 @@ final class LipReadingModelInstallTests: XCTestCase {
         )
     }
 
-    private func settings(_ install: LipReadingModelInstall) -> TrueWhisperSettingsModel {
-        TrueWhisperSettingsModel(permission: GrantedCamera(), sentences: install)
+    private func settings(
+        _ install: LipReadingModelInstall, camera: PermissionStatus = .granted
+    ) -> TrueWhisperSettingsModel {
+        TrueWhisperSettingsModel(permission: FixedCamera(camera: camera), sentences: install)
     }
 
     private func waitUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -267,6 +272,71 @@ final class LipReadingModelInstallTests: XCTestCase {
         XCTAssertEqual(config.true_whisper_mode, .sentences)
     }
 
+    // MARK: - Chosen in onboarding (RR-661)
+
+    func testVoiceInputStaysTheMicrophoneUntilTheModeMayTurnOn() async throws {
+        canTurnOn = false
+        let install = launch()
+        install.choose(turningOn: true)
+        try await waitUntil("the files") { install.isInstalled }
+        XCTAssertEqual(config, SttConfig(), "onboarding or a missing camera holds the mode back")
+        XCTAssertEqual(launch().choice, .sentencesOn, "the choice is kept, also across a relaunch")
+        let requests = server.requests.count
+
+        canTurnOn = true
+        install.resumeIfChosen()
+        XCTAssertTrue(config.true_whisper)
+        XCTAssertEqual(config.true_whisper_mode, .sentences)
+        XCTAssertNil(install.choice)
+        XCTAssertEqual(server.requests.count, requests, "nothing is fetched again")
+    }
+
+    func testChoosingFetchesOnlyFilesMissingOrTheWrongSize() async throws {
+        try placeFiles()
+        try body.prefix(half).write(to: files[1].destination)
+        let install = launch()
+        install.choose(turningOn: true)
+        try await waitUntil("the mode") { config.true_whisper }
+        XCTAssertEqual(server.requests.map(\.target), ["/decoder"])
+
+        config = SttConfig()
+        launch().choose(turningOn: true)
+        XCTAssertTrue(config.true_whisper, "with every file in place it turns on at once")
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
+    func testNotNowTurnsTrueWhisperOffAndFetchesNothingLater() async throws {
+        server.plan = [.stallAfter(half)]
+        config.true_whisper = true
+        config.true_whisper_mode = .sentences
+        let install = launch()
+        install.choose(turningOn: true)
+        try await waitUntil("the request") { server.requests.count == 1 }
+
+        install.turnOff()
+
+        XCTAssertEqual(config, SttConfig())
+        XCTAssertNil(install.choice)
+        XCTAssertEqual(install.download.state, .idle)
+        launch().resumeIfChosen()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
+    func testSettingsOffersTheCameraToADownloadedChoiceThatWaitsForIt() throws {
+        try placeFiles()
+        canTurnOn = false
+        let install = launch()
+        install.choose(turningOn: true)
+        let asked = settings(install, camera: .notDetermined)
+        XCTAssertTrue(asked.waitsForCameraPrompt)
+        XCTAssertTrue(asked.showsPermissionNote(enabled: asked.showsEnabled(config)))
+        let denied = settings(install, camera: .denied)
+        XCTAssertFalse(denied.waitsForCameraPrompt, "System Settings is the way back after a denial")
+        XCTAssertTrue(denied.showsPermissionNote(enabled: denied.showsEnabled(config)))
+        XCTAssertFalse(settings(install).showsPermissionNote(enabled: true))
+    }
+
     // MARK: - Remove
 
     func testRemoveStopsTheServiceTurnsTheModeOffAndDeletesTheFiles() async throws {
@@ -320,8 +390,9 @@ final class LipReadingModelInstallTests: XCTestCase {
     }
 }
 
-private final class GrantedCamera: TrueWhisperCameraPermission {
-    var camera: PermissionStatus { .granted }
+private final class FixedCamera: TrueWhisperCameraPermission {
+    let camera: PermissionStatus
+    init(camera: PermissionStatus) { self.camera = camera }
     func requestCameraPrompt(completion: @escaping (Bool) -> Void) {}
     func openSettings(for kind: PermissionKind) {}
 }
