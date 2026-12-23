@@ -74,6 +74,12 @@ The workspace also holds `relay-intents`, the library crate for the intent inbox
 
 `relay-services` is the library crate for the daemon's services (RR-499): notes and personal storage, Program capture, status and graph ingest, the continuity lane, General work, and the command actions, authorization ledger and provider gates (Claude subscription readiness, the Codex model catalogue) that the voice bridge in `relay-rs` shares with the daemon. Its integration tests replay the RR-485 cases for those areas at library level. `cargo test` also builds `rust/target/debug/examples/notes_driver`, which `tests/contract/test_orchestrator_contract_notes_crate.py` drives against the notes goldens; without it that case skips.
 
+`relay-lipread` is the lip-reading model on Apple MLX (RR-654), a library and a binary; see [the pipeline note](docs/specs/lipread-pipeline.md). Its first build compiles MLX's C++, which takes several minutes, once per profile, and once more when you build with `-p` instead of the whole workspace. `rust/.cargo/config.toml` points that build at `rust/relay-lipread/native/cmake`, which downloads a pinned CMake to `~/Library/Caches/relay-runner/cmake` and pins the sources MLX fetches, so run `cargo` inside `rust/`. It needs network access and, with Xcode 26 or later, Apple's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To work on another crate without it, name that crate, for example `cargo test --locked -p relay-rs`. The parity test compares the model with the Python reference and skips when the model or the fixtures are missing:
+
+```bash
+cargo test --release --locked -p relay-lipread --test parity -- --nocapture
+```
+
 After adding, removing or updating a crate, commit `rust/Cargo.lock` and run `scripts/rust-licenses` to regenerate the Rust section of `THIRD_PARTY_NOTICES.md`. It refuses a crate whose license is outside the allow list at the top of that script; GPL-family licenses must not be added to it.
 
 ## Package the app

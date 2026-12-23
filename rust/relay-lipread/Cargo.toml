@@ -1,0 +1,17 @@
+[package]
+name = "relay-lipread"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Lip reading with FLARE Large (RR-654), described in
+# docs/specs/lipread-pipeline.md. It is its own binary so no other one carries
+# MLX.
+[dependencies]
+# Apple MLX on the GPU, chosen in spikes/lipread-runtime/REPORT.md. The build
+# compiles MLX with the CMake and the source pins in native/. `metal-jit` ships
+# 1.5 MB of shaders instead of 184 MB and compiles the rest on first use.
+mlx-rs = { version = "=0.34.0", features = ["metal-jit"] }
+# Already resolved for the other members.
+serde_json = "1"

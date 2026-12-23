@@ -1,0 +1,55 @@
+#!/bin/bash
+# The CMake that builds MLX for relay-lipread. rust/.cargo/config.toml points
+# cargo at it, so the build needs no CMake install.
+#
+# Runs the CMake release pinned below, downloading and verifying it on first
+# use, and has every configure read mlx-pins.cmake, which pins what MLX itself
+# downloads.
+#
+#   RELAY_CMAKE_CACHE_DIR   Where CMake is kept (default
+#                           ~/Library/Caches/relay-runner/cmake).
+
+set -euo pipefail
+
+VERSION="3.31.6"
+# From cmake-<version>-SHA-256.txt on the GitHub release.
+SHA256="330b9514f5112e5ed4fb08b8b05803b776fd9b539a6ae12927d14dcc0ee2ba8d"
+NAME="cmake-$VERSION-macos-universal"
+URL="https://github.com/Kitware/CMake/releases/download/v$VERSION/$NAME.tar.gz"
+# Matches LSMinimumSystemVersion in Info.plist. MLX otherwise targets the macOS
+# of the build machine.
+DEPLOYMENT_TARGET="14.0"
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE="${RELAY_CMAKE_CACHE_DIR:-$HOME/Library/Caches/relay-runner/cmake}"
+CMAKE="$CACHE/$NAME/CMake.app/Contents/bin/cmake"
+
+if [ ! -x "$CMAKE" ]; then
+    echo "==> Downloading CMake $VERSION" >&2
+    mkdir -p "$CACHE"
+    work="$(mktemp -d "$CACHE/download.XXXXXX")"
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 3 --retry-delay 2 -o "$work/cmake.tar.gz" "$URL"
+    actual="$(shasum -a 256 "$work/cmake.tar.gz" | awk '{print $1}')"
+    if [ "$actual" != "$SHA256" ]; then
+        echo "error: $NAME.tar.gz checksum mismatch" >&2
+        echo "  expected: $SHA256" >&2
+        echo "  actual:   $actual" >&2
+        exit 1
+    fi
+    tar -xzf "$work/cmake.tar.gz" -C "$work" \
+        "$NAME/CMake.app/Contents/bin/cmake" "$NAME/CMake.app/Contents/share"
+    # Fails when another build got there first, whose copy is as good.
+    mv -n "$work/$NAME" "$CACHE/" || [ -x "$CMAKE" ]
+    rm -rf "$work"
+    trap - EXIT
+fi
+
+case "${1:-}" in
+    --build | --install | --version | --help | -E | -P)
+        exec "$CMAKE" "$@"
+        ;;
+esac
+exec "$CMAKE" "$@" \
+    "-DCMAKE_OSX_DEPLOYMENT_TARGET=$DEPLOYMENT_TARGET" \
+    "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=$HERE/mlx-pins.cmake"
