@@ -3,6 +3,7 @@
 //! ```text
 //! relay-lipread serve --socket <path> [--model-dir <dir>]
 //! relay-lipread decode --input <tensors.safetensors> [--model-dir <dir>] [--beam N]
+//! relay-lipread format [--model-dir <dir>]
 //! ```
 //!
 //! `serve` is the service the app talks to (RR-656); see docs/specs/lipread-service-protocol.md.
@@ -10,22 +11,28 @@
 //! `decode` checks the model on one clip. The input holds the tensors `lip` and `face`, as the
 //! fixtures of scripts/lipread/reference.py do; either may be missing. It prints one JSON
 //! object. `load_seconds` includes a first inference on blank frames, which compiles shaders.
+//!
+//! `format` checks the punctuation model (RR-660): it prints every line of standard input
+//! punctuated. Unlike the service it fails when the model is missing.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use relay_lipread::{Clip, Model, Precision, Result, default_model_dir, serve};
+use relay_lipread::{Clip, Model, Precision, Punctuator, Result, default_model_dir, serve};
 use serde_json::json;
 
 const USAGE: &str = "\
 usage: relay-lipread serve --socket PATH [--model-dir DIR]
-       relay-lipread decode --input TENSORS.safetensors [--model-dir DIR] [--beam N]";
+       relay-lipread decode --input TENSORS.safetensors [--model-dir DIR] [--beam N]
+       relay-lipread format [--model-dir DIR] < LINES";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Serve { socket: PathBuf },
     Decode { input: PathBuf, beam: usize },
+    Format,
 }
 
 struct Options {
@@ -37,11 +44,11 @@ fn options(args: &[String]) -> std::result::Result<Options, String> {
     let [command, rest @ ..] = args else {
         return Err("no command".to_owned());
     };
-    let serve = match command.as_str() {
-        "serve" => true,
-        "decode" => false,
-        _ => return Err(format!("unknown command {command}")),
-    };
+    let command = command.as_str();
+    if !["serve", "decode", "format"].contains(&command) {
+        return Err(format!("unknown command {command}"));
+    }
+    let (serve, decode) = (command == "serve", command == "decode");
     let (mut socket, mut input, mut model_dir, mut beam) = (None, None, None, 10);
     for pair in rest.chunks(2) {
         let [name, value] = pair else {
@@ -49,9 +56,9 @@ fn options(args: &[String]) -> std::result::Result<Options, String> {
         };
         match name.as_str() {
             "--socket" if serve => socket = Some(PathBuf::from(value)),
-            "--input" if !serve => input = Some(PathBuf::from(value)),
+            "--input" if decode => input = Some(PathBuf::from(value)),
             "--model-dir" => model_dir = Some(PathBuf::from(value)),
-            "--beam" if !serve => {
+            "--beam" if decode => {
                 beam = value
                     .parse()
                     .ok()
@@ -66,11 +73,13 @@ fn options(args: &[String]) -> std::result::Result<Options, String> {
             Command::Serve {
                 socket: socket.ok_or("--socket is required")?,
             }
-        } else {
+        } else if decode {
             Command::Decode {
                 input: input.ok_or("--input is required")?,
                 beam,
             }
+        } else {
+            Command::Format
         },
         model_dir: model_dir.unwrap_or_else(default_model_dir),
     })
@@ -101,6 +110,15 @@ fn decode(input: &Path, model_dir: &Path, beam: usize) -> Result<serde_json::Val
     }))
 }
 
+fn format(model_dir: &Path) -> Result<()> {
+    let mut punctuator = Punctuator::load(model_dir)?;
+    let mut output = std::io::stdout().lock();
+    for line in std::io::stdin().lines() {
+        writeln!(output, "{}", punctuator.format(&line?)?)?;
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match options(&args) {
@@ -110,15 +128,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (input, beam) = match options.command {
+    let result = match options.command {
         Command::Serve { socket } => serve(&socket, options.model_dir),
-        Command::Decode { input, beam } => (input, beam),
-    };
-    match decode(&input, &options.model_dir, beam) {
-        Ok(result) => {
-            println!("{result}");
-            ExitCode::SUCCESS
+        Command::Decode { input, beam } => {
+            decode(&input, &options.model_dir, beam).map(|result| println!("{result}"))
         }
+        Command::Format => format(&options.model_dir),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("relay-lipread: {error}");
             ExitCode::FAILURE
@@ -150,12 +168,16 @@ mod tests {
         let socket = PathBuf::from("s");
         assert_eq!(options.command, Command::Serve { socket });
         assert_eq!(options.model_dir, Path::new("m"));
+        let options = parse("format --model-dir m").unwrap();
+        assert_eq!(options.command, Command::Format);
+        assert_eq!(options.model_dir, Path::new("m"));
         for (args, error) in [
             ("", "no command"),
             ("listen", "unknown command listen"),
             ("serve", "--socket is required"),
             ("serve --socket s --beam 4", "unrecognized argument: --beam"),
             ("decode", "--input is required"),
+            ("format --input a", "unrecognized argument: --input"),
             ("decode --input", "--input needs a value"),
             (
                 "decode --input a --beam 0",

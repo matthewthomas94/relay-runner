@@ -179,7 +179,7 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 
 `libsqlite3-sys` compiles in the [SQLite](https://sqlite.org/copyright.html) amalgamation, which is in the public domain.
 
-`webpki-root-certs` is used only by the `ort-sys` build script, which downloads ONNX Runtime while `relay-speech` is compiled; nothing of it is linked into or shipped with the app. `scripts/rust-licenses` allows its CDLA-Permissive-2.0 licence for that use only.
+`webpki-root-certs` is used only by the `ort-sys` build script, which downloads ONNX Runtime while `relay-speech` and `relay-lipread` are compiled; nothing of it is linked into or shipped with the app. `scripts/rust-licenses` allows its CDLA-Permissive-2.0 licence for that use only.
 
 `relay-speech` also links or embeds material that is not a Rust crate. None of it is GPL-licensed; the espeak-ng phonemiser of the earlier Python speech service is not part of it.
 
@@ -200,7 +200,7 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 
 | Ported code | Origin | License |
 | --- | --- | --- |
-| Incremental beam search; phrase detection, 25 fps resampling and preview scheduling | [Speechless](https://github.com/andytyler/speechless), Copyright (c) 2026 Andy Tyler | MIT License |
+| Incremental beam search; phrase detection, 25 fps resampling and preview scheduling; the punctuation stage and its guard | [Speechless](https://github.com/andytyler/speechless), Copyright (c) 2026 Andy Tyler | MIT License |
 | Transformer decoder and dictionary handling; face alignment, crops and anchor smoothing | [Ghostwriter](https://github.com/at-src/ghostwriter-kw/tree/9762f3bbbc4115a8cab107250399f33b22aa16bf), Copyright (c) 2026 Ghostwriter contributors | MIT License |
 | Encoder | [FLARE](https://github.com/jxzhanggg/FLARE), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
 | Encoder frontend | [ConvNeXt](https://github.com/facebookresearch/ConvNeXt), Copyright (c) Meta Platforms, Inc. and affiliates | MIT License |
@@ -217,6 +217,12 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 | [{fmt}](https://github.com/fmtlib/fmt) | 12.1.0, Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors | MIT License, with an exception for compiled code |
 | [JSON for Modern C++](https://github.com/nlohmann/json) | 3.11.3, Copyright (c) 2013-2022 Niels Lohmann | MIT License |
 | [gguflib](https://github.com/antirez/gguf-tools) | `8fa6eb65`, Copyright (c) 2022 Georgi Gerganov; its `fp16.c` is from [FP16](https://github.com/Maratyszcza/FP16), Copyright (c) 2017 Facebook Inc. and Georgia Institute of Technology, Copyright 2019 Google LLC | MIT License |
+
+`relay-lipread` also links ONNX Runtime, the same static library as `relay-speech` and under the same terms (see [Rust crates](#rust-crates)). It runs this punctuation model, which is not in this repository either:
+
+| Model | Source | License |
+| --- | --- | --- |
+| `english.onnx` and `english.model` (upstream `punct_cap_seg_en.onnx` and `spe_32k_lc_en.model`) | [1-800-BAD-CODE/punctuation_fullstop_truecase_english](https://huggingface.co/1-800-BAD-CODE/punctuation_fullstop_truecase_english), revision `b26fd1c40e88678859048898218ea4edcc24c84a`, unchanged | Apache License 2.0 |
 
 The Apache License 2.0 text is under [Rune Icons](#rune-icons). The MIT License text, for each copyright holder named above:
 

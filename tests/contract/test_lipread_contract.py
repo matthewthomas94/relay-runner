@@ -331,6 +331,65 @@ class RequestTests(LipreadCase):
             self.assertTrue(self.service.wait("final", id=number)["text"])
 
 
+class PunctuationTests(LipreadCase):
+    """Punctuation: format, warm_punctuation and release_punctuation."""
+
+    def format(self, number: int, text: str) -> str:
+        self.service.request("format", id=number, text=text)
+        event = self.service.wait("formatted", id=number)
+        self.assertEqual(set(event), {"event", "id", "text"})
+        return event["text"]
+
+    def test_texts_are_answered_in_order_with_their_ids(self):
+        self.service.start()
+        texts = {7: "where are you", 0: "", 2**64 - 1: "you\u2019re \u201clate\u201d\n"}
+        for number, text in texts.items():
+            self.service.request("format", id=number, text=text)
+        self.service.wait("formatted", id=2**64 - 1)
+        self.assertEqual(self.service.named("formatted"), [
+            {"event": "formatted", "id": number, "text": f"load 1 text {text}"} for number, text in texts.items()
+        ])
+
+    def test_the_model_is_loaded_once_until_it_is_released(self):
+        self.service.start()
+        self.service.request("release_punctuation")
+        self.service.request("warm_punctuation")
+        self.service.request("warm_punctuation")
+        self.assertEqual(self.format(1, "a"), "load 1 text a")
+        self.service.request("release_punctuation")
+        # It loads by itself when it is needed.
+        self.assertEqual(self.format(2, "b"), "load 2 text b")
+        self.service.request("release_punctuation")
+        self.service.request("warm_punctuation")
+        self.assertEqual(self.format(3, "c"), "load 3 text c")
+        # Neither request has an answer.
+        self.assertEqual([event["event"] for event in self.service.events], ["ready"] + ["formatted"] * 3)
+
+    def test_a_phrase_being_read_does_not_hold_it_up_nor_the_other_way_round(self):
+        self.service.start(RELAY_LIPREAD_TEST_DECODE_MS="1500")
+        self.service.phrase()
+        self.service.wait("pending", id=1)
+        self.service.request("warm_punctuation")
+        self.assertEqual(self.format(9, "hello"), "load 1 text hello")
+        self.service.request("release_punctuation")
+        self.assertEqual(self.service.named("final"), [])
+        self.assertTrue(self.service.wait("final", id=1)["text"].startswith("frames "))
+        self.assertEqual(self.service.story(), [("pending", 1), ("final", 1)])
+
+    def test_it_works_before_the_lip_reading_model_is_loaded(self):
+        self.service.spawn(RELAY_LIPREAD_TEST_LOAD_MS="1500")
+        self.service.connect()
+        self.assertEqual(self.format(1, "hello"), "load 1 text hello")
+        self.assertEqual(self.service.named("ready"), [])
+
+    def test_reset_does_not_drop_it(self):
+        self.service.start()
+        self.service.request("format", id=1, text="hello")
+        self.service.request("reset")
+        self.service.wait("reset")
+        self.service.wait("formatted", id=1)
+
+
 class BadInputTests(LipreadCase):
     """Errors: a message the service cannot use is reported, and the connection goes on."""
 
@@ -365,6 +424,11 @@ class BadInputTests(LipreadCase):
                 message(REQUEST, b"\xff"),
                 message(REQUEST, b"[]"),
                 message(REQUEST, b'{"op": 1}'),
+                message(REQUEST, b'{"op": "format", "text": "hello"}'),
+                message(REQUEST, b'{"op": "format", "id": 1}'),
+                message(REQUEST, b'{"op": "format", "id": -1, "text": "hello"}'),
+                message(REQUEST, b'{"op": "format", "id": 1.5, "text": "hello"}'),
+                message(REQUEST, b'{"op": "format", "id": 1, "text": ["hello"]}'),
             ],
             "unknown_op": [message(REQUEST, b'{"op": "rewind"}')],
             "unknown_message": [message(9, b"what")],
