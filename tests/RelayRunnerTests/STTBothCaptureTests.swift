@@ -172,6 +172,7 @@ final class STTBothCaptureTests: XCTestCase {
     private var output: Lines!
     private var log: Lines!
     private var delivered: Lines!
+    private var deliveredKeys: Lines!
     private var gesture: CapsLockGesture!
     private var keyMonitor: ((NSEvent) -> NSEvent?)?
     private var engine: STTEngine!
@@ -180,7 +181,7 @@ final class STTBothCaptureTests: XCTestCase {
     override func setUp() {
         super.setUp()
         (microphone, camera, service) = (Microphone(), Camera(), Service())
-        (output, log, delivered) = (Lines(), Lines(), Lines())
+        (output, log, delivered, deliveredKeys) = (Lines(), Lines(), Lines(), Lines())
         scene = Scene()
     }
 
@@ -193,7 +194,8 @@ final class STTBothCaptureTests: XCTestCase {
     }
 
     private func start(modelInstalled: Bool = true) async throws {
-        let (microphone, camera, service, output, log, delivered) = (microphone!, camera!, service!, output!, log!, delivered!)
+        let (microphone, camera, service, output, log) = (microphone!, camera!, service!, output!, log!)
+        let (delivered, deliveredKeys) = (delivered!, deliveredKeys!)
         var config = SttConfig()
         config.activation_key = "f13"
         config.true_whisper = true
@@ -233,7 +235,10 @@ final class STTBothCaptureTests: XCTestCase {
             LipReadingClient(isModelInstalled: { modelInstalled }, makeTransport: { service })
         }
         engine = STTEngine(config: config, dependencies: dependencies)
-        engine.onTranscriptDelivered = { text, _ in delivered.append(text) }
+        engine.onTranscriptDelivered = { text, key in
+            delivered.append(text)
+            deliveredKeys.append(key ?? "none")
+        }
         try await engine.start()
         engine.setCaptureAllowed(true)
     }
@@ -363,6 +368,42 @@ final class STTBothCaptureTests: XCTestCase {
         XCTAssertEqual(engine.statusMessage, "Nothing heard or read")
     }
 
+    // MARK: - The agent
+
+    /// The controls a recording writes before anything else.
+    private var controls: [String] {
+        output.lines.filter { $0 == "__TTS_STOP__" || $0.hasPrefix("__VOICE_TARGET__:") }
+    }
+
+    func testARecordingStopsPlaybackAndStaysWithTheAgentItStartedWith() async throws {
+        speakingScene()
+        try await start()
+        engine.voiceTargetSessionKey = "session-a"
+        try await press()
+        engine.voiceTargetSessionKey = "session-b"
+        play()
+        try await send()
+        XCTAssertEqual(texts, ["Open the door, please."])
+        XCTAssertEqual(controls, ["__TTS_STOP__", "__VOICE_TARGET__:session-a"])
+        let target = try XCTUnwrap(output.lines.firstIndex(of: "__VOICE_TARGET__:session-a"))
+        XCTAssertLessThan(target, try XCTUnwrap(output.lines.firstIndex(of: "Open the door, please.")))
+        XCTAssertEqual(deliveredKeys.lines, ["session-a"])
+    }
+
+    func testARecordingFromTheWheelGoesToTheAgentAskedFor() async throws {
+        speakingScene()
+        try await start()
+        engine.voiceTargetSessionKey = "session-b"
+        engine.toggleRecording(forSessionKey: "session-a")
+        try await waitUntil("recording") { engine.recordingStartedSerial == 1 && gesture.isRecording }
+        service.emit("ready")
+        try await waitUntil("the settled microphone") { engine.partialTranscription.isEmpty }
+        play()
+        try await send()
+        XCTAssertEqual(controls, ["__TTS_STOP__", "__VOICE_TARGET__:session-a"])
+        XCTAssertEqual(deliveredKeys.lines, ["session-a"])
+    }
+
     // MARK: - More than one phrase
 
     func testChangingFromSpeakingToMouthingPartWaySplitsThePhrase() async throws {
@@ -474,6 +515,7 @@ final class STTBothCaptureTests: XCTestCase {
         service.phrases = [Self.phrase("close the window", from: 0.1, to: 3.8)]
         microphone.error = AudioCaptureFailure.noInput
         try await start()
+        engine.voiceTargetSessionKey = "session-a"
         XCTAssertFalse(engine.isMicrophoneCaptureReady)
         engine.toggleRecording()
         try await waitUntil("recording") { gesture.isRecording && engine.isRecording }
@@ -484,6 +526,8 @@ final class STTBothCaptureTests: XCTestCase {
         try await send()
         XCTAssertEqual(texts, ["Close The Window."])
         XCTAssertEqual(statuses("Microphone unavailable. Reading your lips"), 1)
+        XCTAssertEqual(controls, ["__TTS_STOP__", "__VOICE_TARGET__:session-a"])
+        XCTAssertEqual(deliveredKeys.lines, ["session-a"])
     }
 
     func testAMicrophoneThatGoesAwayLeavesTheLipsAndWhatWasHeard() async throws {

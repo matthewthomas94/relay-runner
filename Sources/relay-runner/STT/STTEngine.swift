@@ -1386,12 +1386,8 @@ final class STTEngine: @unchecked Sendable {
                         captureOwnerRequestedSerial += 1
                         continue
                     }
-                    if readsLipsAndListens {
-                        transcribeCounter = 0
-                        startBothCapture(&bothCapture)
-                        continue
-                    }
-                    guard isCaptureReady() else {
+                    // Both goes on with the lips when there is no microphone.
+                    guard readsLipsAndListens || isCaptureReady() else {
                         dependencies.log("[STTEngine] Activation ignored: microphone capture not ready")
                         gesture.reset()
                         resetRecordingBuffer()
@@ -1409,6 +1405,11 @@ final class STTEngine: @unchecked Sendable {
                     writeVoiceOutput("__TTS_STOP__")
                     if let targetKey = stampRecordingVoiceTarget() {
                         writeVoiceOutput("__VOICE_TARGET__:\(targetKey)")
+                    }
+                    if readsLipsAndListens {
+                        transcribeCounter = 0
+                        startBothCapture(&bothCapture)
+                        continue
                     }
                     if lipReader != nil {
                         startSentenceCapture(&sentenceCapture)
