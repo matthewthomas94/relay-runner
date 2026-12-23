@@ -64,6 +64,14 @@ final class SessionSwitchNoticeTests: XCTestCase {
         XCTAssertEqual(second, ["Switched to · relay-runner"])
     }
 
+    func testTrueWhisperTurningOnSaysTheMicrophoneIsOff() {
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .trueWhisperOn),
+            ["True Whisper is on, microphone off"]
+        )
+        XCTAssertEqual(SessionSwitchNotice.trueWhisperOn.duration, SessionSwitchNotice.trueWhisperDisplayDuration)
+    }
+
     func testStartingUpStillWinsOverTheNotice() {
         let presentation = NotchVisualLabelAllowlist.presentation(
             for: .idle,

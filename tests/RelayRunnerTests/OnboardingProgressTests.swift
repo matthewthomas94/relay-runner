@@ -458,7 +458,7 @@ final class OnboardingProgressTests: XCTestCase {
         )
         XCTAssertEqual(
             OnboardingPermissionTreatment.prompt(for: .screenRecording),
-            "Lastly we’re going to need screen recording /"
+            "Next we’re going to need screen recording /"
         )
         XCTAssertEqual(OnboardingPermissionTreatment.buttonTitle, "Grant permission")
         XCTAssertEqual(OnboardingPermissionTreatment.actionScale, 0.75)

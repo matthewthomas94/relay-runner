@@ -85,7 +85,14 @@ final class TrueWhisperSettingsModel {
         refreshReadout()
     }
 
+    /// RR-661: True Whisper is chosen and downloaded, and waits only for a
+    /// camera macOS has not asked about yet, as after Skip in onboarding.
+    var waitsForCameraPrompt: Bool {
+        sentences.choice == .sentencesOn && sentences.isInstalled && permission.camera == .notDetermined
+    }
+
     func showsPermissionNote(enabled: Bool) -> Bool {
+        if waitsForCameraPrompt { return true }
         guard enabled || cameraRequested else { return false }
         return permission.camera == .denied || permission.camera == .restricted
     }
@@ -290,13 +297,21 @@ struct TrueWhisperSettingsSection: View {
 
             if model.showsPermissionNote(enabled: enabled) {
                 SettingsRow {
-                    Text("Camera access is off for Relay Runner. Allow it in System Settings to use True Whisper.")
+                    Text(model.waitsForCameraPrompt
+                        ? "True Whisper turns on once Relay Runner can use the camera."
+                        : "Camera access is off for Relay Runner. Allow it in System Settings to use True Whisper.")
                         .font(AppTypography.font(.settingsDescription))
                         .foregroundStyle(SettingsSurfaceColor.error)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: SettingsLayout.labelControlSpacing)
-                    SettingsActionButton(title: "Open System Settings", icon: .settings) {
-                        model.permission.openSettings(for: .camera)
+                    if model.waitsForCameraPrompt {
+                        SettingsActionButton(title: "Allow camera", icon: .video) {
+                            model.permission.requestCameraPrompt { _ in }
+                        }
+                    } else {
+                        SettingsActionButton(title: "Open System Settings", icon: .settings) {
+                            model.permission.openSettings(for: .camera)
+                        }
                     }
                 }
                 .transition(.relayElement)

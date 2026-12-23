@@ -19,7 +19,8 @@ struct OnboardingPermissionPromptPresentation: Equatable {
 
 /// The managed-Mac buttons on a permission step.
 struct OnboardingPermissionManagedActions {
-    let copyITRequest: () -> Void
+    /// Nil where an admin can't allow the permission.
+    let copyITRequest: (() -> Void)?
     let continueWithout: () -> Void
 }
 
@@ -84,7 +85,7 @@ enum OnboardingPermissionTreatment {
         case .inputMonitoring:
             return "Next let’s set up your hotkeys with input monitoring /"
         case .screenRecording:
-            return "Lastly we’re going to need screen recording /"
+            return "Next we’re going to need screen recording /"
         case .camera:
             return "True Whisper needs the camera /"
         }
@@ -105,7 +106,7 @@ enum OnboardingPermissionTreatment {
                 : "Accessibility is already on."
         case .inputMonitoring: return "Input monitoring is already on."
         case .screenRecording: return "Screen recording is already on."
-        case .camera: return "The camera is already on."
+        case .camera: return "Relay Runner can already use the camera."
         }
     }
 
@@ -128,6 +129,16 @@ enum OnboardingPermissionTreatment {
         }
     }
 
+    /// RR-661: what the camera step says for each True Whisper answer.
+    static func cameraExplanation(usesTrueWhisper: Bool) -> String {
+        usesTrueWhisper
+            ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored."
+            : "This only lets you turn True Whisper on later in Settings.\nThe camera stays off until you do."
+    }
+
+    static let cameraNotice =
+        "Voice works without the camera. You can allow it later in Settings, under True Whisper."
+
     /// Microphone is needed for voice; the others only gate computer control.
     static func canContinueWithout(_ kind: PermissionKind) -> Bool {
         kind != .microphone
@@ -140,6 +151,7 @@ enum OnboardingPermissionTreatment {
     static func managedNotice(for kind: PermissionKind,
                               itRequestCopied: Bool,
                               macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> String {
+        guard kind != .camera else { return cameraNotice }
         let pane = kind.settingsPaneName(macOSMajorVersion: macOSMajorVersion)
         let impact: String
         switch kind {
@@ -380,7 +392,9 @@ struct OnboardingView: View {
             case .voiceSetup:        self = .voiceSetup
             case .agentLogin:        self = .agentLogin
             case .ready:             self = .ready
-            case .tutorialIntro,
+            case .trueWhisper,
+                 .camera,
+                 .tutorialIntro,
                  .tutorialRecording,
                  .tutorialRecordingActive,
                  .tutorialPlayback,

@@ -20,6 +20,10 @@ final class LipReadingModelInstall {
         var apply: (SttConfig) -> Void
         /// Stops the lip-reading service, which holds the files open.
         var stopService: () -> Void
+        /// False while voice input must stay the microphone: during onboarding,
+        /// whose tutorial teaches speaking, and without camera access, when True
+        /// Whisper could hear nothing. The choice waits for `resumeIfChosen`.
+        var canTurnOn: () -> Bool = { true }
         var defaults: UserDefaults = .standard
     }
 
@@ -53,6 +57,16 @@ final class LipReadingModelInstall {
     func choose(turningOn: Bool) {
         choice = turningOn ? .sentencesOn : .sentences
         start()
+    }
+
+    /// RR-661: not now, in onboarding. True Whisper is off and nothing for it
+    /// is fetched, now or at a later launch.
+    func turnOff() {
+        cancel()
+        var config = environment.currentConfig()
+        config.true_whisper = false
+        if !isInstalled { config.true_whisper_mode = .commands }
+        if config != environment.currentConfig() { environment.apply(config) }
     }
 
     /// The user turned True Whisper off while the files download.
@@ -96,12 +110,18 @@ final class LipReadingModelInstall {
 
     private func start() {
         if case .downloading = download.state { return }
+        refresh()
+        guard !isInstalled else {
+            finished(.success(()))
+            return
+        }
         download.ensure { [weak self] result in self?.finished(result) }
     }
 
     private func finished(_ result: Result<Void, Error>) {
         refresh()
         guard case .success = result, let choice else { return }
+        guard choice == .sentences || environment.canTurnOn() else { return }
         self.choice = nil
         var config = environment.currentConfig()
         config.true_whisper_mode = .sentences

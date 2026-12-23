@@ -1,7 +1,7 @@
 import FluidAudio
 import Foundation
 
-/// RR-565: the required items Relay Runner registers at launch. Each probe
+/// RR-565: the items Relay Runner registers at launch. Each probe
 /// runs off the main thread. Later tickets (RR-569 Git, RR-570 downloads,
 /// RR-572 providers) replace an item by registering one with the same id.
 enum SetupReadinessItems {
@@ -10,7 +10,8 @@ enum SetupReadinessItems {
         provider: @escaping () -> GeneralConfig.AgentProvider,
         workingDirectory: @escaping () -> String,
         speechModel: @escaping () -> String,
-        speechReadiness: @escaping () -> SetupRuntimeReadiness
+        speechReadiness: @escaping () -> SetupRuntimeReadiness,
+        lipReadingModel: @escaping () -> LipReadingModelInstall
     ) {
         model.register(git())
         model.register(voiceModel())
@@ -18,6 +19,7 @@ enum SetupReadinessItems {
         model.register(providerCLI(provider: provider))
         model.register(providerSignIn(provider: provider, workingDirectory: workingDirectory))
         model.register(orchestrator())
+        model.register(trueWhisperModel(install: lipReadingModel))
     }
 
     // MARK: - Git
@@ -89,6 +91,33 @@ enum SetupReadinessItems {
             return .installing("\(RelayDownloadError.size(received)) of \(RelayDownloadError.size(totalBytes))")
         case .failed(let message): return probed.isReady ? probed : .failed(message)
         }
+    }
+
+    // MARK: - True Whisper
+
+    /// RR-661: the models True Whisper reads lips with. Listed with its
+    /// download once the user chose to use it; nothing in setup waits for it.
+    static func trueWhisperModel(
+        install: @escaping () -> LipReadingModelInstall,
+        isChosen: @escaping () -> Bool = { OnboardingResumeState.trueWhisperAnswer == .use }
+    ) -> SetupItem {
+        var item = SetupItem(id: .trueWhisperModel, title: "True Whisper model", isRequired: false, order: 70,
+                             resumeStep: .voiceSetup, makeProbe: {
+            let files = install().download.files
+            return { LipReadingModel.isInstalled(files) ? .ready : .missing(nil) }
+        })
+        item.current = { probed in
+            let download = install().download
+            return voiceModelState(probed: probed, download: download.state, totalBytes: download.totalBytes)
+        }
+        item.download = {
+            let install = install()
+            guard isChosen() || install.choice != nil else { return nil }
+            var received = install.bytesOnDisk
+            if case .downloading(let bytes) = install.download.state { received = bytes }
+            return SetupItemDownload(receivedBytes: received, totalBytes: install.download.totalBytes)
+        }
+        return item
     }
 
     // MARK: - Speech recognition

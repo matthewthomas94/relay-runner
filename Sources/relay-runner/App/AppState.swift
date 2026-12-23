@@ -230,12 +230,47 @@ final class AppState {
         currentConfig: { [weak self] in self?.config.stt ?? SttConfig() },
         apply: { [weak self] stt in
             guard let self else { return }
+            let turnsOn = stt.true_whisper && !self.config.stt.true_whisper
             var next = self.config
             next.stt = stt
             self.saveConfig(next)
+            if turnsOn { self.announceTrueWhisper() }
         },
-        stopService: { [weak self] in self?.sttEngine?.stopLipReading() }
+        stopService: { [weak self] in self?.sttEngine?.stopLipReading() },
+        canTurnOn: { [weak self] in
+            guard let self else { return false }
+            return !self.onboardingKeepsMicrophone && self.permissions.camera == .granted
+        }
     ))
+
+    /// RR-661: onboarding's tutorial teaches speaking, so until onboarding is
+    /// finished voice input is the microphone, whatever True Whisper is set to.
+    private var onboardingKeepsMicrophone: Bool {
+        isFirstRunExperienceActive || OnboardingController.sharedOnboardingInProgress()
+    }
+
+    /// The settings the engine runs with.
+    static func engineConfig(_ stt: SttConfig, onboardingKeepsMicrophone: Bool) -> SttConfig {
+        var stt = stt
+        if onboardingKeepsMicrophone { stt.true_whisper = false }
+        return stt
+    }
+
+    /// Goes on with the lip-reading model the user chose. During onboarding,
+    /// onboarding starts the download in its own order.
+    private func resumeLipReadingModel() {
+        guard !onboardingKeepsMicrophone else { return }
+        lipReadingModel.resumeIfChosen()
+    }
+
+    /// Voice input has moved from the microphone to the camera by itself, so
+    /// the notch says so once, when the engine has changed over.
+    private func announceTrueWhisper() {
+        Task { @MainActor [weak self] in
+            await self?.pendingSTTRestartTask?.value
+            self?.showNoticeAfterStartup(.trueWhisperOn)
+        }
+    }
 
     var serviceLifecycleMessage: String?
 
@@ -300,7 +335,7 @@ final class AppState {
     @ObservationIgnored private var sessionSwitchNotice: SessionSwitchNotice?
     @ObservationIgnored private var sessionSwitchNoticeExpiry: DispatchWorkItem?
     /// RR-508: a leftover notice that arrived while "Starting up..." held the notch.
-    @ObservationIgnored private var pendingLeftoverNotice: SessionSwitchNotice?
+    @ObservationIgnored private var pendingStartupNotice: SessionSwitchNotice?
     @ObservationIgnored private var continuationSourceReady = false
     @ObservationIgnored private var locallyCancelledContinuationID: String?
     /// Launch owner identity per context; a continuation is delivered to its
@@ -360,6 +395,14 @@ final class AppState {
             shouldDeferPermissionAdvance: { [weak self] kind in
                 self?.permissionSetupCoordinator.shouldDeferAutoAdvance(for: kind) ?? false
             },
+            trueWhisper: OnboardingTrueWhisper(
+                isOn: { [weak self] in
+                    guard let self else { return false }
+                    return self.config.stt.true_whisper || self.lipReadingModel.choice == .sentencesOn
+                },
+                use: { [weak self] in self?.lipReadingModel.choose(turningOn: true) },
+                leaveOff: { [weak self] in self?.lipReadingModel.turnOff() }
+            ),
             // RR-565: the last probe, so resuming never blocks the main thread.
             runtimeAlreadyInstalled: { [weak self] _ in
                 self?.setupReadiness.snapshot.unfinished(at: .voiceSetup).isEmpty ?? false
@@ -691,6 +734,13 @@ final class AppState {
         updateSTTPollTimer()
         if active {
             programBoardOverlay.hide()
+        } else {
+            resumeLipReadingModel()
+        }
+        // True Whisper gives way to the microphone for onboarding, and comes
+        // back after it.
+        if isRunning, config.stt.true_whisper, sttEngine?.usesTrueWhisper == onboardingKeepsMicrophone {
+            restartSTTAfterCurrentRecording()
         }
     }
 
@@ -754,8 +804,8 @@ final class AppState {
             permissions.openSettings(for: kind)
             return
         }
-        if duringOnboarding, kind == .microphone {
-            OnboardingResumeState.markMicrophonePromptAfterRelaunch()
+        if duringOnboarding {
+            OnboardingResumeState.markPromptAfterRelaunch(kind)
         } else {
             PermissionsManager.markPromptAfterRelaunch(kind)
         }
@@ -790,7 +840,7 @@ final class AppState {
     }
 
     /// Asks for a mic or camera that a relaunch reset. Onboarding asks for
-    /// its own mic step.
+    /// its own mic and camera steps.
     private func askForPermissionAfterRelaunch() {
         switch PermissionsManager.consumePromptAfterRelaunch() {
         case .microphone:
@@ -957,7 +1007,8 @@ final class AppState {
 
         let boardIsLoading = programBoardLoadingState != .idle
         let boardContentLoading = programBoardLoadingState == .loadingContent
-        guard hasActiveSession || boardIsLoading || stateMachine.storyboardDemoEnabled else {
+        guard hasActiveSession || boardIsLoading || stateMachine.storyboardDemoEnabled
+            || sessionSwitchNotice != nil else {
             notchStatusController.setPresentation(
                 status: .notWorking,
                 activityLabels: [],
@@ -1238,7 +1289,8 @@ final class AppState {
             provider: { [weak self] in self?.config.general.provider ?? .codex },
             workingDirectory: { [weak self] in self?.config.general.working_directory ?? "" },
             speechModel: { [weak self] in self?.config.stt.model ?? "" },
-            speechReadiness: { [weak self] in self?.setupRuntimeReadiness ?? .notStarted }
+            speechReadiness: { [weak self] in self?.setupRuntimeReadiness ?? .notStarted },
+            lipReadingModel: { [lipReadingModel] in lipReadingModel }
         )
         NotchHoverDescriptor.presenter = { [weak self] descriptor in
             self?.notchStatusController.setHoverDescriptor(descriptor)
@@ -1351,6 +1403,9 @@ final class AppState {
                 } else if PermissionKind.keyMonitoringGrants.contains(kind) {
                     self.programBoardOverlay.installGlobalDismissHotkey()
                     self.restartSTTForRecovery()
+                } else if kind == .camera {
+                    // A downloaded True Whisper waits for the camera.
+                    self.resumeLipReadingModel()
                 }
             }
         }
@@ -1371,7 +1426,7 @@ final class AppState {
             } else {
                 self.statusText = launchPlan.statusText ?? self.statusText
             }
-            self.lipReadingModel.resumeIfChosen()
+            self.resumeLipReadingModel()
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
             if launchPlan.startsAwareness { self.startAgentOnLaunch() }
@@ -1494,7 +1549,8 @@ final class AppState {
 
     private func startConfiguredSTT(reason: String, failureLogPrefix: String) {
         guard !meetingNoteSnapshot.phase.ownsForeground else { return }
-        let engine = STTEngine(config: config.stt)
+        let engine = STTEngine(config: Self.engineConfig(
+            config.stt, onboardingKeepsMicrophone: onboardingKeepsMicrophone))
         engine.tutorialActive = onboardingTutorialSpeechActive
         // RR-622: with no session the 20 Hz poll is paused, so the engine
         // asks for a pass when a gesture or a recording changes its state.
@@ -1856,12 +1912,17 @@ final class AppState {
         }
     }
 
-    /// The one-line notice, shown only when something was stopped; held back
-    /// while the notch shows "Starting up..." so it is not hidden behind it.
+    /// The one-line notice, shown only when something was stopped.
     private func showLeftoverNotice(stopped: Int) {
         guard let notice = SessionSwitchNotice(leftoversStopped: stopped) else { return }
+        showNoticeAfterStartup(notice)
+    }
+
+    /// Held back while the notch shows "Starting up..." so the notice is not
+    /// hidden behind it.
+    private func showNoticeAfterStartup(_ notice: SessionSwitchNotice) {
         if bridgeStartingUp {
-            pendingLeftoverNotice = notice
+            pendingStartupNotice = notice
         } else {
             showSessionSwitchNotice(notice)
         }
@@ -1898,7 +1959,7 @@ final class AppState {
             self?.syncNotchActivitySurface()
         }
         sessionSwitchNoticeExpiry = expiry
-        DispatchQueue.main.asyncAfter(deadline: .now() + SessionSwitchNotice.displayDuration, execute: expiry)
+        DispatchQueue.main.asyncAfter(deadline: .now() + notice.duration, execute: expiry)
     }
 
     /// RR-394: end only `context`'s session, PTY and spool. Other contexts keep
@@ -4665,8 +4726,8 @@ final class AppState {
 
         if menuSessionActive && alive {
             sessionBridgeSeen = true
-            if let notice = pendingLeftoverNotice {
-                pendingLeftoverNotice = nil
+            if let notice = pendingStartupNotice {
+                pendingStartupNotice = nil
                 showSessionSwitchNotice(notice)
             }
         }

@@ -226,14 +226,14 @@ final class OnboardingTutorialRecordingHelpTests: XCTestCase {
         OnboardingResumeState.markPermissionsSkipped()
         // A denied mic relaunched Relay Runner, since macOS caches the denial
         // in the process that saw it and never prompts there again.
-        OnboardingResumeState.markMicrophonePromptAfterRelaunch()
+        OnboardingResumeState.markPromptAfterRelaunch(.microphone)
 
         controller.showIfNeeded()
         waitForMainQueue(after: 0.05)
 
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone])
         XCTAssertEqual(requests, [.microphone])
-        XCTAssertFalse(OnboardingResumeState.consumeMicrophonePromptAfterRelaunch())
+        XCTAssertFalse(OnboardingResumeState.consumePromptAfterRelaunch(.microphone))
     }
 
     func testTutorialSpeechSetupFailureOffersRetryThatRestartsSpeech() {
