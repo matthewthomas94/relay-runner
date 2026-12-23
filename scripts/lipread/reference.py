@@ -7,11 +7,14 @@ Run with uv from the repository root:
         scripts/lipread/reference.py model
     uv run --no-project --python 3.12 --with-requirements scripts/lipread/requirements.txt \
         scripts/lipread/reference.py fixtures
+    uv run --no-project --python 3.12 --with-requirements scripts/lipread/requirements.txt \
+        scripts/lipread/reference.py live
 
 `model` fetches Speechless and the FLARE checkpoint at their pinned revisions, converts
 the checkpoint, checks every digest and installs the model directory. `fixtures` runs the
-Python engine and writes what the Rust port is compared against. Nothing is written inside
-the repository. See docs/specs/lipread-pipeline.md.
+Python engine and writes what the Rust port is compared against. `live` does the same for the
+live service (RR-656), from the clips and Vision anchors that anchors.py leaves in the cache.
+Nothing is written inside the repository. See docs/specs/lipread-pipeline.md.
 """
 from __future__ import annotations
 
@@ -51,6 +54,15 @@ MODEL_FILES = {
 CLIP_URL = "https://upload.wikimedia.org/wikipedia/commons/a/a5/Weekly_Address_%282009-01-24%29%2C_small.ogv"
 CLIP_SHA256 = "adb86c11a0143a97ff7c582496a6cabbc809e96f1a9596db4765f03e244f81c6"
 CLIP_SECONDS = {"clip-02s": (20.0, 2), "clip-04s": (24.0, 4), "clip-08s": (30.0, 8), "clip-16s": (40.0, 16)}
+
+# Stretches of anchors.py's clips for `live`: clip, first frame, frames, and whether the phrase
+# is still going when the client asks to finish now. Vision loses Sandra's face in between.
+LIVE_CASES = {
+    "address-04s": ("address", 103, 100, False),
+    "address-12s": ("address", 652, 300, False),
+    "sam-06s": ("sam", 146, 156, True),
+    "sandra-07s": ("sandra", 240, 175, False),
+}
 
 SEED = 653
 SYNTHETIC_FRAMES = (50, 100, 200, 400)
@@ -250,6 +262,80 @@ def fixtures(args) -> None:
     print(f"Fixtures written to {out}")
 
 
+def live(args) -> None:
+    """Feed Speechless's own `Capture` recorded frames with Apple Vision's anchors, as the app
+    feeds the service. Each case has a still second before and two after, so that it is one
+    phrase, and the uneven frame times of a camera that drops some frames."""
+    repo = speechless(args.cache)
+    sys.path.insert(0, str(repo / "Engine"))
+    os.environ["SPEECHLESS_ASSETS"] = str(args.cache / "converted")
+    import cv2
+    import numpy as np
+    import live as engine_module
+
+    def marks(found):
+        # Only what `Capture` asks of the landmarks: points that are as far apart as Vision says.
+        at = lambda x: np.array([x, 0], np.float32)
+        return {1: at(0), 33: at(0), 263: at(found["eyes"]), 13: at(0), 14: at(found["opening"]),
+                61: at(0), 291: at(found["width"]), "anchors": np.array(found["anchors"], np.float32)}
+
+    class Tracker:
+        def detect(self, _frame, _milliseconds):
+            return self.found
+
+    engine_module.anchors = lambda found: found["anchors"]
+    engine_module.emit = lambda event, **fields: None
+    engine = engine_module.Engine()
+    phrases = []
+    engine.preview = lambda key, frames: None
+    engine.finish = lambda key, frames, weak=False, quick_final=False: phrases.append((frames, weak, quick_final))
+
+    out = args.out or args.cache / "live"
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(SEED)
+    index = []
+    for name, (clip, start, count, finish) in LIVE_CASES.items():
+        video, faces = (args.cache / "anchor-clips" / f"{clip}.{kind}" for kind in ("mp4", "vision.json"))
+        if not video.exists() or not faces.exists():
+            raise SystemExit(f"{video} or its anchors are missing; run anchors.py first")
+        faces = json.loads(faces.read_text())["frames"][start:start + count]
+        capture = cv2.VideoCapture(str(video))
+        for _ in range(start):
+            capture.grab()
+        frames = [capture.read()[1] for _ in range(count)]
+        order = [0] * 25 + list(range(count)) + [count - 1] * (0 if finish else 50)
+        micros = np.arange(len(order)) * 40_000 + 1_000_000 + rng.integers(-6_000, 6_000, len(order))
+        kept = np.flatnonzero(rng.random(len(order)) > .05)
+
+        tracker, sent = Tracker(), []
+        phrases.clear()
+        session = engine_module.Capture(engine, tracker)
+        with (out / f"{name}.frames").open("wb") as file:
+            for i in kept:
+                frame, found = frames[order[i]], faces[order[i]]
+                tracker.found = found and marks(found)
+                session.frame(frame, int(micros[i]) * 1e-6)
+                file.write(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).tobytes())
+                sent.append({"micros": int(micros[i]), "face": found and [
+                    *np.array(found["anchors"]).flatten().tolist(), found["opening"], found["width"], found["eyes"]]})
+        if finish:
+            session.finish(quick_final=True)
+        read = []
+        with (out / f"{name}.crops").open("wb") as file:
+            for crops, weak, quick in phrases:
+                batch = engine_module.frames25(crops)
+                file.write(batch.tobytes())  # frames × (lip, face) × 96 × 96
+                encoded = engine.encode(batch, lambda: False)
+                text = "" if weak else engine.decode(encoded, lambda: False, beam=4 if quick else 10)
+                read.append({"crops": len(batch), "text": text})
+        height, width = frames[0].shape[:2]
+        index.append({"name": name, "width": width, "height": height, "finish_now": finish,
+                      "frames": sent, "phrases": read})
+        print(f"{name}: {len(sent)} frames, {read}", flush=True)
+    write_json(out / "index.json", index)
+    print(f"Live fixtures written to {out}")
+
+
 def beam_tokens(decode, reader, enc, beam: int):
     """fast_beam.decode returns only text; keep the ids it passes to detokenise."""
     import fast_beam
@@ -269,13 +355,14 @@ def write_json(path: Path, value) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
-    for run in (model, fixtures):
+    for run in (model, fixtures, live):
         command = commands.add_parser(run.__name__)
         command.set_defaults(run=run)
         command.add_argument("--cache", type=Path, default=CACHE)
         command.add_argument("--model-dir", type=Path,
                              default=Path(os.getenv("RELAY_LIPREAD_MODEL_DIR") or MODEL_DIR))
-    command.add_argument("--out", type=Path, help="fixture folder (default: <cache>/fixtures)")
+        if run is not model:
+            command.add_argument("--out", type=Path, help=f"output folder (default: <cache>/{run.__name__})")
     args = parser.parse_args()
     args.run(args)
 

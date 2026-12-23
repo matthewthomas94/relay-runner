@@ -19,3 +19,8 @@ publish = false
 # compiles once for each.
 [profile.dev.build-override]
 debug = false
+
+# It works on every pixel of every camera frame. Unoptimised, it cannot keep up
+# with the camera, and its contract suite takes minutes.
+[profile.dev.package.relay-lipread]
+opt-level = 3

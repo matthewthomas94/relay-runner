@@ -200,8 +200,8 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 
 | Ported code | Origin | License |
 | --- | --- | --- |
-| Incremental beam search | [Speechless](https://github.com/andytyler/speechless), Copyright (c) 2026 Andy Tyler | MIT License |
-| Transformer decoder and dictionary handling | [Ghostwriter](https://github.com/at-src/ghostwriter-kw/tree/9762f3bbbc4115a8cab107250399f33b22aa16bf), Copyright (c) 2026 Ghostwriter contributors | MIT License |
+| Incremental beam search; phrase detection, 25 fps resampling and preview scheduling | [Speechless](https://github.com/andytyler/speechless), Copyright (c) 2026 Andy Tyler | MIT License |
+| Transformer decoder and dictionary handling; face alignment, crops and anchor smoothing | [Ghostwriter](https://github.com/at-src/ghostwriter-kw/tree/9762f3bbbc4115a8cab107250399f33b22aa16bf), Copyright (c) 2026 Ghostwriter contributors | MIT License |
 | Encoder | [FLARE](https://github.com/jxzhanggg/FLARE), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
 | Encoder frontend | [ConvNeXt](https://github.com/facebookresearch/ConvNeXt), Copyright (c) Meta Platforms, Inc. and affiliates | MIT License |
 | Conformer layers | [Hugging Face Transformers](https://github.com/huggingface/transformers/tree/v4.42.4), Copyright 2018- The Hugging Face team, 2024 The Qwen team, Alibaba Group and the HuggingFace Inc. team, 2023 Mistral AI and the HuggingFace Inc. team, 2022 EleutherAI and the HuggingFace Inc. team. All rights reserved | Apache License 2.0; adapted by FLARE and rewritten in Rust for MLX here |
