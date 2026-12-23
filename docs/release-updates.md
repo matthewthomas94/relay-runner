@@ -82,7 +82,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 rustup installs the pinned toolchain the first time `cargo` runs inside `rust/`. CI installs the same pinned toolchain with the runner's rustup, then runs `cargo fmt`, `cargo clippy`, `cargo test` and `scripts/rust-licenses --check` before packaging, so a tagged release cannot ship a crate whose license is outside the allow list.
 
-`relay-rs --version` prints the `CFBundleShortVersionString` and `CFBundleVersion` it was compiled with, read from `Info.plist` at build time. `services/app_signing.py check-helper` runs the packaged binary and fails the build unless that output matches the bundle's `Info.plist`; a signed build also requires Relay Runner's Developer ID signature on it. To move to a newer Rust release, change `channel` in `rust/rust-toolchain.toml` and run `scripts/rust-licenses`.
+`relay-rs --version` prints the `CFBundleShortVersionString` and `CFBundleVersion` it was compiled with, read from `Info.plist` at build time. `services/app_signing.py check-helper` runs the packaged binary and fails the build unless that output matches the bundle's `Info.plist`; a signed build also requires Relay Runner's Developer ID signature on it. It also starts the packaged `relay-lipread` in its test mode, which needs no model, and fails unless the service answers `ready`. That service's runtime, MLX, needs one file besides the binary, its shaders, which ship as `Contents/Resources/mlx.metallib` (RR-657). To move to a newer Rust release, change `channel` in `rust/rust-toolchain.toml` and run `scripts/rust-licenses`.
 
 ### Preserve permissions across updates
 

@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use relay_lipread::{Clip, Model, Precision, Punctuator, Result, default_model_dir, serve};
+use relay_lipread::{
+    Clip, Model, Precision, Punctuator, Result, default_model_dir, serve, use_bundled_shaders,
+};
 use serde_json::json;
 
 const USAGE: &str = "\
@@ -128,13 +130,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result = match options.command {
+    let result = use_bundled_shaders().and_then(|()| match options.command {
         Command::Serve { socket } => serve(&socket, options.model_dir),
         Command::Decode { input, beam } => {
             decode(&input, &options.model_dir, beam).map(|result| println!("{result}"))
         }
         Command::Format => format(&options.model_dir),
-    };
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

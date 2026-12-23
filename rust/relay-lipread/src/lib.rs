@@ -17,7 +17,7 @@ mod tokenizer;
 mod weights;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mlx_rs::{Array, Dtype};
 
@@ -38,6 +38,25 @@ pub const WIDTH: i32 = 768;
 
 /// MLX otherwise keeps every freed GPU buffer: 4.9 GB at the peak instead of 2.1 GB.
 const BUFFER_CACHE_BYTES: usize = 256 << 20;
+
+/// Points MLX at the shaders the app ships in `Contents/Resources`, when this program runs from
+/// `Contents/MacOS`. Call it before anything else uses MLX.
+///
+/// MLX looks beside the program and then where the build machine had the file. Beside it is no
+/// place for the app's copy: codesign takes every file in `Contents/MacOS` for code.
+pub fn use_bundled_shaders() -> Result<()> {
+    if let Some(shaders) = bundled_shaders(&std::env::current_exe()?.canonicalize()?) {
+        let shaders = shaders.to_str().ok_or("the app's path is not UTF-8")?;
+        mlx_rs::metal::set_metallib_path(shaders)?;
+    }
+    Ok(())
+}
+
+fn bundled_shaders(program: &Path) -> Option<PathBuf> {
+    let folder = program.parent()?;
+    let shaders = folder.parent()?.join("Resources/mlx.metallib");
+    (folder.ends_with("Contents/MacOS") && shaders.is_file()).then_some(shaders)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precision {
@@ -211,6 +230,20 @@ mod tests {
                 .starts_with("lip-reading model file /nonexistent/lipread/encoder.safetensors: "),
             "{error}"
         );
+    }
+
+    #[test]
+    fn shaders_come_from_the_app_only_inside_one() {
+        let root = std::env::temp_dir().join(format!("relay-lipread-app-{}", std::process::id()));
+        let contents = root.join("Relay Runner.app/Contents");
+        let program = contents.join("MacOS/relay-lipread");
+        let shaders = contents.join("Resources/mlx.metallib");
+        std::fs::create_dir_all(shaders.parent().unwrap()).unwrap();
+        assert_eq!(bundled_shaders(&program), None);
+        std::fs::write(&shaders, "").unwrap();
+        assert_eq!(bundled_shaders(&program), Some(shaders));
+        assert_eq!(bundled_shaders(&contents.join("debug/relay-lipread")), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

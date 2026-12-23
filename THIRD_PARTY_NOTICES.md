@@ -2,7 +2,7 @@
 
 Relay Runner's original source, documentation, project artwork, and public product screenshots are distributed under the repository's [MIT License](LICENSE). Third-party components and downloaded models retain the terms below.
 
-This inventory reflects `Package.resolved`, `rust/Cargo.lock`, and the first-run download paths on 2026-08-06, updated for the Rust speech service on 2026-11-13 and for the removal of the Python services on 2026-11-15 (RR-487). A release artifact includes this file, Relay Runner's license, and the license files shipped by the resolved Swift packages.
+This inventory reflects `Package.resolved`, `rust/Cargo.lock`, and the first-run download paths on 2026-08-06, updated for the Rust speech service on 2026-11-13, for the removal of the Python services on 2026-11-15 (RR-487), and for the lip-reading service on 2026-12-23 (RR-657). A release artifact includes this file, Relay Runner's license, and the license files shipped by the resolved Swift packages and by the C++ sources of MLX.
 
 ## Compiled into the macOS app
 
@@ -35,11 +35,11 @@ Git is copyright Linus Torvalds and the Git contributors. Relay Runner runs it a
 
 ## Rust crates
 
-The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay Runner's own Rust helper, speech service and orchestrator daemon, in `Contents/MacOS`. The block below is generated from `rust/Cargo.lock` by `scripts/rust-licenses`, which also refuses any crate whose license is outside its allow list; GPL-family licenses are never on that list.
+The app bundle ships `relay-rs`, `relay-speech`, `relay-orchestrator` and `relay-lipread`, Relay Runner's own Rust helper, speech service, orchestrator daemon and lip-reading service, in `Contents/MacOS`. The block below is generated from `rust/Cargo.lock` by `scripts/rust-licenses`, which also refuses any crate whose license is outside its allow list; GPL-family licenses are never on that list.
 
 <!-- BEGIN GENERATED: Rust crates — run scripts/rust-licenses, do not edit here -->
 
-`relay-rs`, `relay-speech` and `relay-orchestrator` are built from the Cargo workspace in `rust/` with Rust 1.94.1 and statically link the Rust standard library, which is licensed under the Apache License 2.0 or the MIT License at the user's option; the Rust project's [COPYRIGHT](https://github.com/rust-lang/rust/blob/1.94.1/COPYRIGHT) file describes the third-party material it includes.
+`relay-rs`, `relay-speech`, `relay-orchestrator` and `relay-lipread` are built from the Cargo workspace in `rust/` with Rust 1.94.1 and statically link the Rust standard library, which is licensed under the Apache License 2.0 or the MIT License at the user's option; the Rust project's [COPYRIGHT](https://github.com/rust-lang/rust/blob/1.94.1/COPYRIGHT) file describes the third-party material it includes.
 
 `rust/Cargo.lock` resolves these crates for `aarch64-apple-darwin`:
 
@@ -194,7 +194,7 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 
 ## Lip reading (relay-lipread)
 
-`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). It is in the source tree and its crates are in the table above, but no release ships it yet. Its model weights are not in this repository.
+`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its model weights are neither in this repository nor in the app.
 
 The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works:
 
@@ -206,7 +206,7 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 | Encoder frontend | [ConvNeXt](https://github.com/facebookresearch/ConvNeXt), Copyright (c) Meta Platforms, Inc. and affiliates | MIT License |
 | Conformer layers | [Hugging Face Transformers](https://github.com/huggingface/transformers/tree/v4.42.4), Copyright 2018- The Hugging Face team, 2024 The Qwen team, Alibaba Group and the HuggingFace Inc. team, 2023 Mistral AI and the HuggingFace Inc. team, 2022 EleutherAI and the HuggingFace Inc. team. All rights reserved | Apache License 2.0; adapted by FLARE and rewritten in Rust for MLX here |
 
-`mlx-sys` compiles in these C and C++ sources, which `rust/relay-lipread/native/mlx-pins.cmake` pins:
+`mlx-sys` compiles in these C and C++ sources, which `rust/relay-lipread/native/mlx-pins.cmake` pins. MLX's compiled Metal shaders ship beside them as `Contents/Resources/mlx.metallib`. The packaging script copies each component's license file to `ThirdPartyLicenses`, except PocketFFT's, which has none of its own:
 
 | Component | Version | License |
 | --- | --- | --- |

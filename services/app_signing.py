@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import plistlib
 import re
+import socket
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 
@@ -53,6 +57,14 @@ SPEECH_HELPER_REQUIREMENT = developer_id_requirement(SPEECH_HELPER_EXECUTABLE)
 ORCHESTRATOR_HELPER_EXECUTABLE = "relay-orchestrator"
 ORCHESTRATOR_HELPER_PROGRAM = f"Contents/MacOS/{ORCHESTRATOR_HELPER_EXECUTABLE}"
 ORCHESTRATOR_HELPER_REQUIREMENT = developer_id_requirement(ORCHESTRATOR_HELPER_EXECUTABLE)
+# relay-lipread, the lip-reading service from the same workspace (RR-657), and
+# the shaders its runtime, MLX, cannot work without.
+LIPREAD_HELPER_EXECUTABLE = "relay-lipread"
+LIPREAD_HELPER_PROGRAM = f"Contents/MacOS/{LIPREAD_HELPER_EXECUTABLE}"
+LIPREAD_HELPER_REQUIREMENT = developer_id_requirement(LIPREAD_HELPER_EXECUTABLE)
+LIPREAD_SHADERS = "Contents/Resources/mlx.metallib"
+# Starting takes well under a second; a busy build machine may need longer.
+LIPREAD_START_SECONDS = 30.0
 # Relay's own Git (RR-569), for Macs without Apple's command line developer
 # tools. It is GPLv2, so its licence and source note ship with it. codesign
 # names each program after its file, so only the team is required.
@@ -250,6 +262,70 @@ def check_orchestrator_helper(app: Path, *, signed: bool = False) -> None:
         )
 
 
+def _start_lipread(helper: Path) -> None:
+    """Starts the service in its test mode, which needs no model, and waits for `ready` on its
+    socket. See docs/specs/lipread-service-protocol.md."""
+    # In /tmp because a Unix socket path holds at most 104 bytes.
+    with tempfile.TemporaryDirectory(prefix="relay-lipread-", dir="/tmp") as directory:
+        path = Path(directory) / "lipread.sock"
+        log = Path(directory) / "stderr.log"
+        with log.open("wb") as stderr:
+            try:
+                process = subprocess.Popen(
+                    [str(helper), "serve", "--socket", str(path)],
+                    env={"PATH": "/usr/bin:/bin", "HOME": directory, "RELAY_LIPREAD_TEST_MODE": "1"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                )
+            except OSError as error:
+                raise AppSigningError(f"The lip-reading service cannot run: {error}") from error
+        try:
+            deadline = time.monotonic() + LIPREAD_START_SECONDS
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(LIPREAD_START_SECONDS)
+                while True:
+                    try:
+                        client.connect(str(path))
+                        break
+                    except OSError:
+                        if process.poll() is not None or time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.05)
+                with client.makefile("rb") as events:
+                    event = json.loads(events.readline() or "null")
+            if not isinstance(event, dict) or event.get("event") != "ready":
+                raise ValueError(f"it answered {event!r}")
+        except (OSError, ValueError) as error:
+            raise AppSigningError(
+                f"The lip-reading service does not start in its test mode: {error}. "
+                + log.read_text(errors="replace").strip()
+            ) from error
+        finally:
+            process.kill()
+            process.wait()
+
+
+def check_lipread_helper(app: Path, *, signed: bool = False) -> None:
+    """Checks that relay-lipread is packaged with its shaders and starts, and its signature when signed."""
+    helper = app / LIPREAD_HELPER_PROGRAM
+    if not helper.is_file() or not os.access(helper, os.X_OK):
+        raise AppSigningError(f"The lip-reading service is missing from {LIPREAD_HELPER_PROGRAM}.")
+    if not (app / LIPREAD_SHADERS).is_file():
+        raise AppSigningError(f"The lip-reading service's shaders are missing from {LIPREAD_SHADERS}.")
+    if not signed:
+        _start_lipread(helper)
+        return
+    result = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict",
+         "--test-requirement", "=" + LIPREAD_HELPER_REQUIREMENT, str(helper)],
+        capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise AppSigningError(
+            "The lip-reading service is not signed as relay-lipread by Relay Runner's Developer ID. "
+            + result.stderr.strip()
+        )
+
+
 def _mach_o_programs(root: Path) -> list[Path]:
     programs = []
     for path in sorted(root.rglob("*")):
@@ -328,6 +404,7 @@ def main() -> int:
             check_rust_helper(args.app)
             check_speech_helper(args.app)
             check_orchestrator_helper(args.app)
+            check_lipread_helper(args.app)
             check_bundled_git(args.app)
         else:
             verify_update_identity(args.app, args.installed)
@@ -335,6 +412,7 @@ def main() -> int:
             check_rust_helper(args.app, signed=True)
             check_speech_helper(args.app, signed=True)
             check_orchestrator_helper(args.app, signed=True)
+            check_lipread_helper(args.app, signed=True)
             check_bundled_git(args.app, signed=True)
     except AppSigningError as error:
         print(f"error: {error}", file=sys.stderr)
