@@ -6,42 +6,31 @@
 //! text, one writes. Frames and text stay in memory and are never logged.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::io::{BufReader, ErrorKind, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::align::{Crop, Image};
-use crate::capture::{Capture, Event, Face, TimedCrop, at_25_fps, clip};
+use crate::adapter::Factors;
+use crate::align::Crop;
+use crate::calibration::Store;
+use crate::capture::{Capture, Event, TimedCrop, at_25_fps, clip};
+use crate::files::ModelUse;
+use crate::wire::{
+    End, FRAME, Message, PROTOCOL, REQUEST, accept, finish_writing, frame, is_test_mode, listen,
+    micros, milliseconds, read_message, serve_one, spawn, stopped, write_events,
+};
 use crate::{Model, Precision, Punctuator, Result};
-
-const PROTOCOL: u32 = 1;
-/// The type byte of a message from the client.
-const REQUEST: u8 = 0;
-const FRAME: u8 = 1;
-/// The numbers before a frame's pixels.
-const FRAME_HEADER: usize = 64;
-const MAX_MESSAGE: usize = 16 << 20;
-/// Anchors farther out than this are no part of any frame.
-const MAX_POSITION: f32 = 100_000.0;
 
 const PREVIEW_BEAM: usize = 4;
 const QUICK_BEAM: usize = 4;
-const FINAL_BEAM: usize = 10;
+/// Also what an adapter is tested at.
+pub const FINAL_BEAM: usize = 10;
 /// Phrases waiting for their final text. One more gets its preview as final text.
 const MAX_WAITING: usize = 3;
-
-static STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn request_stop(_signal: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
-}
 
 /// Turns the crops of a phrase at 25 frames a second into text. It stays on one thread.
 trait Reader {
@@ -172,18 +161,6 @@ fn punctuate(
             format("hello");
         }
     }
-}
-
-fn environment(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-fn milliseconds(name: &str) -> Duration {
-    Duration::from_millis(
-        environment(name)
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0),
-    )
 }
 
 /// Work for the model that must not be lost.
@@ -432,21 +409,8 @@ fn add_span(event: &mut Value, crops: &[TimedCrop]) {
     }
 }
 
-fn micros(seconds: f64) -> u64 {
-    (seconds * 1e6).round() as u64
-}
-
 fn boundary(id: u64, op: &str) -> Value {
     json!({"event": "boundary", "id": id, "op": op})
-}
-
-/// How the connection ended.
-#[derive(Debug, PartialEq)]
-enum End {
-    /// By `shutdown`, or the client closed it.
-    Normal,
-    /// The bytes no longer make sense.
-    Broken,
 }
 
 /// Reads the client's messages until the connection ends.
@@ -456,23 +420,17 @@ fn intake(mut connection: impl Read, engine: &Engine, punctuation: &Sender<Punct
     // The receiver lives as long as the process.
     let ask = |request| drop(punctuation.send(request));
     loop {
-        let mut head = [0; 5];
-        if connection.read_exact(&mut head).is_err() {
-            return End::Normal;
-        }
-        let length = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let read = read_message(&mut connection, &mut message);
         let current = capture.current().unwrap_or(0);
-        if length > MAX_MESSAGE {
-            // More likely lost framing than a message of that size.
-            let text = format!("A message of {length} bytes is over the limit of {MAX_MESSAGE}.");
-            engine.error(current, "message_too_large", &text);
-            return End::Broken;
-        }
-        message.resize(length, 0);
-        if connection.read_exact(&mut message).is_err() {
-            return End::Normal;
-        }
-        match head[4] {
+        let kind = match read {
+            Message::Read(kind) => kind,
+            Message::Closed => return End::Normal,
+            Message::TooLarge(text) => {
+                engine.error(current, "message_too_large", &text);
+                return End::Broken;
+            }
+        };
+        match kind {
             FRAME => match frame(&message) {
                 Ok((now, image, face)) => {
                     engine.take(capture.frame(now, image, face.as_ref()), FINAL_BEAM);
@@ -533,117 +491,64 @@ fn format_request(request: Option<&Value>) -> Option<Punctuation> {
     })
 }
 
-/// A frame message: its time in seconds, its image and the face in it.
-fn frame(message: &[u8]) -> std::result::Result<(f64, Image, Option<Face>), &'static str> {
-    let Some((header, pixels)) = message.split_at_checked(FRAME_HEADER) else {
-        return Err("The frame is shorter than its header.");
-    };
-    let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().expect("4 bytes"));
-    let micros = u64::from_le_bytes(header[..8].try_into().expect("8 bytes"));
-    let (width, height) = (word(8) as usize, word(12) as usize);
-    if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
-        return Err("The frame's pixels do not match its width and height.");
-    }
-    let face = if word(16) & 1 == 1 {
-        let values: [f32; 11] = std::array::from_fn(|i| f32::from_bits(word(20 + 4 * i)));
-        // Also false for a NaN.
-        if !values.iter().all(|value| value.abs() <= MAX_POSITION) {
-            return Err("A face value is not a number or far outside the frame.");
-        }
-        Some(Face {
-            anchors: std::array::from_fn(|i| [values[2 * i], values[2 * i + 1]]),
-            lip_opening: values[8],
-            mouth_width: values[9],
-            eye_distance: values[10],
-        })
-    } else {
+/// The personal adapter to read with. Without a usable one the standard model reads, and why is
+/// noted when there should have been one.
+fn personal(calibration: &Store, model_dir: &Path) -> Option<PathBuf> {
+    calibration.adapter(model_dir).unwrap_or_else(|error| {
+        eprintln!("relay-lipread: reading with the standard model: {error}");
         None
-    };
-    let image = Image {
-        width,
-        height,
-        pixels: pixels.to_vec(),
-    };
-    Ok((micros as f64 * 1e-6, image, face))
+    })
 }
 
-fn write_events(mut connection: UnixStream, events: &Receiver<Option<Value>>) {
-    while let Ok(Some(event)) = events.recv() {
-        if connection
-            .write_all(format!("{event}\n").as_bytes())
-            .is_err()
-        {
-            // The reading side sees the end of the connection too.
-            return;
+/// The model, and whether it reads with the personal adapter.
+fn load_model(model_dir: &Path, calibration: &Store) -> Result<(Model, bool)> {
+    let mut model = Model::load(model_dir, Precision::Half)?;
+    let Some(adapter) = personal(calibration, model_dir) else {
+        return Ok((model, false));
+    };
+    match Factors::load(&adapter).and_then(|factors| model.personalize(&factors)) {
+        Ok(()) => Ok((model, true)),
+        Err(error) => {
+            eprintln!("relay-lipread: reading with the standard model: {error}");
+            // Some of its layers may have been changed.
+            Ok((Model::load(model_dir, Precision::Half)?, false))
         }
     }
-}
-
-/// The socket, open to its owner only. A leftover file at the path is replaced.
-fn listen(path: &Path) -> std::io::Result<UnixListener> {
-    let _ = std::fs::remove_file(path);
-    // SAFETY: umask has no preconditions; the previous mask is restored. No other thread runs yet.
-    let previous = unsafe { libc::umask(0o177) };
-    let listener = UnixListener::bind(path);
-    // SAFETY: as above.
-    unsafe { libc::umask(previous) };
-    listener
-}
-
-/// Whether the process should end: a signal came, or its parent has gone.
-fn stopped(parent: i32) -> bool {
-    // SAFETY: getppid has no preconditions.
-    STOP.load(Ordering::SeqCst) || unsafe { libc::getppid() } != parent
-}
-
-/// The one connection, or `None` when the process should end first.
-fn accept(listener: &UnixListener, parent: i32) -> std::io::Result<Option<UnixStream>> {
-    listener.set_nonblocking(true)?;
-    while !stopped(parent) {
-        match listener.accept() {
-            Ok((connection, _)) => {
-                connection.set_nonblocking(false)?;
-                return Ok(Some(connection));
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(None)
-}
-
-fn spawn<T: Send + 'static>(
-    name: &str,
-    body: impl FnOnce() -> T + Send + 'static,
-) -> std::io::Result<JoinHandle<T>> {
-    std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(body)
 }
 
 /// Loads the model, reports `ready` and reads phrases. Returns only when the model cannot be
 /// loaded.
-fn run_model(engine: &Engine, model_dir: &Path, test_mode: bool) {
-    let load = || -> Result<Box<dyn Reader>> {
-        if test_mode {
-            return Ok(Box::new(TestReader::load()));
+fn run_model(engine: &Engine, model_dir: &Path, calibration: &Store, test_mode: bool) {
+    // Held for as long as the process reads.
+    let _in_use = match ModelUse::live(model_dir) {
+        Ok(in_use) => Some(in_use),
+        Err(error) => {
+            eprintln!("relay-lipread: sharing the model with training failed: {error}");
+            None
         }
-        let model = Model::load(model_dir, Precision::Half)?;
+    };
+    let load = || -> Result<(Box<dyn Reader>, bool)> {
+        if test_mode {
+            let reader = Box::new(TestReader::load());
+            return Ok((reader, personal(calibration, model_dir).is_some()));
+        }
+        let (model, personal) = load_model(model_dir, calibration)?;
         model.warm_up()?;
-        Ok(Box::new(model))
+        Ok((Box::new(model), personal))
     };
     match load() {
-        Ok(reader) => {
-            engine.lock().emit(json!({
+        Ok((reader, personal)) => {
+            let mut ready = json!({
                 "event": "ready",
                 "id": 0,
                 "protocol": PROTOCOL,
                 "pid": std::process::id(),
                 "test_mode": test_mode,
-            }));
+            });
+            if personal {
+                ready["personal"] = json!(true);
+            }
+            engine.lock().emit(ready);
             engine.run(&*reader);
         }
         Err(error) => {
@@ -653,29 +558,21 @@ fn run_model(engine: &Engine, model_dir: &Path, test_mode: bool) {
     }
 }
 
-/// Serves one client and ends the process.
-pub fn serve(socket: &Path, model_dir: PathBuf) -> ! {
-    // SAFETY: getppid has no preconditions.
-    let parent = unsafe { libc::getppid() };
-    for signal in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: the handler only stores to an atomic.
-        unsafe { libc::signal(signal, request_stop as *const () as libc::sighandler_t) };
-    }
-    let status = match serve_client(socket, model_dir, parent) {
-        Ok(status) => status,
-        Err(error) => {
-            eprintln!("relay-lipread: {}: {error}", socket.display());
-            1
-        }
-    };
-    // SAFETY: ends the process without running the exit handlers of MLX and Metal, which must
-    // not run while the model's thread is in them.
-    unsafe { libc::_exit(status) }
+/// Serves one client and ends the process. `calibration` may hold a personal adapter.
+pub fn serve(socket: &Path, model_dir: PathBuf, calibration: Store) -> ! {
+    serve_one(socket, |parent| {
+        serve_client(socket, model_dir, calibration, parent)
+    })
 }
 
-fn serve_client(socket: &Path, model_dir: PathBuf, parent: i32) -> std::io::Result<i32> {
+fn serve_client(
+    socket: &Path,
+    model_dir: PathBuf,
+    calibration: Store,
+    parent: i32,
+) -> std::io::Result<i32> {
     let listener = listen(socket)?;
-    let test_mode = environment("RELAY_LIPREAD_TEST_MODE").as_deref() == Some("1");
+    let test_mode = is_test_mode();
     let (out, events) = channel();
     let engine = Arc::new(Engine::new(out.clone()));
     let (punctuation, requests) = channel();
@@ -696,13 +593,11 @@ fn serve_client(socket: &Path, model_dir: PathBuf, parent: i32) -> std::io::Resu
     }
     let model = {
         let engine = engine.clone();
-        spawn("model", move || run_model(&engine, &model_dir, test_mode))?
+        spawn("model", move || {
+            run_model(&engine, &model_dir, &calibration, test_mode);
+        })?
     };
-    let connection = accept(&listener, parent);
-    // One client for the life of the process: the path is free again.
-    drop(listener);
-    let _ = std::fs::remove_file(socket);
-    let Some(connection) = connection? else {
+    let Some(connection) = accept(listener, socket, parent)? else {
         return Ok(0);
     };
     let writer = {
@@ -729,12 +624,7 @@ fn serve_client(socket: &Path, model_dir: PathBuf, parent: i32) -> std::io::Resu
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // What was said last still reaches a client that reads.
-    let _ = out.send(None);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while !writer.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    finish_writing(&out, &writer);
     Ok(status)
 }
 

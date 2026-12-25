@@ -43,6 +43,24 @@ impl Weights {
             .ok_or_else(|| format!("the lip-reading model has no tensor {name}").into())
     }
 
+    /// Adds `change` to a tensor, which keeps its type.
+    pub fn add(&mut self, name: &str, change: &Array) -> Result<()> {
+        let dtype = self.dtype;
+        let tensor = self.get(name)?;
+        if tensor.shape() != change.shape() {
+            let (is, wanted) = (change.shape(), tensor.shape());
+            return Err(format!("the change to {name} is {is:?}, not {wanted:?}").into());
+        }
+        // In FP32, so that only the sum is rounded.
+        let sum = tensor
+            .as_dtype(Dtype::Float32)?
+            .add(change)?
+            .as_dtype(dtype)?;
+        mlx_rs::transforms::eval([&sum])?;
+        self.tensors.insert(name.to_owned(), sum);
+        Ok(())
+    }
+
     pub fn linear(&self, x: &Array, name: &str) -> Result<Array> {
         let y = x.matmul(self.get(&format!("{name}.weight"))?)?;
         Ok(match self.tensors.get(&format!("{name}.bias")) {

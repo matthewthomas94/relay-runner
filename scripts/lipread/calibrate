@@ -1,0 +1,46 @@
+#!/bin/bash
+# Try lip calibration from Terminal, before the app has a screen for it (RR-664).
+#
+#   scripts/lipread/calibrate record     record the sentences, or go on where you stopped
+#   scripts/lipread/calibrate compare    train on 6, 12 and 20 of them and print a table
+#   scripts/lipread/calibrate status     what is recorded, and which reader is in use
+#   scripts/lipread/calibrate delete     delete the recordings, the scores and the adapter
+#
+# The guide is docs/lip-calibration-test.md. Everything stays on this Mac, in
+# ~/Library/Application Support/relay-runner/lip-calibration.
+#
+#   RELAY_LIPREAD_BIN               the relay-lipread to use (default: built here)
+#   RELAY_LIPREAD_CALIBRATION_DIR   another folder than the app's
+#   RELAY_LIPREAD_CLIPS             a clips file to record from instead of the camera; see
+#                                   scripts/lipread/calibration-clips.py
+
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+BUILD="$HOME/Library/Caches/relay-runner/lipread-calibration"
+
+case "${1:-}" in
+    record | compare | status | delete) ;;
+    *)
+        sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2
+        exit 2
+        ;;
+esac
+
+if [ -z "${RELAY_LIPREAD_BIN:-}" ]; then
+    echo "Building relay-lipread. The first time takes about ten minutes." >&2
+    (cd "$REPO/rust" && cargo build --quiet --release --locked -p relay-lipread)
+    RELAY_LIPREAD_BIN="${CARGO_TARGET_DIR:-$REPO/rust/target}/release/relay-lipread"
+fi
+
+case "$1" in
+    record)
+        mkdir -p "$BUILD"
+        swiftc -O -suppress-warnings -parse-as-library -o "$BUILD/calibrate-recorder" \
+            "$REPO"/Sources/TrueWhisper/*.swift "$REPO/scripts/lipread/calibrate.swift"
+        exec "$BUILD/calibrate-recorder" "$RELAY_LIPREAD_BIN" ${RELAY_LIPREAD_CLIPS:+"$RELAY_LIPREAD_CLIPS"}
+        ;;
+    compare) exec "$RELAY_LIPREAD_BIN" compare ;;
+    status) exec "$RELAY_LIPREAD_BIN" calibration ;;
+    delete) exec "$RELAY_LIPREAD_BIN" delete-calibration ;;
+esac

@@ -12,6 +12,7 @@ use mlx_rs::fast::{rms_norm, rope, scaled_dot_product_attention};
 use mlx_rs::nn::{gelu, silu};
 use mlx_rs::ops::{concatenate, conv1d, conv2d, conv3d, sigmoid, zeros_dtype};
 
+use crate::adapter::Factors;
 use crate::weights::Weights;
 use crate::{CROP, Precision, Result, WIDTH};
 
@@ -22,11 +23,50 @@ const HEAD: i32 = 64;
 /// Channels and depthwise padding of the four ConvNeXt stages.
 const STAGES: [(i32, i32); 4] = [(96, 3), (192, 3), (384, 2), (768, 1)];
 
+/// The linear layers of a conformer layer that a personal adapter changes.
+const ADAPTED: [&str; 12] = [
+    "mlp1.gate_proj",
+    "mlp1.up_proj",
+    "mlp1.down_proj",
+    "self_attn.q_proj",
+    "self_attn.k_proj",
+    "self_attn.v_proj",
+    "self_attn.o_proj",
+    "conv.net.1",
+    "conv.net.8",
+    "mlp2.gate_proj",
+    "mlp2.up_proj",
+    "mlp2.down_proj",
+];
+
 pub struct Encoder(Weights);
 
 impl Encoder {
     pub fn load(path: &Path, precision: Precision) -> Result<Self> {
         Ok(Self(Weights::load(path, precision)?))
+    }
+
+    /// The layers that an adapter changes, with their numbers of inputs and outputs.
+    pub fn adapted(&self) -> Result<Vec<(String, [i32; 2])>> {
+        (0..LAYERS)
+            .flat_map(|i| ADAPTED.map(|part| format!("encoder.layers.{i}.{part}")))
+            .map(|name| {
+                let weight = self.0.get(&format!("{name}.weight"))?;
+                Ok((name, [weight.dim(0), weight.dim(1)]))
+            })
+            .collect()
+    }
+
+    /// Adds the factors of a personal adapter to the layers they belong to. Changes nothing when
+    /// they are not made for exactly these layers.
+    pub fn merge(&mut self, factors: &Factors) -> Result<()> {
+        if !factors.fit(&self.adapted()?) || !factors.is_finite()? {
+            return Err("the personal adapter does not fit the lip-reading model".into());
+        }
+        for (name, change) in factors.changes()? {
+            self.0.add(&format!("{name}.weight"), &change)?;
+        }
+        Ok(())
     }
 
     /// `frames × WIDTH` features. A stream that is absent counts as zeros, as the audio stream
@@ -37,6 +77,12 @@ impl Encoder {
         face: Option<&[f32]>,
         frames: usize,
     ) -> Result<Vec<f32>> {
+        let x = self.fused(lip, face, frames)?;
+        Ok(self.conformer(&x, None)?.to_vec_cast::<f32>()?)
+    }
+
+    /// The streams before the conformer, `1 × frames × WIDTH`.
+    pub fn fused(&self, lip: Option<&[f32]>, face: Option<&[f32]>, frames: usize) -> Result<Array> {
         let w = &self.0;
         let frames = i32::try_from(frames)?;
         let absent = zeros_dtype(&[frames, WIDTH], w.dtype)?;
@@ -46,16 +92,30 @@ impl Encoder {
         };
         let (face, lip) = (stream(face, "face")?, stream(lip, "lip")?);
         let x = concatenate(&[absent, face, lip], -1)?.reshape(&[1, frames, 3 * WIDTH])?;
-        let mut x = w.linear(&w.layer_norm(&x, "layer_norm", 1e-5)?, "post_extract_proj")?;
+        w.linear(&w.layer_norm(&x, "layer_norm", 1e-5)?, "post_extract_proj")
+    }
+
+    /// The conformer layers, with the factors of an adapter that is being trained.
+    pub fn conformer(&self, x: &Array, factors: Option<&Factors>) -> Result<Array> {
+        let mut x = x.clone();
         for i in 0..LAYERS {
             let layer = format!("encoder.layers.{i}");
-            x = self.half_mlp(&x, &layer, "input_layernorm1", "mlp1")?;
-            x = self.attention(&x, &layer)?;
-            x = self.convolution(&x, &layer)?;
-            x = self.half_mlp(&x, &layer, "input_layernorm3", "mlp2")?;
+            x = self.half_mlp(&x, &layer, "input_layernorm1", "mlp1", factors)?;
+            x = self.attention(&x, &layer, factors)?;
+            x = self.convolution(&x, &layer, factors)?;
+            x = self.half_mlp(&x, &layer, "input_layernorm3", "mlp2", factors)?;
             x = self.rms_norm(&x, &format!("{layer}.post_layernorm"))?;
         }
-        Ok(x.to_vec_cast::<f32>()?)
+        Ok(x)
+    }
+
+    /// A layer that an adapter may change.
+    fn linear(&self, x: &Array, name: &str, factors: Option<&Factors>) -> Result<Array> {
+        let y = self.0.linear(x, name)?;
+        match factors {
+            Some(factors) => factors.apply(x, name, y),
+            None => Ok(y),
+        }
     }
 
     fn rms_norm(&self, x: &Array, name: &str) -> Result<Array> {
@@ -101,22 +161,28 @@ impl Encoder {
         w.linear(&x, &format!("feature_extractor_video_{stream}.proj"))
     }
 
-    fn half_mlp(&self, x: &Array, layer: &str, norm: &str, mlp: &str) -> Result<Array> {
+    fn half_mlp(
+        &self,
+        x: &Array,
+        layer: &str,
+        norm: &str,
+        mlp: &str,
+        factors: Option<&Factors>,
+    ) -> Result<Array> {
         let w = &self.0;
         let y = self.rms_norm(x, &format!("{layer}.{norm}"))?;
-        let gate = silu(w.linear(&y, &format!("{layer}.{mlp}.gate_proj"))?)?;
-        let y = gate.multiply(w.linear(&y, &format!("{layer}.{mlp}.up_proj"))?)?;
-        let y = w.linear(&y, &format!("{layer}.{mlp}.down_proj"))?;
+        let gate = silu(self.linear(&y, &format!("{layer}.{mlp}.gate_proj"), factors)?)?;
+        let y = gate.multiply(self.linear(&y, &format!("{layer}.{mlp}.up_proj"), factors)?)?;
+        let y = self.linear(&y, &format!("{layer}.{mlp}.down_proj"), factors)?;
         Ok(x.add(y.multiply(Array::from_f32(0.5).as_dtype(w.dtype)?)?)?)
     }
 
     /// Grouped-query attention with rotary positions and no mask.
-    fn attention(&self, x: &Array, layer: &str) -> Result<Array> {
-        let w = &self.0;
+    fn attention(&self, x: &Array, layer: &str, factors: Option<&Factors>) -> Result<Array> {
         let frames = x.dim(1);
         let y = self.rms_norm(x, &format!("{layer}.input_layernorm2"))?;
         let heads = |name: &str, n: i32| -> Result<Array> {
-            let h = w.linear(&y, &format!("{layer}.self_attn.{name}"))?;
+            let h = self.linear(&y, &format!("{layer}.self_attn.{name}"), factors)?;
             Ok(h.reshape(&[1, frames, n, HEAD])?
                 .transpose_axes(&[0, 2, 1, 3])?)
         };
@@ -128,19 +194,23 @@ impl Encoder {
         let y = scaled_dot_product_attention(&q, &k, &v, scale, None, None)?
             .transpose_axes(&[0, 2, 1, 3])?
             .reshape(&[1, frames, WIDTH])?;
-        Ok(x.add(w.linear(&y, &format!("{layer}.self_attn.o_proj"))?)?)
+        Ok(x.add(self.linear(&y, &format!("{layer}.self_attn.o_proj"), factors)?)?)
     }
 
     /// The numbers are the positions in the reference's `nn.Sequential`.
-    fn convolution(&self, x: &Array, layer: &str) -> Result<Array> {
+    fn convolution(&self, x: &Array, layer: &str, factors: Option<&Factors>) -> Result<Array> {
         let w = &self.0;
         let net = format!("{layer}.conv.net");
-        let y = w.linear(&self.rms_norm(x, &format!("{net}.0"))?, &format!("{net}.1"))?;
+        let y = self.linear(
+            &self.rms_norm(x, &format!("{net}.0"))?,
+            &format!("{net}.1"),
+            factors,
+        )?;
         let halves = y.split_equal(2, -1)?;
         let y = halves[0].multiply(sigmoid(&halves[1])?)?;
         let y = conv1d(&y, w.get(&format!("{net}.4.conv.weight"))?, 1, 7, 1, WIDTH)?;
         let y = y.add(w.get(&format!("{net}.4.conv.bias"))?)?;
         let y = silu(self.rms_norm(&y, &format!("{net}.6"))?)?;
-        Ok(x.add(w.linear(&y, &format!("{net}.8"))?)?)
+        Ok(x.add(self.linear(&y, &format!("{net}.8"), factors)?)?)
     }
 }

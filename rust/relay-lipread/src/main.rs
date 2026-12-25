@@ -1,12 +1,21 @@
 //! relay-lipread: reads text from the lips with FLARE Large (RR-654).
 //!
 //! ```text
-//! relay-lipread serve --socket <path> [--model-dir <dir>]
+//! relay-lipread serve --socket <path> [--model-dir <dir>] [--calibration-dir <dir>]
+//! relay-lipread record --socket <path> [--calibration-dir <dir>]
+//! relay-lipread train [--model-dir <dir>] [--calibration-dir <dir>]
+//! relay-lipread compare [--model-dir <dir>] [--calibration-dir <dir>]
+//! relay-lipread calibration [--model-dir <dir>] [--calibration-dir <dir>]
+//! relay-lipread delete-calibration [--calibration-dir <dir>]
+//! relay-lipread sentences
 //! relay-lipread decode --input <tensors.safetensors> [--model-dir <dir>] [--beam N]
 //! relay-lipread format [--model-dir <dir>]
 //! ```
 //!
 //! `serve` is the service the app talks to (RR-656); see docs/specs/lipread-service-protocol.md.
+//!
+//! `record`, `train`, `compare`, `calibration`, `delete-calibration` and `sentences` make a
+//! personal adapter for the user's own lips (RR-664); see docs/specs/lipread-calibration.md.
 //!
 //! `decode` checks the model on one clip. The input holds the tensors `lip` and `face`, as the
 //! fixtures of scripts/lipread/reference.py do; either may be missing. It prints one JSON
@@ -21,18 +30,31 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use relay_lipread::{
-    Clip, Model, Precision, Punctuator, Result, default_model_dir, serve, use_bundled_shaders,
+    Clip, Model, Precision, Punctuator, Result, SENTENCES, Store, compare, default_calibration_dir,
+    default_model_dir, delete, record, serve, status, train, use_bundled_shaders,
 };
 use serde_json::json;
 
 const USAGE: &str = "\
-usage: relay-lipread serve --socket PATH [--model-dir DIR]
+usage: relay-lipread serve --socket PATH [--model-dir DIR] [--calibration-dir DIR]
+       relay-lipread record --socket PATH [--calibration-dir DIR]
+       relay-lipread train [--model-dir DIR] [--calibration-dir DIR]
+       relay-lipread compare [--model-dir DIR] [--calibration-dir DIR]
+       relay-lipread calibration [--model-dir DIR] [--calibration-dir DIR]
+       relay-lipread delete-calibration [--calibration-dir DIR]
+       relay-lipread sentences
        relay-lipread decode --input TENSORS.safetensors [--model-dir DIR] [--beam N]
        relay-lipread format [--model-dir DIR] < LINES";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Serve { socket: PathBuf },
+    Record { socket: PathBuf },
+    Train,
+    Compare,
+    Calibration,
+    DeleteCalibration,
+    Sentences,
     Decode { input: PathBuf, beam: usize },
     Format,
 }
@@ -40,6 +62,7 @@ enum Command {
 struct Options {
     command: Command,
     model_dir: PathBuf,
+    calibration_dir: PathBuf,
 }
 
 fn options(args: &[String]) -> std::result::Result<Options, String> {
@@ -47,43 +70,58 @@ fn options(args: &[String]) -> std::result::Result<Options, String> {
         return Err("no command".to_owned());
     };
     let command = command.as_str();
-    if !["serve", "decode", "format"].contains(&command) {
-        return Err(format!("unknown command {command}"));
-    }
-    let (serve, decode) = (command == "serve", command == "decode");
-    let (mut socket, mut input, mut model_dir, mut beam) = (None, None, None, 10);
+    let takes: &[&str] = match command {
+        "serve" => &["--socket", "--model-dir", "--calibration-dir"],
+        "record" => &["--socket", "--calibration-dir"],
+        "train" | "compare" | "calibration" => &["--model-dir", "--calibration-dir"],
+        "delete-calibration" => &["--calibration-dir"],
+        "sentences" => &[],
+        "decode" => &["--input", "--model-dir", "--beam"],
+        "format" => &["--model-dir"],
+        _ => return Err(format!("unknown command {command}")),
+    };
+    let (mut socket, mut input, mut model_dir, mut calibration_dir) = (None, None, None, None);
+    let mut beam = 10;
     for pair in rest.chunks(2) {
         let [name, value] = pair else {
             return Err(format!("{} needs a value", pair[0]));
         };
+        if !takes.contains(&name.as_str()) {
+            return Err(format!("unrecognized argument: {name}"));
+        }
+        let path = Some(PathBuf::from(value));
         match name.as_str() {
-            "--socket" if serve => socket = Some(PathBuf::from(value)),
-            "--input" if decode => input = Some(PathBuf::from(value)),
-            "--model-dir" => model_dir = Some(PathBuf::from(value)),
-            "--beam" if decode => {
+            "--socket" => socket = path,
+            "--input" => input = path,
+            "--model-dir" => model_dir = path,
+            "--calibration-dir" => calibration_dir = path,
+            _ => {
                 beam = value
                     .parse()
                     .ok()
                     .filter(|beam| (1..=100).contains(beam))
                     .ok_or_else(|| format!("--beam must be 1 to 100, not {value}"))?;
             }
-            _ => return Err(format!("unrecognized argument: {name}")),
         }
     }
+    let socket = socket.ok_or("--socket is required");
     Ok(Options {
-        command: if serve {
-            Command::Serve {
-                socket: socket.ok_or("--socket is required")?,
-            }
-        } else if decode {
-            Command::Decode {
+        command: match command {
+            "serve" => Command::Serve { socket: socket? },
+            "record" => Command::Record { socket: socket? },
+            "train" => Command::Train,
+            "compare" => Command::Compare,
+            "calibration" => Command::Calibration,
+            "delete-calibration" => Command::DeleteCalibration,
+            "sentences" => Command::Sentences,
+            "decode" => Command::Decode {
                 input: input.ok_or("--input is required")?,
                 beam,
-            }
-        } else {
-            Command::Format
+            },
+            _ => Command::Format,
         },
         model_dir: model_dir.unwrap_or_else(default_model_dir),
+        calibration_dir: calibration_dir.unwrap_or_else(default_calibration_dir),
     })
 }
 
@@ -121,6 +159,11 @@ fn format(model_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn sentences() -> serde_json::Value {
+    let sentence = |s: &relay_lipread::Sentence| json!({"text": s.text, "test": s.test});
+    SENTENCES.iter().map(sentence).collect()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match options(&args) {
@@ -130,12 +173,24 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let store = Store::new(options.calibration_dir);
+    let model_dir = options.model_dir;
     let result = use_bundled_shaders().and_then(|()| match options.command {
-        Command::Serve { socket } => serve(&socket, options.model_dir),
-        Command::Decode { input, beam } => {
-            decode(&input, &options.model_dir, beam).map(|result| println!("{result}"))
+        Command::Serve { socket } => serve(&socket, model_dir, store),
+        Command::Record { socket } => record(&socket, store),
+        // They say themselves what went wrong.
+        Command::Train => std::process::exit(train(&store, &model_dir)),
+        Command::Compare => std::process::exit(compare(&store, &model_dir)),
+        Command::Calibration => status(&store, &model_dir).map(|status| println!("{status}")),
+        Command::DeleteCalibration => delete(&store),
+        Command::Sentences => {
+            println!("{}", sentences());
+            Ok(())
         }
-        Command::Format => format(&options.model_dir),
+        Command::Decode { input, beam } => {
+            decode(&input, &model_dir, beam).map(|result| println!("{result}"))
+        }
+        Command::Format => format(&model_dir),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -173,6 +228,10 @@ mod tests {
         let options = parse("format --model-dir m").unwrap();
         assert_eq!(options.command, Command::Format);
         assert_eq!(options.model_dir, Path::new("m"));
+        let options = parse("train --model-dir m --calibration-dir c").unwrap();
+        assert_eq!(options.command, Command::Train);
+        assert_eq!(options.model_dir, Path::new("m"));
+        assert_eq!(options.calibration_dir, Path::new("c"));
         for (args, error) in [
             ("", "no command"),
             ("listen", "unknown command listen"),
@@ -180,6 +239,17 @@ mod tests {
             ("serve --socket s --beam 4", "unrecognized argument: --beam"),
             ("decode", "--input is required"),
             ("format --input a", "unrecognized argument: --input"),
+            ("record", "--socket is required"),
+            (
+                "record --socket s --model-dir m",
+                "unrecognized argument: --model-dir",
+            ),
+            (
+                "decode --input a --calibration-dir c",
+                "unrecognized argument: --calibration-dir",
+            ),
+            ("train --socket s", "unrecognized argument: --socket"),
+            ("sentences --test 1", "unrecognized argument: --test"),
             ("decode --input", "--input needs a value"),
             (
                 "decode --input a --beam 0",

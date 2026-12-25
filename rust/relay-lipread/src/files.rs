@@ -1,5 +1,8 @@
 //! The model directory: where it is, whether it is whole, and the dictionary in it.
 
+use std::fs::File;
+use std::io::ErrorKind;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
@@ -19,14 +22,93 @@ const FILES: [(&str, u64); 4] = [
 
 /// `RELAY_LIPREAD_MODEL_DIR`, else the folder the app installs the model in.
 pub fn default_model_dir() -> PathBuf {
+    folder("RELAY_LIPREAD_MODEL_DIR", "models/lipread")
+}
+
+/// The folder an environment variable names, else this one among the app's own.
+pub fn folder(variable: &str, name: &str) -> PathBuf {
     let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    set("RELAY_LIPREAD_MODEL_DIR").map_or_else(
+    set(variable).map_or_else(
         || {
             PathBuf::from(set("HOME").unwrap_or_default())
-                .join("Library/Application Support/relay-runner/models/lipread")
+                .join("Library/Application Support/relay-runner")
+                .join(name)
         },
         PathBuf::from,
     )
+}
+
+/// `flock` with these flags. False when another process has the file and they say not to wait.
+pub fn lock(file: &File, flags: libc::c_int) -> std::io::Result<bool> {
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` lives.
+        if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        match error.kind() {
+            ErrorKind::WouldBlock => return Ok(false),
+            ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+    }
+}
+
+/// Keeps live reading and training from holding the model at the same time, through locks on
+/// two of its files that end with the process. Live reading goes first: it takes the decoder at
+/// once, which training looks for after every sentence, and then waits for the encoder, which
+/// training holds until it stops.
+///
+/// Without the files, as in test mode, there is nothing to share.
+pub struct ModelUse {
+    decoder: Option<File>,
+    _encoder: Option<File>,
+}
+
+impl ModelUse {
+    fn open(model_dir: &Path) -> (Option<File>, Option<File>) {
+        let open = |name: &str| File::open(model_dir.join(name)).ok();
+        (open(DECODER), open(ENCODER))
+    }
+
+    /// For live reading. Waits for a training to stop, which takes it a sentence at most.
+    pub fn live(model_dir: &Path) -> std::io::Result<Self> {
+        let (decoder, encoder) = Self::open(model_dir);
+        for file in [&decoder, &encoder].into_iter().flatten() {
+            lock(file, libc::LOCK_SH)?;
+        }
+        Ok(Self {
+            decoder,
+            _encoder: encoder,
+        })
+    }
+
+    /// For training. `None` when the model is in use.
+    pub fn training(model_dir: &Path) -> std::io::Result<Option<Self>> {
+        let (decoder, encoder) = Self::open(model_dir);
+        if let Some(encoder) = &encoder
+            && !lock(encoder, libc::LOCK_EX | libc::LOCK_NB)?
+        {
+            return Ok(None);
+        }
+        let training = Self {
+            decoder,
+            _encoder: encoder,
+        };
+        Ok((!training.is_live_waiting()?).then_some(training))
+    }
+
+    /// Whether live reading wants the model that this training holds.
+    pub fn is_live_waiting(&self) -> std::io::Result<bool> {
+        let Some(decoder) = &self.decoder else {
+            return Ok(false);
+        };
+        let free = lock(decoder, libc::LOCK_EX | libc::LOCK_NB)?;
+        if free {
+            lock(decoder, libc::LOCK_UN)?;
+        }
+        Ok(!free)
+    }
 }
 
 /// Fails, naming the file, when one is missing or not the size it should be: a download that
@@ -113,6 +195,34 @@ mod tests {
     fn a_short_dictionary_is_refused() {
         let error = Symbols::parse("s 1\n▁the 1\n").err().unwrap().to_string();
         assert_eq!(error, "2 pieces instead of 996");
+    }
+
+    #[test]
+    fn live_reading_goes_before_training() {
+        let dir = std::env::temp_dir().join(format!("relay-lipread-use-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [ENCODER, DECODER] {
+            std::fs::write(dir.join(name), b"weights").unwrap();
+        }
+        // While something is read there is no training.
+        let live = ModelUse::live(&dir).unwrap();
+        let another = ModelUse::live(&dir).unwrap();
+        assert!(ModelUse::training(&dir).unwrap().is_none());
+        drop((live, another));
+        // A training hears of live reading, which waits until the training is gone.
+        let training = ModelUse::training(&dir).unwrap().expect("nobody reads");
+        assert!(!training.is_live_waiting().unwrap());
+        let folder = dir.clone();
+        let live = std::thread::spawn(move || ModelUse::live(&folder).map(drop));
+        while !training.is_live_waiting().unwrap() {
+            std::thread::yield_now();
+        }
+        assert!(!live.is_finished());
+        drop(training);
+        live.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Without a model there is nothing to share.
+        assert!(ModelUse::training(&dir).unwrap().is_some());
     }
 
     #[test]
