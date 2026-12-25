@@ -204,13 +204,13 @@ One utterance's progress. Fields: `phase`, `utterance_id`, `original_utterance_i
 
 | `phase` | Meaning |
 | --- | --- |
-| `queued` | The utterance is at the head of the queue and waits for `play` (or plays at once with `auto_play`). |
+| `queued` | The utterance is at the head of the queue and waits for `play` for its speaking time (or plays at once with `auto_play`). |
 | `preparing` | Play was requested. |
 | `ready` | The first sentence is synthesised. |
 | `started` | Playback started. |
 | `chunk_started` | One sentence was handed to the output. Sent once per sentence. |
 | `completed` | Every sentence played. |
-| `cancelled` | It was stopped, skipped, replaced or found stale. |
+| `cancelled` | It was stopped, skipped, replaced, found stale or went unplayed. |
 | `failed` | Synthesis or the output failed. |
 
 Only an utterance that reached the head of the queue has `playback` events; one that is replaced, dropped or found stale while still behind the head just leaves the `queue` of the next `state` event. An attempt ends with exactly one of `completed`, `cancelled` or `failed`. Those three carry `stop_reason` (the reason of the stop or skip that ended a reply while it was playing, otherwise `null`) and `requeued_as` (the `utterance_id` under which the reply returned to the queue, otherwise `null`). The one case in which an `utterance_id` is `queued` again after `cancelled` is the reply `control_session` moved back.
@@ -219,7 +219,7 @@ A stop, skip or replacement should end a playing attempt with `cancelled`. The P
 
 ### `reply_finished`
 
-`{"event": "reply_finished", "reason": "completed" | "user_stop"}`. A `final` or `fallback` ended, by playing to its end or by a `user_stop`, and nothing else is queued; a `clarification` does not report it. The bridge uses it to bring forward the next unheard reply of a background session.
+`{"event": "reply_finished", "reason": "completed" | "user_stop" | "unplayed"}`. A `final` or `fallback` ended, by playing to its end, by a `user_stop`, or by going unplayed with `auto_play` off, and nothing else is queued; a `clarification` does not report it. The bridge uses it to bring forward the next unheard reply of a background session.
 
 ### `error`
 
@@ -240,7 +240,7 @@ An accepted intent goes to the back of the queue, with these exceptions:
 - **Replace.** An authoritative `final` from `completion` or `orchestrator` replaces the same command's fallback outcome, even while that fallback is playing.
 - **Newer command.** Speech of a newer command stops the older command's status speech at the head. A reply is never removed by a newer command.
 
-The head of the queue is published as waiting and plays on `play`; with `auto_play` it plays at once. When it ends, the next item becomes the head. A reply leaves the queue only by playing to its end, by `skip`, by a `recording_barge_in` stop, or by being replaced; a reply that was only stopped returns to the head.
+The head of the queue is published as waiting and plays on `play`; with `auto_play` it plays at once. When it ends, the next item becomes the head. Without `auto_play`, a head nobody plays leaves the queue once it has waited its speaking time (its length at the configured `rate`, and at least 5 seconds): it is `cancelled`, stays replayable, and the next item becomes the head and waits its own time. That does not happen once `play` was asked for or while the queue is held, and a hold starts the time again. A reply leaves the queue only by playing to its end, by going unplayed that long, by `skip`, by a `recording_barge_in` stop, or by being replaced; a reply that was only stopped returns to the head.
 
 The newest 32 replayable replies that played, were skipped or were stopped form the replay history.
 
@@ -323,7 +323,7 @@ Everything else runs as in a session: the queue, the sockets, the state datagram
 | | `QueueCapTests` | [Queue rules](#queue-rules): the 50-item cap |
 | | `FreshnessTests` | [Freshness](#freshness): stale intents, preserved commands, the three points of checking |
 | `test_speech_contract_playback.py` | `PlaybackEventTests` | [Events](#events): `playback`, `state`, `reply_finished` |
-| | `AutoPlayTests`, `RateTests` | [Process](#process): `[tts]` `auto_play` and `rate` |
+| | `AutoPlayTests`, `UnplayedTests`, `RateTests` | [Process](#process): `[tts]` `auto_play` and `rate` |
 | | `BargeInTests` | [Playback control](#playback-control): `stop_playback` (barge-in), `pause` and resume, `play` |
 | | `SkipTests` | [Playback control](#playback-control): `skip` and its reasons |
 | | `NewTurnTests` | [Playback control](#playback-control): `new_turn` |

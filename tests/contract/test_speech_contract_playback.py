@@ -6,9 +6,10 @@ docs/specs/speech-service-protocol.md.
 
 from __future__ import annotations
 
+import time
 import unittest
 
-from speech_contract_support import LONG, LONG_SENTENCES, SHORT, SpeechCase, wait_until
+from speech_contract_support import LONG, LONG_SENTENCES, SHORT, WAIT_SECONDS, SpeechCase, wait_until
 
 HANDOFF = {"kind": "handoff", "source": "messenger", "authoritative": False}
 THREE = "One sentence. Then another. And a third."
@@ -118,6 +119,42 @@ class AutoPlayTests(SpeechCase):
         self.assertEqual(self.box.spoken(), [(text, True) for text in texts])
         # With auto_play nothing waits, so the chime never sounds.
         self.assertEqual(self.box.playback("chime"), [])
+
+
+class UnplayedTests(SpeechCase):
+    """Queue rules: without `auto_play`, replies nobody plays do not pile up."""
+
+    def test_a_reply_nobody_plays_leaves_after_its_speaking_time(self):
+        """"Without it, the head leaves the queue once it has waited its speaking time"."""
+        first = self.speak("First reply.")
+        self.wait_phase(first, "queued")
+        waited_from = time.monotonic()
+        second = self.speak("Second reply.")
+        self.assertStays(lambda: self.queue() == [first, second], 3)
+
+        ended = self.wait_phase(first, "cancelled")
+        self.assertGreater(time.monotonic() - waited_from, 4.5)
+        self.assertIsNone(ended["requeued_as"])
+        self.wait_phase(second, "queued")
+        self.assertEqual(self.queue(), [second])
+        wait_until(
+            lambda: any(
+                datagram.get("state") == "idle" and datagram.get("utterance_id") == first
+                for datagram in self.box.datagrams
+            ),
+            message="the overlay to clear the first reply",
+        )
+
+        self.wait_phase(second, "cancelled")
+        self.wait_idle()
+        self.assertEqual(self.conn.wait_event("reply_finished", WAIT_SECONDS)["reason"], "unplayed")
+        self.assertEqual(self.box.spoken(), [])
+
+        self.assertTrue(self.conn.request("replay")["accepted"])
+        wait_until(
+            lambda: self.box.spoken() == [("Second reply.", True)],
+            message="the dismissed reply to be replayed",
+        )
 
 
 class RateTests(SpeechCase):

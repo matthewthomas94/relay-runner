@@ -32,6 +32,16 @@ use crate::testmode::PlaybackLog;
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(30);
 const LEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const PREVIEW_CHARS: usize = 2000;
+/// With `auto_play` off a reply waits as long as speaking it would take: the
+/// voices speak 15 to 20 characters a second at rate 1. A short one still
+/// waits long enough to be read.
+const SPOKEN_CHARS_PER_SECOND: f64 = 16.0;
+const SHORTEST_WAIT: Duration = Duration::from_secs(5);
+
+fn unplayed_wait(text: &str, rate: f64) -> Duration {
+    let seconds = text.chars().count() as f64 / (SPOKEN_CHARS_PER_SECOND * rate.max(0.1));
+    Duration::from_secs_f64(seconds).max(SHORTEST_WAIT)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Selection {
@@ -266,7 +276,9 @@ impl TtsWorker {
     /// Continuously drain the input queue. Auto-plays or queues based on config.
     fn collect_loop(self: Arc<Self>) {
         let mut idle_ticks = 0;
+        let mut waiting: Option<(String, Instant)> = None;
         while !self.shutdown.load(Ordering::Acquire) {
+            self.dismiss_unplayed(&mut waiting);
             let available = {
                 let queue = self.queue.lock().unwrap();
                 let (queue, _) = self
@@ -311,6 +323,44 @@ impl TtsWorker {
                 self.play();
             }
         }
+    }
+
+    /// With `auto_play` off, dismiss the waiting reply once it has waited its
+    /// speaking time, so replies nobody plays do not pile up. `waiting` is the
+    /// reply being timed and since when; a held queue starts its time again.
+    fn dismiss_unplayed(&self, waiting: &mut Option<(String, Instant)>) {
+        let intent = {
+            let st = self.lock();
+            let timed = st
+                .pending_intent
+                .as_ref()
+                .filter(|_| !st.config.auto_play && !self.playing.load(Ordering::Acquire));
+            let Some(intent) = timed else {
+                *waiting = None;
+                return;
+            };
+            let since = waiting
+                .as_ref()
+                .filter(|(id, _)| *id == intent.utterance_id && self.eligible(Some(intent)))
+                .map(|(_, since)| *since);
+            let Some(since) = since else {
+                *waiting = Some((intent.utterance_id.clone(), Instant::now()));
+                return;
+            };
+            if since.elapsed() < unplayed_wait(&st.pending_text, st.config.rate) {
+                return;
+            }
+            intent.clone()
+        };
+        if self
+            .hooks
+            .get()
+            .is_some_and(|hooks| hooks.unplayed(&intent))
+        {
+            // The overlay clears a waiting reply only by its identity.
+            self.notify("idle", None, Some(&intent), None);
+        }
+        *waiting = None;
     }
 
     /// Serialize collection through waiting-pill publication with play(): once
@@ -1360,6 +1410,13 @@ mod tests {
         let voice = rendered_voice(&text);
         FIXTURE.worker.skip();
         voice
+    }
+
+    #[test]
+    fn a_reply_waits_its_speaking_time() {
+        assert_eq!(unplayed_wait("Done.", 1.0), SHORTEST_WAIT);
+        assert_eq!(unplayed_wait(&"a".repeat(320), 1.0).as_secs(), 20);
+        assert_eq!(unplayed_wait(&"a".repeat(320), 2.0).as_secs(), 10);
     }
 
     #[test]

@@ -32,6 +32,8 @@ const LOCAL_SINK: &str = "kokoro";
 const REMOTE_SINK: &str = "relay-remote";
 /// Why the Mac stops speaking when a phone takes over speech.
 const REMOTE_HANDOFF: &str = "remote_handoff";
+/// Why a reply left the queue without being played while `auto_play` was off.
+const UNPLAYED: &str = "unplayed";
 const MESSENGER_TIMING_STAGES: [&str; 6] = [
     "user_turn_received",
     "messenger_submitted",
@@ -135,6 +137,9 @@ pub trait RemoteDevice: Send + Sync {
 pub trait SpeechHooks: Send + Sync {
     fn eligible(&self, intent: &SpeechIntent) -> bool;
     fn observe(&self, state: &str, intent: &SpeechIntent, at: Option<f64>);
+    /// The reply waited its speaking time with `auto_play` off. True when it
+    /// left the queue.
+    fn unplayed(&self, intent: &SpeechIntent) -> bool;
 }
 
 /// The worker the coordinator drives (`TTSWorker` in Python).
@@ -340,6 +345,11 @@ impl SpeechHooks for Hooks {
         if let Some(coordinator) = self.0.upgrade() {
             coordinator.observe_worker(state, intent, at);
         }
+    }
+    fn unplayed(&self, intent: &SpeechIntent) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.dismiss_unplayed(intent))
     }
 }
 
@@ -1246,6 +1256,42 @@ impl SpeechCoordinator {
         if let Some(next) = next {
             self.enqueue_worker(&next);
         }
+    }
+
+    /// With `auto_play` off, a waiting head leaves the queue once it has
+    /// waited its speaking time, as if it had played silently. It stays
+    /// replayable. False when the user asked for it, or the queue moved or is
+    /// held, meanwhile.
+    fn dismiss_unplayed(&self, intent: &SpeechIntent) -> bool {
+        let next = {
+            let mut st = self.lock();
+            if st.committed_id.as_deref() != Some(intent.utterance_id.as_str())
+                || st.playing_id.is_some()
+                || st.play_requested
+                || st.speech_stopped
+            {
+                return false;
+            }
+            let Some(target) = intent_for(&st, st.committed_id.as_deref()) else {
+                return false;
+            };
+            clear_play_request(&mut st, false);
+            st.committed_id = None;
+            retire_locked(&mut st, &target, UNPLAYED);
+            retain_replayable(&mut st, &target);
+            self.advance_locked(&mut st)
+        };
+        self.worker.skip();
+        self.diagnostic("interrupted", intent, &[("reason", UNPLAYED.into())]);
+        if let Some(next) = next {
+            self.enqueue_worker(&next);
+        } else if is_final_kind(&intent.kind)
+            && !self.has_pending_speech()
+            && let Some(on_reply_finished) = &self.on_reply_finished
+        {
+            on_reply_finished(UNPLAYED);
+        }
+        true
     }
 
     /// RR-534: `skip` for one session: only its frames on a Relay Remote

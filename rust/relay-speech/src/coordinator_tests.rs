@@ -1112,6 +1112,55 @@ fn play_does_nothing_while_audio_is_playing_or_the_queue_is_empty() {
     assert!(!h.was_cancelled(&first));
 }
 
+/// "without it, the head leaves the queue once it has waited its speaking
+/// time, stays replayable, and the next item becomes the head."
+#[test]
+fn a_reply_nobody_plays_makes_way_for_the_next() {
+    let h = Harness::new();
+    let first = h.speak("First.");
+    let second = h.speak("Second.");
+    h.worker.deliver();
+    let waiting = h.worker.last_enqueued();
+
+    assert!(h.worker.hooks().unplayed(&waiting));
+
+    assert_eq!(h.phases(&first), ["queued", "cancelled"]);
+    assert_eq!(h.queue(), std::slice::from_ref(&second));
+    assert!(h.finished().is_empty());
+    h.worker.deliver();
+    assert!(h.worker.hooks().unplayed(&h.worker.last_enqueued()));
+    assert!(h.queue().is_empty());
+    assert_eq!(h.finished(), ["unplayed"]);
+    assert_eq!(h.worker.plays(), 0);
+
+    assert!(h.coordinator.play_or_replay());
+    h.worker.deliver();
+    assert_eq!(
+        h.worker.current().replay_of.as_deref(),
+        Some(second.as_str())
+    );
+}
+
+/// "Neither happens while the queue is held or once `play` was asked for."
+#[test]
+fn a_held_or_requested_reply_is_not_dismissed_unplayed() {
+    let h = Harness::new();
+    let id = h.speak("First.");
+    h.worker.deliver();
+    let waiting = h.worker.last_enqueued();
+
+    h.coordinator.stop();
+    assert!(!h.worker.hooks().unplayed(&waiting));
+    let command = h.command();
+    h.coordinator.new_turn(command.0, &command.1);
+    h.play();
+    assert!(!h.worker.hooks().unplayed(&waiting));
+
+    assert!(h.worker.start());
+    assert!(!h.worker.hooks().unplayed(&waiting));
+    assert_eq!(h.worker.end("completed"), id);
+}
+
 /// "with `auto_play` it plays at once. When it ends, the next item becomes the head."
 #[test]
 fn auto_play_plays_each_head_as_it_arrives() {
