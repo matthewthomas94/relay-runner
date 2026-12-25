@@ -4,7 +4,7 @@ import XCTest
 @testable import relay_runner
 @testable import TrueWhisper
 
-/// Drives the real capture loop with True Whisper's sentences mode: injected
+/// Drives the real capture loop with TrueWhisper reading lips: injected
 /// frames stand in for the camera, and a stand-in service (or the real one in
 /// its test mode) for the model. A fake audio backend proves the microphone
 /// never opens.
@@ -175,7 +175,7 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
     }
 
     private func makeEngine(
-        mode: SttConfig.TrueWhisperMode = .sentences,
+        readsLips: Bool = true,
         frames: [SentenceFrame] = [frame(0)],
         cameraError: Error? = nil,
         cameraOpens: @escaping () -> Bool = { true },
@@ -188,8 +188,7 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
         let backend = backend!, output = output!, delivered = delivered!
         var config = SttConfig()
         config.activation_key = "f13"
-        config.true_whisper = true
-        config.true_whisper_mode = mode
+        config.true_whisper = readsLips
         var dependencies = STTEngineDependencies(
             loadModel: { [weak self] _, _ in
                 self?.modelLoads += 1
@@ -219,7 +218,6 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
             prepareVoiceOutput: {},
             writeVoiceOutput: { output.append($0); return true }
         )
-        dependencies.loadTrueWhisperTemplates = { TrueWhisperFixtures.templates(perLabel: 3) }
         dependencies.log = { _ in }
         dependencies.makeSentenceFrameSource = { [weak self] in
             let source = ReplaySource(frames: frames, error: cameraError, isOpen: cameraOpens)
@@ -361,8 +359,8 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
         XCTAssertEqual(services[0].frames.count, 5, "frames without a face are sent too")
         XCTAssertTrue(services[0].frames.allSatisfy { $0.anchors == nil })
         XCTAssertEqual(texts, [])
-        XCTAssertEqual(engine.statusMessage, "True Whisper: nothing read")
-        XCTAssertTrue(output.lines.contains("__STATUS__:True Whisper: nothing read"))
+        XCTAssertEqual(engine.statusMessage, "TrueWhisper: nothing read")
+        XCTAssertTrue(output.lines.contains("__STATUS__:TrueWhisper: nothing read"))
         XCTAssertFalse(services[0].ops.contains("format"))
         assertMicrophoneStayedOff()
     }
@@ -427,8 +425,8 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
     // MARK: - Failures
 
     private func assertFailure(_ engine: STTEngine, _ message: String, line: UInt = #line) async throws {
-        try await waitUntil("the status", { output.lines.contains("__STATUS__:True Whisper: \(message)") }, line: line)
-        XCTAssertEqual(engine.statusMessage, "True Whisper: \(message)", line: line)
+        try await waitUntil("the status", { output.lines.contains("__STATUS__:TrueWhisper: \(message)") }, line: line)
+        XCTAssertEqual(engine.statusMessage, "TrueWhisper: \(message)", line: line)
         XCTAssertFalse(engine.isRecording, line: line)
         XCTAssertEqual(texts, [], line: line)
         assertMicrophoneStayedOff(line: line)
@@ -507,13 +505,11 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
         XCTAssertEqual(texts, [])
     }
 
-    func testSwitchingToCommandsStopsTheService() async throws {
-        var sentences = SttConfig()
-        sentences.true_whisper = true
-        sentences.true_whisper_mode = .sentences
-        var commands = sentences
-        commands.true_whisper_mode = .commands
-        XCTAssertTrue(AppState.sttSettingsRequireRestart(old: sentences, new: commands))
+    func testSwitchingToVoiceStopsTheServiceAndOpensTheMicrophone() async throws {
+        var lips = SttConfig()
+        lips.true_whisper = true
+        XCTAssertTrue(AppState.sttSettingsRequireRestart(old: lips, new: SttConfig()))
+        XCTAssertFalse(AppState.sttSettingsRequireRestart(old: lips, new: lips))
 
         let engine = try await makeEngine()
         try await captureAndSend(engine)
@@ -521,8 +517,11 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
         // What the restart does with the old engine and the new settings.
         engine.stop()
         XCTAssertFalse(services[0].isRunning)
-        let next = try await makeEngine(mode: .commands)
-        XCTAssertTrue(next.usesTrueWhisper)
+        XCTAssertEqual(backend.starts, 0)
+        let next = try await makeEngine(readsLips: false)
+        XCTAssertEqual(next.voiceInput, .voice)
+        XCTAssertEqual(backend.starts, 1)
+        XCTAssertEqual(modelLoads, 1)
         XCTAssertEqual(services.count, 1)
     }
 
@@ -594,7 +593,7 @@ final class STTTrueWhisperSentencesTests: XCTestCase {
     }
 }
 
-/// The camera side of the sentences mode, without a camera.
+/// The camera side of lip reading, without a camera.
 final class SentenceCaptureTests: XCTestCase {
     private func buffer(width: Int, height: Int, bgra: (Int, Int) -> [UInt8]) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?

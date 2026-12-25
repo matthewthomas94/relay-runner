@@ -194,7 +194,7 @@ The app bundle ships `relay-rs`, `relay-speech`, `relay-orchestrator` and `relay
 
 ## Lip reading (relay-lipread)
 
-`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its models are neither in this repository nor in the app: the app downloads them when the user chooses True Whisper's sentences mode (RR-659), and they are listed under [Downloaded speech models](#downloaded-speech-models).
+`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its models are neither in this repository nor in the app: the app downloads them when the user chooses to use TrueWhisper (RR-659), and they are listed under [Downloaded speech models](#downloaded-speech-models).
 
 The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works:
 

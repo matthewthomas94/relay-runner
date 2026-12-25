@@ -69,11 +69,6 @@ final class SessionWheelHaptics {
         guard let slot = model.hoveredSlot else { return nil }
         let bounds = CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter))
         if let control = model.hoveredSettingsControl {
-            if let input = control.voiceInput {
-                let enabled = model.voiceInput.isOffered(input) && !model.voiceInput.isSettling(input)
-                return enabled && SessionWheelVoiceInputCell(input: input).path(in: bounds).contains(point)
-                    ? .action(slot: slot, index: control.rawValue) : nil
-            }
             let enabled = control == .keepAwake ? !model.keepAwake.isPending
                 : control == .remoteMode ? model.remoteMode != .unavailable : true
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,

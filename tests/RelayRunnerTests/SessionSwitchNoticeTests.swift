@@ -67,7 +67,7 @@ final class SessionSwitchNoticeTests: XCTestCase {
     func testTrueWhisperTurningOnSaysTheMicrophoneIsOff() {
         XCTAssertEqual(
             NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .trueWhisperOn),
-            ["True Whisper is on, microphone off"]
+            ["TrueWhisper is on, microphone off"]
         )
         XCTAssertEqual(SessionSwitchNotice.trueWhisperOn.duration, SessionSwitchNotice.trueWhisperDisplayDuration)
         XCTAssertEqual(
@@ -77,9 +77,9 @@ final class SessionSwitchNoticeTests: XCTestCase {
     }
 
     func testAWheelChoiceThatDidNotComeOnSaysWhy() {
-        for (notice, label) in [(SessionSwitchNotice.cameraNeeded(for: .trueWhisper), "True Whisper needs the camera"),
+        for (notice, label) in [(SessionSwitchNotice.cameraNeeded(for: .trueWhisper), "Lip reading needs the camera"),
                                 (.cameraNeeded(for: .both), "Both needs the camera"),
-                                (.trueWhisperDownloadFailed, "True Whisper download failed")] {
+                                (.trueWhisperDownloadFailed, "TrueWhisper download failed")] {
             XCTAssertEqual(NotchActivityLabelPlanner.labels(for: .idle, switchNotice: notice), [label])
             XCTAssertEqual(notice.duration, SessionSwitchNotice.leftoversDisplayDuration)
         }

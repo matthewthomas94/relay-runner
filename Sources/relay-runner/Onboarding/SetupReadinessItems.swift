@@ -93,15 +93,15 @@ enum SetupReadinessItems {
         }
     }
 
-    // MARK: - True Whisper
+    // MARK: - TrueWhisper
 
-    /// RR-661: the models True Whisper reads lips with. Listed with its
+    /// RR-661: the models TrueWhisper reads lips with. Listed with its
     /// download once the user chose to use it; nothing in setup waits for it.
     static func trueWhisperModel(
         install: @escaping () -> LipReadingModelInstall,
         isChosen: @escaping () -> Bool = { OnboardingResumeState.trueWhisperAnswer == .use }
     ) -> SetupItem {
-        var item = SetupItem(id: .trueWhisperModel, title: "True Whisper model", isRequired: false, order: 70,
+        var item = SetupItem(id: .trueWhisperModel, title: "TrueWhisper model", isRequired: false, order: 70,
                              resumeStep: .voiceSetup, makeProbe: {
             let files = install().download.files
             return { LipReadingModel.isInstalled(files) ? .ready : .missing(nil) }

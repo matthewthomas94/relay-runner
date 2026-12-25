@@ -70,8 +70,12 @@ final class ConfigManager {
                 config.stt.phonon_migration_previous_model = v
             }
             if let v = tomlBool(stt, "true_whisper") { config.stt.true_whisper = v }
-            if let v = tomlString(stt, "true_whisper_mode") {
-                config.stt.true_whisper_mode = SttConfig.TrueWhisperMode(rawValue: v) ?? .commands
+            if let mode = tomlString(stt, "true_whisper_mode").flatMap(SttConfig.TrueWhisperMode.init) {
+                config.stt.true_whisper_mode = mode
+            } else {
+                // Saved for the removed mode of four enrolled words: back to the
+                // microphone, as sentences need a download nobody asked for.
+                config.stt.true_whisper = false
             }
         }
 

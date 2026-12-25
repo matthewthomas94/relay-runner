@@ -14,7 +14,7 @@ final class LipReadingClient: @unchecked Sendable {
         case modelUnusable
         case serviceFailed
 
-        /// Shown after "True Whisper: ".
+        /// Shown after "TrueWhisper: ".
         var message: String {
             switch self {
             case .modelMissing: return "the lip-reading model is not installed"

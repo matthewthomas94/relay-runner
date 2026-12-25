@@ -111,7 +111,7 @@ struct SessionWheelView: View {
                     } else if index == SessionWheelShortcut.settings.rawValue,
                               menu.shortcut(at: index) == .settings, frame.progress > 0 {
                         ZStack {
-                            voiceInputSwitch
+                            voiceInputButton
                             remoteModeButton
                             keepAwakeButton
                             autoPlayButton
@@ -319,83 +319,24 @@ struct SessionWheelView: View {
         }
     }
 
-    /// RR-662: `SettingsSegmentedPicker` bent around the wheel: one track, and
-    /// a highlight that glides to the choice voice input is in.
-    private var voiceInputSwitch: some View {
-        let track = SessionWheelVoiceInputHighlight.track
-        let choices = VoiceInput.allCases
-        let current = model.voiceInput.current
-        return ZStack {
-            Group {
-                controlBackground(track, presentation: .resolve(surface: .control, reduceMotion: reduceMotion))
-                // Reduce Motion fades one highlight out and the other in.
-                if reduceMotion {
-                    ForEach(choices, id: \.self) { voiceInputHighlight($0).opacity($0 == current ? 1 : 0) }
-                } else {
-                    voiceInputHighlight(current)
-                }
-            }
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: current)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            ForEach(choices, id: \.self) { voiceInputButton($0) }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Voice input")
-    }
-
-    private func voiceInputHighlight(_ input: VoiceInput) -> some View {
-        let shape = SessionWheelVoiceInputHighlight(input)
-        return shape
-            .fill(GraphicalTheme.neutral4)
-            .overlay(SessionWheelGlassRim(shape: shape, stops: BoardDarkSurfaceStyle.glassRimStops))
-            .overlay { if contrast == .increased { shape.stroke(.white.opacity(0.55), lineWidth: 1) } }
-    }
-
-    private func voiceInputButton(_ input: VoiceInput) -> some View {
+    /// RR-662: one tile that goes round the choices, a click at a time.
+    private var voiceInputButton: some View {
         let state = model.voiceInput
-        let isCurrent = state.current == input
-        let symbol = state.symbol(for: input)
-        let isHovered = model.hoveredSettingsControl?.voiceInput == input && state.takesClicks(input)
-        let color = !state.isOffered(input)
-            ? (contrast == .increased ? GraphicalTheme.neutral7 : GraphicalTheme.neutral6)
-            : isCurrent || isHovered ? ProgramBoardStyle.primaryText : ProgramBoardStyle.mutedText
-        let cell = SessionWheelVoiceInputCell(input: input)
-        return Button {
+        return submenuButton(index: SessionWheelSettingsControl.voiceInput.rawValue, slot: SessionWheelShortcut.settings.rawValue,
+                             title: "Voice input", help: "Change to \(state.next.title)",
+                             symbol: nil, enabled: true,
+                             hovered: model.hoveredSettingsControl == .voiceInput,
+                             destructive: false, voiceInput: state,
+                             subdivisions: SessionWheelSettingsControl.subdivisionCount) {
             guard model.isHoveringSettings else { return }
-            performVoiceInput(input)
-        } label: {
-            ZStack {
-                // The name gives way to the symbol as Keep Awake's symbols do to
-                // each other, one after the other.
-                if let symbol {
-                    LucideImage(symbol, size: Self.submenuIconSize)
-                        .foregroundStyle(ProgramBoardStyle.primaryText)
-                        .id(symbol)
-                        .transition(Self.voiceInputSwap)
-                        .position(SessionWheelVoiceInputHighlight.position(of: input))
-                } else {
-                    Path { path in cell.label.forEach { path.addPath(Path($0.outline)) } }
-                        .fill(color)
-                        .transition(Self.voiceInputSwap)
-                }
-            }
-            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: symbol)
-            .animation(reduceMotion ? nil : RelayMotion.hover, value: color)
-            .contentShape(cell)
+            performVoiceInput(state.next)
         }
-        .buttonStyle(SessionWheelActionButtonStyle())
-        .disabled(!state.isOffered(input))
-        .accessibilityLabel(input.title)
-        .accessibilityHint(state.accessibilityHint(for: input))
-        .accessibilityValue(state.pending == input ? "Pending" : "")
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityValue(state.isInEffect ? state.shown.title : "\(state.shown.title), \(state.status)")
+        // The pointer rests on the tile while clicks change it.
+        .onChange(of: state.status) { _, status in
+            if model.hoveredSettingsControl == .voiceInput { NotchHoverDescriptor.show(status, owner: hintOwner) }
+        }
     }
-
-    private static let voiceInputSwap = AnyTransition.asymmetric(
-        insertion: .opacity.animation(RelayMotion.enterCurve.animation(duration: SessionWheelKeepAwakeGlyph.enterDuration)
-            .delay(SessionWheelKeepAwakeGlyph.exitDuration)),
-        removal: .opacity.animation(RelayMotion.exitCurve.animation(duration: SessionWheelKeepAwakeGlyph.exitDuration)))
 
     /// RR-645: the phone's Remote mode, orange while on; dimmed with no phone.
     private var remoteModeButton: some View {
@@ -431,9 +372,9 @@ struct SessionWheelView: View {
         submenuButton(index: SessionWheelSettingsControl.autoPlay.rawValue, slot: SessionWheelShortcut.settings.rawValue,
                       title: model.autoPlayActionTitle,
                       help: model.autoPlay ? "Turn off autoplay" : "Turn on autoplay",
-                      symbol: .fastForward, enabled: true,
+                      symbol: nil, enabled: true,
                       hovered: model.hoveredSettingsControl == .autoPlay,
-                      destructive: false, isOn: model.autoPlay,
+                      destructive: false, showsAutoPlayIcon: true, isOn: model.autoPlay,
                       subdivisions: SessionWheelSettingsControl.subdivisionCount) {
             guard model.isHoveringSettings else { return }
             performAutoPlay()
@@ -446,6 +387,8 @@ struct SessionWheelView: View {
     private func submenuButton(index: Int, slot: Int, title: String, help: String, symbol: LucideIcon?,
                                enabled: Bool, hovered: Bool, destructive: Bool,
                                keepAwake: KeepAwakeState? = nil,
+                               voiceInput: SessionWheelVoiceInput? = nil,
+                               showsAutoPlayIcon: Bool = false,
                                isOn: Bool? = nil, subdivisions: Int = 3,
                                labelGlyphs: [SessionWheelGeometry.Glyph]? = nil,
                                selected: Bool = false, labelColor: Color? = nil,
@@ -479,6 +422,10 @@ struct SessionWheelView: View {
                     Group {
                         if let keepAwake {
                             SessionWheelKeepAwakeGlyph(state: keepAwake, size: Self.submenuIconSize)
+                        } else if let voiceInput {
+                            SessionWheelVoiceInputGlyph(state: voiceInput, size: Self.submenuIconSize)
+                        } else if showsAutoPlayIcon {
+                            SessionWheelAutoPlayGlyph(size: Self.submenuIconSize)
                         } else if let symbol {
                             LucideImage(symbol, size: Self.submenuIconSize)
                         }
@@ -585,8 +532,6 @@ struct SessionWheelSector: Shape {
     var subdivision: Int?
     var cornerRadius: CGFloat?
     var padding: CGFloat = 0
-    /// Adjacent subdivisions joined into one control.
-    var span = 1
     var subdivisions = 3
     /// RR-469: an explicit arc relative to the slot's centre, for the session
     /// submenu's agent segments. Overrides the subdivision.
@@ -607,7 +552,7 @@ struct SessionWheelSector: Shape {
             width = arcWidth
             start = centre + arcStart
         } else {
-            width = subdivision == nil ? step : subdivisionWidth * CGFloat(span)
+            width = subdivision == nil ? step : subdivisionWidth
             start = centre - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
         }
         let end = start + width
@@ -644,93 +589,5 @@ struct SessionWheelSector: Shape {
                     startAngle: .radians(start - .pi / 2), endAngle: .radians(start + outerInset), clockwise: false)
         path.closeSubpath()
         return path
-    }
-}
-
-/// RR-662: the voice input switch's highlight, inside its track. `index` is
-/// the choice it sits on, and in between while it glides.
-struct SessionWheelVoiceInputHighlight: Shape {
-    private static let geometry = SessionWheelGeometry.self
-    static let slot = SessionWheelShortcut.settings.rawValue
-    /// Between the track's edge and the highlight.
-    static let inset: CGFloat = 3
-    /// Half the track's gap to its neighbours is already inside its arc.
-    private static let edge = (inset + geometry.segmentGap / 2) / geometry.actionRadius
-    static let start = -geometry.sliceAngle / 2 + edge
-    /// The track spans the first three of the submenu's six cells.
-    static let width = (geometry.sliceAngle / 2 - 2 * edge) / CGFloat(VoiceInput.allCases.count)
-
-    static let track = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                          outerRadius: geometry.actionOuterRadius, subdivision: 0,
-                                          span: VoiceInput.allCases.count,
-                                          subdivisions: SessionWheelSettingsControl.subdivisionCount)
-
-    var index: CGFloat
-    var animatableData: CGFloat {
-        get { index }
-        set { index = newValue }
-    }
-
-    init(_ input: VoiceInput) { index = CGFloat(SessionWheelSettingsControl(input).rawValue) }
-
-    /// A choice's middle, from the Settings slot's centre.
-    static func offset(of input: VoiceInput) -> CGFloat {
-        start + (CGFloat(SessionWheelSettingsControl(input).rawValue) + 0.5) * width
-    }
-
-    static func position(of input: VoiceInput) -> CGPoint {
-        geometry.position(slot: slot, radius: geometry.actionRadius, offset: offset(of: input))
-    }
-
-    func path(in rect: CGRect) -> Path {
-        // The padding cancels the sector's own gap, so choices sit edge to edge.
-        let gap = SessionWheelGeometry.segmentGap / 2
-        return SessionWheelSector(slot: Self.slot,
-                                  innerRadius: SessionWheelGeometry.actionInnerRadius + Self.inset + gap,
-                                  outerRadius: SessionWheelGeometry.actionOuterRadius - Self.inset - gap,
-                                  cornerRadius: 0, padding: gap,
-                                  arcStart: Self.start + index * Self.width, arcWidth: Self.width).path(in: rect)
-    }
-}
-
-/// One choice's part of the voice input switch's track. The three meet, so
-/// the switch has no dead strip between them.
-struct SessionWheelVoiceInputCell: Shape {
-    let input: VoiceInput
-
-    /// Smaller than the agents' names, so that "True Whisper" fits its cell on
-    /// two lines.
-    static let labelSize: CGFloat = 10
-    static let labelTracking: CGFloat = 0.5
-    static let lineHeight: CGFloat = 11.5
-
-    var label: [SessionWheelGeometry.Glyph] {
-        let slot = SessionWheelVoiceInputHighlight.slot
-        let centre = SessionWheelVoiceInputHighlight.offset(of: input)
-        let lines = input.title.split(separator: " ").map(String.init)
-        return lines.enumerated().flatMap { index, line in
-            // Settings is on the lower half, where the tops of the letters
-            // face the hub, so the first line is the inner one.
-            let shift = (CGFloat(index) - CGFloat(lines.count - 1) / 2) * Self.lineHeight
-            return SessionWheelGeometry.arcLabel(
-                line, slot: slot, centre: centre,
-                rotation: SessionWheelGeometry.labelRotation(slot: slot, offset: centre),
-                radius: SessionWheelGeometry.actionRadius + shift,
-                size: Self.labelSize, tracking: Self.labelTracking).glyphs
-        }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let geometry = SessionWheelGeometry.self
-        let cell = geometry.sliceAngle / CGFloat(SessionWheelSettingsControl.subdivisionCount)
-        let start = geometry.screenAngle(slot: SessionWheelVoiceInputHighlight.slot, offset: -geometry.sliceAngle / 2)
-            - .pi / 2 + CGFloat(SessionWheelSettingsControl(input).rawValue) * cell
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        var wedge = Path()
-        wedge.move(to: center)
-        wedge.addArc(center: center, radius: geometry.diameter,
-                     startAngle: .radians(start), endAngle: .radians(start + cell), clockwise: false)
-        wedge.closeSubpath()
-        return SessionWheelVoiceInputHighlight.track.path(in: rect).intersection(wedge)
     }
 }

@@ -4,7 +4,7 @@ import SwiftUI
 import XCTest
 @testable import relay_runner
 
-/// RR-661: onboarding's True Whisper choice, the camera step after it, and
+/// RR-661: onboarding's TrueWhisper choice, the camera step after it, and
 /// the download that setup lists but never waits for.
 final class OnboardingTrueWhisperTests: XCTestCase {
     private var directory: URL!
@@ -321,7 +321,7 @@ final class OnboardingTrueWhisperTests: XCTestCase {
 
     func testOnboardingFinishesWhileTheDownloadHasFailed() {
         readiness = SetupReadinessSnapshot(entries: [
-            .init(id: .trueWhisperModel, title: "True Whisper model", resumeStep: .voiceSetup,
+            .init(id: .trueWhisperModel, title: "TrueWhisper model", resumeStep: .voiceSetup,
                   state: .failed("No space."), isRequired: false),
         ])
         let intro = OnboardingWalkPresenter()
@@ -372,7 +372,7 @@ final class OnboardingTrueWhisperTests: XCTestCase {
     // MARK: - The tutorial teaches speaking
 
     func testOnboardingRunsTheEngineOnTheMicrophoneWhateverTheSetting() {
-        for mode in [SttConfig.TrueWhisperMode.commands, .sentences, .both] {
+        for mode in [SttConfig.TrueWhisperMode.sentences, .both] {
             var stt = SttConfig()
             stt.true_whisper = true
             stt.true_whisper_mode = mode

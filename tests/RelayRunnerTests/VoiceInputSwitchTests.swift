@@ -8,7 +8,6 @@ final class VoiceInputSwitchTests: XCTestCase {
     private var saves = 0
     private var camera = PermissionStatus.granted
     private var cameraRequests = 0
-    private var hasEnrolledWords = false
     private var offersBoth = true
     private var cameraAnswers: [(Bool) -> Void] = []
     private var cameraNotices = 0
@@ -47,7 +46,7 @@ final class VoiceInputSwitchTests: XCTestCase {
             requestCamera: {
                 self.cameraRequests += 1
                 self.cameraAnswers.append($0)
-            }, hasEnrolledWords: { self.hasEnrolledWords }, offersBoth: { self.offersBoth }))
+            }, offersBoth: { self.offersBoth }))
     }
 
     func testEachChoiceIsSavedOnceAndReadsBack() {
@@ -106,23 +105,6 @@ final class VoiceInputSwitchTests: XCTestCase {
         XCTAssertEqual(input.availability(of: .trueWhisper), .cameraDenied)
     }
 
-    func testTheFourWordModeComesBackForSomeoneWhoEnrolledWords() {
-        hasEnrolledWords = true
-        let input = makeSwitch(installed: false)
-        input.choose(.trueWhisper)
-        XCTAssertEqual(config.true_whisper_mode, .commands)
-        XCTAssertEqual(input.current, .trueWhisper)
-        XCTAssertEqual(input.availability(of: .trueWhisper), .ready, "it needs no model")
-        input.choose(.voice)
-        XCTAssertEqual(config.true_whisper_mode, .commands)
-
-        // Without words it could read nothing, so True Whisper means sentences.
-        hasEnrolledWords = false
-        let sentences = makeSwitch()
-        sentences.choose(.trueWhisper)
-        XCTAssertEqual(config.true_whisper_mode, .sentences)
-    }
-
     // MARK: RR-662, the session wheel
 
     private func pick(_ choice: VoiceInput, on input: VoiceInputSwitch) -> VoiceInputSwitch.Pick {
@@ -160,7 +142,7 @@ final class VoiceInputSwitchTests: XCTestCase {
         let during = wheel(input, recording: .voice)
         XCTAssertEqual(during.current, .voice, "the capture still listens to the microphone")
         XCTAssertEqual(during.pending, .both)
-        XCTAssertEqual(during.hoverAction(for: .both), "After this recording")
+        XCTAssertEqual(during.status, "After this recording")
         XCTAssertEqual(wheel(input).current, .both, "the capture has ended")
         XCTAssertNil(wheel(input).pending)
 
@@ -177,7 +159,7 @@ final class VoiceInputSwitchTests: XCTestCase {
         XCTAssertEqual(wheel(input).availability(of: .both), .downloading)
         try await waitForFailure(of: input)
         XCTAssertEqual(downloadFailures, 1, "the notch says so once")
-        XCTAssertEqual(wheel(input).symbol(for: .both), .circleExclamationPoint)
+        XCTAssertEqual(wheel(input).symbol, .circleExclamationPoint)
         XCTAssertEqual(pick(.both, on: input), .accepted)
         XCTAssertEqual(wheel(input).availability(of: .both), .downloading, "a click tries again")
 
@@ -262,26 +244,6 @@ final class VoiceInputSwitchTests: XCTestCase {
         XCTAssertEqual(pick(.both, on: input), .refused)
         XCTAssertEqual(input.current, .voice)
         XCTAssertEqual(saves, 0)
-    }
-
-    func testTheFourWordModeWithoutWordsListensToTheMicrophone() {
-        config.true_whisper = true
-        config.true_whisper_mode = .commands
-        let input = makeSwitch()
-        XCTAssertEqual(wheel(input).current, .voice)
-        XCTAssertEqual(wheel(input).pending, .trueWhisper)
-        XCTAssertEqual(wheel(input).hoverAction(for: .trueWhisper), "Enrol words first")
-        XCTAssertEqual(pick(.trueWhisper, on: input), .refused)
-        hasEnrolledWords = true
-        XCTAssertEqual(wheel(input).current, .trueWhisper)
-
-        // Leaving the four words for sentences waits for the model.
-        let sentences = makeSwitch(installed: false)
-        sentences.chooseSentences(in: &config)
-        XCTAssertEqual(wheel(sentences).availability(of: .trueWhisper), .downloading)
-        XCTAssertEqual(wheel(sentences).pending, .trueWhisper)
-        XCTAssertEqual(pick(.voice, on: sentences), .accepted)
-        XCTAssertEqual(wheel(sentences).current, .voice)
     }
 
     func testBothHasANoteOnAMacWithLittleMemory() {

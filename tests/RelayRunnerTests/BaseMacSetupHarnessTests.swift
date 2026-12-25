@@ -83,7 +83,7 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         XCTAssertTrue(mac.daemonHealthy())
     }
 
-    // MARK: - RR-661: True Whisper, from the choice in onboarding to Both
+    // MARK: - RR-661: TrueWhisper, from the choice in onboarding to Both
 
     func testUsingTrueWhisperFetchesItsModelsLastAndTurnsItOnAfterOnboarding() throws {
         OnboardingResumeState.clear()
@@ -283,7 +283,7 @@ final class BaseMac {
     let home: URL
     let voiceServer: LocalDownloadServer
     let claudeServer: LocalDownloadServer
-    /// RR-661: stands in for the host of True Whisper's models.
+    /// RR-661: stands in for the host of TrueWhisper's models.
     let lipServer: LocalDownloadServer
     let lipBody = Data((0..<(1 << 18)).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 5) })
     let voiceBody = Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 29 &+ 3) })

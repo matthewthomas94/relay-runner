@@ -1,6 +1,6 @@
 # Voice input from the microphone and the lips (RR-663)
 
-**Status:** Implemented. `Sources/relay-runner/STT/PhraseArbiter.swift` holds the rules and their thresholds, `BothCapture.swift` one capture, `VoiceInputSwitch.swift` the choice between Voice, True Whisper and Both.
+**Status:** Implemented. `Sources/relay-runner/STT/PhraseArbiter.swift` holds the rules and their thresholds, `BothCapture.swift` one capture, `VoiceInputSwitch.swift` the choice between Voice, Lip reading and Both.
 
 With **Both**, a recording listens and reads your lips at the same time. It is split into phrases, and each phrase comes from one of the two. The two texts are never mixed within a phrase.
 

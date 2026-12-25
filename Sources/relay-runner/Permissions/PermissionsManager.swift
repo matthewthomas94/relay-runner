@@ -35,7 +35,7 @@ enum PermissionStatus: Equatable {
 /// - Screen Recording: required by Relay Runner's app-hosted Relay Vision
 ///   screenshot tool. Without it, the screenshot tool returns a clear error
 ///   string but the rest of the app keeps working.
-/// - Camera: required only by True Whisper, the experimental lip-reading
+/// - Camera: required only by TrueWhisper, the experimental lip-reading
 ///   input mode. Not part of guided setup.
 enum PermissionKind: String, CaseIterable, Identifiable {
     case microphone
@@ -82,7 +82,7 @@ final class PermissionsManager {
     /// Screen Recording is gated only by Relay Runner's hosted Relay Vision
     /// screenshot path. Voice features work even when this is denied.
     private(set) var screenRecording: PermissionStatus = .notDetermined
-    /// Camera is used only by True Whisper lip reading.
+    /// Camera is used only by TrueWhisper lip reading.
     private(set) var camera: PermissionStatus = .notDetermined
 
     /// Permissions blocked by a device policy. Only populated for

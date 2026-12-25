@@ -567,10 +567,10 @@ enum SessionSwitchNotice: Equatable {
         case .pending(let name): return "Switch pending · \(name)"
         case .leftoversStopped(let count):
             return "Stopped \(count) leftover \(count == 1 ? "process" : "processes")"
-        case .trueWhisperOn: return "True Whisper is on, microphone off"
+        case .trueWhisperOn: return "TrueWhisper is on, microphone off"
         case .voiceAndTrueWhisperOn: return "Speak or mouth, both are on"
         case .cameraNeeded(let input): return "\(input.title) needs the camera"
-        case .trueWhisperDownloadFailed: return "True Whisper download failed"
+        case .trueWhisperDownloadFailed: return "TrueWhisper download failed"
         }
     }
 }

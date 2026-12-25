@@ -426,7 +426,7 @@ final class BothRecordingTests: XCTestCase {
             }
             dependencies.prepareVoiceOutput = {}
             dependencies.writeVoiceOutput = { line in
-                if line.contains("True Whisper") || line.contains("Not sent") || line.contains("Nothing") { print("both-live:   \(line)") }
+                if line.contains("TrueWhisper") || line.contains("Not sent") || line.contains("Nothing") { print("both-live:   \(line)") }
                 return true
             }
             dependencies.log = { if $0.contains("Phrase") { print("both-live:   \($0)") } }

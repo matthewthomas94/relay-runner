@@ -175,28 +175,17 @@ enum SessionWheelNoteAction: Int, CaseIterable {
     }
 }
 
-/// Settings' outer arc, clockwise from Terminal's end: the voice input switch
-/// over half of it, Keep Awake, voice autoplay, then Remote mode.
+/// Settings' outer arc, clockwise from Terminal's end: voice input, Keep
+/// Awake, voice autoplay, then Remote mode.
 enum SessionWheelSettingsControl: Int, CaseIterable {
-    case voice = 0, trueWhisper = 1, both = 2, keepAwake = 3, autoPlay = 4, remoteMode = 5
+    case voiceInput, keepAwake, autoPlay, remoteMode
 
     static let subdivisionCount = allCases.count
-
-    init(_ input: VoiceInput) {
-        switch input {
-        case .voice: self = .voice
-        case .trueWhisper: self = .trueWhisper
-        case .both: self = .both
-        }
-    }
-
-    /// The voice input switch's choice in this cell.
-    var voiceInput: VoiceInput? { VoiceInput.allCases.first { Self($0) == self } }
 }
 
-/// RR-662: what the voice input switch shows, from `VoiceInputSwitch`.
+/// RR-662: what the voice input tile shows, from `VoiceInputSwitch`.
 struct SessionWheelVoiceInput: Equatable {
-    /// What voice input is in now. The highlight sits on it.
+    /// What voice input is in now.
     var current: VoiceInput = .voice
     /// Chosen, and not in effect yet.
     var pending: VoiceInput?
@@ -213,8 +202,7 @@ struct SessionWheelVoiceInput: Equatable {
     /// one: a change waits for its end.
     init(_ input: VoiceInputSwitch, recording: VoiceInput?) {
         availability = Dictionary(uniqueKeysWithValues: VoiceInput.allCases.map { ($0, input.availability(of: $0)) })
-        // Without enrolled words the four-word mode listens to the microphone.
-        current = recording ?? (availability[.trueWhisper] == .needsWords ? .voice : input.current)
+        current = recording ?? input.current
         pending = input.pending ?? (input.current == current ? nil : input.current)
     }
 
@@ -226,7 +214,7 @@ struct SessionWheelVoiceInput: Equatable {
     func isSettling(_ input: VoiceInput) -> Bool {
         guard input == pending else { return false }
         switch availability(of: input) {
-        case .ready, .downloading, .needsWords: return true
+        case .ready, .downloading: return true
         case .needsDownload, .downloadFailed, .needsCamera, .cameraDenied, .notOffered: return false
         }
     }
@@ -239,48 +227,54 @@ struct SessionWheelVoiceInput: Equatable {
         return ![.ready, .downloading].contains(availability(of: input))
     }
 
-    /// Drawn in place of a pending choice's name, with Keep Awake's symbols:
-    /// waiting, waiting for the user's approval, or failed.
-    func symbol(for input: VoiceInput) -> LucideIcon? {
-        guard input == pending else { return nil }
-        switch availability(of: input) {
+    /// What the tile shows: what was chosen last, in effect or not.
+    var shown: VoiceInput { pending ?? current }
+
+    /// The tile's icon is orange while voice input is in what it shows.
+    var isInEffect: Bool { pending == nil }
+
+    /// What a click on the tile chooses: the one after `shown`, past those that
+    /// can't be chosen now. With nothing else to choose, the click on Lip
+    /// reading says what it lacks.
+    var next: VoiceInput {
+        let choices = VoiceInput.allCases
+        let start = choices.firstIndex(of: shown) ?? 0
+        let following = (1..<choices.count).map { choices[(start + $0) % choices.count] }
+        return following.first { ![.notOffered, .cameraDenied].contains(availability(of: $0)) } ?? .trueWhisper
+    }
+
+    /// Drawn in place of the icon when what it shows can't take effect by
+    /// itself, with Keep Awake's symbols: the camera is needed, or it failed.
+    var symbol: LucideIcon? {
+        guard pending != nil else { return nil }
+        switch availability(of: shown) {
         case .downloadFailed: return .circleExclamationPoint
         case .needsCamera, .cameraDenied: return .hand
-        default: return .hourglass
+        default: return nil
         }
     }
 
-    /// The notch hover descriptor, three words at most: what a click does, or
-    /// what the choice waits for.
-    func hoverAction(for input: VoiceInput) -> String {
-        // Going back to the choice in effect never needs anything.
-        if input == current, let pending, pending != input { return "Keep \(Self.name(input))" }
-        switch availability(of: input) {
+    /// The notch hover descriptor, three words at most: what voice input is in,
+    /// or what the choice waits for.
+    var status: String {
+        switch availability(of: shown) {
         case .notOffered: return "Needs more memory"
-        case .needsWords: return "Enrol words first"
         case .downloadFailed: return "Download failed"
-        case .downloading where input == pending || input == current: return "Downloading model"
-        case .needsDownload: return "Downloads model first"
-        case .needsCamera: return "Asks for camera"
-        case .cameraDenied: return "Camera needed"
-        case .ready, .downloading:
-            if input == pending { return "After this recording" }
-            return input == current ? "\(input.title) active" : "Use \(Self.name(input))"
+        case .needsDownload: return "Model missing"
+        case .downloading: return "Downloading model"
+        case .needsCamera, .cameraDenied: return "Camera needed"
+        case .ready where !isInEffect: return "After this recording"
+        case .ready:
+            switch shown {
+            case .voice: return "Voice only"
+            case .trueWhisper: return "Lip reading only"
+            case .both: return "Full TrueWhisper"
+            }
         }
-    }
-
-    /// What VoiceOver adds to the choice's name.
-    func accessibilityHint(for input: VoiceInput) -> String {
-        if case .downloadFailed = availability(of: input), takesClicks(input) { return "Download failed. Click to try again" }
-        return hoverAction(for: input)
     }
 
     /// The VoiceOver action on the Settings segment.
     static func actionTitle(_ input: VoiceInput) -> String { "Voice input: \(input.title)" }
-
-    private static func name(_ input: VoiceInput) -> String {
-        input == .trueWhisper ? input.title : input.title.lowercased()
-    }
 }
 
 /// RR-645: the connected phone's Remote mode, which the Settings submenu shows
@@ -425,13 +419,12 @@ enum SessionWheelGeometry {
     /// A label's letters on a straight, tracked baseline in the wheel's
     /// semibold caption-size font: each one's outline (y up, from its
     /// origin), advance and origin along the baseline, the label's width,
-    /// and the cap height. `size` replaces the font's own.
-    static func trackedLetters(_ text: String, size: CGFloat? = nil, tracking: CGFloat = agentLabelTracking)
+    /// and the cap height.
+    static func trackedLetters(_ text: String)
         -> (letters: [(outline: CGPath, x: CGFloat, advance: CGFloat)], width: CGFloat, capHeight: CGFloat) {
-        let base = AppTypography.appKitFont(.status)
-        let font = (size.map(base.withSize) ?? base) as CTFont
+        let font = AppTypography.appKitFont(.status) as CTFont
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
-            .font: font, .kern: tracking, .ligature: 0,
+            .font: font, .kern: agentLabelTracking, .ligature: 0,
         ]))
         var letters: [(outline: CGPath, x: CGFloat, advance: CGFloat)] = []
         var width: CGFloat = 0
@@ -457,15 +450,14 @@ enum SessionWheelGeometry {
     /// Sets `text` along the submenu arc, centred on `centre` from slot
     /// `slot`'s centre: `glyphs` places each letter's outline, and `place`
     /// gives the point and rotation a distance along the text from its middle.
-    static func arcLabel(_ label: String, slot: Int, centre: CGFloat, rotation: CGFloat, radius: CGFloat = actionRadius,
-                         size: CGFloat? = nil, tracking: CGFloat = agentLabelTracking)
+    static func arcLabel(_ label: String, slot: Int, centre: CGFloat, rotation: CGFloat)
         -> (glyphs: [Glyph], width: CGFloat, place: (CGFloat) -> (point: CGPoint, rotation: CGFloat)) {
         // Reading order runs clockwise, or anticlockwise where the rotation turns labels over.
         let direction: CGFloat = cos(rotation - screenAngle(slot: slot, offset: centre)) >= 0 ? 1 : -1
-        let text = trackedLetters(label, size: size, tracking: tracking)
+        let text = trackedLetters(label)
         func place(_ distance: CGFloat) -> (point: CGPoint, rotation: CGFloat) {
-            let offset = centre + direction * distance / radius
-            return (position(slot: slot, radius: radius, offset: offset), rotation + offset - centre)
+            let offset = centre + direction * distance / actionRadius
+            return (position(slot: slot, radius: actionRadius, offset: offset), rotation + offset - centre)
         }
         let glyphs = text.letters.map { letter in
             let placement = place(-text.width / 2 + letter.x + letter.advance / 2)
@@ -522,12 +514,6 @@ enum SessionWheelGeometry {
 
     static func actionOffset(_ index: Int, subdivisions: Int = 3) -> CGFloat {
         ((CGFloat(index) + 0.5) / CGFloat(subdivisions) - 0.5) * sliceAngle
-    }
-
-    /// Follow the tangent, reversing the lower half so labels stay upright.
-    static func labelRotation(slot: Int, offset: CGFloat) -> CGFloat {
-        let angle = screenAngle(slot: slot, offset: offset)
-        return atan2(sin(2 * angle), cos(2 * angle)) / 2
     }
 
     /// RR-613: the agent ring keeps one orientation along its whole arc, so
@@ -651,9 +637,7 @@ final class SessionWheelModel {
         if let action = hoveredWorkspaceAction { return action.caption }
         if let control = hoveredSettingsControl {
             switch control {
-            case .voice: return voiceInput.hoverAction(for: .voice)
-            case .trueWhisper: return voiceInput.hoverAction(for: .trueWhisper)
-            case .both: return voiceInput.hoverAction(for: .both)
+            case .voiceInput: return voiceInput.status
             case .remoteMode: return remoteMode.hoverAction
             case .keepAwake: return keepAwake.hoverAction
             case .autoPlay: return autoPlay ? "Turn off autoplay" : "Turn on autoplay"

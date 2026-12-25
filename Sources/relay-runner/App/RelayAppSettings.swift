@@ -126,12 +126,11 @@ enum RelayAppSettings {
                 if !same(old, new) { changed.append("\(section).\(key)") }
             }
         }
-        // Settings does not turn on True Whisper's sentences without its model either.
-        let stt = candidate.stt
-        if stt.true_whisper_mode != .commands,
-           changed.contains("stt.true_whisper_mode") || (stt.true_whisper && changed.contains("stt.true_whisper")),
+        // Settings does not turn on lip reading without its model either.
+        if candidate.stt.true_whisper,
+           changed.contains("stt.true_whisper") || changed.contains("stt.true_whisper_mode"),
            !isSentenceModelInstalled() {
-            throw RelayAppCommandError("'stt.true_whisper_mode' cannot be '\(stt.true_whisper_mode.rawValue)': the lip-reading model is not installed. Choosing True Whisper or Both in Settings > Transcription downloads it.")
+            throw RelayAppCommandError("'stt.true_whisper' cannot be true: the lip-reading model is not installed. Choosing Lip reading or Both in Settings > Transcription downloads it.")
         }
         return (candidate, changed)
     }

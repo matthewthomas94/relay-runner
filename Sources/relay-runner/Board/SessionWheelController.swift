@@ -15,7 +15,7 @@ final class SessionWheelController {
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
     /// RR-614: the Workspace submenu: a new ticket, a new project or an existing one.
     var workspaceAction: ((SessionWheelWorkspaceAction) -> Void)?
-    /// RR-662: a click on the voice input switch.
+    /// RR-662: a click on the voice input tile.
     var voiceInputAction: ((VoiceInput) -> VoiceInputSwitch.Pick)?
     var keepAwakeAction: (() -> Bool)?
     /// RR-645: asks the connected phone for Remote mode on (true) or off;
@@ -244,7 +244,7 @@ final class SessionWheelController {
         workspaceAction(action)
     }
 
-    /// RR-662: the highlight moves when a refresh reports the choice in effect.
+    /// RR-662: the icon turns orange when a refresh reports the choice in effect.
     func performVoiceInput(_ input: VoiceInput) {
         guard isVisible, model.voiceInput.takesClicks(input) else { return }
         switch voiceInputAction?(input) ?? .refused {

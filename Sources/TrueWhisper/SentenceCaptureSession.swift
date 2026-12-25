@@ -55,8 +55,7 @@ public final class SentenceCaptureSession: SentenceFrameSource {
     public func start() throws {
         guard !isRunning else { return }
         let processor = SentenceFrameProcessor(onFrame: onFrame)
-        try camera.start(deviceFilter: nil, preset: .hd1280x720, unmirrored: true,
-                         delegate: processor, queue: processor.queue)
+        try camera.start(preset: .hd1280x720, delegate: processor, queue: processor.queue)
         self.processor = processor
         isRunning = true
     }

@@ -10,7 +10,7 @@ enum OnboardingStepID: String, CaseIterable {
     /// Legacy resume value from builds that showed one combined parent
     /// permission screen.
     case parentPermissions
-    /// RR-661: use True Whisper or not, then camera access whatever the answer.
+    /// RR-661: use TrueWhisper or not, then camera access whatever the answer.
     case trueWhisper
     case camera
     /// Installs the speech model, skills and the orchestrator. Stored as
@@ -79,7 +79,7 @@ enum OnboardingResumeState {
         UserDefaults.standard.set(true, forKey: permissionsSkippedKey)
     }
 
-    /// RR-661: the answer to onboarding's True Whisper step.
+    /// RR-661: the answer to onboarding's TrueWhisper step.
     enum TrueWhisperAnswer: String {
         case use
         case notNow

@@ -215,7 +215,7 @@ enum OnboardingPromptPhase: CaseIterable, Equatable {
 enum OnboardingIntroPromptCopy {
     static let agentChoice = "Which coding agent should Relay Runner start with? /"
     static let workspace = "Choose your workspace /"
-    static let trueWhisper = "True Whisper /"
+    static let trueWhisper = "TrueWhisper /"
 
     static func runtime(_ presentation: OnboardingRuntimePromptPresentation) -> String {
         switch presentation.status {
@@ -2031,7 +2031,7 @@ struct OnboardingIntroAgentChoicePromptView: View {
     }
 }
 
-/// RR-661: use True Whisper or not.
+/// RR-661: use TrueWhisper or not.
 struct OnboardingIntroTrueWhisperPromptView: View {
     let selected: OnboardingResumeState.TrueWhisperAnswer?
     let useAction: () -> Void
@@ -2050,7 +2050,7 @@ struct OnboardingIntroTrueWhisperPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: OnboardingPermissionTreatment.supportingMaxWidth)
                 HStack(spacing: 18) {
-                    button("Use True Whisper", answer: .use, action: useAction)
+                    button("Use TrueWhisper", answer: .use, action: useAction)
                     button("Not now", answer: .notNow, action: notNowAction)
                 }
             }

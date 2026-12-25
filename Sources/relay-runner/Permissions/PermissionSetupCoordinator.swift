@@ -901,7 +901,7 @@ struct PermissionCompanionFallbackPlan: Equatable {
         case .screenRecording:
             return "Screen Recording lets Relay Vision capture screenshots for visual grounding."
         case .camera:
-            return "Camera lets True Whisper read silently mouthed commands."
+            return "Camera lets TrueWhisper read words you mouth silently."
         }
     }
 

@@ -87,7 +87,7 @@ enum OnboardingPermissionTreatment {
         case .screenRecording:
             return "Next we’re going to need screen recording /"
         case .camera:
-            return "True Whisper needs the camera /"
+            return "TrueWhisper needs the camera /"
         }
     }
 
@@ -125,19 +125,19 @@ enum OnboardingPermissionTreatment {
         case .screenRecording:
             return "Screen Recording lets Relay Vision capture screenshots for visual grounding. Voice transcription and speech don't need it."
         case .camera:
-            return "Camera lets True Whisper, the experimental lip-reading input mode, read silently mouthed commands. Only lip geometry is kept, never images. Voice transcription and speech don't need it."
+            return "Camera lets TrueWhisper, the experimental lip-reading input mode, read words you mouth silently. The video stays on this Mac and isn't stored. Voice transcription and speech don't need it."
         }
     }
 
-    /// RR-661: what the camera step says for each True Whisper answer.
+    /// RR-661: what the camera step says for each TrueWhisper answer.
     static func cameraExplanation(usesTrueWhisper: Bool) -> String {
         usesTrueWhisper
             ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored."
-            : "This only lets you turn True Whisper on later in Settings.\nThe camera stays off until you do."
+            : "This only lets you turn TrueWhisper on later in Settings.\nThe camera stays off until you do."
     }
 
     static let cameraNotice =
-        "Voice works without the camera. You can allow it later in Settings, under True Whisper."
+        "Voice works without the camera. You can allow it later in Settings, under TrueWhisper."
 
     /// Microphone is needed for voice; the others only gate computer control.
     static func canContinueWithout(_ kind: PermissionKind) -> Bool {
@@ -837,7 +837,7 @@ struct OnboardingView: View {
         case .screenRecording:
             return "Your organisation's security policy appears to be blocking Screen Recording. You'll need your IT team to allow Relay Runner. Only Relay Vision screenshots are affected — voice transcription and speech still work."
         case .camera:
-            return "Your organisation's security policy appears to be blocking camera access. You'll need your IT team to allow Relay Runner. Only True Whisper lip reading is affected — voice transcription and speech still work."
+            return "Your organisation's security policy appears to be blocking camera access. You'll need your IT team to allow Relay Runner. Only TrueWhisper lip reading is affected — voice transcription and speech still work."
         }
     }
 

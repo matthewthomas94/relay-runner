@@ -24,12 +24,8 @@ struct STTEngineDependencies {
     var makeGesture: (_ activationKey: String) -> CapsLockGesture
     var prepareVoiceOutput: () -> Void
     var writeVoiceOutput: (String) -> Bool
-    /// True Whisper seams: the camera source opened per Caps Lock hold, the
-    /// enrolled templates, and the log its decisions go to.
-    var makeFrameSource: () -> FrameSource = { LipCaptureSession() }
-    var loadTrueWhisperTemplates: () -> [Template] = { TemplateStore().load() }
-    /// The sentences mode's seams: the camera source opened per capture, and
-    /// the client of the lip-reading service.
+    /// Lip reading's seams: the camera source opened per capture, and the
+    /// client of the lip-reading service.
     var makeSentenceFrameSource: () -> SentenceFrameSource = { SentenceCaptureSession() }
     var makeLipReader: () -> LipReadingClient = { LipReadingClient() }
     /// Like `transcribe`, with the time of each word, for voice input from the
@@ -369,7 +365,7 @@ final class STTEngine: @unchecked Sendable {
     /// RR-640: a dictation holds the microphone open for its own recording,
     /// even with no session owning capture.
     @ObservationIgnored private var fieldDictationCaptureOpen = false
-    /// True Whisper skips the speech model; the first dictation loads it.
+    /// TrueWhisper skips the speech model; the first dictation loads it.
     @ObservationIgnored private var fieldDictationModelTask: Task<AsrManager?, Never>?
     @ObservationIgnored private var captureModelReady = false
     @ObservationIgnored private var engineStopped = false
@@ -381,10 +377,7 @@ final class STTEngine: @unchecked Sendable {
     @ObservationIgnored private var voiceTargetKey: String?
     @ObservationIgnored private var recordingTargetKey: String?
     @ObservationIgnored private var requestedRecordingTargetKey: String?
-    /// Non-nil when True Whisper owns Caps Lock: each hold opens the camera
-    /// instead of the microphone, and neither the mic nor the model is used.
-    @ObservationIgnored private let trueWhisper: TemplateClassifier?
-    /// Non-nil when True Whisper reads whole sentences: like `trueWhisper`, but
+    /// Non-nil when voice input reads lips: each capture opens the camera, and
     /// the text comes from the lip-reading service.
     @ObservationIgnored private let lipReader: LipReadingClient?
     /// RR-663: the microphone listens too, and each phrase comes from the one
@@ -407,7 +400,6 @@ final class STTEngine: @unchecked Sendable {
         self.recordingKeepSamples = sampleRate
         self.lipReader = Self.makeLipReader(config: config, dependencies: dependencies)
         self.readsLipsAndListens = lipReader != nil && config.true_whisper_mode == .both
-        self.trueWhisper = Self.makeTrueWhisperClassifier(config: config, dependencies: dependencies)
         self.audioCapture = dependencies.makeCapture(
             { [weak self] samples in
                 self?.audioBuffer.append(samples)
@@ -419,45 +411,15 @@ final class STTEngine: @unchecked Sendable {
         )
     }
 
-    /// Words with fewer takes than this are left out, matching the settings
-    /// rule that a word counts as enrolled from three takes.
-    static let trueWhisperEnrolledTakes = 3
-    static let trueWhisperMinimumFrames = 6
-    /// The spike's decode defaults.
-    static let trueWhisperMaxDistance = 1.5
-    static let trueWhisperMinConfidence = 0.1
-
-    /// Builds the classifier when True Whisper is on and at least two words
-    /// are enrolled; otherwise logs why and leaves the microphone path in place.
-    private static func makeTrueWhisperClassifier(
-        config: SttConfig,
-        dependencies: STTEngineDependencies
-    ) -> TemplateClassifier? {
-        guard config.true_whisper, config.true_whisper_mode == .commands else { return nil }
-        guard config.input_mode == "caps_lock_toggle" else {
-            dependencies.log("[STTEngine] True Whisper needs Caps Lock input; using the microphone.")
-            return nil
-        }
-        let templates = dependencies.loadTrueWhisperTemplates()
-        let counts = Dictionary(grouping: templates, by: \.label).mapValues(\.count)
-        let enrolled = templates.filter { counts[$0.label, default: 0] >= trueWhisperEnrolledTakes }
-        guard let classifier = TemplateClassifier(templates: enrolled, useVelocity: true) else {
-            dependencies.log("[STTEngine] True Whisper is on but fewer than 2 words are enrolled; using the microphone.")
-            return nil
-        }
-        dependencies.log("[STTEngine] True Whisper active: Caps Lock reads lips. words=\(classifier.labels.joined(separator: ","))")
-        return classifier
-    }
-
-    /// The sentences mode never falls back to the microphone: without its model
-    /// or service each capture says so instead.
+    /// Lip reading never falls back to the microphone: without its model or
+    /// service each capture says so instead.
     private static func makeLipReader(config: SttConfig, dependencies: STTEngineDependencies) -> LipReadingClient? {
-        guard config.true_whisper, config.true_whisper_mode != .commands else { return nil }
+        guard config.true_whisper else { return nil }
         guard config.input_mode == "caps_lock_toggle" else {
-            dependencies.log("[STTEngine] True Whisper needs Caps Lock input; using the microphone.")
+            dependencies.log("[STTEngine] TrueWhisper needs Caps Lock input; using the microphone.")
             return nil
         }
-        dependencies.log("[STTEngine] True Whisper active: reads sentences from the lips"
+        dependencies.log("[STTEngine] TrueWhisper active: reads sentences from the lips"
             + (config.true_whisper_mode == .both ? " and listens." : "."))
         return dependencies.makeLipReader()
     }
@@ -466,7 +428,7 @@ final class STTEngine: @unchecked Sendable {
     var usesTrueWhisper: Bool { readsLips && !readsLipsAndListens }
 
     /// True when Caps Lock turns the camera on, with or without the microphone.
-    var readsLips: Bool { trueWhisper != nil || lipReader != nil }
+    var readsLips: Bool { lipReader != nil }
 
     /// What a capture listens to.
     var voiceInput: VoiceInput { readsLipsAndListens ? .both : readsLips ? .trueWhisper : .voice }
@@ -502,7 +464,7 @@ final class STTEngine: @unchecked Sendable {
 
         if usesTrueWhisper {
             // Lip reading needs neither the speech model nor the microphone.
-            dependencies.log("[STTEngine] True Whisper owns Caps Lock; speech model not loaded.")
+            dependencies.log("[STTEngine] TrueWhisper owns Caps Lock; speech model not loaded.")
         } else {
             // Load model (with download progress feedback)
             dependencies.log("[STTEngine] Loading model: \(modelName)...")
@@ -834,7 +796,7 @@ final class STTEngine: @unchecked Sendable {
 
     /// Why tap to talk cannot start now, said to the user; nil when it can.
     var dictationUnavailableReason: String? {
-        if usesTrueWhisper { return "Tap to talk is off while True Whisper reads your lips." }
+        if usesTrueWhisper { return "Tap to talk is off while TrueWhisper reads your lips." }
         if inputMode != "caps_lock_toggle" { return "Tap to talk needs Caps Lock input. Always-on listening is on." }
         if remoteDeviceSuspended { return "Your iPhone is using the microphone." }
         if referenceAudioSuspended { return "A voice preview is playing." }
@@ -1125,7 +1087,7 @@ final class STTEngine: @unchecked Sendable {
         isFieldDictating = false
     }
 
-    /// The speech model for a dictation under True Whisper, loaded on first use.
+    /// The speech model for a dictation under TrueWhisper, loaded on first use.
     private func fieldDictationSpeechModel() async -> AsrManager? {
         if let asrManager { return asrManager }
         guard let task = fieldDictationModelTask else { return nil }
@@ -1183,13 +1145,11 @@ final class STTEngine: @unchecked Sendable {
         var transcript = TranscriptAccumulator()
         var transcribeCounter = 0
         var mediaSettleDeadline: Date?
-        var lipCapture: LipCapture?
         var sentenceCapture: SentenceCapture?
         var bothCapture: BothCapture?
         /// RR-633: the chat dictation in progress, owned by this loop.
         var dictation: TranscriptAccumulator?
         defer {
-            if let lipCapture { _ = stopLipCapture(lipCapture) }
             sentenceCapture?.source.stop()
             bothCapture?.end(stoppingService: true)
             lipReader?.stop()
@@ -1205,11 +1165,6 @@ final class STTEngine: @unchecked Sendable {
 
             // The camera is on only while the key is held: a tap, cancel,
             // dropped owner or suspension turns it off.
-            if let capture = lipCapture, !gesture.isActivationHeld || !captureEpochIsCurrent(capture.epoch) {
-                _ = stopLipCapture(capture)
-                lipCapture = nil
-            }
-
             if let capture = sentenceCapture,
                !captureEpochIsCurrent(capture.epoch) || !isCaptureAllowed
                 || !(capture.isFinishing || gesture.isActivationHeld) {
@@ -1360,10 +1315,6 @@ final class STTEngine: @unchecked Sendable {
                         resetRecordingBuffer()
                         continue
                     }
-                    if let previous = lipCapture {
-                        _ = stopLipCapture(previous)
-                        lipCapture = nil
-                    }
                     // Stop agent playback as the agent key does; the reply stays
                     // replayable. Nothing else of a dictation reaches the FIFO.
                     writeVoiceOutput("__TTS_STOP__")
@@ -1418,18 +1369,6 @@ final class STTEngine: @unchecked Sendable {
                         startSentenceCapture(&sentenceCapture)
                         continue
                     }
-                    if trueWhisper != nil {
-                        if let previous = lipCapture { _ = stopLipCapture(previous) }
-                        lipCapture = startLipCapture()
-                        guard lipCapture != nil else {
-                            gesture.reset()
-                            resetRecordingBuffer()
-                            isRecording = false
-                            partialTranscription = ""
-                            reportTrueWhisperStatus("True Whisper: camera unavailable")
-                            continue
-                        }
-                    }
                     audioBuffer.setMaxSamples(nil)
                     audioBuffer.accepting = true
                     audioBuffer.clear()
@@ -1483,15 +1422,6 @@ final class STTEngine: @unchecked Sendable {
                     continue
 
                 case .stopRecording(_):
-                    if let classifier = trueWhisper {
-                        finishTrueWhisperHold(&lipCapture, classifier: classifier)
-                        transcript.reset()
-                        resetRecordingBuffer()
-                        isRecording = false
-                        partialTranscription = ""
-                        mediaSettleDeadline = nil
-                        continue
-                    }
                     let captureEpoch = currentCaptureEpoch()
                     let finalText = try await finalizeRecordingTranscript(into: &transcript)
                     guard captureEpochIsCurrent(captureEpoch) else { continue }
@@ -1518,10 +1448,6 @@ final class STTEngine: @unchecked Sendable {
                 case .cancel, .discard:
                     endSentenceCapture(&sentenceCapture)
                     endBothCapture(&bothCapture)
-                    if let capture = lipCapture {
-                        _ = stopLipCapture(capture)
-                        lipCapture = nil
-                    }
                     if event == .cancel {
                         writeVoiceOutput("__CANCEL__")
                         NSLog("[STTEngine] Cancelled (2x Ctrl)")
@@ -1537,17 +1463,6 @@ final class STTEngine: @unchecked Sendable {
                     mediaSettleDeadline = nil
 
                 case .interrupt:
-                    // Releasing a True Whisper hold always arrives here: lip
-                    // reading leaves no live transcript segment.
-                    if let classifier = trueWhisper {
-                        finishTrueWhisperHold(&lipCapture, classifier: classifier)
-                        transcript.reset()
-                        resetRecordingBuffer()
-                        isRecording = false
-                        partialTranscription = ""
-                        mediaSettleDeadline = nil
-                        continue
-                    }
                     let captureEpoch = currentCaptureEpoch()
                     let finalText = try await finalizeRecordingTranscript(into: &transcript)
                     guard captureEpochIsCurrent(captureEpoch) else { continue }
@@ -1702,79 +1617,7 @@ final class STTEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: - True Whisper
-
-    private struct LipCapture {
-        let source: FrameSource
-        let buffer: FrameBuffer
-        let epoch: UInt64
-    }
-
-    private func startLipCapture() -> LipCapture? {
-        let source = dependencies.makeFrameSource()
-        let buffer = FrameBuffer()
-        source.onFrame = { t, g in buffer.push(t, g) }
-        do {
-            try source.start()
-        } catch {
-            source.onFrame = nil
-            source.stop()
-            dependencies.log("[STTEngine] True Whisper camera failed to start: \(error)")
-            return nil
-        }
-        NSLog("[STTEngine] True Whisper camera on")
-        return LipCapture(source: source, buffer: buffer, epoch: currentCaptureEpoch())
-    }
-
-    /// Turns the camera off and returns the frames collected during the hold.
-    private func stopLipCapture(_ capture: LipCapture) -> [[Double]] {
-        capture.source.stop()
-        capture.source.onFrame = nil
-        return capture.buffer.drain().map(\.g)
-    }
-
-    /// Ends a hold: camera off first, then classify and deliver the word the
-    /// way a spoken transcript is delivered. A rejected hold sends nothing.
-    private func finishTrueWhisperHold(_ capture: inout LipCapture?, classifier: TemplateClassifier) {
-        guard let active = capture else { return }
-        capture = nil
-        let frames = stopLipCapture(active)
-        guard captureEpochIsCurrent(active.epoch),
-              let label = recognizeLipFrames(frames, classifier: classifier)
-        else { return }
-        if tutorialActive {
-            tutorialTranscriptSerial += 1
-            NSLog("[STTEngine] Tutorial transcript consumed locally")
-        } else if writeVoiceOutput(label) {
-            deliveredTranscriptSerial += 1
-            NSLog("[STTEngine] >> \(label)")
-        }
-    }
-
-    private func recognizeLipFrames(_ frames: [[Double]], classifier: TemplateClassifier) -> String? {
-        guard frames.count >= Self.trueWhisperMinimumFrames else {
-            dependencies.log("[STTEngine] True Whisper decision label=none confidence=0.000 frames=\(frames.count) accepted=false")
-            reportTrueWhisperStatus("True Whisper: no face seen")
-            return nil
-        }
-        let prediction = classifier.predict(
-            frames,
-            maxDistance: Self.trueWhisperMaxDistance,
-            minConfidence: Self.trueWhisperMinConfidence
-        )
-        dependencies.log(
-            "[STTEngine] True Whisper decision label=\(prediction.best ?? "none") " +
-            String(format: "confidence=%.3f ", prediction.confidence) +
-            "frames=\(frames.count) accepted=\(prediction.accepted)"
-        )
-        guard prediction.accepted, let label = prediction.best else {
-            reportTrueWhisperStatus("True Whisper: no confident match")
-            return nil
-        }
-        return label
-    }
-
-    // MARK: - True Whisper sentences
+    // MARK: - TrueWhisper
 
     private struct SentenceCapture {
         let source: SentenceFrameSource
@@ -1792,7 +1635,7 @@ final class STTEngine: @unchecked Sendable {
             source.onFrame = { [weak lipReader] in lipReader?.send($0) }
             try source.start()
         } catch {
-            dependencies.log("[STTEngine] True Whisper capture failed to start: \(error)")
+            dependencies.log("[STTEngine] TrueWhisper capture failed to start: \(error)")
             source.stop()
             lipReader.end()
             gesture.reset()
@@ -1800,10 +1643,10 @@ final class STTEngine: @unchecked Sendable {
             isRecording = false
             partialTranscription = ""
             let reason = (error as? LipReadingClient.Failure)?.message ?? "camera unavailable"
-            reportTrueWhisperStatus("True Whisper: \(reason)")
+            reportTrueWhisperStatus("TrueWhisper: \(reason)")
             return
         }
-        NSLog("[STTEngine] True Whisper camera on")
+        NSLog("[STTEngine] TrueWhisper camera on")
         capture = SentenceCapture(source: source, epoch: currentCaptureEpoch())
         isRecording = true
         recordingStartedSerial += 1
@@ -1835,10 +1678,10 @@ final class STTEngine: @unchecked Sendable {
         case .failed(let failure):
             // A Caps Lock left on starts nothing until pressed again.
             if capture?.isFinishing == false { gesture.reset() }
-            dependencies.log("[STTEngine] True Whisper sentences failed: \(failure)")
-            reportTrueWhisperStatus("True Whisper: \(failure.message)")
+            dependencies.log("[STTEngine] TrueWhisper sentences failed: \(failure)")
+            reportTrueWhisperStatus("TrueWhisper: \(failure.message)")
         case .text(""):
-            reportTrueWhisperStatus("True Whisper: nothing read")
+            reportTrueWhisperStatus("TrueWhisper: nothing read")
         case .text(let text):
             if tutorialActive {
                 tutorialTranscriptSerial += 1
@@ -1891,9 +1734,9 @@ final class STTEngine: @unchecked Sendable {
         var lipsFailure: String?
         do {
             try new.startLips()
-            NSLog("[STTEngine] True Whisper camera on")
+            NSLog("[STTEngine] TrueWhisper camera on")
         } catch {
-            dependencies.log("[STTEngine] True Whisper capture failed to start: \(error)")
+            dependencies.log("[STTEngine] TrueWhisper capture failed to start: \(error)")
             lipsFailure = (error as? LipReadingClient.Failure)?.message ?? "camera unavailable"
         }
         guard new.hasLips || new.hasMicrophone else {
@@ -1902,7 +1745,7 @@ final class STTEngine: @unchecked Sendable {
             isRecording = false
             partialTranscription = ""
             writeVoiceOutput("__CONTINUITY__:capture_failed")
-            reportTrueWhisperStatus("No microphone, and True Whisper: \(lipsFailure ?? "camera unavailable")")
+            reportTrueWhisperStatus("No microphone, and TrueWhisper: \(lipsFailure ?? "camera unavailable")")
             return
         }
         capture = new
@@ -1916,7 +1759,7 @@ final class STTEngine: @unchecked Sendable {
         recordingStartedSerial += 1
         partialTranscription = "Preparing\u{2026}"
         writeVoiceOutput("__STATUS__:preparing...")
-        if let lipsFailure { reportTrueWhisperStatus("True Whisper: \(lipsFailure). Using the microphone") }
+        if let lipsFailure { reportTrueWhisperStatus("TrueWhisper: \(lipsFailure). Using the microphone") }
         if !new.hasMicrophone { reportTrueWhisperStatus("Microphone unavailable. Reading your lips") }
     }
 
@@ -1992,9 +1835,9 @@ final class STTEngine: @unchecked Sendable {
     /// Says once when lip reading failed; the microphone goes on.
     private func checkLips(of capture: BothCapture) {
         guard let failure = capture.lipsFailure else { return }
-        dependencies.log("[STTEngine] True Whisper failed during a capture: \(failure)")
+        dependencies.log("[STTEngine] TrueWhisper failed during a capture: \(failure)")
         capture.loseLips()
-        reportTrueWhisperStatus("True Whisper: \(failure)" + (capture.hasMicrophone ? ". Using the microphone" : ""))
+        reportTrueWhisperStatus("TrueWhisper: \(failure)" + (capture.hasMicrophone ? ". Using the microphone" : ""))
     }
 
     /// Says once when the microphone failed; lip reading goes on.

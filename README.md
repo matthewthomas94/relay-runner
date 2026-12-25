@@ -38,7 +38,7 @@ You need an Apple Silicon Mac running macOS 14 or later, an internet connection 
 
 1. Download `RelayRunner.dmg` from the [latest GitHub release](https://github.com/matthewthomas94/relay-runner/releases/latest).
 2. Open the DMG, run **Relay Runner.app**, and let the installer place it in `/Applications`.
-3. In onboarding, choose Codex or Claude, complete that provider's sign-in, and grant Microphone access. Accessibility, Input Monitoring, Screen Recording, and Camera remain optional, as does True Whisper, which reads your lips so that you can mouth your words as well as speak them.
+3. In onboarding, choose Codex or Claude, complete that provider's sign-in, and grant Microphone access. Accessibility, Input Monitoring, Screen Recording, and Camera remain optional, as does TrueWhisper, which reads your lips so that you can mouth your words as well as speak them.
 4. Let setup download the speech model and install Relay skills and MCP tools. The first setup downloads several hundred megabytes and can take a few minutes. Relay Runner needs no Python on your Mac.
 5. Add a Git repository in Workspace, select it, and choose **Start Session**.
 
@@ -113,7 +113,7 @@ Permissions are deliberately separate:
 - **Accessibility** is optional. It hosts Relay Desktop and Relay Actions and can observe global shortcuts; without it, voice still works from the menu-bar record control.
 - **Input Monitoring** is an optional listen-only fallback for global shortcuts, including non-Caps-Lock activation keys and the Workspace hotkey.
 - **Screen Recording** is optional and used only by Relay Vision screenshots.
-- **Camera** is optional and used only to read your lips, while you record with True Whisper or Both.
+- **Camera** is optional and used only to read your lips, while you record with Lip reading or Both.
 
 Relay Runner attributes Accessibility and Screen Recording to **Relay Runner.app**, not to Terminal, Codex, or Claude. See [Privacy and permissions](docs/privacy.md) for storage, network, and permission details.
 

@@ -9,7 +9,7 @@ public enum LipCaptureError: Error, Equatable {
     case configurationFailed
 }
 
-/// Opens one camera for True Whisper and hands its BGRA frames to a delegate.
+/// Opens one camera for TrueWhisper and hands its BGRA frames to a delegate.
 ///
 /// AVCaptureVideoDataOutput does not retain its sample-buffer delegate, so the
 /// owner must keep it for as long as it wants frames (the spike's last bug fix).
@@ -28,19 +28,11 @@ final class CameraSession {
         self.authorizationStatus = authorizationStatus
     }
 
-    /// `deviceFilter` is a case-insensitive substring of the camera name, or
-    /// nil for the default camera. A camera without `preset` gets `.high`.
-    func start(deviceFilter: String?, preset: AVCaptureSession.Preset, unmirrored: Bool = false,
-               delegate: AVCaptureVideoDataOutputSampleBufferDelegate, queue: DispatchQueue) throws {
+    /// Opens the default camera, unmirrored. A camera without `preset` gets `.high`.
+    func start(preset: AVCaptureSession.Preset, delegate: AVCaptureVideoDataOutputSampleBufferDelegate, queue: DispatchQueue) throws {
         guard authorizationStatus() == .authorized else { throw LipCaptureError.notAuthorized }
 
-        let device: AVCaptureDevice?
-        if let filter = deviceFilter {
-            device = Self.discovery().devices.first { $0.localizedName.localizedCaseInsensitiveContains(filter) }
-        } else {
-            device = AVCaptureDevice.default(for: .video) ?? Self.discovery().devices.first
-        }
-        guard let device else { throw LipCaptureError.noCamera }
+        guard let device = AVCaptureDevice.default(for: .video) ?? Self.discovery().devices.first else { throw LipCaptureError.noCamera }
 
         let session = captureSession
         try sessionQueue.sync {
@@ -57,7 +49,7 @@ final class CameraSession {
             session.addInput(input)
             session.addOutput(output)
             session.sessionPreset = session.canSetSessionPreset(preset) ? preset : .high
-            if unmirrored, let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
+            if let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }

@@ -462,7 +462,7 @@ final class STTBothCaptureTests: XCTestCase {
         camera.error = LipCaptureError.notAuthorized
         try await captureAndSend()
         XCTAssertEqual(texts, ["Open the door, please."])
-        XCTAssertEqual(statuses("True Whisper: camera unavailable. Using the microphone"), 1)
+        XCTAssertEqual(statuses("TrueWhisper: camera unavailable. Using the microphone"), 1)
     }
 
     func testWithoutTheModelTheCaptureGoesOnWithTheMicrophone() async throws {
@@ -472,7 +472,7 @@ final class STTBothCaptureTests: XCTestCase {
         play()
         try await send()
         XCTAssertEqual(texts, ["Open the door, please."])
-        XCTAssertEqual(statuses("True Whisper: the lip-reading model is not installed. Using the microphone"), 1)
+        XCTAssertEqual(statuses("TrueWhisper: the lip-reading model is not installed. Using the microphone"), 1)
     }
 
     func testAServiceThatStopsLeavesTheMicrophone() async throws {
@@ -484,12 +484,12 @@ final class STTBothCaptureTests: XCTestCase {
         try await press()
         play()
         service.die()
-        try await waitUntil("the status") { statuses("True Whisper: lip reading failed. Try again. Using the microphone") == 1 }
+        try await waitUntil("the status") { statuses("TrueWhisper: lip reading failed. Try again. Using the microphone") == 1 }
         XCTAssertTrue(engine.isRecording)
         XCTAssertFalse(camera.isRunning)
         try await send()
         XCTAssertEqual(texts, ["Open the door, please."])
-        XCTAssertEqual(statuses("True Whisper: lip reading failed. Try again. Using the microphone"), 1)
+        XCTAssertEqual(statuses("TrueWhisper: lip reading failed. Try again. Using the microphone"), 1)
     }
 
     func testAServiceThatStopsAfterSendingStillLeavesTheMicrophone() async throws {
@@ -555,7 +555,7 @@ final class STTBothCaptureTests: XCTestCase {
         camera.error = LipCaptureError.notAuthorized
         try await start()
         engine.toggleRecording()
-        try await waitUntil("the status") { statuses("No microphone, and True Whisper: camera unavailable") == 1 }
+        try await waitUntil("the status") { statuses("No microphone, and TrueWhisper: camera unavailable") == 1 }
         XCTAssertFalse(engine.isRecording)
         XCTAssertEqual(texts, [])
     }

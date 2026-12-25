@@ -39,21 +39,21 @@ extension OnboardingRuntimeInstalling {
 
 extension RelaySetupInstaller: OnboardingRuntimeInstalling {}
 
-/// RR-661: what onboarding's True Whisper step reads and does.
+/// RR-661: what onboarding's TrueWhisper step reads and does.
 struct OnboardingTrueWhisper {
     /// The current setting, shown as the answer when onboarding runs again.
     var isOn: () -> Bool
     /// Fetches the missing models, then turns on voice input from the
     /// microphone and the lips at once (RR-663).
     var use: () -> Void
-    /// Turns True Whisper off and fetches nothing.
+    /// Turns TrueWhisper off and fetches nothing.
     var leaveOff: () -> Void
 }
 
 /// Owns the intro onboarding presentation and the first-launch flag file.
 ///
 /// Lifecycle:
-///  * First launch ever → cinematic, live permissions, True Whisper and its camera
+///  * First launch ever → cinematic, live permissions, TrueWhisper and its camera
 ///    access, agent choice, setup, login, workspace.
 ///  * Subsequent launches with all required setup complete and an agent choice
 ///    recorded → nothing shows.
@@ -105,7 +105,7 @@ final class OnboardingController {
     private let shouldDeferPermissionAdvance: (PermissionKind) -> Bool
     private let permissionStatus: (PermissionKind) -> PermissionStatus
     private let permissionLikelyRestricted: (PermissionKind) -> Bool
-    /// Nil leaves the True Whisper and camera steps out.
+    /// Nil leaves the TrueWhisper and camera steps out.
     private let trueWhisper: OnboardingTrueWhisper?
     private let makeIntroController: () -> any OnboardingIntroPresenting
     private let makeSetupInstaller: () -> any OnboardingRuntimeInstalling
@@ -173,7 +173,7 @@ final class OnboardingController {
     private var shownDownloadIDs: Set<SetupItemID> = []
     /// RR-571: sign-in tries this onboarding, for the support journal.
     private var signInAttempt = 0
-    /// RR-661: this run has started the True Whisper download, so a failure
+    /// RR-661: this run has started the TrueWhisper download, so a failure
     /// is not retried on every poll.
     private var trueWhisperDownloadStarted = false
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
@@ -635,7 +635,7 @@ final class OnboardingController {
         }
     }
 
-    /// RR-661: True Whisper comes after the other permissions, then the
+    /// RR-661: TrueWhisper comes after the other permissions, then the
     /// camera, whose step ends the sequence.
     private func endFreshPermissions(after permission: PermissionKind?) {
         cancelExternalHandoff()
@@ -646,7 +646,7 @@ final class OnboardingController {
         }
     }
 
-    /// RR-661: use True Whisper or not. The answer is saved at once. Neither
+    /// RR-661: use TrueWhisper or not. The answer is saved at once. Neither
     /// is chosen in advance on a first run; a Mac that finished onboarding
     /// before starts from its current setting.
     private func showTrueWhisperChoice() {
@@ -665,7 +665,7 @@ final class OnboardingController {
     private func answerTrueWhisper(_ answer: OnboardingResumeState.TrueWhisperAnswer) {
         guard freshPermissionState != nil, freshPermissionState?.activePermission == nil,
               OnboardingResumeState.load()?.step == .trueWhisper else { return }
-        diagnosticLog("[Onboarding] True Whisper answer=\(answer.rawValue)")
+        diagnosticLog("[Onboarding] TrueWhisper answer=\(answer.rawValue)")
         OnboardingResumeState.trueWhisperAnswer = answer
         trueWhisperDownloadStarted = false
         if answer == .notNow { trueWhisper?.leaveOff() }
@@ -673,7 +673,7 @@ final class OnboardingController {
         showFreshPermission(.camera)
     }
 
-    /// Starts the models' download for someone who chose to use True Whisper,
+    /// Starts the models' download for someone who chose to use TrueWhisper,
     /// once the voice model and the coding agent's CLI are in place. Setup
     /// never waits for it.
     private func startTrueWhisperDownload() {
@@ -769,7 +769,7 @@ final class OnboardingController {
 
     /// RR-514: Skip on a permission step moves past every permission. The
     /// skip is kept in the resume state so a relaunch does not bring them
-    /// back; each one can still be granted later from Settings. True Whisper
+    /// back; each one can still be granted later from Settings. TrueWhisper
     /// is a choice of its own, so it and its camera step still show.
     private func skipFreshPermissions() {
         guard let state = freshPermissionState else { return }

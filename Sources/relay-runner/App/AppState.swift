@@ -234,8 +234,7 @@ final class AppState {
             self.saveConfig(next)
         },
         camera: { [weak self] in self?.permissions.camera ?? .notDetermined },
-        requestCamera: { [weak self] answer in self?.permissions.requestCameraPrompt(completion: answer) },
-        hasEnrolledWords: { TrueWhisperEnrollment.hasEnrolledWords() }
+        requestCamera: { [weak self] answer in self?.permissions.requestCameraPrompt(completion: answer) }
     ))
 
     /// RR-659: the model that reads sentences from the lips: its download, its
@@ -263,7 +262,7 @@ final class AppState {
     ))
 
     /// RR-661: onboarding's tutorial teaches speaking, so until onboarding is
-    /// finished voice input is the microphone, whatever True Whisper is set to.
+    /// finished voice input is the microphone, whatever TrueWhisper is set to.
     private var onboardingKeepsMicrophone: Bool {
         isFirstRunExperienceActive || OnboardingController.sharedOnboardingInProgress()
     }
@@ -757,7 +756,7 @@ final class AppState {
         } else {
             resumeLipReadingModel()
         }
-        // True Whisper gives way to the microphone for onboarding, and comes
+        // TrueWhisper gives way to the microphone for onboarding, and comes
         // back after it.
         if isRunning, config.stt.true_whisper, sttEngine?.readsLips == onboardingKeepsMicrophone {
             restartSTTAfterCurrentRecording()
@@ -1417,7 +1416,7 @@ final class AppState {
                     self.programBoardOverlay.installGlobalDismissHotkey()
                     self.restartSTTForRecovery()
                 } else if kind == .camera {
-                    // A downloaded True Whisper waits for the camera.
+                    // A downloaded TrueWhisper waits for the camera.
                     self.resumeLipReadingModel()
                 }
             }
@@ -2914,16 +2913,9 @@ final class AppState {
         return saveError
     }
 
-    /// Any STT change, including the True Whisper toggle, rebuilds the engine.
+    /// Any STT change, including the TrueWhisper toggle, rebuilds the engine.
     static func sttSettingsRequireRestart(old: SttConfig, new: SttConfig) -> Bool {
         old != new
-    }
-
-    /// True Whisper enrollment changed the saved templates. The engine builds
-    /// its classifier at start, so rebuild it when lip reading is on.
-    func trueWhisperTemplatesChanged() {
-        guard isRunning, config.stt.true_whisper else { return }
-        restartSTTAfterCurrentRecording()
     }
 
     private func restartSTTAfterCurrentRecording() {

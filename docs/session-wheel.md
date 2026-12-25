@@ -45,32 +45,30 @@ registered project.
   other unavailable controls. These controls reuse the
   app's recorder and its existing session restrictions without another capture
   or provider process. The wheel remains open throughout.
-- Hover Settings to reveal, from the end nearest Terminal, the **voice input switch**
-  over the first half of its outer arc, then **Keep Awake**, **Autoplay** and
-  **Remote mode**. Particle intensity is changed only in
+- Hover Settings to reveal, from the end nearest Terminal, **Voice input**,
+  **Keep Awake**, **Autoplay** and **Remote mode**. Particle intensity is changed only in
   **Settings → Interface → Particle Field**.
-- The **voice input switch** (RR-662) chooses what a recording listens to: **Voice**,
-  **True Whisper** or **Both**. It is
-  one track with a highlight on the choice in effect, which glides to the next, or
-  fades under Reduce Motion. It changes the same saved setting as
-  **Settings → Transcription → True Whisper → Voice input**, through
-  `VoiceInputSwitch`, so the two always agree. The highlight never moves to a choice
-  before voice input is in it. Until then the choice shows a symbol in place of its
-  name, as Keep Awake does, and the notch says what it waits for:
-  - An hourglass while the lip-reading model downloads (*Downloading model*), or until
-    the recording running now ends (*After this recording*). Voice input stays as it
-    was. Picking another choice drops the change.
-  - A warning icon when the download failed. The notch says so when it happens and on
-    hover; a click tries again.
+- **Voice input** (RR-662) is what a recording listens to: **Voice** (a microphone),
+  **Lip reading** (a camera) or **Both** (a person speaking). Each click goes on to the
+  next one. It changes the same saved setting as
+  **Settings → Transcription → TrueWhisper → Voice input**, through
+  `VoiceInputSwitch`, so the two always agree. The icon is orange once voice input is in
+  that choice, and the notch says so (*Voice only*, *Lip reading only* or
+  *Full TrueWhisper*). Until then it is white, and the notch says what the choice waits for:
+  - The lip-reading model's download (*Downloading model*), or the end of the recording
+    running now (*After this recording*). Voice input stays as it was, and another click
+    goes on to the next choice.
+  - A warning icon when the download failed. The notch also says so when it happens.
+    Coming round to the choice again tries again.
   - A raised hand when a choice made in Settings waits for the camera.
 
   When macOS has not asked for the camera, a click closes the wheel, which would cover
   the prompt, and macOS asks; the choice changes once it is allowed. When the camera is
-  denied nothing changes and the notch says the camera is needed. A choice this Mac
-  cannot hold is dimmed (*Needs more memory*). None is today: Both is offered on every
+  denied a click on Voice changes nothing and the notch says the camera is needed. A
+  choice this Mac cannot hold is passed over. None is today: Both is offered on every
   Mac, see [Voice input from both](specs/voice-input-both.md). VoiceOver reads the
-  switch as three options with the one in effect selected, and the Settings segment has
-  an action for each of the others.
+  choice as the tile's value, and the Settings segment has an action for each of the
+  others.
 - **Keep Awake** keeps the Mac awake, including idle periods and with the lid
   closed, until it is switched off or Relay Runner quits. While it is on and the lid
   is closed, the built-in display is dimmed to zero. It is the same control as
@@ -285,7 +283,7 @@ env -u SDKROOT swift test --filter 'FourFingerTapGestureTests|SessionWheelTests|
 
 Run `KeepAwakeControllerTests|KeepAwakePowerHelperTests|ConfigManagerTests|GeneralConfigTests`
 for Keep Awake, and `VoiceInputSwitchTests|LipReadingModelInstallTests|TrueWhisperSettingsTests`
-for the voice input switch. Keep Awake tests use an in-memory pmset, helper
+for voice input. Keep Awake tests use an in-memory pmset, helper
 registration, lid, and display. The helper tests run its real XPC service on an
 in-process anonymous listener. They cover peer rejection, connection limits, leases
 released on disconnect, bounded replies, and approval reuse, denial and revocation.

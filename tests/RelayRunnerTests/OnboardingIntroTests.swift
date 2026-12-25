@@ -4508,7 +4508,7 @@ extension OnboardingIntroTests {
     }
 
     /// Presses through the rest of the run the way a person would: Continue
-    /// on each permission, Not now on True Whisper, an agent, Continue on
+    /// on each permission, Not now on TrueWhisper, an agent, Continue on
     /// sign-in, the folder (before the registry only) and the tutorial.
     private func walkRemainingSteps(_ controller: OnboardingController, intro: CapturingIntroPresenter) {
         intro.continueThroughPermissions()
@@ -4648,7 +4648,7 @@ extension OnboardingIntroTests {
         XCTAssertEqual(intro.skipOfferedEvents.last, "permission:microphone")
         intro.performSkip()
         XCTAssertEqual(intro.permissionPrompts.map(\.permission), [.microphone], "Skip passes every permission")
-        // RR-661: True Whisper is a choice of its own, so it still shows.
+        // RR-661: TrueWhisper is a choice of its own, so it still shows.
         intro.performTrueWhisperNotNow()
         XCTAssertEqual(intro.permissionPrompts.last?.permission, .camera)
         intro.continueThroughPermissions()

@@ -5,7 +5,7 @@ import Observation
 enum VoiceInput: String, CaseIterable, Hashable {
     /// The microphone.
     case voice
-    /// The lips, with the microphone off: whole sentences, or the four-word mode.
+    /// The lips, with the microphone off.
     case trueWhisper
     /// The microphone and sentences from the lips at once.
     case both
@@ -13,7 +13,7 @@ enum VoiceInput: String, CaseIterable, Hashable {
     var title: String {
         switch self {
         case .voice: return "Voice"
-        case .trueWhisper: return "True Whisper"
+        case .trueWhisper: return "Lip reading"
         case .both: return "Both"
         }
     }
@@ -41,9 +41,6 @@ final class VoiceInputSwitch {
         case needsCamera
         /// Only System Settings can allow the camera now.
         case cameraDenied
-        /// The four-word mode is on without enough words to choose between, so
-        /// the microphone listens until they are enrolled in Settings.
-        case needsWords
         /// This Mac cannot hold it.
         case notOffered
     }
@@ -54,8 +51,6 @@ final class VoiceInputSwitch {
         var camera: () -> PermissionStatus
         /// Answers on the main thread with whether the camera is allowed.
         var requestCamera: (@escaping (Bool) -> Void) -> Void
-        /// Enough words are enrolled for the four-word mode.
-        var hasEnrolledWords: () -> Bool
         /// RR-663 measured that Both fits every Mac Relay Runner runs on, with
         /// `bothMemoryNote` on the smallest, so nothing turns it down yet.
         var offersBoth: () -> Bool = { true }
@@ -80,7 +75,7 @@ final class VoiceInputSwitch {
         switch model.choice {
         case .sentencesOn: return .trueWhisper
         case .both: return .both
-        case .sentences, nil: return nil
+        case nil: return nil
         }
     }
 
@@ -95,11 +90,6 @@ final class VoiceInputSwitch {
         case .granted: break
         case .notDetermined: return .needsCamera
         default: return .cameraDenied
-        }
-        let config = environment.currentConfig()
-        if input == .trueWhisper, pending != .trueWhisper, config.true_whisper_mode == .commands {
-            if environment.hasEnrolledWords() { return .ready }
-            if config.true_whisper { return .needsWords }
         }
         guard !model.isInstalled else { return .ready }
         switch model.download.state {
@@ -123,7 +113,7 @@ final class VoiceInputSwitch {
     func pick(_ input: VoiceInput, cameraDenied: @escaping () -> Void) -> Pick {
         choices += 1
         switch availability(of: input) {
-        case .notOffered, .needsWords:
+        case .notOffered:
             return .refused
         case .cameraDenied:
             cameraDenied()
@@ -163,25 +153,11 @@ final class VoiceInputSwitch {
         case .voice:
             model.cancel()
             config.true_whisper = false
-        case .trueWhisper where keepsCommands(config):
-            model.cancel()
-            config.true_whisper = true
-            requestCameraIfNeeded()
         case .trueWhisper:
-            chooseSentences(in: &config)
+            turnOn(.sentencesOn, .sentences, in: &config)
         case .both:
             turnOn(.both, .both, in: &config)
         }
-    }
-
-    /// True Whisper with whole sentences, also from the four-word mode.
-    func chooseSentences(in config: inout SttConfig) { turnOn(.sentencesOn, .sentences, in: &config) }
-
-    /// True Whisper with the four enrolled words.
-    func chooseCommands(in config: inout SttConfig) {
-        model.cancel()
-        config.true_whisper_mode = .commands
-        config.true_whisper = true
     }
 
     private func turnOn(_ choice: LipReadingModelInstall.Choice, _ mode: SttConfig.TrueWhisperMode, in config: inout SttConfig) {
@@ -198,12 +174,6 @@ final class VoiceInputSwitch {
 
     private func requestCameraIfNeeded() {
         if environment.camera() != .granted { environment.requestCamera { _ in } }
-    }
-
-    /// Someone who uses the four-word mode gets it back when they turn True
-    /// Whisper on again. Without enrolled words it could read nothing.
-    private func keepsCommands(_ config: SttConfig) -> Bool {
-        config.true_whisper_mode == .commands && environment.hasEnrolledWords()
     }
 }
 

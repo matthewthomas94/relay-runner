@@ -44,7 +44,7 @@ enum KokoroVoiceModel {
     }
 }
 
-/// RR-659: the files True Whisper's sentences mode reads, pinned like the voice
+/// RR-659: the files TrueWhisper reads, pinned like the voice
 /// model: the lip-reading model from its hosted conversion, and the punctuation
 /// model from its publisher.
 enum LipReadingModel {

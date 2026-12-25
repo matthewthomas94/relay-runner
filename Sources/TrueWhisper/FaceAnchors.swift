@@ -44,17 +44,26 @@ public struct FaceAnchors: Equatable {
           outerLips: [CGPoint], innerLips: [CGPoint], mouthDrop: Double = Self.mouthDrop) {
         guard imageLeftEye.count == 6, imageRightEye.count == 6, nose.count == 8,
               outerLips.count == 14, innerLips.count == 6 else { return nil }
-        rightEye = LipGeometry.center(imageLeftEye)
-        leftEye = LipGeometry.center(imageRightEye)
+        rightEye = Self.center(imageLeftEye)
+        leftEye = Self.center(imageRightEye)
         // Points 2 to 6 run along the nostrils; the others are on the sides of the nose.
-        noseBase = LipGeometry.center(Array(nose[2...6]))
-        mouth = LipGeometry.center(outerLips + innerLips)
-        lipOpening = LipGeometry.distance(innerLips[1], innerLips[4])
-        mouthWidth = LipGeometry.distance(outerLips[13], outerLips[7])
-        eyeDistance = LipGeometry.distance(imageLeftEye[0], imageRightEye[0])
-        guard LipGeometry.distance(rightEye, leftEye) > 1e-6 else { return nil }
+        noseBase = Self.center(Array(nose[2...6]))
+        mouth = Self.center(outerLips + innerLips)
+        lipOpening = Self.distance(innerLips[1], innerLips[4])
+        mouthWidth = Self.distance(outerLips[13], outerLips[7])
+        eyeDistance = Self.distance(imageLeftEye[0], imageRightEye[0])
+        guard Self.distance(rightEye, leftEye) > 1e-6 else { return nil }
         // Down the face: the eye line turned by 90 degrees.
         mouth.x -= (leftEye.y - rightEye.y) * mouthDrop
         mouth.y += (leftEye.x - rightEye.x) * mouthDrop
+    }
+
+    private static func center(_ points: [CGPoint]) -> CGPoint {
+        let n = CGFloat(points.count)
+        return CGPoint(x: points.map(\.x).reduce(0, +) / n, y: points.map(\.y).reduce(0, +) / n)
+    }
+
+    private static func distance(_ a: CGPoint, _ b: CGPoint) -> Double {
+        Double(hypot(a.x - b.x, a.y - b.y))
     }
 }

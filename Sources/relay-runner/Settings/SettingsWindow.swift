@@ -340,8 +340,7 @@ private struct SettingsContent: View {
                 migrationState: appState.phononMigration?.state,
                 onRetryMigration: { appState.phononMigration?.retry() },
                 cameraPermission: appState.permissions,
-                voiceInput: appState.voiceInput,
-                onTrueWhisperTemplatesChanged: { appState.trueWhisperTemplatesChanged() }
+                voiceInput: appState.voiceInput
             )
         case .textToSpeech:
             TTSSettingsTab(config: autoSave.binding(\.tts))
