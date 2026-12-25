@@ -196,7 +196,7 @@ The app bundle ships `relay-rs`, `relay-speech`, `relay-orchestrator` and `relay
 
 `rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its models are neither in this repository nor in the app: the app downloads them when the user chooses to use TrueWhisper (RR-659), and they are listed under [Downloaded speech models](#downloaded-speech-models).
 
-The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works:
+The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works, except for the last two rows:
 
 | Ported code | Origin | License |
 | --- | --- | --- |
@@ -205,6 +205,8 @@ The model code is ported from the Python engine of Speechless at commit `4daee89
 | Encoder | [FLARE](https://github.com/jxzhanggg/FLARE), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
 | Encoder frontend | [ConvNeXt](https://github.com/facebookresearch/ConvNeXt), Copyright (c) Meta Platforms, Inc. and affiliates | MIT License |
 | Conformer layers | [Hugging Face Transformers](https://github.com/huggingface/transformers/tree/v4.42.4), Copyright 2018- The Hugging Face team, 2024 The Qwen team, Alibaba Group and the HuggingFace Inc. team, 2023 Mistral AI and the HuggingFace Inc. team, 2022 EleutherAI and the HuggingFace Inc. team. All rights reserved | Apache License 2.0; adapted by FLARE and rewritten in Rust for MLX here |
+| Training of the personal adapter: augmentation, loss, optimiser settings, learning-rate schedule and epochs | [Silent Dictation](https://github.com/KeWang0622/silent-dictation/blob/23e266193062e27692a6a5ebdc4398ecdc47589b/silentdict/train.py), Copyright 2026 Ke Wang and Silent Dictation contributors | Apache License 2.0; `silentdict/train.py` and `batch_loss` of `silentdict/flare/reader.py`, changed and rewritten in Rust for MLX here |
+| `src/pieces.tsv`, the tokenizer's pieces and scores | `spm_unigram1000.vocab` of [FLARE](https://github.com/jxzhanggg/FLARE/tree/7c8f76c788a01f9270a3badfd2eeab45a979c44a), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
 
 `mlx-sys` compiles in these C and C++ sources, which `rust/relay-lipread/native/mlx-pins.cmake` pins. MLX's compiled Metal shaders ship beside them as `Contents/Resources/mlx.metallib`. The packaging script copies each component's license file to `ThirdPartyLicenses`, except PocketFFT's, which has none of its own:
 

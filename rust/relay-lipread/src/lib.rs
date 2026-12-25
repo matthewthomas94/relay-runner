@@ -5,27 +5,40 @@
 //! The model and every constant are described in docs/specs/lipread-pipeline.md, and the
 //! choice of MLX in spikes/lipread-runtime/REPORT.md.
 
+mod adapter;
 mod align;
+mod calibration;
 mod capture;
 mod decoder;
 mod encoder;
 mod files;
+mod personal;
 mod punctuation;
+mod recording;
 mod search;
+mod sentences;
 mod service;
+mod text;
 mod tokenizer;
+mod training;
 mod weights;
+mod wire;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use mlx_rs::{Array, Dtype};
 
+pub use adapter::Factors;
 pub use align::{Anchors, CROP_SIDE, Crop, Image};
+pub use calibration::{Entry, Scores, Store, Take, default_calibration_dir};
 pub use capture::{Capture, Event, Face, TimedCrop, at_25_fps, clip};
 pub use files::default_model_dir;
+pub use personal::{compare, delete, status, train};
 pub use punctuation::Punctuator;
+pub use recording::record;
 pub use search::{Scorer, VOCAB, beam_search, step_limit};
+pub use sentences::{SENTENCES, Sentence};
 pub use service::serve;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -159,6 +172,11 @@ impl Model {
             decoder: decoder::Decoder::load(&model_dir.join(files::DECODER), precision)?,
             symbols,
         })
+    }
+
+    /// Reads with a personal adapter from now on.
+    pub fn personalize(&mut self, factors: &Factors) -> Result<()> {
+        self.encoder.merge(factors)
     }
 
     /// Reads two blank seconds, so the first phrase does not wait for shaders to compile. That

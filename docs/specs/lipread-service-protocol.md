@@ -4,16 +4,17 @@
 
 `relay-lipread serve` turns camera frames into text. The app sends each frame with the face anchors it found; the service cuts the crops, finds phrases, and answers with live previews and final texts. It also punctuates a finished text on request. What happens to a frame on the way is in [the pipeline note](lipread-pipeline.md). This document describes the process and its socket, as checked by `tests/contract/test_lipread_contract.py`, which starts the service as an opaque command in its [test mode](#test-mode).
 
-Frames, crops and text stay in memory. The service writes no files, opens no network connection, and never puts text or image data in its diagnostics.
+Frames, crops and text stay in memory. `serve` writes no files, opens no network connection, and never puts text or image data in its diagnostics.
 
 ## Process
 
 ```bash
-relay-lipread serve --socket <path> [--model-dir <dir>]
+relay-lipread serve --socket <path> [--model-dir <dir>] [--calibration-dir <dir>]
 ```
 
 - `--socket` is the Unix stream socket to listen on. A leftover file at that path is replaced, and the socket is readable and writable by its owner only.
 - `--model-dir` defaults to `RELAY_LIPREAD_MODEL_DIR`, then `~/Library/Application Support/relay-runner/models/lipread`.
+- `--calibration-dir` is where a [personal adapter](lipread-calibration.md#which-reader-is-in-use) may be. Without one the standard model reads.
 - The service listens at once and loads the model meanwhile. That takes from under a second to many seconds, because macOS sometimes has to compile the model's shaders again. `ready` reports the end of it. Frames and requests sent before `ready` are handled normally, except that no text comes before it.
 - It accepts **one** connection for its whole life, then closes the listening socket and removes its path.
 - stderr carries diagnostics. stdout is unused.
@@ -29,6 +30,7 @@ relay-lipread serve --socket <path> [--model-dir <dir>]
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `RELAY_LIPREAD_MODEL_DIR` | see above | The model directory. |
+| `RELAY_LIPREAD_CALIBRATION_DIR` | `~/Library/Application Support/relay-runner/lip-calibration` | Where a personal adapter may be. |
 | `RELAY_LIPREAD_TEST_MODE` | unset | `1` selects the [test mode](#test-mode). |
 | `RELAY_LIPREAD_TEST_LOAD_MS` | `0` | Test mode only: how long loading takes. |
 | `RELAY_LIPREAD_TEST_DECODE_MS` | `0` | Test mode only: how long reading a phrase or a preview takes. |
@@ -96,7 +98,7 @@ UTF-8 JSON objects, one per line. Every event has `event` and `id`. Except in `f
 
 | `event` | Fields | Meaning |
 | --- | --- | --- |
-| `ready` | `protocol` (`1`), `pid`, `test_mode` | The model is loaded. Sent once. |
+| `ready` | `protocol` (`1`), `pid`, `test_mode` | The model is loaded. Sent once. With a personal adapter in use it also has `personal: true`. |
 | `face` | `found`, `active`, `motion`, `start` | A frame was handled; at most 30 a second. `found`: it had a face. `active`: a phrase is in progress, `id` is its number and `start` is there. `motion`: how much the mouth moved in the last 0.19 s, as a share of the eye distance; a phrase starts above 0.032. One with `found: false` also follows `end_phrase`, `finish_now` and `reset`. |
 | `partial` | `text`, `start`, `end` | A preview of the phrase in progress, replacing the one before. Sent only when it differs. |
 | `pending` | `text`, `start`, `end` | The phrase has ended. `text` is its last preview, or empty. |
@@ -130,6 +132,7 @@ A preview that cannot be read is only noted on stderr.
 - The encoder cannot be interrupted, so a final may wait for the preview being encoded: up to 0.7 s for the longest phrase, and longer while other apps keep the GPU busy.
 - A phrase is offered for a preview every 0.46 s, once it has 10 frames and 0.76 s. Only the newest offer is kept. A preview is dropped when its phrase ends.
 - Finals go before previews, in the order the phrases ended. Three can wait while one is read; a phrase that ends then gets its last preview as its final text. `finish_now` always gets its phrase read.
+- While [training](lipread-calibration.md#training-and-the-test) holds the model, the model is loaded once training has stopped, which `serve` makes it do. That adds up to a few seconds before `ready`.
 - Nothing runs on a timer. If frames stop coming, the phrase in progress stays open until the next frame or request.
 
 ## Test mode

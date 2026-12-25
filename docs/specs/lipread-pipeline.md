@@ -6,6 +6,8 @@ Steps 7 to 9 are ported in `rust/relay-lipread` (RR-654), in FP16 on MLX. `relay
 
 Steps 2 to 6 are ported in the same crate as a service (RR-656): `relay-lipread serve` takes frames with their anchors and answers with text, as [`lipread-service-protocol.md`](lipread-service-protocol.md) describes. The app bundle ships the binary (RR-657), without the model, and starts it for TrueWhisper (RR-658).
 
+The same binary trains and uses a personal adapter for the encoder (RR-664): [Lip calibration](lipread-calibration.md).
+
 ## Pinned sources
 
 | What | Where | Pin | Licence |

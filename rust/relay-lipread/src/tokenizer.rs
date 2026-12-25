@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::Result;
+use crate::search::UNK;
 
 /// The tokens `<s>` and `</s>`.
 const BEGIN: i64 = 1;
@@ -41,6 +42,21 @@ impl Tokenizer {
         Ok(Self::parse(&model).ok_or_else(|| failed("not a sentencepiece model"))?)
     }
 
+    /// The tokenizer of the lip-reading model: the pieces of `dict.wrd.txt` in the same order, with
+    /// their scores from FLARE's `spm_unigram1000.vocab` (MIT), which the model directory lacks.
+    pub fn of_lips() -> Self {
+        let lines = include_str!("pieces.tsv").lines();
+        let pieces: HashMap<String, (i64, f32)> = (i64::from(UNK) + 1..)
+            .zip(lines)
+            .map(|(token, line)| {
+                let (piece, score) = line.split_once('\t').expect("a piece and its score");
+                (piece.to_owned(), (token, score.parse().expect("a score")))
+            })
+            .collect();
+        let longest = pieces.keys().map(String::len).max().unwrap_or(0);
+        Self { pieces, longest }
+    }
+
     /// Reads the `pieces` of a `ModelProto`, sentencepiece's protobuf message. A piece's token is
     /// its place in the list.
     fn parse(mut model: &[u8]) -> Option<Self> {
@@ -71,6 +87,14 @@ impl Tokenizer {
     /// The tokens of `text` between a begin and an end token, each with its piece, or `None` when
     /// a character is in no piece. Words must be separated by one space.
     pub fn encode(&self, text: &str) -> Option<Vec<(i64, String)>> {
+        let mut tokens = self.split(text)?;
+        tokens.insert(0, (BEGIN, String::new()));
+        tokens.push((END, String::new()));
+        Some(tokens)
+    }
+
+    /// The same without the begin and the end token.
+    pub fn split(&self, text: &str) -> Option<Vec<(i64, String)>> {
         let text = format!("{SPACE}{}", text.replace(' ', SPACE));
         let mut best: Vec<Option<Step>> = vec![None; text.len() + 1];
         for start in 0..text.len() {
@@ -98,14 +122,13 @@ impl Tokenizer {
                 }
             }
         }
-        let mut tokens = vec![(END, String::new())];
+        let mut tokens = vec![];
         let mut end = text.len();
         while end > 0 {
             let step = best[end]?;
             tokens.push((step.token, text[step.start..end].to_owned()));
             end = step.start;
         }
-        tokens.push((BEGIN, String::new()));
         tokens.reverse();
         Some(tokens)
     }

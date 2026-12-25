@@ -86,6 +86,15 @@ cargo test --release --locked -p relay-lipread --test parity -- --nocapture
 cargo test --release --locked -p relay-lipread --test live -- --nocapture
 ```
 
+Lip calibration (RR-664) is in the same crate, described in [its specification](docs/specs/lipread-calibration.md). `tests/contract/test_lipread_calibration.py` checks recording without a model and training in test mode against the same binary. The unit test `gradients_match_finite_differences` needs the model and skips without it. To run the recorder and the comparison on recorded speech instead of a camera:
+
+```bash
+python3 scripts/lipread/calibration-clips.py
+export RELAY_LIPREAD_CALIBRATION_DIR=/tmp/lip-calibration-clips
+RELAY_LIPREAD_CLIPS=~/Library/Caches/relay-runner/lipread-reference/calibration-clips/clips.json scripts/lipread/calibrate record
+scripts/lipread/calibrate compare
+```
+
 After adding, removing or updating a crate, commit `rust/Cargo.lock` and run `scripts/rust-licenses` to regenerate the Rust section of `THIRD_PARTY_NOTICES.md`. It refuses a crate whose license is outside the allow list at the top of that script; GPL-family licenses must not be added to it.
 
 ## Package the app
