@@ -113,7 +113,7 @@ Permissions are deliberately separate:
 - **Accessibility** is optional. It hosts Relay Desktop and Relay Actions and can observe global shortcuts; without it, voice still works from the menu-bar record control.
 - **Input Monitoring** is an optional listen-only fallback for global shortcuts, including non-Caps-Lock activation keys and the Workspace hotkey.
 - **Screen Recording** is optional and used only by Relay Vision screenshots.
-- **Camera** is optional and used only to read your lips, while you record with Lip reading or Both or calibrate lip reading in Settings.
+- **Camera** is optional and used only to read your lips, while you record with Lip reading or Both or calibrate lip reading.
 
 Relay Runner attributes Accessibility and Screen Recording to **Relay Runner.app**, not to Terminal, Codex, or Claude. See [Privacy and permissions](docs/privacy.md) for storage, network, and permission details.
 

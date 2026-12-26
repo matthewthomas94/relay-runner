@@ -429,6 +429,12 @@ final class OnboardingWalkPresenter: OnboardingIntroPresenting {
     private(set) var skip: (() -> Void)?
     private(set) var chooseAgent: (() -> Void)?
     private(set) var loginContinue: (() -> Void)?
+    /// RR-666: the calibration step's buttons, its recorder and what it shows.
+    private(set) var calibrate: (() -> Void)?
+    private(set) var moveOn: (() -> Void)?
+    private(set) var finishLater: (() -> Void)?
+    private(set) var recorder: LipCalibrationRecorder?
+    private(set) var calibration: LipCalibration?
     private var permissionAction: (() -> Void)?
     private var useAction: (() -> Void)?
     private var notNowAction: (() -> Void)?
@@ -474,6 +480,27 @@ final class OnboardingWalkPresenter: OnboardingIntroPresenting {
         selections.append(selected)
         self.useAction = useAction
         self.notNowAction = notNowAction
+    }
+
+    func presentLipCalibrationPrompt(_ calibration: LipCalibration,
+                                     calibrateAction: @escaping () -> Void,
+                                     moveOnAction: @escaping () -> Void) {
+        steps.append("lipCalibration")
+        self.calibration = calibration
+        calibrate = calibrateAction
+        moveOn = moveOnAction
+        skip = nil
+    }
+
+    func presentLipCalibrationScreen(_ recorder: LipCalibrationRecorder, finishLaterAction: @escaping () -> Void) {
+        steps.append("lipCalibrationScreen")
+        self.recorder = recorder
+        finishLater = finishLaterAction
+    }
+
+    func presentLipCalibrationDone(continueAction: @escaping () -> Void) {
+        steps.append("lipCalibrationDone")
+        moveOn = continueAction
     }
 
     func presentAgentChoicePrompt(selectedProvider: GeneralConfig.AgentProvider,

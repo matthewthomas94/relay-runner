@@ -76,6 +76,13 @@ final class SessionSwitchNoticeTests: XCTestCase {
         )
     }
 
+    func testAPersonalLipReaderTurningOnIsSaid() {
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .personalLipReaderOn),
+            ["Your personal lip reader is on"]
+        )
+    }
+
     func testAWheelChoiceThatDidNotComeOnSaysWhy() {
         for (notice, label) in [(SessionSwitchNotice.cameraNeeded(for: .trueWhisper), "Lip reading needs the camera"),
                                 (.cameraNeeded(for: .both), "Both needs the camera"),

@@ -519,7 +519,8 @@ enum NotchStatusSurfaceShape {
 /// happened is ever claimed as one. `leftoversStopped` is the one-line
 /// Start Session notice that the daemon stopped leftover processes (RR-508).
 /// `trueWhisperOn` says voice input moved to the camera by itself (RR-661),
-/// `voiceAndTrueWhisperOn` that it now uses both (RR-663), and the last two why
+/// `voiceAndTrueWhisperOn` that it now uses both (RR-663), `personalLipReaderOn`
+/// that lip calibration made a reader that is used (RR-666), and the last two why
 /// a choice did not come on (RR-662).
 enum SessionSwitchNotice: Equatable {
     case switched(to: String)
@@ -528,6 +529,7 @@ enum SessionSwitchNotice: Equatable {
     case leftoversStopped(count: Int)
     case trueWhisperOn
     case voiceAndTrueWhisperOn
+    case personalLipReaderOn
     case cameraNeeded(for: VoiceInput)
     case trueWhisperDownloadFailed
 
@@ -544,7 +546,7 @@ enum SessionSwitchNotice: Equatable {
     var duration: TimeInterval {
         switch self {
         case .leftoversStopped, .cameraNeeded, .trueWhisperDownloadFailed: return Self.leftoversDisplayDuration
-        case .trueWhisperOn, .voiceAndTrueWhisperOn: return Self.trueWhisperDisplayDuration
+        case .trueWhisperOn, .voiceAndTrueWhisperOn, .personalLipReaderOn: return Self.trueWhisperDisplayDuration
         case .switched, .nextRecording, .pending: return Self.displayDuration
         }
     }
@@ -569,6 +571,7 @@ enum SessionSwitchNotice: Equatable {
             return "Stopped \(count) leftover \(count == 1 ? "process" : "processes")"
         case .trueWhisperOn: return "TrueWhisper is on, microphone off"
         case .voiceAndTrueWhisperOn: return "Speak or mouth, both are on"
+        case .personalLipReaderOn: return "Your personal lip reader is on"
         case .cameraNeeded(let input): return "\(input.title) needs the camera"
         case .trueWhisperDownloadFailed: return "TrueWhisper download failed"
         }

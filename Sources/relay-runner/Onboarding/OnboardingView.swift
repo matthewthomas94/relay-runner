@@ -132,7 +132,7 @@ enum OnboardingPermissionTreatment {
     /// RR-661: what the camera step says for each TrueWhisper answer.
     static func cameraExplanation(usesTrueWhisper: Bool) -> String {
         usesTrueWhisper
-            ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored. Only lip calibration, in Settings, keeps small grey pictures of your mouth and face, until you delete them."
+            ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored. Only lip calibration keeps small grey pictures of your mouth and face, until you delete them."
             : "This only lets you turn TrueWhisper on later in Settings.\nThe camera stays off until you do."
     }
 
@@ -394,6 +394,7 @@ struct OnboardingView: View {
             case .ready:             self = .ready
             case .trueWhisper,
                  .camera,
+                 .lipCalibration,
                  .tutorialIntro,
                  .tutorialRecording,
                  .tutorialRecordingActive,

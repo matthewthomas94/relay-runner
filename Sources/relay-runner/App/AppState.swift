@@ -271,7 +271,11 @@ final class AppState {
         binary: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
             ? LipReadingProcess.binaryURL() : nil,
         isModelInstalled: { [weak self] in self?.lipReadingModel.isInstalled ?? false },
-        stopService: { [weak self] in self?.sttEngine?.stopLipReading() }
+        stopService: { [weak self] in self?.sttEngine?.stopLipReading() },
+        turnedOn: { [weak self] in
+            self?.personalLipReaderNoticeWaits = true
+            self?.showPersonalLipReaderNotice()
+        }
     ))
 
     /// RR-661: onboarding's tutorial teaches speaking, so until onboarding is
@@ -302,6 +306,14 @@ final class AppState {
             await self?.pendingSTTRestartTask?.value
             self?.showNoticeAfterStartup(input == .both ? .voiceAndTrueWhisperOn : .trueWhisperOn)
         }
+    }
+
+    /// RR-666: says once that lip calibration turned a personal reader on, when
+    /// onboarding is finished and no other notice shows.
+    private func showPersonalLipReaderNotice() {
+        guard personalLipReaderNoticeWaits, !onboardingKeepsMicrophone, sessionSwitchNotice == nil else { return }
+        personalLipReaderNoticeWaits = false
+        showNoticeAfterStartup(.personalLipReaderOn)
     }
 
     var serviceLifecycleMessage: String?
@@ -368,6 +380,7 @@ final class AppState {
     @ObservationIgnored private var sessionSwitchNoticeExpiry: DispatchWorkItem?
     /// RR-508: a leftover notice that arrived while "Starting up..." held the notch.
     @ObservationIgnored private var pendingStartupNotice: SessionSwitchNotice?
+    @ObservationIgnored private var personalLipReaderNoticeWaits = false
     @ObservationIgnored private var continuationSourceReady = false
     @ObservationIgnored private var locallyCancelledContinuationID: String?
     /// Launch owner identity per context; a continuation is delivered to its
@@ -433,7 +446,8 @@ final class AppState {
                     return self.voiceInput.selected(in: self.config.stt) != .voice
                 },
                 use: { [weak self] in self?.lipReadingModel.choose(.both) },
-                leaveOff: { [weak self] in self?.lipReadingModel.turnOff() }
+                leaveOff: { [weak self] in self?.lipReadingModel.turnOff() },
+                calibration: lipCalibration
             ),
             // RR-565: the last probe, so resuming never blocks the main thread.
             runtimeAlreadyInstalled: { [weak self] _ in
@@ -773,6 +787,13 @@ final class AppState {
         // back after it.
         if isRunning, config.stt.true_whisper, sttEngine?.readsLips == onboardingKeepsMicrophone {
             restartSTTAfterCurrentRecording()
+        }
+        if !active {
+            // After the notice that voice input has changed.
+            Task { @MainActor [weak self] in
+                await self?.pendingSTTRestartTask?.value
+                self?.showPersonalLipReaderNotice()
+            }
         }
     }
 
@@ -1983,6 +2004,7 @@ final class AppState {
         let expiry = DispatchWorkItem { [weak self] in
             self?.sessionSwitchNotice = nil
             self?.syncNotchActivitySurface()
+            self?.showPersonalLipReaderNotice()
         }
         sessionSwitchNoticeExpiry = expiry
         DispatchQueue.main.asyncAfter(deadline: .now() + notice.duration, execute: expiry)

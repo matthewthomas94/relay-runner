@@ -48,13 +48,19 @@ struct OnboardingTrueWhisper {
     var use: () -> Void
     /// Turns TrueWhisper off and fetches nothing.
     var leaveOff: () -> Void
+    /// RR-666: nil leaves the lip calibration step out.
+    var calibration: LipCalibration?
+    /// Records the sentences and says when the last one is done.
+    var makeRecorder: (LipCalibration, @escaping () -> Void) -> LipCalibrationRecorder = {
+        LipCalibrationRecorder(calibration: $0, onFinish: $1)
+    }
 }
 
 /// Owns the intro onboarding presentation and the first-launch flag file.
 ///
 /// Lifecycle:
-///  * First launch ever → cinematic, live permissions, TrueWhisper and its camera
-///    access, agent choice, setup, login, workspace.
+///  * First launch ever → cinematic, live permissions, TrueWhisper, its camera
+///    access and lip calibration, agent choice, setup, login, workspace.
 ///  * Subsequent launches with all required setup complete and an agent choice
 ///    recorded → nothing shows.
 ///  * Previously-onboarded upgrades without the versioned agent-choice flag
@@ -176,6 +182,8 @@ final class OnboardingController {
     /// RR-661: this run has started the TrueWhisper download, so a failure
     /// is not retried on every poll.
     private var trueWhisperDownloadStarted = false
+    /// RR-666: records while onboarding shows the calibration screen.
+    private var lipCalibrationRecorder: LipCalibrationRecorder?
     private var tutorialRecordingHelp: OnboardingTutorialRecordingHelp?
     private var tutorialRecordingTimer: Timer?
     private var tutorialKeyMonitorTimer: Timer?
@@ -594,6 +602,10 @@ final class OnboardingController {
             showTrueWhisperChoice()
             return
         }
+        if saved == .lipCalibration {
+            showLipCalibration()
+            return
+        }
         guard !OnboardingResumeState.permissionsSkipped || saved == .camera else {
             completeFreshPermissionSequence()
             return
@@ -630,13 +642,16 @@ final class OnboardingController {
     private func advanceFreshPermission(from permission: PermissionKind) {
         if let next = Self.freshPermission(after: permission) {
             showFreshPermission(next)
+        } else if permission == .camera {
+            cancelExternalHandoff()
+            showLipCalibration()
         } else {
             endFreshPermissions(after: permission)
         }
     }
 
     /// RR-661: TrueWhisper comes after the other permissions, then the
-    /// camera, whose step ends the sequence.
+    /// camera. Skipping the camera ends the sequence.
     private func endFreshPermissions(after permission: PermissionKind?) {
         cancelExternalHandoff()
         if trueWhisper != nil, permission != .camera {
@@ -671,6 +686,62 @@ final class OnboardingController {
         if answer == .notNow { trueWhisper?.leaveOff() }
         installFreshPermissionObservers()
         showFreshPermission(.camera)
+    }
+
+    /// RR-666: offers to calibrate lip reading to someone who uses TrueWhisper
+    /// and allowed the camera; anyone else goes on. Nothing after it waits
+    /// for the lip-reading model or for the training.
+    private func showLipCalibration() {
+        guard let calibration = trueWhisper?.calibration, calibration.state != .unavailable,
+              OnboardingResumeState.trueWhisperAnswer == .use, permissionStatus(.camera) == .granted,
+              let intro = introController else {
+            completeFreshPermissionSequence()
+            return
+        }
+        freshPermissionState?.activePermission = nil
+        saveFreshStep(.lipCalibration)
+        calibration.refresh()
+        intro.presentLipCalibrationPrompt(
+            calibration,
+            calibrateAction: { [weak self] in self?.recordLipCalibration() },
+            moveOnAction: { [weak self] in self?.leaveLipCalibration() }
+        )
+    }
+
+    private var isAtLipCalibration: Bool {
+        freshPermissionState != nil && OnboardingResumeState.load()?.step == .lipCalibration
+    }
+
+    private func recordLipCalibration() {
+        guard isAtLipCalibration, lipCalibrationRecorder == nil,
+              let trueWhisper, let calibration = trueWhisper.calibration, let intro = introController else { return }
+        let recorder = trueWhisper.makeRecorder(calibration) { [weak self] in
+            guard let self, self.isAtLipCalibration else { return }
+            self.stopLipCalibrationRecorder()
+            self.introController?.presentLipCalibrationDone(
+                continueAction: { [weak self] in self?.leaveLipCalibration() }
+            )
+        }
+        lipCalibrationRecorder = recorder
+        intro.presentLipCalibrationScreen(
+            recorder,
+            finishLaterAction: { [weak self] in self?.leaveLipCalibration() }
+        )
+    }
+
+    /// Skipped, stopped at any sentence or done: onboarding goes on.
+    private func leaveLipCalibration() {
+        guard isAtLipCalibration else { return }
+        stopLipCalibrationRecorder()
+        completeFreshPermissionSequence()
+    }
+
+    /// What is recorded stays. A finished round trains in the background.
+    private func stopLipCalibrationRecorder() {
+        guard let recorder = lipCalibrationRecorder else { return }
+        lipCalibrationRecorder = nil
+        recorder.stop()
+        recorder.calibration.trainIfNeeded()
     }
 
     /// Starts the models' download for someone who chose to use TrueWhisper,
@@ -2202,6 +2273,7 @@ final class OnboardingController {
     private func finishLater() {
         diagnosticLog("[Onboarding] finish later")
         cancelExternalHandoff()
+        stopLipCalibrationRecorder()
         stopRuntimePolling()
         stopAuthPolling()
         runtimeStepToken = nil
@@ -2252,7 +2324,7 @@ final class OnboardingController {
         case .tutorialIntro, .tutorialRecording, .tutorialRecordingActive, .tutorialPlayback,
              .tutorialCancellation, .tutorialWorkspace, .tutorialSessionRetry: return 5
         case .welcome, .microphone, .inputMonitoring, .parentAccessibility,
-             .parentScreenRecording, .parentPermissions, .trueWhisper, .camera: return 0
+             .parentScreenRecording, .parentPermissions, .trueWhisper, .camera, .lipCalibration: return 0
         }
     }
 

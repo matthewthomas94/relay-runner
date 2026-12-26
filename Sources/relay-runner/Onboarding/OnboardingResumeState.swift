@@ -13,6 +13,8 @@ enum OnboardingStepID: String, CaseIterable {
     /// RR-661: use TrueWhisper or not, then camera access whatever the answer.
     case trueWhisper
     case camera
+    /// RR-666: only after Use TrueWhisper with the camera allowed.
+    case lipCalibration
     /// Installs the speech model, skills and the orchestrator. Stored as
     /// `pythonSetup` by releases that also set up a Python environment.
     case voiceSetup

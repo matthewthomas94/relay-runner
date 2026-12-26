@@ -86,6 +86,21 @@ final class BaseMacSetupHarnessTests: XCTestCase {
     // MARK: - RR-661: TrueWhisper, from the choice in onboarding to Both
 
     func testUsingTrueWhisperFetchesItsModelsLastAndTurnsItOnAfterOnboarding() throws {
+        // The camera is not allowed, and nothing waits for it.
+        try useTrueWhisper(camera: .denied) { intro in intro.pressContinueWithoutCamera() }
+    }
+
+    /// RR-666: with the camera allowed, lip calibration is offered before the
+    /// model is there. Skip goes on, and the rest is as without the camera.
+    func testSkippingLipCalibrationHoldsNothingUp() throws {
+        try useTrueWhisper(camera: .granted) { intro in
+            intro.continueThroughGranted()
+            XCTAssertEqual(intro.steps.last, "lipCalibration")
+            intro.moveOn?()
+        }
+    }
+
+    private func useTrueWhisper(camera: PermissionStatus, pastTheCamera: (OnboardingWalkPresenter) -> Void) throws {
         OnboardingResumeState.clear()
         defer { OnboardingResumeState.clear() }
         let suite = "rr661-\(UUID().uuidString)"
@@ -109,6 +124,10 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         )
         let readiness = SetupReadinessModel()
         readiness.register(SetupReadinessItems.trueWhisperModel(install: { model }))
+        let lipReader = try FakeLipReader(in: mac.root.appendingPathComponent("lipread"))
+        let calibration = LipCalibration(environment: .init(
+            binary: lipReader.binary, variables: lipReader.variables,
+            isModelInstalled: { model.isInstalled }, stopService: {}, defaults: defaults))
         let installer = mac.installer()
         var othersWereInPlace: Bool?
         let intro = OnboardingWalkPresenter()
@@ -116,8 +135,7 @@ final class BaseMacSetupHarnessTests: XCTestCase {
             permissions: PermissionsManager(),
             flagURLs: flags,
             usesProjectRegistryV2: true,
-            // The camera is not allowed, and nothing waits for it.
-            permissionStatus: { $0 == .camera ? .denied : .granted },
+            permissionStatus: { $0 == .camera ? camera : .granted },
             permissionLikelyRestricted: { _ in false },
             trueWhisper: OnboardingTrueWhisper(
                 isOn: { config.true_whisper },
@@ -126,7 +144,8 @@ final class BaseMacSetupHarnessTests: XCTestCase {
                         && FileManager.default.isExecutableFile(atPath: mac!.claudeBinary.path)
                     model.choose(.both)
                 },
-                leaveOff: { model.turnOff() }
+                leaveOff: { model.turnOff() },
+                calibration: calibration
             ),
             makeIntroController: { intro },
             makeSetupInstaller: { installer },
@@ -149,7 +168,8 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         controller.showIfNeeded()
         intro.continueThroughGranted()
         intro.answer(.use)
-        intro.pressContinueWithoutCamera()
+        pastTheCamera(intro)
+        XCTAssertEqual(intro.steps.last, "agentChoice")
         XCTAssertTrue(mac.lipServer.requests.isEmpty)
         intro.chooseAgent?()
         wait("sign-in") { intro.steps.last == "login" }
