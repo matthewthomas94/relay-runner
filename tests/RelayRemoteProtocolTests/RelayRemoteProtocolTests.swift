@@ -636,6 +636,73 @@ final class RelayRemoteProtocolTests: XCTestCase {
         }
     }
 
+    /// RR-668: a chat row travels whole, or is offered and pulled in parts.
+    func testChatRowFramesRoundTrip() throws {
+        let row = ChatRow(id: "r1", kind: .reply, date: 1_800_000_000, text: "# Done\n\n| a | b |\n|---|---|\n| 1 | \"2\" |",
+                          commandSeq: 7, acknowledgement: "On it.")
+        let whole = Frame.chatRow(ChatRowFrame(agent: "sky", rowId: "r1", after: "r0", row: row))
+        let line = try FrameCodec.encode(whole)
+        XCTAssertEqual(try FrameCodec.decode(line), whole)
+        XCTAssertEqual(whole.direction, .macToPhone)
+        XCTAssertEqual(whole.agent, "sky")
+        XCTAssertNil(whole.seq)
+        for key in [#""type":"chat_row""#, #""row_id":"r1""#, #""command_seq":7"#, #""kind":"reply""#] {
+            XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(key), key)
+        }
+        XCTAssertNil(ChatRowTransfer(agent: "sky", row: row), "short enough to travel whole")
+
+        // Every kind, with everything a row can carry.
+        for kind in ChatRowKind.allCases {
+            let full = ChatRow(id: "r2", kind: kind, date: 1, text: "text", commandSeq: 1, isAcknowledgement: true,
+                               acknowledgement: "a", files: ["a.txt"],
+                               steps: [WorkStep(id: "t", verb: "Ran", target: "ls", state: .failed)],
+                               media: ChatRowMedia(id: "m", kind: .video, filename: "a.mp4", caption: "c", language: "x",
+                                                   width: 1, height: 2, durationMs: 3),
+                               report: CommandReport(parts: [.table(title: "t", header: ["a"], rows: [["b"]])]))
+            let frame = Frame.chatRow(ChatRowFrame(agent: "sky", rowId: "r2", row: full))
+            XCTAssertEqual(try FrameCodec.decode(FrameCodec.encode(frame)), frame, kind.rawValue)
+        }
+
+        // A long one: offered, then every part within a line, and whole again.
+        var long = row
+        long.text = String(repeating: "\"é\\✓\n\u{1}", count: 20_000)
+        let transfer = try XCTUnwrap(ChatRowTransfer(agent: "sky", row: long))
+        let offer = Frame.chatRow(transfer.offer(after: "r0"))
+        XCTAssertEqual(try FrameCodec.decode(FrameCodec.encode(offer)), offer)
+        var json = Data()
+        for part in 0..<transfer.parts {
+            let frame = Frame.chatRow(transfer.frame(part: part))
+            guard case .chatRow(let decoded) = try FrameCodec.decode(FrameCodec.encode(frame)) else { return XCTFail() }
+            XCTAssertEqual(decoded.part, part)
+            json += try XCTUnwrap(Data(base64Encoded: decoded.data ?? ""))
+        }
+        XCTAssertEqual(ChatRowTransfer.row(from: json, id: transfer.id), long)
+        XCTAssertNil(ChatRowTransfer.row(from: json.dropLast(), id: transfer.id), "not what was offered")
+        XCTAssertEqual(ChatRowTransfer(agent: "sky", row: long)?.id, transfer.id)
+        long.text += "."
+        XCTAssertNotEqual(ChatRowTransfer(agent: "sky", row: long)?.id, transfer.id, "other content is another transfer")
+
+        for bad in [ChatRowFrame(agent: "", rowId: "r1", row: row), ChatRowFrame(agent: "sky", rowId: "r9", row: row),
+                    ChatRowFrame(agent: "sky", rowId: "r1"),
+                    ChatRowFrame(agent: "sky", rowId: "r1", row: row, transferId: transfer.id, parts: 2),
+                    ChatRowFrame(agent: "sky", rowId: "r1", transferId: "x", parts: 2),
+                    ChatRowFrame(agent: "sky", rowId: "r1", transferId: transfer.id, parts: 2, part: 2, data: ""),
+                    ChatRowFrame(agent: "sky", rowId: "r1", transferId: transfer.id, parts: 2, part: 1)] {
+            XCTAssertThrowsError(try FrameCodec.encode(.chatRow(bad)))
+        }
+    }
+
+    /// RR-668: a kind of row a later Mac adds decodes, and so does a field; a
+    /// codec that does not know the frame reports it as `unknown_type`.
+    func testAChatRowFromALaterMac() throws {
+        let later = #"{"agent":"sky","row":{"date":1,"id":"r1","kind":"poll","text":"Lunch?","votes":3},"row_id":"r1","type":"chat_row"}"#
+        guard case .chatRow(let frame) = try FrameCodec.decode(Data(later.utf8)) else { return XCTFail() }
+        XCTAssertEqual(frame.row, ChatRow(id: "r1", kind: .other, date: 1, text: "Lunch?"))
+        XCTAssertThrowsError(try FrameCodec.decode(Data(later.replacingOccurrences(of: "chat_row", with: "chat_row_v2").utf8))) {
+            XCTAssertEqual($0 as? FrameError, .unknownType("chat_row_v2"))
+        }
+    }
+
     /// RR-644: an older codec, which knows none of the card frames, reports
     /// them as `unknown_type` (the phone logs and ignores the line), and an
     /// unknown card kind from a later Mac fails decoding rather than drawing.

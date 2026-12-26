@@ -199,9 +199,12 @@ private struct TicketSkeleton: View {
 
 /// The blocks of a ticket body in the design system's type: Bai Jamjuree,
 /// white on the panel. Headings, paragraphs, lists with read-only task boxes,
-/// and code blocks that scroll sideways. Links open in the system browser.
+/// quotes, and tables and code blocks that scroll sideways. Links open in the
+/// system browser.
 struct MarkdownView: View {
     let blocks: [MarkdownBlock]
+    /// RR-668: an agent's code, which can hold output lined up in columns.
+    var fixedWidthCode = false
 
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
@@ -224,12 +227,30 @@ struct MarkdownView: View {
                     }
                 case .code(let code):
                     ScrollView(.horizontal, showsIndicators: false) {
-                        Text(code).relayScaledTextStyle(.caption).foregroundStyle(RelayColor.neutral10)
+                        Group {
+                            if fixedWidthCode {
+                                Text(verbatim: code).font(SnippetBubble.codeFont).lineSpacing(3)
+                            } else {
+                                Text(code).relayScaledTextStyle(.caption)
+                            }
+                        }
+                            .foregroundStyle(RelayColor.neutral10)
                             .fixedSize(horizontal: true, vertical: true)
                             .padding(12)
                     }
                     .background(RoundedRectangle(cornerRadius: RelayMetrics.buttonRadius, style: .continuous)
                         .fill(RelayGlass.raised.tint))
+                case .table(let header, let rows):
+                    table(header: header, rows: rows)
+                case .quote(let text):
+                    Text(styled(text, style: .body)).relayScaledTextStyle(.body)
+                        .foregroundStyle(RelayColor.neutral7)
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(RelayColor.neutral6).frame(width: 2)
+                        }
+                case .rule:
+                    Rectangle().fill(RelayColor.neutral6.opacity(0.5)).frame(height: 1).padding(.vertical, 4)
                 }
             }
         }
@@ -237,6 +258,35 @@ struct MarkdownView: View {
         .tint(RelayColor.neutral10)
         .environment(\.openURL, OpenURLAction { Self.opensInTheBrowser($0) ? .systemAction : .discarded })
     }
+
+    /// Wide cells wrap, and a table wider than its bubble scrolls sideways.
+    private func table(header: [AttributedString], rows: [[AttributedString]]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
+                        cellText(cell).foregroundStyle(RelayColor.neutral7)
+                    }
+                }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Rectangle().fill(RelayColor.neutral6.opacity(0.4)).frame(height: 1)
+                        .gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in cellText(cell) }
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func cellText(_ text: AttributedString) -> some View {
+        CellWidth(limit: Self.cellWidth * scale) {
+            Text(styled(text, style: .subtitle)).relayScaledTextStyle(.subtitle)
+        }
+    }
+
+    static let cellWidth: CGFloat = 220
 
     static func headingStyle(_ level: Int) -> RelayTextStyle {
         switch level {
@@ -277,6 +327,23 @@ struct MarkdownView: View {
     }
 }
 
+/// As wide as its text on one line, up to `limit`, past which it wraps. A
+/// frame's `maxWidth` does not do this in a view that scrolls sideways, where
+/// no width is proposed.
+private struct CellWidth: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        let ideal = text.sizeThatFits(.unspecified)
+        return ideal.width <= limit ? ideal : text.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: min(bounds.width, limit), height: nil))
+    }
+}
+
 private struct ListItemRow: View {
     let item: MarkdownListItem
     let text: AttributedString
@@ -301,8 +368,11 @@ private struct ListItemRow: View {
             Text("\(number).").relayScaledTextStyle(.body).foregroundStyle(RelayColor.neutral7)
         case .task(let checked):
             ZStack {
-                LucideImage(.square, size: 20 * scale)
-                if checked { LucideImage(.check, size: 14 * scale) }
+                // The library's `square` is the stop icon, with a square inside.
+                RoundedRectangle(cornerRadius: 2 * scale).strokeBorder(lineWidth: 1.7 * scale)
+                    .frame(width: 17 * scale, height: 17 * scale)
+                    .frame(width: 20 * scale, height: 20 * scale)
+                if checked { LucideImage(.check, size: 13 * scale) }
             }
             .foregroundStyle(checked ? RelayColor.neutral10 : RelayColor.neutral7)
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 * scale }

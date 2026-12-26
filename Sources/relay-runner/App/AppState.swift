@@ -5380,10 +5380,18 @@ final class AppState {
                 self.liveContextID(of: agent).flatMap { self.sessionRegistry.sessions[$0]?.workingDirectory }
             }
         }
-        agentChat.onRefresh = { [weak agentWork] in agentWork?.refresh() }
+        // RR-668: and the rows of its chat, so the phone's chat is the same one.
+        let chatRows = AgentChatRowPublisher()
+        chatRows.chat = agentChat
+        chatRows.workingDirectory = agentWork.workingDirectory
+        agentChat.onRefresh = { [weak agentWork, weak chatRows] in
+            chatRows?.refresh()
+            agentWork?.refresh()
+        }
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
-            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards, agentWork: agentWork)
+            linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards, agentWork: agentWork,
+            chatRows: chatRows)
         sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }
         do {
             try sessionControl.start()

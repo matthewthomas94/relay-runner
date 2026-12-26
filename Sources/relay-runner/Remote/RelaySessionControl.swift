@@ -338,6 +338,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// RR-644: the agents' chat cards, shown on every phone and answered from it.
     private let promptCards: AgentPromptRemotePublisher?
     private let agentWork: AgentWorkRemotePublisher?
+    /// RR-668: the rows of the agents' chats.
+    private let chatRows: AgentChatRowPublisher?
     private let workspaceInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
@@ -361,6 +363,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
          media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
          commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
          promptCards: AgentPromptRemotePublisher? = nil, agentWork: AgentWorkRemotePublisher? = nil,
+         chatRows: AgentChatRowPublisher? = nil,
          path: String = defaultSocketPath,
          bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
         self.control = control
@@ -371,6 +374,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         self.commandCatalog = commandCatalog
         self.promptCards = promptCards
         self.agentWork = agentWork
+        self.chatRows = chatRows
         self.workspaceInterval = workspaceInterval
         self.path = path
         self.bridgePath = bridgePath
@@ -394,6 +398,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         media?.offer = { [weak self] header in self?.offer(header) ?? 0 }
         promptCards?.broadcast = { [weak self] frame in self?.broadcast(frame) }
         agentWork?.broadcast = { [weak self] frame in self?.broadcast(frame) }
+        chatRows?.broadcast = { [weak self] frame in self?.broadcast(frame) }
     }
 
     /// RR-563: true while a phone connected here has Remote mode on. A
@@ -571,6 +576,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
         // RR-644: the cards waiting for an answer now.
         if let promptCards { write(promptCards.currentLines, to: client) }
         if let agentWork { write(agentWork.currentLines, to: client) }
+        // RR-668: the newest rows of every agent's chat.
+        if let chatRows { write(chatRows.currentLines, to: client) }
         guard let media else { return }
         let lines = media.outbox.pending().compactMap { try? FrameCodec.encode(.media($0)) }
         write(lines, to: client)
@@ -611,8 +618,9 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// as far as the transfer window allows, so the speech the helper copies
     /// from the bridge never waits behind more than a few of them.
     private func receiveMediaAck(_ line: Data, from client: Client) {
-        guard let media, case .mediaAck(let ack)? = try? FrameCodec.decode(line),
-              let header = media.outbox.header(ack.mediaId) else { return }
+        guard case .mediaAck(let ack)? = try? FrameCodec.decode(line) else { return }
+        if let row = chatRows?.transfer(ack.mediaId) { return sendChatRow(row, ack: ack, to: client) }
+        guard let media, let header = media.outbox.header(ack.mediaId) else { return }
         switch client.media.receive(ack, parts: header.parts) {
         case .send(let parts):
             media.pulled(header.mediaId)
@@ -633,6 +641,13 @@ final class RelaySessionControlServer: @unchecked Sendable {
         case .failed(let reason):
             NSLog("[RelayRemoteMedia] the phone could not take %@: %@", header.mediaId, String(reason.prefix(80)))
         }
+    }
+
+    /// RR-668: the parts of a long chat row the phone pulls, in the window
+    /// media keeps to, so speech waits behind no more of them.
+    private func sendChatRow(_ row: ChatRowTransfer, ack: MediaAck, to client: Client) {
+        guard case .send(let parts) = client.media.receive(ack, parts: row.parts) else { return }
+        write(parts.compactMap { try? FrameCodec.encode(.chatRow(row.frame(part: $0))) }, to: client)
     }
 
     // MARK: Link previews (RR-617)

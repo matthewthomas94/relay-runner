@@ -1254,6 +1254,7 @@ public enum Frame: Equatable, Sendable {
     case promptAnswer(PromptAnswer)
     case promptAnswerResult(PromptAnswerResult)
     case agentWork(AgentWork)
+    case chatRow(ChatRowFrame)
 
     public var typeName: String {
         switch self {
@@ -1293,6 +1294,7 @@ public enum Frame: Equatable, Sendable {
         case .promptAnswer: return "prompt_answer"
         case .promptAnswerResult: return "prompt_answer_result"
         case .agentWork: return "agent_work"
+        case .chatRow: return "chat_row"
         }
     }
 
@@ -1322,6 +1324,7 @@ public enum Frame: Equatable, Sendable {
         case .promptAnswer(let f): return f.agent
         case .promptAnswerResult(let f): return f.agent
         case .agentWork(let f): return f.agent
+        case .chatRow(let f): return f.agent
         default: return nil
         }
     }
@@ -1381,6 +1384,7 @@ extension Frame: Codable {
         case .promptAnswer(let f): try f.encode(to: encoder)
         case .promptAnswerResult(let f): try f.encode(to: encoder)
         case .agentWork(let f): try f.encode(to: encoder)
+        case .chatRow(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1424,6 +1428,7 @@ extension Frame: Codable {
         case "prompt_answer": self = .promptAnswer(try PromptAnswer(from: decoder))
         case "prompt_answer_result": self = .promptAnswerResult(try PromptAnswerResult(from: decoder))
         case "agent_work": self = .agentWork(try AgentWork(from: decoder))
+        case "chat_row": self = .chatRow(try ChatRowFrame(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

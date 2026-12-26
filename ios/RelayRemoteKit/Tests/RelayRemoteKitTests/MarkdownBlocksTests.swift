@@ -96,4 +96,50 @@ final class MarkdownBlocksTests: XCTestCase {
         guard case .paragraph(let text) = MarkdownBlocks.parse("just words")[0] else { return XCTFail() }
         XCTAssertEqual(plain(text), "just words")
     }
+
+    // MARK: RR-668: an agent's replies
+
+    func testTablesQuotesAndRules() {
+        let blocks = MarkdownBlocks.parse("""
+        Prices:
+        | Model | Price |
+        |:--|--:|
+        | **A** | $5 |
+        | B `x\\|y` | $6 | extra |
+        | C |
+
+        > Quoted *text*
+        > on two lines
+        ---
+        After
+        """)
+        XCTAssertEqual(blocks.count, 5)
+        guard case .paragraph(let before) = blocks[0], case .table(let header, let rows) = blocks[1],
+              case .quote(let quote) = blocks[2], case .rule = blocks[3], case .paragraph = blocks[4] else {
+            return XCTFail("\(blocks)")
+        }
+        XCTAssertEqual(plain(before), "Prices:")
+        XCTAssertEqual(header.map(plain), ["Model", "Price"])
+        XCTAssertEqual(rows.map { $0.map(plain) }, [["A", "$5"], ["B x|y", "$6"], ["C", ""]])
+        XCTAssertEqual(rows[0][0].runs.first?.inlinePresentationIntent, .stronglyEmphasized)
+        XCTAssertEqual(plain(quote), "Quoted text\non two lines")
+        // Pipes and dashes that are neither.
+        guard case .paragraph = MarkdownBlocks.parse("| not a table")[0],
+              case .list = MarkdownBlocks.parse("- item")[0] else { return XCTFail() }
+    }
+
+    func testLineBreaksAreKeptWhenAsked() {
+        guard case .paragraph(let kept) = MarkdownBlocks.parse("one\ntwo", keepsLineBreaks: true)[0],
+              case .paragraph(let wrapped) = MarkdownBlocks.parse("one\ntwo")[0] else { return XCTFail() }
+        XCTAssertEqual(plain(kept), "one\ntwo")
+        XCTAssertEqual(plain(wrapped), "one two")
+    }
+
+    func testAddressesWrittenOutAreLinks() {
+        guard case .paragraph(let text) = MarkdownBlocks.parse(
+            "**See** https://example.com/a and [this](https://example.com/b), or me@example.com; not README.md")[0]
+        else { return XCTFail() }
+        XCTAssertEqual(text.runs.compactMap(\.link).map(\.absoluteString),
+                       ["https://example.com/a", "https://example.com/b", "mailto:me@example.com"])
+    }
 }

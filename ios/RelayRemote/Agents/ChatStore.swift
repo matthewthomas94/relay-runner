@@ -19,7 +19,7 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var id = UUID()
     let role: Role
     var text: String
-    let date: Date
+    var date: Date
     /// The Mac's seq for an agent reply or status, which maps playback to its chat.
     var seq: Int?
     /// RR-638: the Relay command a reply answers, which groups a voice turn's
@@ -41,8 +41,34 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     /// The agent's tool calls in a row of its turn, as the Mac's chat shows
     /// them (`agent_work`). Such a row is a status row.
     var tools: [WorkStep]?
-    /// The Mac chat row this one mirrors: a row of tool calls or a compaction.
+    /// The id of the Mac's chat row this one is, once the Mac sent it
+    /// (`chat_row`, or `agent_work` for a row of tool calls or a compaction).
     var macRowId: String?
+    /// RR-668: what the row is on the Mac; nil for one the phone made itself
+    /// and for a message sent from this phone.
+    var rowKind: ChatRowKind?
+    /// RR-668: the `transfer_id` of a long row's content held here.
+    var macVersion: String?
+    /// RR-668: what was said aloud, once `text` is the Mac's full message.
+    var spoken: String?
+    /// RR-668: a command's output as the parts the chat draws.
+    var report: CommandReport?
+    /// RR-668: a snippet's text, for one whose file is not on this phone.
+    var snippet: String?
+
+    /// How the chat draws it.
+    var kind: ChatRowKind {
+        if let rowKind { return rowKind }
+        switch role {
+        case .user: return .messagePhone
+        case .agent: return .reply
+        case .media: return .media
+        case .status: return tools != nil ? .tools : macRowId != nil ? .compaction : .ticket
+        }
+    }
+
+    /// Whether `text` is what this reply shows or said.
+    func says(_ text: String) -> Bool { self.text == text || spoken == text || acknowledgement == text }
 }
 
 /// The part of a `media` frame the chat keeps (RR-588).
@@ -57,6 +83,8 @@ struct ChatMedia: Codable, Equatable {
     var language: String?
     /// RR-642: what a command printed, as the chat's parts.
     var report: CommandReport?
+    /// RR-668: the item itself was offered to this phone, not only its row.
+    var offered: Bool?
 
     init(_ header: Media) {
         id = header.mediaId
@@ -67,6 +95,17 @@ struct ChatMedia: Codable, Equatable {
         durationMs = header.durationMs
         language = header.language
         report = header.report
+        offered = true
+    }
+
+    init(_ row: ChatRowMedia) {
+        id = row.id
+        kind = row.kind
+        filename = row.filename
+        width = row.width
+        height = row.height
+        durationMs = row.durationMs
+        language = row.language
     }
 
     /// Width over height, 4:3 when the Mac did not say.

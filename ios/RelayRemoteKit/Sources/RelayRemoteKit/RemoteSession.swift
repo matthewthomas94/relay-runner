@@ -201,6 +201,11 @@ public final class RemoteSession {
     /// app changes its switch, as if the user had, which keeps the preference;
     /// the session then answers the Mac with `remote_mode`.
     public var onRemoteModeRequest: ((Bool) -> Void)?
+    /// RR-668: whether the chat already holds the version of a long row the
+    /// Mac offers, so it is not pulled again on every connection.
+    @ObservationIgnored public var holdsChatRow: ((ChatRowFrame) -> Bool)?
+    /// RR-668: puts the Mac's long chat rows together.
+    @ObservationIgnored private var chatRowInbox = ChatRowInbox()
     private var ackOutbox: [Ack] = []
     /// Files on their way to the Mac, by upload id.
     @ObservationIgnored private var uploads: [String: UploadJob] = [:]
@@ -295,11 +300,12 @@ public final class RemoteSession {
     /// RR-532: `agent` is the slug of the agent it is for (one of
     /// `RelayRemoteProtocol.agents`); nil sends it to the agent focused on the
     /// Mac, as before. A retry keeps its agent.
+    /// RR-668: the Mac's `accepted` names `clientID`.
     @discardableResult
-    public func send(text: String, agent: String? = nil) -> Bool {
+    public func send(text: String, agent: String? = nil, clientID: String = UUID().uuidString.lowercased()) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let utterance = Utterance(clientId: UUID().uuidString.lowercased(), text: trimmed,
+        let utterance = Utterance(clientId: clientID, text: trimmed,
                                   capturedAt: Self.timestamp(Date()), agent: agent)
         guard (try? FrameCodec.encode(.utterance(utterance))) != nil else { return false }
         if let now = core.enqueue(utterance, now: environment.now()) {
@@ -481,6 +487,8 @@ public final class RemoteSession {
         if !promptRefusals.isEmpty { promptRefusals = [:] }
         // The Mac sends every agent's work again on the next channel.
         if !agentWork.isEmpty { agentWork = [:] }
+        // It offers a long chat row cut off here again too.
+        chatRowInbox = ChatRowInbox()
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -845,6 +853,13 @@ public final class RemoteSession {
                 continue
             }
             if case .media = frame { receiveMedia(frame, on: connection) }
+            // RR-668: a long row reaches `onInbound` once it is whole.
+            if case .chatRow(let row) = frame {
+                let reaction = chatRowInbox.receive(row, holds: holdsChatRow?(row) ?? false)
+                for ack in reaction.acks { transmit(.mediaAck(ack), on: connection) }
+                if let whole = reaction.whole { onInbound?(.chatRow(whole)) }
+                continue
+            }
             if case .error(let error) = frame, ["unknown_type", "unexpected_frame"].contains(error.code) {
                 failUploads(.unsupported)
             }
