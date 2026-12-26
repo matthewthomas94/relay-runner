@@ -478,9 +478,12 @@ final class SettingsAgentParticleHostView: NSView {
     private let fit: ParticleFieldRenderer.OrbFit
     private let tracksCursor: Bool
     private var cursorArea: NSTrackingArea?
+    /// RR-665: told when the field starts and stops being on screen.
+    var onVisibilityChange: ((Bool) -> Void)?
 
     init(phase: Double = 0, fit: ParticleFieldRenderer.OrbFit = .card, agent: SessionAgent? = nil,
-         tracksCursor: Bool = false, cues: AgentOrbCues = .shared) {
+         tracksCursor: Bool = false, cues: AgentOrbCues = .shared,
+         person: ((CFTimeInterval) -> AgentPersonPose)? = nil) {
         renderer = ParticleFieldRenderer(coverage: .agentOrb, orbFit: fit)
         self.fit = fit
         self.tracksCursor = tracksCursor
@@ -489,6 +492,7 @@ final class SettingsAgentParticleHostView: NSView {
         layer?.masksToBounds = true
         renderer.attach(to: self)
         if let agent { renderer.orbCueSource = { cues.cue(agent) } }
+        renderer.personSource = person
         renderer.setOrbPhase(phase)
         // The card's white core is opaque; overlay intensity applies to the screen field.
         renderer.setIntensity(1)
@@ -588,6 +592,7 @@ final class SettingsAgentParticleHostView: NSView {
         guard visible != showsField else { return }
         showsField = visible
         if visible { revealField() }
+        onVisibilityChange?(visible)
     }
 
     /// The orb rises into the card as it sharpens. Its blur filter is only

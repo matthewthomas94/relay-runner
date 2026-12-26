@@ -27,6 +27,8 @@ final class LipReadingModelInstall {
         var canTurnOn: () -> Bool = { true }
         /// RR-662: the download the user's choice waits for has failed.
         var downloadFailed: () -> Void = {}
+        /// RR-665: every file is in place.
+        var installed: () -> Void = {}
         var defaults: UserDefaults = .standard
     }
 
@@ -120,6 +122,7 @@ final class LipReadingModelInstall {
 
     private func finished(_ result: Result<Void, Error>) {
         refresh()
+        if case .success = result { environment.installed() }
         guard let choice else { return }
         guard case .success = result else {
             environment.downloadFailed()

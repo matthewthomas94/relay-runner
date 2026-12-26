@@ -215,6 +215,14 @@ public enum AgentOrbBody {
         return g * 2
     }
 
+    /// The exponent of the most a lobe adds anywhere along a ray.
+    @inline(__always)
+    static func peak(_ l: Lobe, from o: SIMD3<Float>, along d: SIMD3<Float>) -> Float {
+        let k = SIMD3(l.kx, l.ky, l.kz), p = o - SIMD3(l.x, l.y, l.z)
+        let a = (k * d * d).sum(), b = (k * p * d).sum(), c = (k * p * p).sum()
+        return c - b * b / a
+    }
+
     /// body → world rotation, `Rz(roll) · Ry(yaw) · Rx(pitch)`, rows first.
     static func rotation(yaw: Double, pitch: Double, roll: Double) -> [[Float]] {
         let cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch), cr = cos(roll), sr = sin(roll)
@@ -246,14 +254,45 @@ public enum AgentOrbBody {
 
     /// The lit dots of one frame on `grid`, appended to `dots`.
     public static func render(_ frame: AgentOrbFrame, grid: AgentOrbGrid, into dots: inout [AgentOrbDot]) {
-        guard grid.columns > 0, grid.rows > 0, grid.scale > 0 else { return }
         let pose = frame.pose
-        let cap = frame.motion.cap
         // Focus draws the whole orb in a touch; nothing pulls out of it.
         let spread = frame.motion.spread * pose.spread * (1 - 0.07 * max(0, pose.focus))
-        let scale = grid.scale * pose.scale
-        let lobeArray = lobes(phase: frame.phase, motion: frame.motion, spread: spread)
-        let r = rotation(yaw: pose.yaw, pitch: pose.pitch, roll: pose.roll)
+        march(Figure(
+            lobes: lobes(phase: frame.phase, motion: frame.motion, spread: spread),
+            rotation: rotation(yaw: pose.yaw, pitch: pose.pitch, roll: pose.roll),
+            bound: bound, scale: pose.scale, lean: pose.lean * 0.12,
+            glow: pose.glow * (1 + 0.12 * max(0, pose.focus)), cap: frame.motion.cap,
+            pulse: pose.pulse, pulseTime: pose.pulseTime
+        ), grid: grid, into: &dots)
+    }
+
+    /// Lobes to march, and how they are held and lit. The orb is one, and
+    /// lip calibration's person (`AgentPersonBody`) another.
+    struct Figure {
+        var lobes: [Lobe]
+        /// body → world, rows first.
+        var rotation: [[Float]]
+        /// Where the face looks out along the body's +z axis.
+        var faceX: Float = 0
+        var faceY: Float = 0
+        /// A ray further than this from the centre is skipped.
+        var bound: Float
+        /// The world z every lobe lies between; nil for the `bound` sphere.
+        var depth: (near: Float, far: Float)?
+        /// Times the grid's scale.
+        var scale = 1.0
+        var lean = 0.0
+        var glow = 1.0
+        /// The brightest level it reaches.
+        var cap: Double
+        var pulse = 0.0
+        var pulseTime = 0.0
+    }
+
+    static func march(_ figure: Figure, grid: AgentOrbGrid, into dots: inout [AgentOrbDot]) {
+        guard grid.columns > 0, grid.rows > 0, grid.scale > 0 else { return }
+        let scale = grid.scale * figure.scale
+        let r = figure.rotation
         // world → body is Rᵀ. The ray's world direction (0, 0, -1) in body space:
         let db = SIMD3<Float>(-r[2][0], -r[2][1], -r[2][2])
         // Light from the viewer's upper left, in body space.
@@ -261,22 +300,24 @@ public enum AgentOrbBody {
         let lb = SIMD3<Float>(r[0][0] * lw.x + r[1][0] * lw.y + r[2][0] * lw.z,
                               r[0][1] * lw.x + r[1][1] * lw.y + r[2][1] * lw.z,
                               r[0][2] * lw.x + r[1][2] * lw.y + r[2][2] * lw.z)
-        let glow = Float(pose.glow * (1 + 0.12 * max(0, pose.focus)))
-        let levelScale = cap / 0.86
-        let levelCap = cap * 1.08
-        let lean = Float(pose.lean * 0.12)
-        let rings = pose.pulse > 0.001 ? AgentOrbPulse.rings(at: pose.pulseTime) : []
-        let bound = Self.bound, bound2 = bound * bound
+        let glow = Float(figure.glow)
+        let levelScale = figure.cap / 0.86
+        let levelCap = figure.cap * 1.08
+        let lean = Float(figure.lean)
+        let pulse = figure.pulse
+        let rings = pulse > 0.001 ? AgentOrbPulse.rings(at: figure.pulseTime) : []
+        let bound = figure.bound, bound2 = bound * bound
         let threshold = surface
         let invScale = Float(1 / scale)
         let pitch = Float(grid.pitch)
 
-        lobeArray.withUnsafeBufferPointer { lobes in
+        figure.lobes.withUnsafeBufferPointer { lobes in
             // The face: where the body's +z axis leaves the surface.
-            var face = SIMD3<Float>(0, 0, 0.5)
+            let faceX = figure.faceX, faceY = figure.faceY
+            var face = SIMD3<Float>(faceX, faceY, 0.5)
             var z: Float = 2.0
             while z > -0.2 {
-                if field(lobes, 0, 0, z) > threshold { face = SIMD3(0, 0, z); break }
+                if field(lobes, faceX, faceY, z) > threshold { face.z = z; break }
                 z -= 0.02
             }
             let faceNear: Float = -1 / (2 * 0.34 * 0.34), faceFar: Float = -1 / (2 * 0.7 * 0.7)
@@ -288,6 +329,9 @@ public enum AgentOrbBody {
             let firstRow = max(0, Int(((grid.centreY - reach) - grid.originY) / grid.pitch))
             let lastRow = min(grid.rows - 1, Int(((grid.centreY + reach) - grid.originY) / grid.pitch) + 1)
             guard firstColumn <= lastColumn, firstRow <= lastRow else { return }
+            // A body of many lobes: each ray meets only a few of them.
+            let sorts = lobes.count > 3
+            var met = Array(lobes)
             let originX = Float(grid.originX - grid.centreX), originY = Float(grid.originY - grid.centreY)
 
             for row in firstRow...lastRow {
@@ -300,27 +344,40 @@ public enum AgentOrbBody {
                     let o = SIMD3<Float>(r[0][0] * wx + r[1][0] * wy + r[2][0] * 2,
                                          r[0][1] * wx + r[1][1] * wy + r[2][1] * 2,
                                          r[0][2] * wx + r[1][2] * wy + r[2][2] * 2)
-                    let t0 = 2 - (bound2 - d2).squareRoot(), t1 = 4 - t0
+                    var count = lobes.count
+                    if sorts {
+                        count = 0
+                        for l in lobes where peak(l, from: o, along: db) > -8 {
+                            met[count] = l
+                            count += 1
+                        }
+                        if count == 0 { continue }
+                    }
+                    let half = (bound2 - d2).squareRoot()
+                    let t0 = 2 - (figure.depth?.near ?? half), t1 = 2 - (figure.depth?.far ?? -half)
                     let dt = (t1 - t0) / Float(marchSteps)
                     var maxField: Float = 0
                     var hit: Float = -1
                     var previous = t0
-                    for i in 0...marchSteps {
-                        let t = t0 + Float(i) * dt
-                        let p = o + db * t
-                        let f = field(lobes, p.x, p.y, p.z)
-                        if f > maxField { maxField = f }
-                        if f > threshold {
-                            var lo = previous, hi = t
-                            for _ in 0..<bisections {
-                                let mid = (lo + hi) / 2
-                                let q = o + db * mid
-                                if field(lobes, q.x, q.y, q.z) > threshold { hi = mid } else { lo = mid }
+                    met.withUnsafeBufferPointer { all in
+                        let near = UnsafeBufferPointer(rebasing: all[..<count])
+                        for i in 0...marchSteps {
+                            let t = t0 + Float(i) * dt
+                            let p = o + db * t
+                            let f = field(near, p.x, p.y, p.z)
+                            if f > maxField { maxField = f }
+                            if f > threshold {
+                                var lo = previous, hi = t
+                                for _ in 0..<bisections {
+                                    let mid = (lo + hi) / 2
+                                    let q = o + db * mid
+                                    if field(near, q.x, q.y, q.z) > threshold { hi = mid } else { lo = mid }
+                                }
+                                hit = hi
+                                break
                             }
-                            hit = hi
-                            break
+                            previous = t
                         }
-                        previous = t
                     }
                     var level: Double
                     if hit < 0 {
@@ -340,14 +397,14 @@ public enum AgentOrbBody {
                         if toEye < 0.18, !keeps(density: Double(0.05 + toEye), column: column, row: row) { continue }
                         let lit = 0.12 + 0.38 * lambert * (0.55 + 0.45 * toEye) + 0.56 * faceGlow * glow
                         level = min(levelCap, Double(lit) * levelScale)
-                        if pose.pulse > 0.001 {
+                        if pulse > 0.001 {
                             // The rings run along the body's own axis, to its
                             // face. The far side shows through, fainter: its
                             // surface is about as deep as the near one is high.
                             let far = o + db * (4 - hit)
                             let light = AgentOrbPulse.light(rings, at: Double(p.z))
                                 + 0.75 * AgentOrbPulse.light(rings, at: Double(far.z))
-                            level = level * (1 - 0.66 * pose.pulse) + 0.8 * pose.pulse * light
+                            level = level * (1 - 0.66 * pulse) + 0.8 * pulse * light
                         }
                     }
                     let step = AgentOrbDither.step(level: level, column: column, row: row)

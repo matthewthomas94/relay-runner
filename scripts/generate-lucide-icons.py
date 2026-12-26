@@ -53,6 +53,7 @@ ICONS = {
     "badge-check": "indicators/circle-check",
     "check": "indicators/check",
     "chevron-down": "arrows/chevron-down",
+    "chevron-left": "arrows/chevron-left",
     "chevron-right": "arrows/chevron-right",
     "circle": "indicators/circle-dot",
     "circle-check": "indicators/circle-check",

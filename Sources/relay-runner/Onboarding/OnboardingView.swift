@@ -125,14 +125,14 @@ enum OnboardingPermissionTreatment {
         case .screenRecording:
             return "Screen Recording lets Relay Vision capture screenshots for visual grounding. Voice transcription and speech don't need it."
         case .camera:
-            return "Camera lets TrueWhisper, the experimental lip-reading input mode, read words you mouth silently. The video stays on this Mac and isn't stored. Voice transcription and speech don't need it."
+            return "Camera lets TrueWhisper, the experimental lip-reading input mode, read words you mouth silently. The video stays on this Mac and isn't stored; only lip calibration keeps small grey pictures of your mouth and face, until you delete them. Voice transcription and speech don't need it."
         }
     }
 
     /// RR-661: what the camera step says for each TrueWhisper answer.
     static func cameraExplanation(usesTrueWhisper: Bool) -> String {
         usesTrueWhisper
-            ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored."
+            ? "Relay Runner reads your lips through the camera, only while you talk to an agent. The video stays on this Mac and isn’t stored. Only lip calibration, in Settings, keeps small grey pictures of your mouth and face, until you delete them."
             : "This only lets you turn TrueWhisper on later in Settings.\nThe camera stays off until you do."
     }
 

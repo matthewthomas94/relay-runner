@@ -53,8 +53,9 @@ enum LipReadingWire {
     }
 }
 
-/// Runs `relay-lipread serve` and holds its one connection. The service exits
-/// when that connection closes, so it never outlives the app.
+/// Runs `relay-lipread serve`, or another of its commands that takes the same
+/// messages, and holds its one connection. The service exits when that
+/// connection closes, so it never outlives the app.
 final class LipReadingProcess: LipReadingTransport {
     static let binaryName = "relay-lipread"
     /// A service that takes no data for this long is given up on.
@@ -65,6 +66,7 @@ final class LipReadingProcess: LipReadingTransport {
     var onEvent: (([String: Any]) -> Void)?
     var onClose: (() -> Void)?
 
+    private let command: String
     private let binary: URL?
     private let environment: [String: String]
     private let process = Process()
@@ -78,7 +80,11 @@ final class LipReadingProcess: LipReadingTransport {
     private var descriptor: Int32 = -1
     private var stopped = false
 
-    init(binary: URL? = LipReadingProcess.binaryURL(), environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init(
+        command: String = "serve", binary: URL? = LipReadingProcess.binaryURL(),
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        self.command = command
         self.binary = binary
         self.environment = environment
     }
@@ -100,7 +106,7 @@ final class LipReadingProcess: LipReadingTransport {
     func start() throws {
         guard let binary else { throw MissingBinary() }
         process.executableURL = binary
-        process.arguments = ["serve", "--socket", socketPath]
+        process.arguments = [command, "--socket", socketPath]
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.qualityOfService = .userInitiated

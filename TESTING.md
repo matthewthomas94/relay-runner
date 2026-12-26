@@ -95,6 +95,14 @@ RELAY_LIPREAD_CLIPS=~/Library/Caches/relay-runner/lipread-reference/calibration-
 scripts/lipread/calibrate compare
 ```
 
+The app's side of it (RR-665) is tested by `LipCalibrationTests`, which runs the same binary in test mode with a folder of its own and synthetic frames, and skips without the binary (`RELAY_RUST_BIN_DIR` names another folder for it). `LipCalibrationRenderTests` draws the screen and the Settings row in every state; it runs only when asked:
+
+```bash
+RELAY_LIP_CALIBRATION_RENDER_DIR=/tmp/lip-calibration swift test --filter LipCalibrationRenderTests
+```
+
+With `RELAY_LIP_CALIBRATION_CLIP` set to a video of a face it also writes the frames of the drawn person following it, which takes several minutes in a debug build.
+
 After adding, removing or updating a crate, commit `rust/Cargo.lock` and run `scripts/rust-licenses` to regenerate the Rust section of `THIRD_PARTY_NOTICES.md`. It refuses a crate whose license is outside the allow list at the top of that script; GPL-family licenses must not be added to it.
 
 ## Package the app
