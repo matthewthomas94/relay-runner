@@ -240,10 +240,12 @@ struct AgentChatFeed: View {
         held = max(0, held - Self.page)
     }
 
+    /// RR-668: one row of any kind the Mac's chat can show. No `default`, so
+    /// a new kind does not compile until it is drawn here.
     @ViewBuilder
-    private func row(_ message: ChatMessage, speaking: Bool, waiting: Bool) -> some View {
-        switch message.role {
-        case .user:
+    func row(_ message: ChatMessage, speaking: Bool, waiting: Bool) -> some View {
+        switch message.kind {
+        case .messageChat, .messageVoice, .messagePhone, .messageTerminal:
             VStack(alignment: .trailing, spacing: 6) {
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.text.isEmpty {
@@ -267,7 +269,9 @@ struct AgentChatFeed: View {
                 .animation(RelayMotion.enter, value: message.pending == true)
                 // RR-557: a spoken message waiting for the Mac or its agent.
                 ZStack(alignment: .trailing) {
-                    meta(message.pending == true ? "You · Waiting to send" : "You · \(Self.time(message.date))")
+                    // Sent from this phone, or where the Mac says it came from.
+                    meta(message.pending == true ? "You · Waiting to send"
+                         : "\(message.rowKind?.sender ?? "You") · \(Self.time(message.date))")
                         .id(message.pending == true)
                         .transition(.relayControlSwap)
                 }
@@ -275,7 +279,7 @@ struct AgentChatFeed: View {
             }
             .padding(.leading, 72)
             .frame(maxWidth: .infinity, alignment: .trailing)
-        case .agent:
+        case .reply, .question:
             VStack(alignment: .leading, spacing: 6) {
                 // Web and mail addresses open when tapped, and a long press
                 // copies the reply (user, 2026-11-28).
@@ -286,11 +290,15 @@ struct AgentChatFeed: View {
                             .relayTextStyle(.caption)
                             .foregroundStyle(RelayColor.neutral7)
                     }
-                    Text(Self.linked(message.text))
-                        .relayTextStyle(.body)
-                        .foregroundStyle(RelayColor.neutral10)
-                        .tint(RelayColor.neutral10)
-                        .textSelection(.enabled)
+                    if message.rowKind == nil {
+                        Text(Self.linked(message.text))
+                            .relayTextStyle(.body)
+                            .foregroundStyle(RelayColor.neutral10)
+                            .tint(RelayColor.neutral10)
+                            .textSelection(.enabled)
+                    } else {
+                        ReplyMarkdown(text: message.text).equatable()
+                    }
                 }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -311,6 +319,9 @@ struct AgentChatFeed: View {
             }
             .padding(.trailing, 51)
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .commandOutput:
+            CommandReportBubble(report: message.report ?? Self.printed(message.text), title: "",
+                                meta: "\(name) · \(Self.time(message.date))")
         case .media:
             // RR-588: an image, GIF or video the agent sent, its caption under it.
             // RR-617: a snippet to copy, its title above it.
@@ -318,28 +329,39 @@ struct AgentChatFeed: View {
                 // RR-642: what a command printed, drawn as its parts.
                 CommandReportBubble(report: report, title: message.text, meta: "\(name) · \(Self.time(message.date))")
             } else if let media = message.media, media.kind == .snippet {
-                SnippetBubble(media: media, title: message.text, meta: "\(name) · \(Self.time(message.date))")
+                SnippetBubble(media: media, title: message.text, meta: "\(name) · \(Self.time(message.date))",
+                              copy: message.snippet)
             } else if let media = message.media {
                 MediaBubble(media: media, caption: message.text, meta: "\(name) · \(Self.time(message.date))")
             }
-        case .status:
-            if let tools = message.tools {
-                WorkToolRow(steps: tools)
-            } else {
-                statusRow(message)
-            }
+        case .tools:
+            WorkToolRow(steps: message.tools ?? [])
+        case .progress, .ticket, .worker, .notice, .allowed, .denied, .answered, .compaction, .other:
+            statusRow(message)
         }
     }
 
-    /// A compaction mirrored from the Mac's chat, or a ticket the agent made.
+    /// A quiet row, with the Mac's icon for its kind; one of a kind this
+    /// build does not know is its text alone.
     private func statusRow(_ message: ChatMessage) -> some View {
         HStack(spacing: 10) {
-            LucideImage(message.macRowId != nil ? .refreshCw : .ticket, size: 18)
+            if let icon = message.kind.statusIcon.flatMap(LucideIcon.init(rawValue:)) {
+                LucideImage(icon, size: 18)
+            }
             Text(message.text).relayTextStyle(.caption)
         }
         .foregroundStyle(RelayColor.neutral7)
         .padding(.leading, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Output the Mac did not recognise, as the terminal printed it. The
+    /// Mac's row holds it as a fenced block.
+    static func printed(_ text: String) -> CommandReport {
+        var lines = text.components(separatedBy: "\n")
+        if lines.first == "```" { lines.removeFirst() }
+        if lines.last == "```" { lines.removeLast() }
+        return CommandReport(parts: [.picture(lines.joined(separator: "\n"))])
     }
 
     private func meta(_ text: String) -> some View {
@@ -371,6 +393,30 @@ struct AgentChatFeed: View {
     /// No bounce: a message settles into place on the ease-out, rather than
     /// overshooting and springing back (user, 2026-11-28).
     static let feedChange = Animation.spring(duration: 0.7, bounce: 0)
+}
+
+/// RR-668: a reply as the Mac's chat draws it, its Markdown parsed once per text.
+struct ReplyMarkdown: View, Equatable {
+    let text: String
+
+    private final class Parsed {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+
+    private static let cache = NSCache<NSString, Parsed>()
+
+    static func blocks(_ text: String) -> [MarkdownBlock] {
+        if let parsed = cache.object(forKey: text as NSString) { return parsed.blocks }
+        let blocks = MarkdownBlocks.parse(text, keepsLineBreaks: true)
+        cache.setObject(Parsed(blocks), forKey: text as NSString)
+        return blocks
+    }
+
+    var body: some View {
+        MarkdownView(blocks: Self.blocks(text), fixedWidthCode: true)
+            .textSelection(.enabled)
+    }
 }
 
 /// A chat surface's glass (radius 16): Liquid Glass tinted with the Figma

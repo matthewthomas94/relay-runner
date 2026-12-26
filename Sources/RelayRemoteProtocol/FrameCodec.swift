@@ -137,6 +137,8 @@ public enum FrameCodec {
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
         case .agentWork(let f):
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+        case .chatRow(let f):
+            guard f.isValid else { throw FrameError.invalidField("chat_row") }
         default: break
         }
     }

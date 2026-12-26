@@ -1,4 +1,5 @@
 import AppKit
+import RelayRemoteProtocol
 import SwiftUI
 
 enum AgentChatLayout {
@@ -1046,17 +1047,9 @@ struct AgentChatRow: View, Equatable {
         .padding(.horizontal, 4)
     }
 
+    /// The phone draws the same icon (`ChatRowKind.statusIcon`).
     static func icon(_ kind: AgentChatMessage.StatusKind?) -> LucideIcon {
-        switch kind {
-        case .ticket: return .ticket
-        case .worker: return .gitBranch
-        case .notice: return .info
-        case .allowed: return .circleCheck
-        case .denied: return .circleX
-        case .answered: return .messageCircle
-        case .compaction: return .layers
-        case .progress, nil: return .sparkles
-        }
+        ChatRowKind(kind ?? .progress).statusIcon.flatMap(LucideIcon.init(rawValue:)) ?? .sparkles
     }
 
     static func time(_ date: Date) -> String {

@@ -682,8 +682,10 @@ final class AgentChatModel {
                     awaiting[agent] = nil
                     openTurns.remove(agent)
                     // Sent from the phone: the phone gets it as a snippet,
-                    // which comes back here as the command's row.
-                    if let sendToPhone, let asked = messages(agent).last, asked.role == .user,
+                    // which comes back here as the command's row. The menu it
+                    // was picked from may have left its own row since.
+                    if let sendToPhone, let asked = messages(agent).last(where: { $0.status != .notice }),
+                       asked.role == .user,
                        asked.source == .phone, asked.text.hasPrefix("/") {
                         sendToPhone(agent, asked.text, text)
                         continue

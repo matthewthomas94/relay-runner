@@ -30,6 +30,9 @@ struct SnippetBubble: View {
     let media: ChatMedia
     let title: String
     let meta: String
+    /// RR-668: the text the Mac's chat has, for a snippet this phone has not
+    /// received or no longer keeps.
+    var copy: String?
     @Environment(\.mediaSource) private var source
     @Environment(\.snippetsStartExpanded) private var startExpanded
     @State private var expanded = false
@@ -46,7 +49,7 @@ struct SnippetBubble: View {
 
     var body: some View {
         let item = source.item(media.id)
-        let text = source.text(media.id)
+        let text = source.text(media.id) ?? copy
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 10) {
                 header(text: text)
