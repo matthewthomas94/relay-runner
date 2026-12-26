@@ -4,7 +4,7 @@ import SwiftUI
 
 /// RR-665: where the user calibrates: a drawn person that follows their head,
 /// the sentence to mouth and how many are done. Settings shows it in its
-/// middle panel, and onboarding (RR-666) can show it as it is.
+/// middle panel, and onboarding (RR-666) in its window.
 struct LipCalibrationScreen: View {
     let recorder: LipCalibrationRecorder
     /// Around the two text buttons at the bottom.

@@ -1,6 +1,6 @@
 # Lip calibration
 
-**Status:** The engine (RR-664), and its screen and row in Settings (RR-665). Onboarding does not offer it yet; that is RR-666. To try the engine from Terminal, see [Trying lip calibration on your own lips](../lip-calibration-test.md).
+**Status:** The engine (RR-664), its screen and row in Settings (RR-665), and its step in onboarding (RR-666). To try the engine from Terminal, see [Trying lip calibration on your own lips](../lip-calibration-test.md).
 
 The lip-reading model has never seen the user's face, and it learned from people speaking aloud. Calibration records sentences the user is asked to mouth, trains a small personal adapter on them on this Mac, and uses the adapter only when it reads sentences it was not trained on better than the standard model does. How long training takes, how much memory it needs and how its gradients were checked is in [`spikes/lipread-runtime/CALIBRATION.md`](../../spikes/lipread-runtime/CALIBRATION.md).
 
@@ -132,7 +132,7 @@ In `~/Library/Application Support/relay-runner/lip-calibration`, a folder only t
 
 ## In the app
 
-Settings > Transcription > TrueWhisper has the row **Lip calibration**, which opens the calibration screen in place of the page. `LipCalibration` runs the commands above, `LipCalibrationRecorder` records, and `LipCalibrationScreen` is the view, made to be shown in onboarding too. How they look is in [`docs/design/lip-calibration`](../design/lip-calibration/README.md).
+Settings > Transcription > TrueWhisper has the row **Lip calibration**, which opens the calibration screen in place of the page. [Onboarding](#in-onboarding) offers it too. `LipCalibration` runs the commands above, `LipCalibrationRecorder` records, and `LipCalibrationScreen` is the view, in Settings and in onboarding. How they look is in [`docs/design/lip-calibration`](../design/lip-calibration/README.md).
 
 - **How many sentences** there are comes from `relay-lipread sentences`, and nowhere else.
 - **A round** is every sentence once. The sentence shown is the first that was recorded least often, so stopping, a relaunch and **Calibrate again** need nothing stored besides the takes. **Redo last sentence** reaches back to when the screen was opened, as `discard` does.
@@ -141,8 +141,17 @@ Settings > Transcription > TrueWhisper has the row **Lip calibration**, which op
 - **Lip reading comes first.** The app never stops `serve` to train. On `model_in_use`, `already_training` and `stopped` it asks again every 30 seconds, and Settings says that it waits.
 - **Removing the model** ends a training and keeps the recordings, the scores and the adapter. The training starts over when the model is back.
 - **Deleting** ends a training, then runs `delete-calibration`. If the personal reader was in use, `serve` is stopped, so that the next recording loads the standard one.
+- **The notch** says "Your personal lip reader is on" once, when a training has put one in use. During onboarding that waits until onboarding is finished. Any other result shows only in Settings.
 
 The drawn person is `AgentPersonBody` in `Sources/RelayAgentOrb`: the agent orb's renderer with other lobes. It follows [the head](#the-head) mirrored, eased and within limits, and dims in the middle when there has been no face for 0.3 s. With Reduce Motion it does not breathe or drift.
+
+### In onboarding
+
+The step comes straight after the camera step, for someone who chose **Use TrueWhisper** and allowed the camera. **Not now**, a camera that is not allowed, **Skip** on the camera step and an app without `relay-lipread` leave it out.
+
+- **Calibrate** shows the calibration screen. **Skip**, **Finish later** at any sentence and **Continue** after the last one all lead to the coding agent choice at once. Nothing after it waits for the lip-reading model, which downloads in the setup step, or for the training.
+- **The step is saved** as `lipCalibration`, so a relaunch returns to it. It then says how many sentences are recorded and offers to **Carry on**, or that all are recorded and offers **Continue**. If the camera is no longer allowed, onboarding goes on.
+- **Running onboarding again** shows the calibration there is with its result, and offers **Calibrate again**. A Mac that finished onboarding on an earlier version is not sent back to the step.
 
 ## Test mode
 

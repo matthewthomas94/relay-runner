@@ -66,6 +66,8 @@ final class LipCalibration {
         var isModelInstalled: () -> Bool
         /// Stops the live service, which holds the personal reader it loaded.
         var stopService: () -> Void
+        /// A training has put a personal reader in use.
+        var turnedOn: () -> Void = {}
         /// How long to wait before asking for the model again while lips are read.
         var retryDelay: TimeInterval = 30
         var defaults: UserDefaults = .standard
@@ -303,6 +305,7 @@ final class LipCalibration {
         case ("result", _):
             outcome = Self.outcome(in: event)
             hasNewTakes = false
+            if outcome?.isOn == true { environment.turnedOn() }
         case ("stopped", _), ("error", "model_in_use"), ("error", "already_training"):
             // Lip reading comes first. It lets go of the model some minutes
             // after its last use, and nothing tells when.

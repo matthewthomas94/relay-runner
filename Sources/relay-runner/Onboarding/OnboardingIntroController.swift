@@ -85,6 +85,14 @@ protocol OnboardingIntroPresenting: AnyObject {
     func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
                                   useAction: @escaping () -> Void,
                                   notNowAction: @escaping () -> Void)
+    /// RR-666: offers to calibrate lip reading, or says where it stands.
+    func presentLipCalibrationPrompt(_ calibration: LipCalibration,
+                                     calibrateAction: @escaping () -> Void,
+                                     moveOnAction: @escaping () -> Void)
+    func presentLipCalibrationScreen(_ recorder: LipCalibrationRecorder,
+                                     finishLaterAction: @escaping () -> Void)
+    /// The last sentence is recorded.
+    func presentLipCalibrationDone(continueAction: @escaping () -> Void)
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void)
     /// RR-565: a failed runtime step also offers Finish later.
@@ -128,6 +136,15 @@ extension OnboardingIntroPresenting {
     func presentTrueWhisperPrompt(selected: OnboardingResumeState.TrueWhisperAnswer?,
                                   useAction: @escaping () -> Void,
                                   notNowAction: @escaping () -> Void) {}
+
+    /// Only presenters given an `OnboardingTrueWhisper` with a calibration are
+    /// asked to show it.
+    func presentLipCalibrationPrompt(_ calibration: LipCalibration,
+                                     calibrateAction: @escaping () -> Void,
+                                     moveOnAction: @escaping () -> Void) {}
+    func presentLipCalibrationScreen(_ recorder: LipCalibrationRecorder,
+                                     finishLaterAction: @escaping () -> Void) {}
+    func presentLipCalibrationDone(continueAction: @escaping () -> Void) {}
 
     /// Presenters without a Finish later button ignore it.
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
@@ -201,6 +218,7 @@ enum OnboardingPromptTransitionPolicy: Equatable {
 enum OnboardingPromptPhase: CaseIterable, Equatable {
     case permission
     case trueWhisper
+    case lipCalibration
     case agentChoice
     case runtime
     case agentLogin
@@ -216,6 +234,8 @@ enum OnboardingIntroPromptCopy {
     static let agentChoice = "Which coding agent should Relay Runner start with? /"
     static let workspace = "Choose your workspace /"
     static let trueWhisper = "TrueWhisper /"
+    static let lipCalibration = "Calibrate lip reading /"
+    static let lipCalibrationDone = "That's all of them /"
 
     static func runtime(_ presentation: OnboardingRuntimePromptPresentation) -> String {
         switch presentation.status {
@@ -875,6 +895,44 @@ final class OnboardingIntroController: OnboardingIntroPresenting {
         reveal(surface.container)
     }
 
+    func presentLipCalibrationPrompt(_ calibration: LipCalibration,
+                                     calibrateAction: @escaping () -> Void,
+                                     moveOnAction: @escaping () -> Void) {
+        timelineTimer?.invalidate()
+        timelineTimer = nil
+        removeSkipMonitors()
+
+        let surface = ensureSurface()
+        surface.rootView.showLipCalibrationPrompt(
+            calibration,
+            transitionFrom: lastPromptText,
+            calibrateAction: calibrateAction,
+            moveOnAction: moveOnAction
+        )
+        lastPromptText = OnboardingIntroPromptCopy.lipCalibration
+
+        guard surface.didCreate else { return }
+        reveal(surface.container)
+    }
+
+    func presentLipCalibrationScreen(_ recorder: LipCalibrationRecorder,
+                                     finishLaterAction: @escaping () -> Void) {
+        let surface = ensureSurface()
+        surface.rootView.showLipCalibrationScreen(recorder, finishLaterAction: finishLaterAction)
+
+        guard surface.didCreate else { return }
+        reveal(surface.container)
+    }
+
+    func presentLipCalibrationDone(continueAction: @escaping () -> Void) {
+        let surface = ensureSurface()
+        surface.rootView.showLipCalibrationDone(transitionFrom: lastPromptText, continueAction: continueAction)
+        lastPromptText = OnboardingIntroPromptCopy.lipCalibrationDone
+
+        guard surface.didCreate else { return }
+        reveal(surface.container)
+    }
+
     func presentRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                               retryAction: @escaping () -> Void) {
         presentRuntimePrompt(presentation, retryAction: retryAction, finishLaterAction: nil)
@@ -1337,6 +1395,56 @@ final class OnboardingIntroRootView: NSView {
         )
     }
 
+    func showLipCalibrationPrompt(_ calibration: LipCalibration,
+                                  transitionFrom: String,
+                                  calibrateAction: @escaping () -> Void,
+                                  moveOnAction: @escaping () -> Void) {
+        runtimeModel = nil
+        setSkipAction(nil)
+        showPrompt(
+            phase: .lipCalibration,
+            title: OnboardingIntroPromptCopy.lipCalibration,
+            transitionFrom: transitionFrom,
+            content: AnyView(
+                OnboardingIntroLipCalibrationPromptView(
+                    calibration: calibration,
+                    calibrateAction: calibrateAction,
+                    moveOnAction: moveOnAction
+                )
+            )
+        )
+    }
+
+    func showLipCalibrationScreen(_ recorder: LipCalibrationRecorder, finishLaterAction: @escaping () -> Void) {
+        runtimeModel = nil
+        setSkipAction(nil)
+        showHostedSurface(
+            AnyView(LipCalibrationScreen(
+                recorder: recorder,
+                footerPadding: EdgeInsets(top: 8, leading: 46, bottom: 36, trailing: 46),
+                onFinishLater: finishLaterAction
+            )),
+            policy: OnboardingPromptPhase.lipCalibration.transitionPolicy
+        )
+    }
+
+    func showLipCalibrationDone(transitionFrom: String, continueAction: @escaping () -> Void) {
+        runtimeModel = nil
+        setSkipAction(nil)
+        showPrompt(
+            phase: .lipCalibration,
+            title: OnboardingIntroPromptCopy.lipCalibrationDone,
+            transitionFrom: transitionFrom,
+            content: AnyView(
+                OnboardingIntroLipCalibrationControlsView(
+                    step: .done,
+                    primaryAction: continueAction,
+                    skipAction: nil
+                )
+            )
+        )
+    }
+
     func showRuntimePrompt(_ presentation: OnboardingRuntimePromptPresentation,
                            transitionFrom: String,
                            retryAction: @escaping () -> Void,
@@ -1432,20 +1540,24 @@ final class OnboardingIntroRootView: NSView {
                       skipAction: (() -> Void)? = nil) {
         runtimeModel = nil
         setSkipAction(skipAction)
-        let view = OnboardingIntroHostedSurfaceView(
-            frame: bounds,
-            rootView: AnyView(
+        showHostedSurface(
+            AnyView(
                 OnboardingTutorialView(
                     presentation: presentation,
                     retryAction: retryAction,
                     recordingActions: recordingActions
                 )
-            )
+            ),
+            policy: OnboardingPromptPhase.tutorial.transitionPolicy
         )
+    }
+
+    private func showHostedSurface(_ content: AnyView, policy: OnboardingPromptTransitionPolicy) {
+        let view = OnboardingIntroHostedSurfaceView(frame: bounds, rootView: content)
         view.autoresizingMask = [.width, .height]
         view.layoutFrame = surfaceFrame
         cinematicView = nil
-        replaceContent(with: view, policy: OnboardingPromptPhase.tutorial.transitionPolicy)
+        replaceContent(with: view, policy: policy)
     }
 
     func stopAnimations() {
@@ -1491,7 +1603,7 @@ final class OnboardingIntroRootView: NSView {
     }
 
     private func showPrompt(
-        phase _: OnboardingPromptPhase,
+        phase: OnboardingPromptPhase,
         title: String,
         transitionFrom: String,
         content: AnyView,
@@ -1503,16 +1615,19 @@ final class OnboardingIntroRootView: NSView {
             return
         }
 
+        // After a screen with a title of its own, such as the calibration, the
+        // whole page changes and brings the new title with it.
+        let replacesPage = currentContentView is OnboardingIntroHostedSurfaceView
         let view = OnboardingIntroPromptSurfaceView(
             frame: bounds,
             title: title,
-            transitionFrom: transitionFrom,
+            transitionFrom: replacesPage ? title : transitionFrom,
             content: content,
             completion: completion
         )
         view.autoresizingMask = [.width, .height]
         view.layoutFrame = surfaceFrame
-        replaceContent(with: view, policy: .immediate)
+        replaceContent(with: view, policy: replacesPage ? phase.transitionPolicy : .immediate)
     }
 
     func replaceContent(with view: NSView, policy: OnboardingPromptTransitionPolicy) {
@@ -2070,6 +2185,108 @@ struct OnboardingIntroTrueWhisperPromptView: View {
             prominence: selected == nil || selected == answer ? .primary : .secondary,
             action: action
         )
+    }
+}
+
+/// RR-666: what the lip calibration step says and offers below its title.
+struct OnboardingLipCalibrationStep: Equatable {
+    var detail: String
+    var button: String
+    /// The button records sentences, and Skip stands below it.
+    var records = true
+
+    static let done = OnboardingLipCalibrationStep(
+        detail: "Your lip reader trains in the background and only switches on if it reads you better.\n"
+            + "The result will be in Settings.",
+        button: "Continue", records: false)
+}
+
+extension OnboardingLipCalibrationStep {
+    /// Running onboarding again, or coming back to the step, finds the
+    /// calibration there is.
+    init(state: LipCalibration.State, total: Int, isModelInstalled: Bool) {
+        switch state {
+        case .unknown, .unavailable, .notCalibrated:
+            let sentences = total > 0 ? "\(total) short sentences" : "short sentences"
+            self.init(
+                detail: "Mouth \(sentences), about five minutes, to make lip reading more accurate for you.\n"
+                    + "You can also do this later in Settings.",
+                button: "Calibrate")
+        case .partlyRecorded(let recorded):
+            self.init(
+                detail: "\(recorded) of \(total) sentences recorded.\nYou can also carry on later in Settings.",
+                button: "Carry on")
+        case .waitingForModel, .waitingForLipReading, .training:
+            self = .done
+            detail = "All \(total) sentences are recorded. Your lip reader trains in the background.\n"
+                + "The result will be in Settings."
+        case .trainingFailed:
+            self.init(
+                detail: "The training failed. Your sentences are kept.\nYou can try it again in Settings.",
+                button: "Continue", records: false)
+        case .calibrated(let outcome):
+            self.init(
+                detail: LipCalibrationRowPresentation.result(outcome, isModelInstalled: isModelInstalled)
+                    + "\nYou can also do this later in Settings.",
+                button: "Calibrate again")
+        }
+    }
+}
+
+struct OnboardingIntroLipCalibrationPromptView: View {
+    let calibration: LipCalibration
+    let calibrateAction: () -> Void
+    let moveOnAction: () -> Void
+
+    var body: some View {
+        let step = OnboardingLipCalibrationStep(
+            state: calibration.state,
+            total: calibration.sentences.count,
+            isModelInstalled: calibration.environment.isModelInstalled()
+        )
+        OnboardingIntroLipCalibrationControlsView(
+            step: step,
+            primaryAction: step.records ? calibrateAction : moveOnAction,
+            skipAction: step.records ? moveOnAction : nil
+        )
+    }
+}
+
+struct OnboardingIntroLipCalibrationControlsView: View {
+    /// Wide enough for the design's longest line.
+    static let detailMaxWidth: CGFloat = 700
+    let step: OnboardingLipCalibrationStep
+    let primaryAction: () -> Void
+    let skipAction: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        OnboardingIntroPromptContentLayout {
+            VStack(spacing: 24) {
+                RelaySwap(step.detail, style: .text, alignment: .center) { detail in
+                    Text(detail)
+                        .font(AppTypography.font(.body))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: Self.detailMaxWidth)
+                }
+                VStack(spacing: 16) {
+                    OnboardingIntroWhiteActionButton(title: step.button, action: primaryAction)
+                        .keyboardShortcut(.defaultAction)
+                    if let skipAction {
+                        Button("Skip", action: skipAction)
+                            .buttonStyle(.graphicalPress)
+                            .font(AppTypography.font(.body))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .accessibilityLabel("Skip lip calibration")
+                            .transition(.relayElement)
+                    }
+                }
+            }
+            .animation(RelayMotion.change(reduceMotion: reduceMotion), value: step)
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -2809,7 +3026,11 @@ private final class OnboardingIntroTextView: NSView {
         context?.translateBy(x: drawRect.midX, y: drawRect.midY)
         context?.scaleBy(x: textScale, y: textScale)
         context?.translateBy(x: -drawRect.midX, y: -drawRect.midY)
-        attributedText.draw(in: drawRect)
+        // In a low window the rect is lower than a line, which would cut off
+        // the descenders.
+        var lineRect = drawRect
+        lineRect.size.height = max(drawRect.height, OnboardingIntroTextLayout.lineHeight)
+        attributedText.draw(in: lineRect)
         NSGraphicsContext.restoreGraphicsState()
     }
 }

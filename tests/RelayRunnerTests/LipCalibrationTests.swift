@@ -65,6 +65,7 @@ final class LipCalibrationTests: XCTestCase {
     private var suite: String!
     private var isModelInstalled = true
     private var serviceStops = 0
+    private var turnedOn = 0
     private var finishes = 0
     private var camera: Camera!
     private var folder: URL { root.appendingPathComponent("calibration") }
@@ -83,6 +84,7 @@ final class LipCalibrationTests: XCTestCase {
         defaults = UserDefaults(suiteName: suite)
         isModelInstalled = true
         serviceStops = 0
+        turnedOn = 0
         finishes = 0
         camera = Camera()
     }
@@ -103,7 +105,8 @@ final class LipCalibrationTests: XCTestCase {
     private func launch(_ more: [String: String] = [:], retryDelay: TimeInterval = 0.2) async -> LipCalibration {
         let calibration = LipCalibration(environment: .init(
             binary: binary, variables: variables(more), isModelInstalled: { [unowned self] in isModelInstalled },
-            stopService: { [unowned self] in serviceStops += 1 }, retryDelay: retryDelay, defaults: defaults))
+            stopService: { [unowned self] in serviceStops += 1 },
+            turnedOn: { [unowned self] in turnedOn += 1 }, retryDelay: retryDelay, defaults: defaults))
         await withCheckedContinuation { done in calibration.refresh { done.resume() } }
         return calibration
     }
@@ -169,6 +172,7 @@ final class LipCalibrationTests: XCTestCase {
         XCTAssertEqual([outcome.standardErrors, outcome.personalErrors], [6, 2])
         let again = await launch()
         XCTAssertEqual(again.state, calibration.state)
+        XCTAssertEqual(turnedOn, 1, "said once, not at every launch")
         XCTAssertFalse(defaults.bool(forKey: LipCalibration.newTakesKey))
     }
 
@@ -333,6 +337,7 @@ final class LipCalibrationTests: XCTestCase {
         try await waitUntil("the result") { if case .calibrated = calibration.state { true } else { false } }
         XCTAssertEqual(calibration.outcome?.helped, false)
         XCTAssertEqual(calibration.outcome?.isOn, false)
+        XCTAssertEqual(turnedOn, 0)
 
         let recorder = recorder(calibration)
         try await begin(recorder)
@@ -348,6 +353,7 @@ final class LipCalibrationTests: XCTestCase {
         let relaunched = await launch()
         try await waitUntil("the new result") { relaunched.outcome?.helped == true }
         XCTAssertEqual(relaunched.outcome?.isOn, true)
+        XCTAssertEqual(turnedOn, 1)
     }
 
     func testAFailedTrainingIsTriedAgainOnRequest() async throws {
