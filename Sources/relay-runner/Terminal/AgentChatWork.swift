@@ -253,6 +253,13 @@ struct AgentChatProviderLog {
         }
         // A subagent's own steps are its, not the agent's.
         guard json["isSidechain"] as? Bool != true, let message = json["message"] as? [String: Any] else { return [] }
+        // Claude Code files the output of a command that changed something,
+        // such as `/model`, as a user message instead (user, 2026-12-26:
+        // the phone never said the model had changed).
+        if json["type"] as? String == "user",
+           let output = (message["content"] as? String).flatMap(AgentChatCommandOutput.userCommand) {
+            return [.commandOutput(output, date: date)]
+        }
         var events: [AgentChatWorkEvent] = []
         switch json["type"] as? String {
         case "assistant":
