@@ -1,6 +1,6 @@
 # Lip calibration
 
-**Status:** The engine (RR-664). The app has no screen for it yet; that is RR-665 (calibration screen and Settings) and RR-666 (onboarding). To try it from Terminal, see [Trying lip calibration on your own lips](../lip-calibration-test.md).
+**Status:** The engine (RR-664), and its screen and row in Settings (RR-665). Onboarding does not offer it yet; that is RR-666. To try the engine from Terminal, see [Trying lip calibration on your own lips](../lip-calibration-test.md).
 
 The lip-reading model has never seen the user's face, and it learned from people speaking aloud. Calibration records sentences the user is asked to mouth, trains a small personal adapter on them on this Mac, and uses the adapter only when it reads sentences it was not trained on better than the standard model does. How long training takes, how much memory it needs and how its gradients were checked is in [`spikes/lipread-runtime/CALIBRATION.md`](../../spikes/lipread-runtime/CALIBRATION.md).
 
@@ -100,7 +100,7 @@ It says how it goes on standard output, one JSON object per line. Notes of MLX o
 - **The training settings** are fixed. They were chosen on recordings of another speaker than the one the result was measured on, and nothing in training looks at the test sentences.
 - **Stopping**: send `SIGTERM`. It ends within a moment, whatever the model is doing, and leaves the adapter and scores from before in place. The outcome is stored in one step at the very end.
 - **Priority**: it runs at nice 10. The app must run it as a process of its own.
-- **Not while lips are read**: training and `serve` never hold the model at the same time. `train` answers `model_in_use` while `serve` runs, which the app keeps up for five minutes after the last recording, so stop it first. If `serve` starts while training runs, training stops within a sentence and `serve` loads its model after that. They agree through `flock` on the model's files.
+- **Not while lips are read**: training and `serve` never hold the model at the same time. `train` answers `model_in_use` while `serve` runs, which the app keeps up for five minutes after the last recording, so stop it first or, as the app does, ask again later. If `serve` starts while training runs, training stops within a sentence and `serve` loads its model after that. They agree through `flock` on the model's files.
 
 ## Which reader is in use
 
@@ -129,6 +129,20 @@ In `~/Library/Application Support/relay-runner/lip-calibration`, a folder only t
 - The crops stay until they are deleted, so that a later round trains on everything recorded so far.
 - No command puts the text of a sentence on stderr. Only `sentences`, `calibration` and the `ready` of `record` give it to the caller.
 - A file gets its name only when it is whole. `delete-calibration` also removes what a killed process left half written, and the folder. It refuses while a training runs.
+
+## In the app
+
+Settings > Transcription > TrueWhisper has the row **Lip calibration**, which opens the calibration screen in place of the page. `LipCalibration` runs the commands above, `LipCalibrationRecorder` records, and `LipCalibrationScreen` is the view, made to be shown in onboarding too. How they look is in [`docs/design/lip-calibration`](../design/lip-calibration/README.md).
+
+- **How many sentences** there are comes from `relay-lipread sentences`, and nowhere else.
+- **A round** is every sentence once. The sentence shown is the first that was recorded least often, so stopping, a relaunch and **Calibrate again** need nothing stored besides the takes. **Redo last sentence** reaches back to when the screen was opened, as `discard` does.
+- **The camera** and `record` run from when the screen comes into view until it leaves it. Nothing is recorded before **Start**.
+- **Training starts by itself** when a round is complete and the model is installed: after the last sentence, after the model's download, and at the next launch. Without a calibration folder nothing runs at launch.
+- **Lip reading comes first.** The app never stops `serve` to train. On `model_in_use`, `already_training` and `stopped` it asks again every 30 seconds, and Settings says that it waits.
+- **Removing the model** ends a training and keeps the recordings, the scores and the adapter. The training starts over when the model is back.
+- **Deleting** ends a training, then runs `delete-calibration`. If the personal reader was in use, `serve` is stopped, so that the next recording loads the standard one.
+
+The drawn person is `AgentPersonBody` in `Sources/RelayAgentOrb`: the agent orb's renderer with other lobes. It follows [the head](#the-head) mirrored, eased and within limits, and dims in the middle when there has been no face for 0.3 s. With Reduce Motion it does not breathe or drift.
 
 ## Test mode
 

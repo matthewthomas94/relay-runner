@@ -188,6 +188,8 @@ private struct SettingsContent: View {
     /// leave it alone, so the page changes in place, at once.
     @State private var pageTransitionID = 0
     @State private var scrollTarget: SettingsCategory = .initial
+    /// RR-665: non-nil while the calibration takes the place of the page.
+    @State private var lipCalibrationRecorder: LipCalibrationRecorder?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -258,6 +260,7 @@ private struct SettingsContent: View {
         .onChange(of: appState.requestedSettingsCategory) { _, _ in selectRequestedCategory() }
         .onChange(of: selectedCategory) { _, newValue in
             scrollTarget = newValue
+            closeLipCalibration()
         }
     }
 
@@ -297,6 +300,31 @@ private struct SettingsContent: View {
     }
 
     private var settingsDetail: some View {
+        ZStack {
+            if let lipCalibrationRecorder {
+                LipCalibrationSettingsPage(recorder: lipCalibrationRecorder, onClose: closeLipCalibration)
+                    .transition(.relayReplacing(.surface))
+            } else {
+                settingsPage
+                    .transition(.relayReplacing(.surface))
+            }
+        }
+        .animation(RelayMotion.change(reduceMotion: reduceMotion), value: lipCalibrationRecorder == nil)
+    }
+
+    private func openLipCalibration() {
+        lipCalibrationRecorder = LipCalibrationRecorder(
+            calibration: appState.lipCalibration, onFinish: closeLipCalibration)
+    }
+
+    /// What is recorded stays. A finished round trains in the background.
+    private func closeLipCalibration() {
+        lipCalibrationRecorder?.stop()
+        lipCalibrationRecorder = nil
+        appState.lipCalibration.trainIfNeeded()
+    }
+
+    private var settingsPage: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 // Each category is its own page: the outgoing page sinks away
@@ -340,7 +368,9 @@ private struct SettingsContent: View {
                 migrationState: appState.phononMigration?.state,
                 onRetryMigration: { appState.phononMigration?.retry() },
                 cameraPermission: appState.permissions,
-                voiceInput: appState.voiceInput
+                voiceInput: appState.voiceInput,
+                lipCalibration: appState.lipCalibration,
+                onCalibrate: openLipCalibration
             )
         case .textToSpeech:
             TTSSettingsTab(config: autoSave.binding(\.tts))

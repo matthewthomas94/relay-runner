@@ -1,6 +1,6 @@
 # Trying lip calibration on your own lips
 
-This is a test you run yourself, in Terminal, before the app has a screen for calibration (RR-664). It answers two questions: does an adapter trained on your mouthing read you better than the standard model, and how many sentences does it take?
+This is a test you run yourself, in Terminal (RR-664). To calibrate for daily use, choose Calibrate in Settings > Transcription > TrueWhisper instead. It answers two questions: does an adapter trained on your mouthing read you better than the standard model, and how many sentences does it take?
 
 You need the lip-reading model (choose Lip reading or Both once in Settings > Transcription > TrueWhisper), Xcode and the Rust toolchain (see [TESTING.md](../TESTING.md#rust-workspace)). Everything stays on this Mac.
 
@@ -61,4 +61,4 @@ scripts/lipread/calibrate status    # what is recorded, and which reader is in u
 scripts/lipread/calibrate delete    # delete the recordings, the scores and the adapter
 ```
 
-The recordings are small grey pictures of your face and lips with the sentence, in `~/Library/Application Support/relay-runner/lip-calibration`, readable by you only. Keep them if you want the app's own calibration to use them later. Details are in [the specification](specs/lipread-calibration.md).
+The recordings are small grey pictures of your face and lips with the sentence, in `~/Library/Application Support/relay-runner/lip-calibration`, readable by you only. The app's own calibration uses the same folder, so keep them if you want it to go on from them. Details are in [the specification](specs/lipread-calibration.md).

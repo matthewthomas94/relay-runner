@@ -99,21 +99,28 @@ final class TrueWhisperSettingsModel {
         case .voice:
             return "Relay Runner listens through the microphone. The camera stays off."
         case .both:
-            let base = "Speak, or mouth the words without making a sound. Relay Runner turns the microphone and the camera on while you talk to an agent and uses whichever got each phrase. When someone else talks and your lips are still, it leaves that out. The video stays on this Mac and is not stored."
+            let base = "Speak, or mouth the words without making a sound. Relay Runner turns the microphone and the camera on while you talk to an agent and uses whichever got each phrase. When someone else talks and your lips are still, it leaves that out. The video stays on this Mac and is not stored. Only lip calibration keeps small grey pictures of your mouth and face, until you delete them."
             return VoiceInputSwitch.bothMemoryNote(memory: memory).map { "\(base) \($0)" } ?? base
         case .trueWhisper:
-            return "While you talk to an agent, Relay Runner turns the camera on and reads your lips. Mouth the words without making a sound. The microphone stays off. The video stays on this Mac and is not stored."
+            return "While you talk to an agent, Relay Runner turns the camera on and reads your lips. Mouth the words without making a sound. The microphone stays off. The video stays on this Mac and is not stored. Only lip calibration keeps small grey pictures of your mouth and face, until you delete them."
         }
     }
 }
 
 struct TrueWhisperSettingsSection: View {
     @Binding var config: SttConfig
+    let calibration: LipCalibration
+    let onCalibrate: () -> Void
     @State private var model: TrueWhisperSettingsModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, voiceInput: VoiceInputSwitch) {
+    init(
+        config: Binding<SttConfig>, permission: TrueWhisperCameraPermission, voiceInput: VoiceInputSwitch,
+        calibration: LipCalibration, onCalibrate: @escaping () -> Void
+    ) {
         _config = config
+        self.calibration = calibration
+        self.onCalibrate = onCalibrate
         _model = State(initialValue: TrueWhisperSettingsModel(permission: permission, voiceInput: voiceInput))
     }
 
@@ -165,6 +172,11 @@ struct TrueWhisperSettingsSection: View {
             ) {
                 RelaySwap(model.sentenceModelState, alignment: .trailing) { sentenceModelControl($0) }
             }
+
+            SettingsDivider()
+
+            LipCalibrationSettingsRow(
+                calibration: calibration, model: model.sentences, permission: model.permission, onCalibrate: onCalibrate)
         }
         .animation(motion, value: input)
         .animation(motion, value: model.showsPermissionNote(enabled: input != .voice))

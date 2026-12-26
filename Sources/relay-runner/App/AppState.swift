@@ -239,7 +239,7 @@ final class AppState {
 
     /// RR-659: the model that reads sentences from the lips: its download, its
     /// removal, and turning on the voice input that waits for it.
-    @ObservationIgnored lazy var lipReadingModel = LipReadingModelInstall(environment: .init(
+    @ObservationIgnored lazy var lipReadingModel: LipReadingModelInstall = LipReadingModelInstall(environment: .init(
         currentConfig: { [weak self] in self?.config.stt ?? SttConfig() },
         apply: { [weak self] stt in
             guard let self else { return }
@@ -249,7 +249,10 @@ final class AppState {
             self.saveConfig(next)
             if changes { self.announceVoiceInput(stt.voiceInput) }
         },
-        stopService: { [weak self] in self?.sttEngine?.stopLipReading() },
+        stopService: { [weak self] in
+            self?.sttEngine?.stopLipReading()
+            self?.lipCalibration.stopTraining()
+        },
         canTurnOn: { [weak self] in
             guard let self else { return false }
             return !self.onboardingKeepsMicrophone && self.permissions.camera == .granted
@@ -258,7 +261,17 @@ final class AppState {
             // Onboarding lists the failure in its setup step.
             guard let self, !self.onboardingKeepsMicrophone else { return }
             self.showNoticeAfterStartup(.trueWhisperDownloadFailed)
-        }
+        },
+        installed: { [weak self] in self?.lipCalibration.resume() }
+    ))
+
+    /// RR-665: the user's own sentences and the personal lip reader trained on
+    /// them. Unit tests have no service, so that they never touch the user's.
+    @ObservationIgnored lazy var lipCalibration: LipCalibration = LipCalibration(environment: .init(
+        binary: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+            ? LipReadingProcess.binaryURL() : nil,
+        isModelInstalled: { [weak self] in self?.lipReadingModel.isInstalled ?? false },
+        stopService: { [weak self] in self?.sttEngine?.stopLipReading() }
     ))
 
     /// RR-661: onboarding's tutorial teaches speaking, so until onboarding is
@@ -1439,6 +1452,7 @@ final class AppState {
                 self.statusText = launchPlan.statusText ?? self.statusText
             }
             self.resumeLipReadingModel()
+            self.lipCalibration.resume()
             self.refreshSetupReadiness()
             self.onboarding.showIfNeeded()
             if launchPlan.startsAwareness { self.startAgentOnLaunch() }

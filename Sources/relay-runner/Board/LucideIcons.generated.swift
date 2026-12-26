@@ -17,6 +17,7 @@ enum LucideIcon: String, CaseIterable {
     case badgeCheck = "badge-check"
     case check = "check"
     case chevronDown = "chevron-down"
+    case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
     case circle = "circle"
     case circleCheck = "circle-check"
@@ -132,6 +133,10 @@ enum LucideIcon: String, CaseIterable {
         case .chevronDown: // arrows/chevron-down
             return [
                 .path("M6 9L12 15L18 9"),
+            ]
+        case .chevronLeft: // arrows/chevron-left
+            return [
+                .path("M15 18L9 12L15 6"),
             ]
         case .chevronRight: // arrows/chevron-right
             return [
