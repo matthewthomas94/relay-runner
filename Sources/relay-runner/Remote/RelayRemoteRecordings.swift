@@ -114,8 +114,11 @@ final class RelayRemoteRecordings: @unchecked Sendable {
         guard offer.byteSize <= RelayRemoteProtocol.maxRecordingBytes else { return refuse(id, Self.tooLong) }
         guard Self.times(of: offer) != nil else { return refuse(id, Self.badTimes) }
         let folder = folder(id)
+        // The audio first: `makeNote` names the note and then removes the audio,
+        // off this queue, so a recording without audio already names its note.
+        let hasAudio = folder.hasAudio
         let entry = folder.read()
-        if let entry, entry.noteID != nil || folder.hasAudio {
+        if let entry, entry.noteID != nil || hasAudio {
             guard entry.offer.sha256 == offer.sha256 else { return refuse(id, Self.reused) }
             if let noteID = entry.noteID { return send(id, .saved, noteID: noteID) }
             if processing == id { return send(id, processingState) }
