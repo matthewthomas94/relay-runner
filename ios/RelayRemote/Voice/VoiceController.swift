@@ -51,6 +51,9 @@ final class VoiceController {
     /// Replay was pressed and its audio has not started, or a reply's audio
     /// has not arrived yet: the dock reads "Preparing message".
     private(set) var isPreparing = false
+    /// RR-673: Play or Replay was pressed while a note is recorded; the dock
+    /// says "Taking notes" for a moment.
+    private(set) var isPlayRefused = false
     private(set) var activity = Activity.idle
     private(set) var transcript = ""
     private(set) var isListening = false {
@@ -103,6 +106,7 @@ final class VoiceController {
         didSet { queueChanged() }
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
+    @ObservationIgnored private var refusalNotice: Task<Void, Never>?
     /// RR-568: an interruption (a call, Siri) began while Background playback
     /// held the session. Replies that arrive meanwhile wait, and play once it ends.
     @ObservationIgnored private var interruptionHold = false {
@@ -262,14 +266,18 @@ final class VoiceController {
         }
     }
 
-    /// The Play control in play-on-demand mode.
-    func play() {
+    /// The Play control. False when a note is being recorded.
+    @discardableResult
+    func play() -> Bool {
+        guard admitPlay() else { return false }
         queue.play()
         autoPlayPaused = false
+        return true
     }
 
     /// RR-540: plays one agent's waiting reply, skipping its older ones.
     func play(seq: Int, skipping: Set<Int>) {
+        guard admitPlay() else { return }
         queue.play(seq: seq, skipping: skipping)
         autoPlayPaused = false
     }
@@ -280,13 +288,41 @@ final class VoiceController {
         autoPlayPaused = true
     }
 
-    /// The replayed reply plays at once in either playback mode.
-    func replay(agent: String? = nil) {
+    // MARK: - Recordings (RR-673)
+
+    /// A note started or stopped being recorded, here or on the Mac.
+    func syncQuiet() {
+        queue.isQuiet = session.isTakingNotes
+        if !queue.isQuiet { isPlayRefused = false }
+    }
+
+    /// Whether Play and Replay may speak; a refusal is shown for a moment.
+    func admitPlay() -> Bool {
+        guard queue.isQuiet else { return true }
+        showPlayRefused()
+        return false
+    }
+
+    private func showPlayRefused() {
+        isPlayRefused = true
+        refusalNotice?.cancel()
+        refusalNotice = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.isPlayRefused = false
+        }
+    }
+
+    /// The replayed reply plays at once in either playback mode. False when a
+    /// note is being recorded.
+    @discardableResult
+    func replay(agent: String? = nil) -> Bool {
+        guard admitPlay() else { return false }
         queue.playNextReply()
         autoPlayPaused = false
         session.send(control: .replay, agent: agent)
         // With Remote mode off the Mac plays the replay itself.
-        guard remoteMode else { return }
+        guard remoteMode else { return true }
         replayPending = true
         // The Mac sends the replay at once; nothing within 10 s means it had none.
         replayTimeout?.cancel()
@@ -295,6 +331,7 @@ final class VoiceController {
             guard !Task.isCancelled else { return }
             self?.replayPending = false
         }
+        return true
     }
 
     func cancel() {
@@ -307,6 +344,12 @@ final class VoiceController {
     func receive(_ frame: Frame) {
         if case .settingsState(let settings) = frame, let percent = settings.speechSpeedPercent {
             setSpeechSpeed(Double(percent) / 100)
+        }
+        if case .sessionState = frame { syncQuiet() }
+        if case .error(let error) = frame, error.code == "taking_notes" {
+            // The Mac refused: another phone is recording.
+            replayPending = false
+            showPlayRefused()
         }
         queue.receive(frame)
     }

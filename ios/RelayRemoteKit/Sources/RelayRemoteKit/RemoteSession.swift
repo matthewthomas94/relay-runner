@@ -824,6 +824,26 @@ public final class RemoteSession {
         transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: enabled)))
     }
 
+    /// RR-673: this phone started recording a note at `startedAt`, or (nil)
+    /// saved or cancelled it; a pause changes nothing. A connected Mac hears it
+    /// at once and speaks nothing meanwhile; every `hello` restates it.
+    public func setRecording(startedAt: Date?) {
+        let started = startedAt.map { Int($0.timeIntervalSince1970) }
+        guard core.recordingStartedAt != started else { return }
+        core.recordingStartedAt = started
+        if let connection, core.isWelcomed { sendRecordingState(on: connection) }
+    }
+
+    /// RR-673: a note is being recorded, on this phone or on the connected
+    /// Mac: nothing may be heard and Play is refused.
+    public var isTakingNotes: Bool { core.isTakingNotes }
+
+    private func sendRecordingState(on connection: RemoteConnection) {
+        let seconds = core.recordingSeconds(at: environment.wallClock())
+        transmit(.recordingState(RecordingState(clientId: UUID().uuidString.lowercased(), recording: seconds != nil,
+                                                recordingSeconds: seconds)), on: connection)
+    }
+
     /// RR-645: applies the Mac's Remote mode request and answers with the
     /// switch as it is now, also when it was already so, on the channel the
     /// request came on: a bridge, or the app's own socket when no session runs.
@@ -933,7 +953,8 @@ public final class RemoteSession {
             pinger?.cancel()
         }
 
-        let hello = core.connectionOpened(resumeCeiling: resumeCeiling?())
+        let hello = core.connectionOpened(resumeCeiling: resumeCeiling?(), wallClock: environment.wallClock())
+        let recordingInHello = core.recordingStartedAt
         transmit(.hello(hello), on: connection)
         var welcomedAt: Double?
         var welcome: OSSignpostIntervalState? = RelayPerf.begin("ConnectWelcome")
@@ -1029,6 +1050,8 @@ public final class RemoteSession {
                     flushAckOutbox(on: connection)
                     // The first ping doubles as the replay barrier.
                     transmit(.ping(Ping(t: environment.wallClock())), on: connection)
+                    // RR-673: it changed after `hello` went out.
+                    if core.recordingStartedAt != recordingInHello { sendRecordingState(on: connection) }
                     // Which project this session belongs to (RR-456).
                     transmit(.sessionCommand(Self.sessionCommand(.state)), on: connection)
                 } else {
@@ -1164,7 +1187,7 @@ public final class RemoteSession {
         guard let line = try? FrameCodec.encode(frame) else { return }
         connection.send(line)
         switch frame {
-        case .hello, .utterance, .control, .remoteMode, .sessionCommand, .workspaceCommand, .settingsCommand:
+        case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .workspaceCommand, .settingsCommand:
             append(.sent, frame)
         default: break
         }

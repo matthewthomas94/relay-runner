@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import threading
+import time
 import unittest
 import uuid
 
@@ -25,6 +26,7 @@ from bridge_contract_support import (
 )
 
 FRAMES = {vector["name"]: vector for vector in load_vectors("frames")}
+FRAMES.update({vector["name"]: vector for vector in load_vectors("frames_extended")})
 INVALID = load_vectors("invalid")
 LIMITS = load_vectors("limits")
 DEVICE_ID = json.loads(FRAMES["hello"]["line"])["device_id"]
@@ -415,6 +417,58 @@ class RemoteContract:
         self.assertFalse(
             [r for r in self.box.speech_requests("remote_attach") if r["role"] == "sink"]
         )
+
+    # -- Recordings --------------------------------------------------------
+
+    def recordings(self) -> list:
+        return [(request["source"], request["state"]) for request in self.box.speech_requests("recording")]
+
+    def test_a_phones_recording_is_stated_to_speech_until_it_is_back_and_done(self):
+        """Relay Remote: `recording_state` states the phone's recording to speech
+        as `phone:<device_id>`; a disconnect makes it `away`, and the next
+        `hello` states it again or, without `recording_seconds`, ends it."""
+        source = f"phone:{DEVICE_ID}"
+        device = self.hello()
+        self.assertEqual(self.recordings(), [])
+        before = time.time()
+        device.send(self.control_line("recording_state_on"))
+        started = self.box.wait_speech_request("recording", source=source, state="recording")["started_at"]
+        self.assertAlmostEqual(started, before, delta=WAIT_SECONDS)
+        device.close()
+        self.box.wait_speech_request("recording", source=source, state="away")
+        device = self.hello("hello_recording")
+        wait_until(lambda: len(self.recordings()) == 3, message="the recording stated again")
+        again = self.box.speech_requests("recording")[-1]
+        self.assertEqual(again["state"], "recording")
+        self.assertAlmostEqual(again["started_at"], time.time() - 754, delta=WAIT_SECONDS)
+        device.close()
+        wait_until(lambda: len(self.recordings()) == 4, message="the phone away again")
+        self.hello()
+        self.box.wait_speech_request("recording", source=source, state="finished")
+
+    def test_play_from_a_phone_is_refused_while_a_note_is_recorded(self):
+        """Relay Remote: while speech is quiet, `play` and `replay` answer the
+        phone with an `error` frame, code `taking_notes`; other controls do not."""
+        device = self.hello()
+        self.box.control('__NOTE_RECORDING__:{"recording":true}')
+        self.box.wait_speech_request("recording", source="mac", state="recording")
+        device.send(self.control_line("control_stop"))
+        device.send(self.control_line("control_replay"))
+        self.assertEqual(device.wait("error")["code"], "taking_notes")
+        self.assertEqual(device.wait("error")["message"], "Taking notes")
+        self.assertEqual(len(device.of("error")), 1)
+
+    def test_the_apps_own_recording_is_stated_to_speech(self):
+        """Control socket: `__NOTE_RECORDING__` states the Mac's own recording as
+        `mac`; an invalid payload states nothing."""
+        self.box.control("__NOTE_RECORDING__:nonsense")
+        self.box.control('__NOTE_RECORDING__:{"recording":true}')
+        self.box.wait_speech_request("recording", source="mac", state="recording")
+        self.box.control('__NOTE_RECORDING__:{"recording":false}')
+        self.box.wait_speech_request("recording", source="mac", state="finished")
+        self.assertEqual(self.recordings(), [("mac", "recording"), ("mac", "finished")])
+
+    # -- Speech ------------------------------------------------------------
 
     def test_speech_for_a_sink_reaches_the_device_as_speech_frames(self):
         """Relay Remote: speech accepted while a sink is attached reaches the

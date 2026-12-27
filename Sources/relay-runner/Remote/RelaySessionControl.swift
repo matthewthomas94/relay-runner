@@ -50,6 +50,8 @@ struct RelaySessionControlHost {
         var startBlockedReason: String?
         /// RR-534: per-agent activity for `session_state.agents`.
         var activity = Activity()
+        /// RR-673: the Mac is recording a note.
+        var recordingNote = false
     }
 
     /// Registered projects in display order (`ProjectRegistryV2Service.projects()`).
@@ -159,7 +161,8 @@ final class RelaySessionControl {
     func state(includingProjects: Bool = false, error: String? = nil) -> SessionState {
         let snapshot = host.snapshot()
         if stopRequested, snapshot.live.isEmpty, !snapshot.launching { stopRequested = false }
-        var result = SessionState(appRunning: true, session: .noSession, notes: true)
+        var result = SessionState(appRunning: true, session: .noSession, notes: true,
+                                  recording: snapshot.recordingNote ? true : nil)
         if stopRequested {
             // Ending: the Mac's own controls revert at once, and so does the phone.
         } else if let running = snapshot.live.first {

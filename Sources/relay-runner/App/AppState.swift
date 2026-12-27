@@ -600,11 +600,15 @@ final class AppState {
         didSet {
             // A restarted bridge forgets every target but its startup session.
             if bridgeAliveCache { syncVoiceFocus() } else { sentVoiceFocus = [] }
+            syncNoteRecording(bridgeRestarted: bridgeAliveCache && !oldValue)
             syncNotchStatusSurface()
             syncCommandCaptureOwnership()
             updateSTTPollTimer()
         }
     }
+    /// RR-673: the note recording the bridge, and the phones, last heard of.
+    @ObservationIgnored private var noteRecordingSent = false
+    @ObservationIgnored private var noteRecordingShown = false
     private var bridgeManagedProviderState: (process: AssistantManagedProviderProcess, state: AssistantManagedProviderProcess.State)? {
         didSet {
             guard oldValue?.process != bridgeManagedProviderState?.process
@@ -2530,6 +2534,7 @@ final class AppState {
 
     private func applyMeetingNoteSnapshot(_ snapshot: MeetingNoteCoordinatorSnapshot) {
         meetingNoteSnapshot = snapshot
+        syncNoteRecording()
         sessionWheel.model.notePhase = snapshot.phase
         if snapshot.phase.ownsForeground {
             meetingNoteOptionGesture?.setOptionEnabled(
@@ -2551,6 +2556,24 @@ final class AppState {
         case .idle: "Ready"
         }
         syncNotchActivitySurface()
+    }
+
+    /// RR-673: tells the speech service, through the bridge, and the phones
+    /// when a note starts and ends, so nothing is heard while it records. A
+    /// bridge that just started knows nothing of it yet.
+    private func syncNoteRecording(bridgeRestarted: Bool = false) {
+        let recording = meetingNoteSnapshot.phase.isRecordingNote
+        if recording != noteRecordingShown {
+            noteRecordingShown = recording
+            sessionControlServer?.pushChangedState()
+        }
+        guard recording != noteRecordingSent || (bridgeRestarted && recording) else { return }
+        // Without a bridge nothing speaks, and the next one is told when it is up.
+        noteRecordingSent = SocketClient.bridgeSend(Self.noteRecordingMessage(recording)) && recording
+    }
+
+    static func noteRecordingMessage(_ recording: Bool) -> String {
+        "__NOTE_RECORDING__:{\"recording\":\(recording)}"
     }
 
     static func stoppingMeetingNoteSnapshot(
@@ -5284,6 +5307,7 @@ final class AppState {
                     tutorial: tutorial
                 )
                 if source == "tts", state == "speaking", !tutorial { self?.followSpeakingAgent() }
+                if source == "tts", state == "play_refused" { self?.showSessionSwitchNotice(.takingNotes) }
                 // RR-617: the links in a reply get cards under the notch.
                 if source == "tts", state == "message_waiting" || state == "speaking", !tutorial, let text {
                     self?.showReplyLinks(in: text)
@@ -6403,7 +6427,8 @@ final class AppState {
                      launching: pendingSessionLaunchID != nil || pendingContextSelection != nil,
                      startBlockedReason: meetingNoteSnapshot.phase.ownsForeground
                         ? "Relay Runner is taking notes on this Mac. Finish the note first." : nil,
-                     activity: remoteAgentActivity)
+                     activity: remoteAgentActivity,
+                     recordingNote: meetingNoteSnapshot.phase.isRecordingNote)
     }
 
     /// RR-534: a live context's provider has finished starting.

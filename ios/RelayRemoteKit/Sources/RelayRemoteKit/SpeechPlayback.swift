@@ -82,6 +82,10 @@ public typealias SpeechTimer = @MainActor (_ delay: TimeInterval, _ fire: @escap
 ///   `played: false`.
 /// - In `.onDemand` mode speech waits for `play()`; status and control frames
 ///   resolve as before.
+/// - While a note is recorded (`isQuiet`, RR-673) nothing plays in either mode,
+///   and what was playing or arrived meanwhile waits for `play()` afterwards. A
+///   `speech_control` with reason `recording` takes earlier replies back to the
+///   Mac, which plays them when asked, so none keeps waiting here as well.
 @MainActor
 public final class SpeechPlaybackQueue {
     public private(set) var isSpeaking = false
@@ -103,6 +107,18 @@ public final class SpeechPlaybackQueue {
         }
     }
 
+    /// RR-673: a note is being recorded, here or on the Mac. Nothing plays,
+    /// whatever asks; the reply playing now goes back to waiting. Every reply
+    /// from before the end needs Play, so none starts by itself afterwards.
+    public var isQuiet = false {
+        didSet {
+            guard isQuiet != oldValue else { return }
+            log(isQuiet ? "playback quiet" : "playback quiet ended")
+            if isQuiet { beginQuiet() }
+            pump()
+        }
+    }
+
     public var mode: PlaybackMode {
         didSet {
             guard mode != oldValue else { return }
@@ -116,18 +132,15 @@ public final class SpeechPlaybackQueue {
         return currentVoice == .pending ? .buffering : .playing
     }
 
-    /// The newest reply waiting for `play()` in `.onDemand` mode.
+    /// The newest reply waiting for `play()`: in `.onDemand` mode, or from a recording.
     public var waitingReply: String? {
-        guard mode == .onDemand else { return nil }
-        return entries.last(where: { $0.state == .waiting && !$0.released })?.text
+        entries.last(where: { $0.state == .waiting && awaitsPlay($0) })?.text
     }
 
-    /// RR-540: the seqs of every reply waiting for Play in `.onDemand` mode,
-    /// oldest first. The app files each seq under its agent, so a reply can be
+    /// RR-540: the seqs of every reply waiting for Play, oldest first. The app files each seq under its agent, so a reply can be
     /// played from that agent's chat with `play(seq:skipping:)`.
     public var waitingSeqs: [Int] {
-        guard mode == .onDemand else { return [] }
-        return entries.filter { $0.state == .waiting && !$0.released && $0.text != nil }.map(\.seq)
+        entries.filter { $0.state == .waiting && awaitsPlay($0) }.map(\.seq)
     }
 
     /// The highest seq a reconnect may resume after without losing audio: one
@@ -171,6 +184,14 @@ public final class SpeechPlaybackQueue {
             guard let lastPart else { return false }
             return (0...lastPart).allSatisfy { parts[$0] != nil }
         }
+
+        /// Plays from the start the next time.
+        mutating func rewind() {
+            fed = 0
+            appendedBytes = 0
+            ended = false
+            truncated = false
+        }
     }
 
     private struct Entry {
@@ -178,8 +199,10 @@ public final class SpeechPlaybackQueue {
         let text: String?
         var state: State
         var audio: AudioStream?
-        /// Allowed to play in `.onDemand` mode.
+        /// The user pressed Play on it.
         var released = false
+        /// RR-673: from a recording, so it waits for Play in either mode.
+        var held = false
     }
 
     private let synthesizer: SpeechSynthesizing?
@@ -257,6 +280,11 @@ public final class SpeechPlaybackQueue {
             resolve(seq: control.seq, played: false)
             stoppedThrough = max(stoppedThrough, control.seq)
             log(control.action == .skip ? "speech control skip" : "speech control stop")
+            if control.reason == Self.recordingReason {
+                for index in entries.indices where entries[index].seq < control.seq && entries[index].state == .waiting {
+                    entries[index].state = .resolved(played: false)
+                }
+            }
             discardPending(before: control.seq)
         case .status(let status):
             guard insert(seq: status.seq, text: nil, audio: nil) else { return }
@@ -284,6 +312,9 @@ public final class SpeechPlaybackQueue {
         pump()
     }
 
+    /// The reason of a stop the Mac sends when a recording starts.
+    static let recordingReason = "recording"
+
     /// The local stop button: silence everything that is queued or speaking.
     public func stopAll() {
         log("speech stopped locally")
@@ -292,11 +323,11 @@ public final class SpeechPlaybackQueue {
         pump()
     }
 
-    /// The Play control in `.onDemand` mode: play the newest waiting reply.
+    /// The Play control: play the newest waiting reply.
     /// Older replies still waiting are skipped and acknowledged unplayed.
     public func play() {
-        guard mode == .onDemand, let latest = entries.lastIndex(where: { $0.state == .waiting }) else { return }
-        for index in entries.indices where index < latest && entries[index].state == .waiting {
+        guard !isQuiet, let latest = entries.lastIndex(where: { $0.state == .waiting && needsPlay($0) }) else { return }
+        for index in entries.indices where index < latest && entries[index].state == .waiting && needsPlay(entries[index]) {
             entries[index].state = .resolved(played: false)
         }
         entries[latest].released = true
@@ -304,11 +335,12 @@ public final class SpeechPlaybackQueue {
         pump()
     }
 
-    /// RR-540: the Play control of one agent's chat in `.onDemand` mode: play
-    /// the waiting reply `seq`. The waiting replies in `skipping` (that agent's
+    /// RR-540: the Play control of one agent's chat: play the waiting reply
+    /// `seq`. The waiting replies in `skipping` (that agent's
     /// older ones) are acknowledged unplayed; other agents' replies keep waiting.
     public func play(seq: Int, skipping: Set<Int> = []) {
-        guard mode == .onDemand, let index = index(of: seq), entries[index].state == .waiting else { return }
+        guard !isQuiet, let index = index(of: seq), entries[index].state == .waiting, needsPlay(entries[index])
+        else { return }
         for other in entries.indices where skipping.contains(entries[other].seq) && entries[other].seq != seq
             && entries[other].state == .waiting {
             entries[other].state = .resolved(played: false)
@@ -321,6 +353,7 @@ public final class SpeechPlaybackQueue {
     /// The user asked the Mac to replay: let the next reply play at once even
     /// in `.onDemand` mode, so Replay behaves the same in both modes.
     public func playNextReply() {
+        guard !isQuiet else { return }
         releaseNext = true
     }
 
@@ -336,7 +369,7 @@ public final class SpeechPlaybackQueue {
             log("frame duplicate")
             return false
         }
-        let entry = Entry(seq: seq, text: text, state: .waiting, audio: audio)
+        let entry = Entry(seq: seq, text: text, state: .waiting, audio: audio, held: isQuiet)
         if let index = entries.firstIndex(where: { $0.seq > seq }) {
             entries.insert(entry, at: index)
         } else {
@@ -383,17 +416,40 @@ public final class SpeechPlaybackQueue {
         }
     }
 
+    private func needsPlay(_ entry: Entry) -> Bool {
+        mode == .onDemand || entry.held
+    }
+
     private func awaitsPlay(_ entry: Entry) -> Bool {
-        mode == .onDemand && !entry.released && entry.text != nil
+        needsPlay(entry) && !entry.released && entry.text != nil
     }
 
     private func isPlayable(_ entry: Entry) -> Bool {
-        entry.state == .waiting && (mode == .autoPlay || entry.released)
+        entry.state == .waiting && (!needsPlay(entry) || entry.released)
+    }
+
+    /// Silences the current reply and puts it back, whole, with the ones waiting.
+    private func beginQuiet() {
+        releaseNext = false
+        if let seq = currentSeq, let index = index(of: seq) {
+            generation += 1
+            silenceVoice()
+            entries[index].state = .waiting
+            entries[index].audio?.rewind()
+            isSpeaking = false
+            currentSeq = nil
+            currentVoice = nil
+            timerToken += 1
+        }
+        for index in entries.indices where entries[index].state == .waiting {
+            entries[index].held = true
+            entries[index].released = false
+        }
     }
 
     private func pump() {
         flushAcks()
-        while !isSpeaking, !isHeld, let index = entries.firstIndex(where: isPlayable) {
+        while !isSpeaking, !isHeld, !isQuiet, let index = entries.firstIndex(where: isPlayable) {
             guard entries[index].audio != nil || synthesizer != nil else {
                 // Text only, and the phone has no voice of its own: shown, never spoken.
                 entries[index].state = .resolved(played: false)

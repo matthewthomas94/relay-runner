@@ -55,12 +55,28 @@ pub enum Event {
         seq: i64,
         played: bool,
     },
+    /// RR-673: what this phone last said of its own note recording.
+    Recording {
+        device_id: String,
+        recording: Recording,
+    },
     /// A `remote_device` event for the app's StateEventBus (RR-454).
     Device {
         state: &'static str,
         device_id: String,
         device_name: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recording {
+    /// It has been recording, or paused, for this many seconds.
+    On {
+        seconds: i64,
+    },
+    /// It was recording when its connection ended.
+    Away,
+    Finished,
 }
 
 pub type Events = Arc<dyn Fn(Event) + Send + Sync>;
@@ -132,6 +148,8 @@ struct SessionState {
     /// RR-454: the phone's Remote mode switch. On, this session is the speech
     /// sink; off, it only mirrors Mac speech as text.
     remote_mode: bool,
+    /// RR-673: the phone records a note.
+    recording: bool,
     seq: SeqCounter,
     replay: ReplayBuffer,
     dedup: ClientIdDeduplicator,
@@ -168,6 +186,7 @@ impl DeviceSession {
                 disconnected_at: None,
                 device_name: String::new(),
                 remote_mode: true,
+                recording: false,
                 seq: SeqCounter::default(),
                 replay: ReplayBuffer::default(),
                 dedup: ClientIdDeduplicator::default(),
@@ -598,7 +617,7 @@ impl Server {
     }
 
     fn disconnected(&self, session: &Arc<DeviceSession>, conn: &Connection) {
-        let (remote_mode, at) = {
+        let (remote_mode, recording, at) = {
             let mut state = lock(&session.state);
             match &state.conn {
                 Some(current) if current.id == conn.id => {
@@ -608,8 +627,14 @@ impl Server {
                 Some(_) => return, // Replaced by a newer connection for this device.
                 None => {}
             }
-            (state.remote_mode, state.disconnected_at)
+            (state.remote_mode, state.recording, state.disconnected_at)
         };
+        if recording {
+            self.emit(Event::Recording {
+                device_id: session.device_id.clone(),
+                recording: Recording::Away,
+            });
+        }
         // In Remote mode the sink keeps buffering for the grace period. With
         // the mode off there is no sink, and the text mirror ends now.
         if !remote_mode {
@@ -736,6 +761,9 @@ impl Server {
             }
             state.device_name = hello.device_name.clone();
         }
+        // Before the sink, so nothing is sent to be heard in between. A phone
+        // that is back without a recording has finished the one it had.
+        self.set_recording(&session, hello.recording_seconds);
         // A phone built before the switch existed always drove the turn.
         self.set_remote_mode(&session, hello.remote_mode.unwrap_or(true));
         Ok(Some(session))
@@ -755,6 +783,15 @@ impl Server {
             self.emit(Event::AttachMirror { device_id });
         }
         self.post(session, if enabled { "active" } else { "inactive" });
+    }
+
+    /// `seconds` is how long the phone's recording has run, if it has one.
+    fn set_recording(&self, session: &DeviceSession, seconds: Option<i64>) {
+        lock(&session.state).recording = seconds.is_some();
+        self.emit(Event::Recording {
+            device_id: session.device_id.clone(),
+            recording: seconds.map_or(Recording::Finished, |seconds| Recording::On { seconds }),
+        });
     }
 
     fn post(&self, session: &DeviceSession, state: &'static str) {
@@ -783,6 +820,13 @@ impl Server {
                 let duplicate = lock(&session.state).dedup.is_duplicate(&mode.client_id);
                 if !duplicate {
                     self.set_remote_mode(session, mode.enabled);
+                }
+            }
+            Frame::RecordingState(state) => {
+                let duplicate = lock(&session.state).dedup.is_duplicate(&state.client_id);
+                if !duplicate {
+                    let seconds = state.recording_seconds.unwrap_or(0);
+                    self.set_recording(session, state.recording.then_some(seconds));
                 }
             }
             Frame::Utterance(_) | Frame::Control(_) => self.submit(session, frame),
@@ -948,6 +992,8 @@ mod tests {
     struct Harness {
         server: Arc<Server>,
         events: mpsc::Receiver<Event>,
+        /// RR-673: `Event::Recording`, which every hello sends, kept apart.
+        recordings: mpsc::Receiver<Recording>,
         path: PathBuf,
         _folder: tempfolder::Folder,
     }
@@ -984,11 +1030,17 @@ mod tests {
             let folder = tempfolder::Folder::new();
             let path = folder.0.join("remote.sock");
             let (sender, events) = mpsc::channel();
-            let sender = Mutex::new(sender);
+            let (recorder, recordings) = mpsc::channel();
+            let senders = Mutex::new((sender, recorder));
             let server = Server::new(
                 &path,
                 Arc::new(move |event| {
-                    let _ = lock(&sender).send(event);
+                    let senders = lock(&senders);
+                    if let Event::Recording { recording, .. } = event {
+                        let _ = senders.1.send(recording);
+                    } else {
+                        let _ = senders.0.send(event);
+                    }
                 }),
                 clock,
             );
@@ -998,6 +1050,7 @@ mod tests {
             Self {
                 server,
                 events,
+                recordings,
                 path,
                 _folder: folder,
             }
@@ -1016,6 +1069,12 @@ mod tests {
 
         fn event(&self) -> Event {
             self.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+
+        fn recording(&self) -> Recording {
+            self.recordings
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
         }
     }
 
@@ -1260,6 +1319,45 @@ mod tests {
         assert_eq!(
             again.line(),
             "{\"action\":\"stop\",\"reason\":\"superseded\",\"seq\":2,\"type\":\"speech_control\"}\n"
+        );
+    }
+
+    /// RR-673: the phone's recording is reported on change, when the phone
+    /// goes away, and from the next hello, which also says when it is over.
+    #[test]
+    fn a_phones_recording_is_reported_on_change_and_across_reconnects() {
+        let harness = Harness::new(true);
+        let mut device = harness.connect();
+        device.send(HELLO);
+        device.line();
+        assert_eq!(harness.recording(), Recording::Finished);
+        let state = format!(
+            r#"{{"client_id":"{CLIENT}","recording":true,"recording_seconds":3,"type":"recording_state"}}"#
+        );
+        device.send(&state);
+        // A retry of the same frame changes nothing.
+        device.send(&state);
+        assert_eq!(harness.recording(), Recording::On { seconds: 3 });
+        drop(device);
+        assert_eq!(harness.recording(), Recording::Away);
+
+        let mut again = harness.connect();
+        again.send(&HELLO.replace("\"protocol\"", "\"recording_seconds\":61,\"protocol\""));
+        again.line();
+        assert_eq!(harness.recording(), Recording::On { seconds: 61 });
+        drop(again);
+        assert_eq!(harness.recording(), Recording::Away);
+
+        let mut back = harness.connect();
+        back.send(HELLO);
+        back.line();
+        assert_eq!(harness.recording(), Recording::Finished);
+        drop(back);
+        assert!(
+            harness
+                .recordings
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
         );
     }
 

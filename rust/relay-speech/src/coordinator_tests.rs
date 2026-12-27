@@ -35,6 +35,11 @@ struct WorkerState {
     skips: usize,
     stops: Vec<String>,
     jobs: Vec<RemoteJob>,
+    quiet: bool,
+    /// What `show_waiting` showed: the reply's original id, and `again`.
+    shown: Vec<(String, bool)>,
+    hidden: Vec<String>,
+    refusals: usize,
 }
 
 #[derive(Default)]
@@ -246,6 +251,27 @@ impl Worker for FakeWorker {
     fn synthesize_remote(&self, job: RemoteJob) {
         self.lock().jobs.push(job);
     }
+
+    fn set_quiet(&self, quiet: bool) {
+        self.lock().quiet = quiet;
+        if quiet {
+            self.skip();
+        }
+    }
+
+    fn show_waiting(&self, intent: &SpeechIntent, again: bool) {
+        let shown = (intent.original_utterance_id.clone(), again);
+        self.lock().shown.push(shown);
+    }
+
+    fn hide_waiting(&self, intent: &SpeechIntent) {
+        let id = intent.original_utterance_id.clone();
+        self.lock().hidden.push(id);
+    }
+
+    fn play_refused(&self) {
+        self.lock().refusals += 1;
+    }
 }
 
 // -- The fake Relay Remote device ---------------------------------------------
@@ -375,6 +401,8 @@ struct Harness {
     preserved_calls: Shared<Vec<PreservedCall>>,
     playback: Shared<Vec<Playback>>,
     finished: Shared<Vec<String>>,
+    /// The recordings the coordinator dropped by itself, with the reason.
+    dropped: Shared<Vec<(String, String)>>,
     commands: AtomicI64,
 }
 
@@ -390,6 +418,7 @@ impl Harness {
         let preserved_calls: Shared<Vec<PreservedCall>> = Arc::default();
         let playback: Shared<Vec<Playback>> = Arc::default();
         let finished: Shared<Vec<String>> = Arc::default();
+        let dropped: Shared<Vec<(String, String)>> = Arc::default();
         let options = Options {
             is_current: Some(Box::new({
                 let current = current.clone();
@@ -431,6 +460,13 @@ impl Harness {
                     });
                 }
             })),
+            on_recordings_dropped: Some(Box::new({
+                let dropped = dropped.clone();
+                move |sources: &[String], reason: &str| {
+                    let mut dropped = dropped.lock().unwrap();
+                    dropped.extend(sources.iter().map(|source| (source.clone(), reason.into())));
+                }
+            })),
         };
         let coordinator = SpeechCoordinator::new(worker.clone(), options);
         Self {
@@ -441,6 +477,7 @@ impl Harness {
             preserved_calls,
             playback,
             finished,
+            dropped,
             commands: AtomicI64::new(0),
         }
     }
@@ -2870,4 +2907,393 @@ fn remote_detach_keeps_a_session_stopped_reply_stopped() {
         .detach_remote_sink("device-1", "remote_mode_off");
 
     assert_eq!(h.queue(), [puck.as_str()]);
+}
+
+// -- Recordings (RR-673) ------------------------------------------------------
+
+/// The Mac starts recording a note.
+fn record(h: &Harness) {
+    assert!(
+        h.coordinator
+            .set_recording("mac", Recording::On, support::now())
+    );
+}
+
+fn finish(h: &Harness, source: &str) {
+    h.coordinator
+        .set_recording(source, Recording::Finished, support::now());
+}
+
+/// Nothing reached the worker, so nothing can be heard on the Mac.
+fn assert_silent(h: &Harness) {
+    h.worker.deliver();
+    let st = h.worker.lock();
+    assert!(st.current.is_none() && st.pending.is_none() && st.plays == 0);
+    assert!(st.quiet);
+}
+
+/// "While a note is recorded nothing is heard", whatever the kind and source.
+#[test]
+fn recording_silences_every_kind_and_source() {
+    for auto_play in [false, true] {
+        let h = Harness::with(FakeWorker {
+            auto_play: AtomicBool::new(auto_play),
+            ..Default::default()
+        });
+        record(&h);
+        let mut waiting = Vec::new();
+        for (index, kind) in intent::SPEECH_KINDS.iter().enumerate() {
+            for source in ["completion", "orchestrator", "messenger", "lifecycle"] {
+                let id = h.accept(IntentSpec {
+                    source: Some(source.into()),
+                    ..uncommanded("Something.", kind, &format!("{index}-{source}"))
+                });
+                if intent::is_queued_reply_kind(kind) {
+                    waiting.push(id);
+                }
+            }
+        }
+        assert_silent(&h);
+        assert!(h.worker.enqueued().is_empty());
+        // Status speech is over once it is late; the replies wait.
+        assert_eq!(h.queue(), waiting);
+        assert_eq!(h.snapshot()["quiet"], true);
+        assert_eq!(h.snapshot()["queue"][0]["wait_for_play"], true);
+    }
+}
+
+/// "A refused Play says why", on every way to ask for sound.
+#[test]
+fn recording_refuses_every_play_control() {
+    let h = Harness::new();
+    h.speak_in("Heard before.", "session-a");
+    h.play_through();
+    record(&h);
+    let plays = h.worker.plays();
+    h.speak_in("Unheard.", "session-a");
+
+    h.play();
+    assert!(!h.coordinator.play_or_replay());
+    assert!(!h.coordinator.replay(None));
+    assert!(!h.coordinator.replay(Some("session-a")));
+    // Handled: the bridge must not try a replay instead.
+    assert!(h.control("session-a", "play"));
+    assert!(h.control("session-a", "replay"));
+    assert_eq!(h.worker.lock().refusals, 6);
+
+    assert!(h.coordinator.read_out("Read this.", "session-a"));
+    h.worker.deliver();
+    assert_eq!(h.worker.plays(), plays);
+    assert!(h.worker.lock().current.is_none());
+    assert_eq!(h.depth(), 2);
+}
+
+/// "Speech already playing stops at once", and can still be played later.
+#[test]
+fn recording_stops_the_playing_reply_and_keeps_it() {
+    let h = Harness::new();
+    let first = h.speak("The answer.");
+    let second = h.speak("Another answer.");
+    h.start_head();
+
+    record(&h);
+
+    assert!(h.worker.lock().current.is_none());
+    assert!(h.was_cancelled(&first));
+    assert_eq!(h.queue(), [first.clone(), second.clone()]);
+    // The overlay showed it before, so it is shown again as waiting.
+    assert_eq!(h.worker.lock().shown, [(first.clone(), true)]);
+
+    finish(&h, "mac");
+    assert!(!h.worker.lock().quiet);
+    h.play();
+    assert_eq!(h.finish_started().original_utterance_id, first);
+    // One Play plays one held reply; the next one shows as waiting.
+    h.worker.deliver();
+    assert!(h.worker.lock().current.is_none());
+    assert_eq!(h.queue(), std::slice::from_ref(&second));
+    assert_eq!(h.worker.lock().shown.last(), Some(&(second.clone(), false)));
+    h.play();
+    assert_eq!(h.finish_started().original_utterance_id, second);
+    assert!(h.queue().is_empty());
+}
+
+/// "Afterwards nothing bursts out": only what arrives later speaks by itself.
+#[test]
+fn replies_from_a_recording_wait_while_the_next_one_speaks() {
+    let h = Harness::auto_play();
+    record(&h);
+    let during = h.speak("During.");
+    finish(&h, "mac");
+    h.worker.deliver();
+    assert!(h.worker.lock().current.is_none());
+    assert_eq!(h.queue(), std::slice::from_ref(&during));
+
+    let after = h.speak("After.");
+    h.worker.deliver();
+    assert_eq!(h.finish_started().utterance_id, after);
+    h.worker.deliver();
+    assert!(h.worker.lock().current.is_none());
+    assert_eq!(h.queue(), std::slice::from_ref(&during));
+
+    assert!(h.coordinator.play_or_replay());
+    assert_eq!(h.finish_started().original_utterance_id, during);
+    // None was marked as heard before it played.
+    assert_eq!(h.finished(), ["completed", "completed"]);
+}
+
+/// A stop during the recording does not hold the first reply after it.
+#[test]
+fn a_stop_during_a_recording_ends_with_it() {
+    let h = Harness::auto_play();
+    record(&h);
+    h.coordinator.stop();
+    finish(&h, "mac");
+    h.speak("After.");
+    h.worker.deliver();
+    h.finish_started();
+}
+
+/// A session's Play, or its Replay, reaches that session's held reply.
+#[test]
+fn a_sessions_play_picks_its_own_held_reply() {
+    for action in ["play", "replay"] {
+        let h = Harness::new();
+        record(&h);
+        let puck = h.speak_in("Puck's reply.", "session-a");
+        let george = h.speak_in("George's reply.", "session-b");
+        assert_eq!(
+            h.states(""),
+            json!({"session-a": "play", "session-b": "play"})
+        );
+        finish(&h, "mac");
+
+        assert!(h.control("session-b", action));
+        assert_eq!(h.finish_started().original_utterance_id, george);
+        assert_eq!(h.queue(), [puck]);
+    }
+}
+
+/// Skip still dismisses a waiting reply, without a sound.
+#[test]
+fn skip_dismisses_a_held_reply() {
+    let h = Harness::new();
+    record(&h);
+    let first = h.speak("First.");
+    let second = h.speak("Second.");
+    h.coordinator.skip("user_stop");
+    assert_eq!(h.queue(), [second]);
+    assert_eq!(h.worker.lock().hidden, [first]);
+    assert_silent(&h);
+}
+
+/// The real final takes the place of a held fallback for its command.
+#[test]
+fn a_real_final_replaces_a_held_fallback() {
+    let h = Harness::new();
+    record(&h);
+    let command = h.command();
+    h.accept(fallback("No answer yet.", &command));
+    let real = h.accept(reply("The answer.", &command));
+    assert_eq!(h.queue(), [real]);
+}
+
+/// Two recordings: the quiet lasts until the last one ends.
+#[test]
+fn quiet_lasts_until_every_recording_ends() {
+    let h = Harness::new();
+    record(&h);
+    assert!(
+        h.coordinator
+            .set_recording("phone:1", Recording::On, support::now())
+    );
+    finish(&h, "mac");
+    assert!(h.worker.lock().quiet);
+    finish(&h, "phone:1");
+    assert!(!h.worker.lock().quiet);
+}
+
+/// "While the phone is away, pressing Play on the Mac ends the quiet."
+#[test]
+fn play_ends_the_quiet_of_a_phone_that_is_away() {
+    let h = Harness::new();
+    let started_at = support::now();
+    h.coordinator
+        .set_recording("phone:1", Recording::On, started_at);
+    let id = h.speak("The answer.");
+    h.play();
+    assert_eq!(h.worker.lock().refusals, 1);
+
+    h.coordinator
+        .set_recording("phone:1", Recording::Away, started_at);
+    assert_silent(&h);
+    assert!(h.coordinator.play_or_replay());
+    assert_eq!(h.finish_started().original_utterance_id, id);
+    assert_eq!(
+        *h.dropped.lock().unwrap(),
+        [("phone:1".to_string(), "play".to_string())]
+    );
+    assert!(!h.worker.lock().quiet);
+
+    // The Mac's own recording still refuses Play.
+    h.coordinator
+        .set_recording("phone:1", Recording::Away, started_at);
+    record(&h);
+    assert!(!h.coordinator.play_or_replay());
+}
+
+/// "At most 4 hours from the start", and only for a phone that is away.
+#[test]
+fn an_away_phone_keeps_the_quiet_for_four_hours() {
+    let h = Harness::new();
+    let started_at = support::now();
+    let limit = started_at + 4.0 * 3600.0;
+    h.coordinator
+        .set_recording("phone:1", Recording::On, started_at);
+    h.coordinator.expire_recordings(limit + 60.0);
+    assert!(h.worker.lock().quiet);
+
+    h.coordinator
+        .set_recording("phone:1", Recording::Away, started_at);
+    h.coordinator.expire_recordings(limit - 1.0);
+    assert!(h.worker.lock().quiet);
+    h.coordinator.expire_recordings(limit);
+    assert!(!h.worker.lock().quiet);
+    assert_eq!(
+        *h.dropped.lock().unwrap(),
+        [("phone:1".to_string(), "expired".to_string())]
+    );
+    // One that goes away after its four hours holds nothing.
+    assert!(
+        !h.coordinator
+            .set_recording("phone:1", Recording::Away, started_at - 4.0 * 3600.0)
+    );
+}
+
+/// A phone that speaks for the Mac stops, and its unheard replies come back.
+#[test]
+fn recording_takes_back_what_a_sink_has_not_played() {
+    let h = Harness::new();
+    h.worker.remote_audio.store(true, Ordering::SeqCst);
+    let device = sink(&h, "device-1");
+    let first = h.speak("First.");
+    let first_seq = device.last_seq();
+    let second = h.speak("Second.");
+    let cancelled: Vec<_> = h
+        .worker
+        .lock()
+        .jobs
+        .iter()
+        .map(|job| job.cancelled.clone())
+        .collect();
+
+    record(&h);
+
+    assert_eq!(device.controls(), controls(&[("stop", "recording")]));
+    assert!(cancelled.iter().all(|flag| flag.load(Ordering::SeqCst)));
+    assert_eq!(h.queue(), [first, second.clone()]);
+    // An ack that crossed the stop: that one was heard after all.
+    assert!(h.coordinator.remote_ack("device-1", first_seq, true));
+    assert_eq!(h.queue(), std::slice::from_ref(&second));
+
+    // After the recording Play sends it to the phone again, with its audio.
+    finish(&h, "mac");
+    h.play();
+    assert!(h.queue().is_empty());
+    let frame = device.frames().pop().unwrap();
+    assert_eq!(
+        (&frame["text"], &frame["audio"]),
+        (&json!("Second."), &json!(true))
+    );
+}
+
+/// "Replies to the phone go as text with no audio", to a sink and a mirror.
+#[test]
+fn recording_sends_phones_text_only() {
+    let h = Harness::auto_play();
+    h.worker.remote_audio.store(true, Ordering::SeqCst);
+    let speaking = sink(&h, "device-1");
+    let showing = FakeDevice::new("device-2");
+    h.coordinator.attach_remote_mirror(showing.clone());
+    record(&h);
+    let command = h.command();
+    h.accept(progress("Still working.", &command));
+    h.accept(reply("The answer.", &command));
+
+    let late = FakeDevice::new("device-3");
+    h.coordinator.attach_remote_sink(late.clone());
+
+    for (device, texts) in [
+        (&speaking, vec!["Still working.", "The answer."]),
+        (&showing, vec!["Still working.", "The answer."]),
+        (&late, vec!["The answer."]),
+    ] {
+        assert_eq!(device.texts(), texts);
+        for frame in device.frames() {
+            assert_eq!(frame["spoken_by"], "mac");
+            assert!(frame.get("audio").is_none());
+        }
+    }
+    assert!(h.worker.lock().jobs.is_empty());
+    assert_silent(&h);
+
+    // Played on the Mac later, it is not shown a second time.
+    h.coordinator.detach_remote_sink("device-1", "closed");
+    h.coordinator.detach_remote_sink("device-3", "closed");
+    finish(&h, "mac");
+    h.play();
+    h.finish_started();
+    assert_eq!(showing.texts().len(), 2);
+}
+
+/// A phone that takes over speech after the recording leaves held replies
+/// waiting on the Mac, and gets the next new one with its audio.
+#[test]
+fn a_sink_attached_after_a_recording_takes_no_held_reply() {
+    let h = Harness::new();
+    h.worker.remote_audio.store(true, Ordering::SeqCst);
+    record(&h);
+    let held = h.speak("During.");
+    finish(&h, "mac");
+    let device = sink(&h, "device-1");
+    assert_eq!(h.queue(), [held]);
+    h.speak("After.");
+    let frames = device.frames();
+    assert_eq!(frames[0]["spoken_by"], "mac");
+    assert_eq!(
+        (&frames[1]["text"], &frames[1]["audio"]),
+        (&json!("After."), &json!(true))
+    );
+}
+
+/// "An unplayed reply does not time out while the rule holds."
+#[test]
+fn a_held_reply_never_times_out() {
+    let h = Harness::new();
+    let id = h.speak("The answer.");
+    h.worker.deliver();
+    let waiting = h.worker.last_enqueued();
+    record(&h);
+    assert!(!h.worker.hooks().unplayed(&waiting));
+    assert_eq!(h.queue(), [id]);
+}
+
+/// A restarted service gets its held replies back, still waiting for Play.
+#[test]
+fn a_resubmitted_held_reply_waits_without_being_shown_again() {
+    let h = Harness::auto_play();
+    let mirror = FakeDevice::new("device-1");
+    h.coordinator.attach_remote_mirror(mirror.clone());
+    let command = h.command();
+    let intent = Arc::new(intent::build(reply("The answer.", &command)));
+    assert!(h.coordinator.submit_held(intent.clone()));
+    assert!(!h.coordinator.submit_held(intent.clone()));
+    h.worker.deliver();
+    assert!(h.worker.lock().current.is_none());
+    assert!(mirror.frames().is_empty());
+    h.play();
+    assert_eq!(
+        h.finish_started().original_utterance_id,
+        intent.utterance_id
+    );
 }

@@ -6,7 +6,7 @@ import XCTest
 @testable import RelayRemote
 
 /// A scripted Mac link: the test delivers frames and reads what the phone sent.
-private final class ScriptedLink: RemoteConnection, RemoteTransport, @unchecked Sendable {
+final class ScriptedLink: RemoteConnection, RemoteTransport, @unchecked Sendable {
     let lines: AsyncThrowingStream<Data, Error>
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private let lock = NSLock()

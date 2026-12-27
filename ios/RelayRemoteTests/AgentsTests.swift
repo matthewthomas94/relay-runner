@@ -497,7 +497,7 @@ final class AgentsTests: XCTestCase {
             let state = AgentsScreenState(agents: agents, voice: voice, talkMode: .hold)
             return AgentDock(text: .constant(""), placeholder: "", isTalking: state.isTalking,
                              canPlay: state.waiting != nil, isPlaying: state.isPlaying,
-                             isPreparing: state.isPreparing).replayFace
+                             isPreparing: state.isPreparing, isPlayRefused: state.isPlayRefused).replayFace
         }
 
         XCTAssertEqual(face(VoiceSnapshot(waitingSeqs: [5, 6])), .play, "George's reply has not played")
@@ -510,6 +510,8 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(face(VoiceSnapshot(playingSeq: 6, isPreparing: true)), .preparing,
                        "a reply whose audio has not arrived reads Preparing, not Stop")
         XCTAssertEqual(face(VoiceSnapshot(isTalking: true, isPreparing: true)), .cancel, "talking wins")
+        XCTAssertEqual(face(VoiceSnapshot(waitingSeqs: [6], isPlayRefused: true)), .takingNotes,
+                       "a refused Play says why")
 
         agents.select("puck")
         XCTAssertEqual(face(VoiceSnapshot(waitingSeqs: [5])), .play, "Puck's own reply is still unplayed")

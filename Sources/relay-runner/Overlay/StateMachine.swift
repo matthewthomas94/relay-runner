@@ -357,6 +357,17 @@ final class StateMachine: @unchecked Sendable {
             replayRetained = true
             state = .replayWaiting(preview: messagePreview)
 
+        case ("tts", "play_refused"):
+            // RR-673: a note is being recorded, so the reply an Option
+            // gesture moved to preparing goes back to waiting.
+            guard case .preparing = state, playbackRequested else { break }
+            if speechPresentation?.mode == .retainedReplay {
+                replayRetained = true
+                state = .replayWaiting(preview: messagePreview)
+            } else {
+                state = .messageWaiting(preview: messagePreview)
+            }
+
         case ("tts", "replay_invalidated"):
             guard replayRetained || speechPresentation?.mode == .retainedReplay else { break }
             if let presentation,

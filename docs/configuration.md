@@ -51,7 +51,7 @@ The decision is recorded in `[stt] phonon_migration` (`completed`, `rolled_back`
 ## Speech (`[tts]`)
 
 - **Voice** — installed Kokoro English voice.
-- **Autoplay** — speak completed responses immediately, or show each one for as long as speaking it would take (at least 5 seconds) and then dismiss it. Double-tap Option plays the one showing, or replays the last.
+- **Autoplay** — speak completed responses immediately, or show each one for as long as speaking it would take (at least 5 seconds) and then dismiss it. Double-tap Option plays the one showing, or replays the last. While you record a note nothing is spoken, whatever this is set to: replies are shown, and wait for Play once the note is saved or cancelled.
 - **Rate** — playback speed.
 - **Chime** — optional system sound before speech.
 - **Notification** — optional macOS notification.

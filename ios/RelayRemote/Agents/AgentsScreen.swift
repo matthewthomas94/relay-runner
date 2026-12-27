@@ -208,7 +208,8 @@ struct AgentsScreen: View {
                   talkMode: state.talkMode,
                   isTalking: state.isTalking, transcript: state.transcript,
                   canReplay: !state.notRunning, canPlay: state.waiting != nil && !state.notRunning,
-                  isPlaying: state.isPlaying, isPreparing: state.isPreparing, canStop: !state.notRunning,
+                  isPlaying: state.isPlaying, isPreparing: state.isPreparing, isPlayRefused: state.isPlayRefused,
+                  canStop: !state.notRunning,
                   // Nothing in the dock works for an agent that is not
                   // running until it has started (user, 2026-11-28).
                   canMessage: !state.isStarting && !state.notRunning,

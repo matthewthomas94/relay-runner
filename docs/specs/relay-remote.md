@@ -91,6 +91,7 @@ phone -> Mac
 {"type":"utterance","client_id":"...","text":"move RR-120 to ready","captured_at":"2026-10-22T09:14:03Z","agent":"george"}
 {"type":"control","client_id":"...","action":"stop","agent":"george"}           stop | interrupt | cancel | play | replay
 {"type":"remote_mode","client_id":"...","enabled":false}
+{"type":"recording_state","client_id":"...","recording":true,"recording_seconds":0}
 {"type":"session_command","client_id":"...","action":"start","project_id":"...","agent":"george"}   list_projects | start | stop | state
 {"type":"workspace_command","client_id":"...","action":"list"}
 {"type":"workspace_command","client_id":"...","action":"get","project_id":"...","ticket_id":"RR-120"}
@@ -160,11 +161,13 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 - RR-668 adds the `chat_row` frame type, Mac to phone, so protocol version 1 is unchanged: each row of the Mac's Agents chat, so the phone's chat is a copy of it. See [The agents' chats](#the-agents-chats).
 - RR-669 adds `notes_command`, phone to Mac, its answers `notes_state`, `note_detail`, `note_text`, `note_deleted` and `note_answer`, and an optional `notes` in `session_state`, so protocol version 1 is unchanged. See [Notes](#notes).
 
+- RR-673 adds the `recording_state` frame type, phone to Mac, an optional `recording_seconds` in `hello` and an optional `recording` in `session_state`, so protocol version 1 is unchanged. See [Recordings](#recordings).
+
 ### Which side serves each command
 
 | Phone frame | Served by | Answer |
 | --- | --- | --- |
-| `hello`, `utterance`, `control`, `remote_mode`, `ack`, `ping` | Voice bridge (`rust/relay-rs/src/remote/server.rs`) | `welcome`, `accepted`, `speech`, `speech_audio`, `speech_control`, `status`, `pong` |
+| `hello`, `utterance`, `control`, `remote_mode`, `recording_state` (RR-673), `ack`, `ping` | Voice bridge (`rust/relay-rs/src/remote/server.rs`) | `welcome`, `accepted`, `speech`, `speech_audio`, `speech_control`, `status`, `pong` |
 | `session_command` | App, `/tmp/relay_session_control-<uid>.sock` (`RelaySessionControl.swift`) | `session_state` |
 | `workspace_command` (RR-532) | App, `RelayRemoteWorkspaceFeed.swift` | `workspace_state`; RR-551: `get` is answered with `workspace_ticket` |
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
@@ -380,6 +383,20 @@ RR-617. An agent hands the user text to copy, which is never spoken, and web lin
 - RR-588: `RemoteSession.media` holds each received item's state (`ReceivedMedia`: receiving with its parts, ready with its file, or failed), and `retryMedia(_:)` asks the Mac to send a failed one again.
 
 Each returns false when no channel is up, so a request the user made earlier is not sent later; they work on a bridge channel and on a session-control channel alike.
+
+### Recordings
+
+RR-673. While the user records a note, on the phone or on the Mac, nothing Relay says is heard on either. The speech service holds the rule ([Recordings](speech-service-protocol.md#recordings)); these frames tell each side what the other records.
+
+- **The phone records.** `recording_state` carries `recording` and, while it is true, `recording_seconds`: how long the recording has run, so the two clocks need not agree. The phone sends it when a recording starts and when it is saved or cancelled; a pause changes nothing. Every `hello` restates it as `recording_seconds`, absent when the phone records nothing, so a reconnect corrects whatever was missed. Seconds below zero are an `invalid_field`.
+- **The Mac records.** `session_state` says `recording: true` from the start of a note until Save or Cancel, a pause included, and leaves the key out otherwise. It is pushed when it changes. The phone counts it only while it is connected.
+- **Replies meanwhile.** The Mac sends every phone each reply as `speech` with `spoken_by: mac` and no audio, which a phone of any version shows and never voices. What a phone had not played yet is taken back with a `speech_control` `stop` whose reason is `recording`: the phone drops those frames, the ones waiting for Play included, because the Mac now holds them.
+- **Play is refused.** The phone refuses Play and Replay itself, from the dock and the ring, and its dock says "Taking notes" for two seconds. A `control` `play` or `replay` that reaches the Mac while another device records is answered with an `error` frame, code `taking_notes`, and shown the same way.
+- **Afterwards.** Nothing starts by itself. Replies from the recording wait: Replay plays that agent's oldest unheard one, and a reply the phone itself held waits for Play. The next new reply plays as usual.
+- **A phone that goes away.** The Mac stays quiet when a recording phone disconnects, until it is back and says it finished, or until 4 hours after the recording started. Meanwhile Play on the Mac ends the quiet. The bridge keeps the phones' recordings in a file beside its sockets, so a restarted bridge still counts them.
+- **Notifications.** Reply notifications still post, without a sound.
+
+A Mac built before this answers `recording_state` with `unknown_type`, which the phone logs and survives; the phone then keeps only itself silent. RR-671 adds the phone's recorder. Until then the Debug launch argument `--recording-note` stands in for it.
 
 ### Session control
 

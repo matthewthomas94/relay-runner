@@ -92,6 +92,17 @@ final class AppModel {
         }
     }
 
+    /// RR-673: when this phone started recording a note; nil once it is saved
+    /// or cancelled. Nothing speaks meanwhile, here or on the Mac. The recorder
+    /// (RR-671) sets it; until then only `--recording-note` does.
+    var recordingStartedAt: Date? {
+        didSet {
+            guard recordingStartedAt != oldValue else { return }
+            session?.setRecording(startedAt: recordingStartedAt)
+            voice?.syncQuiet()
+        }
+    }
+
     @ObservationIgnored private let secrets = KeychainStore()
     @ObservationIgnored private var pairingStore: PairingStore { PairingStore(store: secrets) }
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
@@ -124,6 +135,7 @@ final class AppModel {
         notifier.holdAudio = { [weak self] on, reason in
             self?.voice?.setKeepAlive(on, for: reason) ?? false
         }
+        notifier.isQuiet = { [weak self] in self?.session?.isTakingNotes ?? false }
         self.ring.onAction = { [weak self] action in self?.ringPressed(action) }
         self.ring.onConnectionChange = { [weak self] connected in
             self?.syncRingHold()
@@ -178,6 +190,7 @@ final class AppModel {
         }
         #if DEBUG
         let launch = LaunchOptions.current
+        if launch.recordsNote { recordingStartedAt = Date() }
         if let every = launch.scriptedMacReplyEvery {
             activate(ScriptedMac.mac, transport: ScriptedMac(replyEvery: every, dropAfter: launch.scriptedMacDropAfter,
                                                              voiced: launch.scriptedMacVoiced),
@@ -332,11 +345,13 @@ final class AppModel {
             voice.cancelTalking()
             RelayHaptics.tap()
         case .play:
-            voice.play()
-            RelayHaptics.tap()
+            if voice.play() { RelayHaptics.tap() } else { RelayHaptics.failure() }
         case .replay:
+            guard voice.replay(agent: agents.selected) else {
+                RelayHaptics.failure()
+                return
+            }
             agents.replayRequested(for: agents.selected)
-            voice.replay(agent: agents.selected)
             RelayHaptics.tap()
         case .stopPlayback:
             // As the Stop control: the selected agent and the one playing.
@@ -537,8 +552,10 @@ final class AppModel {
         )
         let session = RemoteSession(configuration: configuration, transport: transport,
                                     endpoints: endpoints ?? MacEndpointResolver(mac: mac))
+        session.setRecording(startedAt: recordingStartedAt)
         self.session = session
         let voice = VoiceController(session: session, phonon: phonon)
+        voice.syncQuiet()
         voice.remoteMode = remoteMode
         voice.playbackMode = playbackMode
         voice.onAudioIdle = { [weak self] in self?.audioBecameIdle() }
@@ -560,6 +577,8 @@ final class AppModel {
             // A lost connection releases the hold; replies then wait for Play,
             // as they do whenever the app is away without Background playback.
             if self?.notifier.sessionStateChanged(state) == true { self?.voice?.pauseAutoPlay() }
+            // RR-673: what the Mac records counts while it is connected.
+            self?.voice?.syncQuiet()
             // The phone plays replies at the Mac's speech speed, so learn it on
             // every connect, not only when Settings opens.
             if state == .connected || state == .connectedToApp { _ = session?.requestSettings() }

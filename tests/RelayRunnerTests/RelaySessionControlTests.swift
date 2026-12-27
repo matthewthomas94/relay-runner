@@ -162,6 +162,19 @@ final class RelaySessionControlTests: XCTestCase {
         XCTAssertEqual(running.runningAgents, ["puck", "sky"], "table order")
     }
 
+    /// RR-673: the phones hear that the Mac records a note, and that it ended.
+    func testANoteBeingRecordedIsReportedAndPushed() throws {
+        fake.snapshot.recordingNote = true
+        XCTAssertEqual(try XCTUnwrap(state(control.handle(line: command(.state)))).recording, true)
+        _ = control.pushIfChanged()
+        fake.snapshot.recordingNote = false
+        let ended = try XCTUnwrap(control.pushIfChanged())
+        XCTAssertNil(ended.recording, "left out when nothing is recorded")
+        XCTAssertNil(control.pushIfChanged())
+        fake.snapshot.recordingNote = true
+        XCTAssertEqual(control.pushIfChanged()?.recording, true)
+    }
+
     func testRefusedStartReportsFailedWithTheAppsNewMessage() throws {
         fake.message = "Conversation restored."
         fake.startResult = false

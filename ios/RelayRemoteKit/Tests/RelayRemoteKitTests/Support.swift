@@ -21,6 +21,9 @@ final class FakeMac: @unchecked Sendable {
     private(set) var acks: [Ack] = []
     private(set) var controls: [Control] = []
     private(set) var modes: [RemoteMode] = []
+    private(set) var recordings: [RecordingState] = []
+    /// RR-673: what `session_state.recording` reports.
+    var isRecording: Bool?
     /// When false, utterances are recorded but not accepted (a drop before the receipt).
     var acceptsUtterances = true
     /// Sent once before `welcome`, like the bridge's reply to the helper's `identify` line.
@@ -93,7 +96,7 @@ final class FakeMac: @unchecked Sendable {
                      projects: includingProjects ? projects : nil,
                      activeAgent: phase == .noSession ? nil : startedAgent,
                      runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents,
-                     notes: notesReply == nil ? nil : true)
+                     notes: notesReply == nil ? nil : true, recording: isRecording)
     }
 
     /// RR-532: the app pushes a changed `session_state`, as it does once a second.
@@ -191,6 +194,8 @@ final class FakeMac: @unchecked Sendable {
             controls.append(control)
         case .remoteMode(let mode):
             modes.append(mode)
+        case .recordingState(let recording):
+            recordings.append(recording)
         case .ping(let ping):
             connection.deliver(.pong(Pong(t: ping.t)))
         default:

@@ -532,6 +532,8 @@ enum SessionSwitchNotice: Equatable {
     case personalLipReaderOn
     case cameraNeeded(for: VoiceInput)
     case trueWhisperDownloadFailed
+    /// RR-673: Play was refused because a note is being recorded.
+    case takingNotes
 
     static let displayDuration: TimeInterval = 2
     static let leftoversDisplayDuration: TimeInterval = 4
@@ -547,7 +549,7 @@ enum SessionSwitchNotice: Equatable {
         switch self {
         case .leftoversStopped, .cameraNeeded, .trueWhisperDownloadFailed: return Self.leftoversDisplayDuration
         case .trueWhisperOn, .voiceAndTrueWhisperOn, .personalLipReaderOn: return Self.trueWhisperDisplayDuration
-        case .switched, .nextRecording, .pending: return Self.displayDuration
+        case .switched, .nextRecording, .pending, .takingNotes: return Self.displayDuration
         }
     }
 
@@ -574,6 +576,7 @@ enum SessionSwitchNotice: Equatable {
         case .personalLipReaderOn: return "Your personal lip reader is on"
         case .cameraNeeded(let input): return "\(input.title) needs the camera"
         case .trueWhisperDownloadFailed: return "TrueWhisper download failed"
+        case .takingNotes: return "Taking notes"
         }
     }
 }
