@@ -31,7 +31,7 @@ Using App Store Connect's data types. "Collected" is the answer to enter; every 
 | Location (precise, coarse) | Nothing. Bonjour finds the Mac on the local network; no location API is used. | No | No | `NSBonjourServices` in `ios/RelayRemote/Info.plist`; no CoreLocation import |
 | Sensitive Info | Nothing. | No | No | — |
 | Contacts | Nothing. | No | No | No Contacts framework |
-| User Content › Audio Data | Microphone audio is transcribed on the iPhone and discarded. Never stored or sent. | No | No | `ios/RelayRemote/Voice/SpeechRecognizer.swift`, `ios/RelayRemote/Voice/PhononUtterance.swift` |
+| User Content › Audio Data | What the user says to an agent is transcribed on the iPhone and discarded. A note the user records with Start Notetaker is kept on the phone until the user's own Mac has it. | A saved note recording, to the user's Mac only | No | `ios/RelayRemote/Voice/SpeechRecognizer.swift`, `ios/RelayRemote/Voice/PhononUtterance.swift`, `ios/RelayRemote/Notes/NoteRecorder.swift`, `ios/RelayRemoteKit/Sources/RelayRemoteKit/RecordingStore.swift` |
 | User Content › Photos or Videos | Photos the user picks are sent to the user's own Mac. Media from agents is cached on the phone. | To the user's Mac only | No | `ios/RelayRemote/Agents/AgentsScreen.swift` (`photosPicker`, `fileImporter`), `ios/RelayRemoteKit/Sources/RelayRemoteKit/MediaInbox.swift` |
 | User Content › Emails or Text Messages | Nothing. | No | No | — |
 | User Content › Other User Content | Request text and attached files are sent to the user's own Mac; chats are kept on the phone. | To the user's Mac only | No (see judgement call 1) | `Utterance`, `FileUpload` in `Sources/RelayRemoteProtocol/Frames.swift`; `ios/RelayRemote/Agents/ChatStore.swift` |

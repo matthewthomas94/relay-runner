@@ -59,6 +59,8 @@ struct AgentDock: View {
     /// RR-673: Play was pressed while a note is recorded: for a moment the
     /// control says why nothing plays.
     var isPlayRefused = false
+    /// RR-671: Talk was pressed while this phone records a note: likewise.
+    var isTalkRefused = false
     var canStop = true
     /// False while the agent is starting up: the text box, Send and the talk
     /// button are disabled, so nothing is sent by text or voice until it is
@@ -122,7 +124,7 @@ struct AgentDock: View {
                 .animation(RelayMotion.dockSwap, value: replayFace)
                 .opacity(dimmed.contains(.replay) ? 0.3 : 1)
                 .allowsHitTesting(!inert.contains(.replay))
-                DockTalkButton(mode: talkMode, isTalking: isTalking, onCommand: onTalk)
+                DockTalkButton(mode: talkMode, isTalking: isTalking, isRefused: isTalkRefused, onCommand: onTalk)
                     .opacity(dimmed.contains(.talk) || !canMessage ? 0.3 : 1)
                     .allowsHitTesting(!inert.contains(.talk) && canMessage)
                     .disabled(!canMessage)
@@ -363,6 +365,8 @@ struct AgentDock: View {
 struct DockTalkButton: View {
     let mode: TalkMode
     let isTalking: Bool
+    /// The microphone is recording a note: the button says so for a moment.
+    var isRefused = false
     let onCommand: (TalkGesture.Command) -> Void
     @State private var touching = false
     /// What the tap just asked for, shown at once instead of waiting for the
@@ -370,10 +374,10 @@ struct DockTalkButton: View {
     /// button was slow to respond). Cleared when the voice layer catches up.
     @State private var expected: Bool?
 
-    private enum Face { case talk, send }
+    private enum Face { case talk, send, refused }
 
     private var face: Face {
-        (expected ?? isTalking) || (mode == .hold && touching) ? .send : .talk
+        isRefused ? .refused : (expected ?? isTalking) || (mode == .hold && touching) ? .send : .talk
     }
 
     var body: some View {
@@ -434,7 +438,9 @@ struct DockTalkButton: View {
 
     @ViewBuilder
     private var label: some View {
-        if face == .send {
+        if face == .refused {
+            Text(title)
+        } else if face == .send {
             // The sound wave moves while the user talks.
             HStack(spacing: 8) {
                 TalkingWave(size: 20)
@@ -448,6 +454,7 @@ struct DockTalkButton: View {
 
     private var title: String {
         switch face {
+        case .refused: return "Taking notes"
         case .send: return mode == .hold ? "Release to send" : "Tap to send"
         case .talk: return mode == .hold ? "Hold to talk" : "Tap to talk"
         }

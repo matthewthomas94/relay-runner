@@ -21,6 +21,13 @@ import Foundation
 ///   Notetaker tab with sample data (RR-670),
 /// - `--note-sample=<open|empty|long|loading|error|pending|summary-failed|no-transcript|no-duration|waiting|failed|failing|refused|copied|confirm|keyboard>`
 ///   opens a sample note over it (add `--notes-sample=unreachable` for the banner),
+/// - `--dock-sample=<rest|recording|long|confirm|paused|interrupted|stopped|recovered|microphone-off|microphone-in-use|nothing-recorded>`
+///   shows the Notetaker dock in one of its states (RR-671),
+/// - `--recording-sample=<waiting|old-mac|sending|queued|transcribing|failed>` puts a saved
+///   recording that is not a note yet at the top of the list,
+/// - `--synthetic-microphone` records notes from a synthetic voice instead of the microphone,
+/// - `--cycle-recording=<seconds>` starts, pauses, resumes and saves a note on its own, each
+///   after so many seconds (with `--synthetic-microphone` and `--scripted-mac`),
 /// - `--sample-settings` fills the Settings tab with sample data, unpaired,
 /// - `--open-dropdown=<title>` opens the dropdown with that title (such as
 ///   `Model`) once it shows (RR-600, screenshots of the open menu),
@@ -33,9 +40,10 @@ import Foundation
 /// - `--scripted-mac=<seconds>` connects to a scripted Mac inside the app that
 ///   sends a reply from George every `seconds`, and `--scripted-mac-drop=<seconds>`
 ///   makes it unreachable after `seconds` (RR-545, reply notifications);
-///   `--scripted-mac-voiced` voices its replies on the phone (RR-568),
-/// - `--recording-note` says this phone is recording a note, so nothing speaks
-///   here or on the Mac (RR-673), until RR-671's recorder does.
+///   `--scripted-mac-voiced` voices its replies on the phone (RR-568). It also
+///   has notes, and makes one of each recording it is sent (RR-671),
+/// - `--recording-note` says this phone is recording a note without recording
+///   one, so nothing speaks here or on the Mac (RR-673).
 /// Release builds ignore them.
 struct LaunchOptions: Equatable {
     var showsGallery = false
@@ -49,6 +57,9 @@ struct LaunchOptions: Equatable {
     var ticketSample: String?
     var notesSample: String?
     var noteSample: String?
+    var dockSample: String?
+    var recordingSample: String?
+    var syntheticMicrophone = false
     var resetsOnboarding = false
     var permissionStep: PermissionStep?
     var sampleSettings = false
@@ -63,6 +74,7 @@ struct LaunchOptions: Equatable {
     /// closes the sample ticket, to record those transitions.
     var cycleAgentsEvery: Double?
     var cycleTicketEvery: Double?
+    var cycleRecordingEvery: Double?
     var sampleGlow: String?
     var openDropdown: String?
 
@@ -78,6 +90,7 @@ struct LaunchOptions: Equatable {
             if argument == "--sample-settings" { sampleSettings = true }
             if argument == "--scripted-mac-voiced" { scriptedMacVoiced = true }
             if argument == "--recording-note" { recordsNote = true }
+            if argument == "--synthetic-microphone" { syntheticMicrophone = true }
             if let value = Self.value(of: "--stage", in: argument) { stage = AppStage(rawValue: value) }
             if let value = Self.value(of: "--pairing-step", in: argument) { pairingStep = value }
             if let value = Self.value(of: "--permission-step", in: argument) { permissionStep = PermissionStep(rawValue: value) }
@@ -85,6 +98,8 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--ticket-sample", in: argument) { ticketSample = value }
             if let value = Self.value(of: "--notes-sample", in: argument) { notesSample = value }
             if let value = Self.value(of: "--note-sample", in: argument) { noteSample = value }
+            if let value = Self.value(of: "--dock-sample", in: argument) { dockSample = value }
+            if let value = Self.value(of: "--recording-sample", in: argument) { recordingSample = value }
             if let value = Self.value(of: "--tab", in: argument) { tab = MainTab(rawValue: value) }
             if let value = Self.value(of: "--agents-sample", in: argument) { agentsSample = value }
             if let value = Self.value(of: "--tutorial-step", in: argument) { tutorialSample = value }
@@ -94,6 +109,7 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--edge-swipes", in: argument) { edgeSwipesEvery = Double(value) }
             if let value = Self.value(of: "--cycle-agents", in: argument) { cycleAgentsEvery = Double(value) }
             if let value = Self.value(of: "--cycle-ticket", in: argument) { cycleTicketEvery = Double(value) }
+            if let value = Self.value(of: "--cycle-recording", in: argument) { cycleRecordingEvery = Double(value) }
             if let value = Self.value(of: "--sample-glow", in: argument) { sampleGlow = value }
             if let value = Self.value(of: "--open-dropdown", in: argument) { openDropdown = value }
         }
@@ -101,7 +117,8 @@ struct LaunchOptions: Equatable {
 
     /// The tab asked for, or the one whose sample opens over it.
     var initialTab: MainTab {
-        tab ?? (ticketSample != nil ? .workspace : noteSample != nil ? .notetaker : .agents)
+        tab ?? (ticketSample != nil ? .workspace
+                : noteSample != nil || dockSample != nil || recordingSample != nil ? .notetaker : .agents)
     }
 
     static var current: LaunchOptions {

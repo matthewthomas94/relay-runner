@@ -44,14 +44,19 @@ extension NoteEntry {
     /// written as the Mac writes its dates, whatever the phone's locale; the
     /// length is left out when the Mac does not send one.
     public func eyebrow(timeZone: TimeZone = .current) -> String {
-        let day = startDate.map { date in
+        Self.eyebrow(code: code, date: startDate, seconds: durationSeconds, timeZone: timeZone)
+    }
+
+    /// The same line from its parts; a recording that is not a note yet has no code.
+    public static func eyebrow(code: String?, date: Date?, seconds: Int?, timeZone: TimeZone = .current) -> String {
+        let day = date.map { date in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_AU")
             formatter.timeZone = timeZone
             formatter.dateFormat = "EEE d MMM"
             return formatter.string(from: date)
         }
-        let length = durationSeconds.map { "\(max(1, Int((Double($0) / 60).rounded()))) min" }
+        let length = seconds.map { "\(max(1, Int((Double($0) / 60).rounded()))) min" }
         return [code, day, length].compactMap { $0 }.joined(separator: " · ")
     }
 }

@@ -126,6 +126,8 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(Session.hold(recording: true, playing: true, reasons: speaking, current: .spoken), .voice)
         XCTAssertEqual(Session.hold(recording: false, playing: false, reasons: speaking, current: .spoken), .silent)
         XCTAssertNil(Session.hold(recording: false, playing: false, reasons: [], current: .spoken))
+        XCTAssertEqual(Session.hold(recording: false, takingNote: true, playing: false, reasons: speaking, current: .silent),
+                       .note, "a note keeps the microphone away from the app (RR-671)")
     }
 
     /// RR-579: a reply interrupts other audio (falling back to ducking), the
@@ -144,6 +146,10 @@ final class AppTests: XCTestCase {
         let silent = Session.configurations(for: .silent)
         XCTAssertEqual(silent, [Session.Configuration(category: .playback, mode: .default, options: [.mixWithOthers])],
                        "the keep-alive hold never interrupts the user's media")
+
+        XCTAssertEqual(Session.configurations(for: .note),
+                       [Session.Configuration(category: .playAndRecord, mode: .default, options: [.defaultToSpeaker])],
+                       "a note is recorded on the phone's own microphone, not a headset's (RR-671)")
 
         let voice = Session.configurations(for: .voice)
         XCTAssertEqual(voice, [

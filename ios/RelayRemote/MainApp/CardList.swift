@@ -23,22 +23,33 @@ struct CardButtonStyle: ButtonStyle {
     }
 }
 
-/// One small line, a title that wraps, and a line under it when there is one.
+/// One small line, a title that wraps, and a line and a button under it when
+/// there are any.
 struct ListCard: View {
     let eyebrow: String
     let title: String
     var detail: String?
+    var action: RelayBanner.Action?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(eyebrow)
-                .relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
-            Text(title)
-                .relayTextStyle(.cardTitle).foregroundStyle(RelayColor.neutral10)
-                .fixedSize(horizontal: false, vertical: true)
-            if let detail {
-                Text(detail)
-                    .relayTextStyle(.body).foregroundStyle(RelayColor.neutral10)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(eyebrow)
+                    .relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
+                Text(title)
+                    .relayTextStyle(.cardTitle).foregroundStyle(RelayColor.neutral10)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .relayTextStyle(.body).foregroundStyle(RelayColor.neutral10)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if let action {
+                Button(action.title, action: action.perform)
+                    .buttonStyle(.relaySecondary)
+                    .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,7 +59,7 @@ struct ListCard: View {
         .background {
             RelayGlassBackground(glass: .panel, shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -43,6 +43,13 @@ final class TalkActionTests: XCTestCase {
         XCTAssertEqual(TalkAction.decide(context(remoteMode: false)), .refuse(.remoteModeOff))
     }
 
+    /// RR-671: the microphone is recording a note.
+    func testAPressWhileANoteIsRecordedRefuses() {
+        var recording = context(reachability: .unreachable)
+        recording.isRecordingNote = true
+        XCTAssertEqual(TalkAction.decide(recording), .refuse(.takingNotes))
+    }
+
     func testAPlayingReplyIsStopped() {
         XCTAssertEqual(TalkAction.decide(context(playing: true)),
                        .start(TalkAction.Start(agent: "puck", stopsPlayback: true)))

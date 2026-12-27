@@ -38,6 +38,7 @@ protocol LocalNotificationCenter: AnyObject {
 @MainActor
 final class ReplyNotifier {
     static let lostConnectionID = "connection.lost"
+    static let takingNotesID = "talk.taking-notes"
     static let lostConnectionText = "Lost connection to your Mac. Open to reconnect."
     static let agentKey = "agent"
 
@@ -100,7 +101,7 @@ final class ReplyNotifier {
         loss = ConnectionLossWatch()
         release()
         center.removeDelivered(threadID: Self.threadID(agent))
-        center.removeDelivered(ids: [Self.lostConnectionID])
+        center.removeDelivered(ids: [Self.lostConnectionID, Self.takingNotesID])
     }
 
     /// An agent's chat was opened, for example from a notification.
@@ -118,6 +119,15 @@ final class ReplyNotifier {
                                           body: reply.body, threadID: Self.threadID(reply.agent), agent: reply.agent,
                                           silent: isSpeakingReplies || isQuiet()))
         }
+    }
+
+    /// RR-671: a ring press away from the app asked to talk while a note is
+    /// recorded, where the dock cannot say why it does not.
+    func talkRefused() {
+        guard !isForeground, authorized else { return }
+        center.post(LocalNotification(id: Self.takingNotesID, title: "Taking notes",
+                                      body: "You can talk to an agent again once you save it.",
+                                      threadID: nil, agent: nil, silent: true))
     }
 
     /// Every session state. In the background a connection that does not come

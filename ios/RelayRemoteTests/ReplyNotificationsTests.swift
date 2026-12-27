@@ -170,7 +170,7 @@ final class ReplyNotificationsTests: XCTestCase {
         notifier.enteredBackground(sessionUsable: true)
         notifier.enteredForeground(showing: "sky")
         XCTAssertEqual(center.removedThreads, ["agent.sky"])
-        XCTAssertEqual(center.removedIDs, [ReplyNotifier.lostConnectionID])
+        XCTAssertEqual(center.removedIDs, [ReplyNotifier.lostConnectionID, ReplyNotifier.takingNotesID])
         notifier.chatOpened("george")
         XCTAssertEqual(center.removedThreads, ["agent.sky", "agent.george"])
     }
