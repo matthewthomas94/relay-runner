@@ -58,6 +58,10 @@ final class FakeMac: @unchecked Sendable {
     var notesReply: ((NotesCommand) -> [Frame])?
     private(set) var notesCommands: [NotesCommand] = []
     private(set) var mediaAcks: [MediaAck] = []
+    /// RR-672: the app's answer to an offer or a part. Nil is a Mac that
+    /// predates recordings from the phone.
+    var recordingReply: ((Frame) -> [RecordingStatus])?
+    private(set) var recordingFrames: [Frame] = []
     /// RR-603: how many more list requests the helper answers with
     /// `app_unavailable`, as when it cannot reach Relay Runner beside a bridge.
     var workspaceRefusals = 0
@@ -96,7 +100,8 @@ final class FakeMac: @unchecked Sendable {
                      projects: includingProjects ? projects : nil,
                      activeAgent: phase == .noSession ? nil : startedAgent,
                      runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents,
-                     notes: notesReply == nil ? nil : true, recording: isRecording)
+                     notes: notesReply == nil ? nil : true, recording: isRecording,
+                     recordings: recordingReply == nil ? nil : true)
     }
 
     /// RR-532: the app pushes a changed `session_state`, as it does once a second.
@@ -152,6 +157,11 @@ final class FakeMac: @unchecked Sendable {
             } else if !connection.isControlLink {
                 connection.deliver(.error(ErrorFrame(code: "unknown_type", message: "Frame rejected")))
             }
+            return
+        }
+        if frame.typeName.hasPrefix("recording_") {
+            recordingFrames.append(frame)
+            recordingReply?(frame).forEach { connection.deliver(.recordingStatus($0)) }
             return
         }
         if case .mediaAck(let ack) = frame {
@@ -385,6 +395,8 @@ final class TestClock: @unchecked Sendable {
     /// RR-669: a notes request waits this long before it gives up; otherwise forever.
     var notesTimeoutElapses = false
     var notesRetriesReturn = false
+    /// RR-672: the Mac is taken to have gone quiet about a recording at once; otherwise never.
+    var recordingTimeoutElapses = false
 
     var now: Double { lock.withLock { current } }
 
@@ -411,6 +423,8 @@ final class TestClock: @unchecked Sendable {
                     try await Task.sleep(nanoseconds: 1_000_000)
                 case .notes where lock.withLock({ notesTimeoutElapses }):
                     try await Task.sleep(nanoseconds: 50_000_000)
+                case .recording where lock.withLock({ recordingTimeoutElapses }):
+                    try await Task.sleep(nanoseconds: 20_000_000)
                 case .notesRetry where lock.withLock({ notesRetriesReturn }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 default:

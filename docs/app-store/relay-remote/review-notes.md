@@ -32,7 +32,7 @@ HOW PAIRING WORKS
 - At home the phone finds the Mac with Bonjour; away from home it connects through Tailscale if the user has it on both devices. No traffic goes through any server of ours.
 
 PERMISSIONS
-- Microphone: speech is transcribed on the iPhone; only text is sent to the user's Mac.
+- Microphone: what the user says to an agent is transcribed on the iPhone and sent to the user's Mac as text.
 - Local network: finding and connecting to the Mac.
 - Camera: scanning the pairing code.
 - Notifications: optional local notifications for replies while the app is in the background. No push service.

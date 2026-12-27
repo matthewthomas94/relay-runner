@@ -173,8 +173,10 @@ guard writeAll(sock, identifyLine) else {
 /// And `command_list_request`: the app lists the agent's commands and skills.
 /// RR-644: the phone's `prompt_answer` too; the app's chat answers the card.
 /// RR-669: and `notes_command`; the app reads the notes library.
+/// RR-672: and a recording from the phone; the app makes the note.
 let appCommandTypes: Set<String> = ["session_command", "workspace_command", "settings_command", "media_ack",
-                                    "link_preview_request", "command_list_request", "prompt_answer", "notes_command"]
+                                    "link_preview_request", "command_list_request", "prompt_answer", "notes_command",
+                                    "recording_offer", "recording_chunk"]
 
 /// The app's session-control socket beside the bridge, opened by the first
 /// app command so its replies always follow the bridge's `welcome`.

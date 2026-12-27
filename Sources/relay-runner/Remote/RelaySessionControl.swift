@@ -162,7 +162,7 @@ final class RelaySessionControl {
         let snapshot = host.snapshot()
         if stopRequested, snapshot.live.isEmpty, !snapshot.launching { stopRequested = false }
         var result = SessionState(appRunning: true, session: .noSession, notes: true,
-                                  recording: snapshot.recordingNote ? true : nil)
+                                  recording: snapshot.recordingNote ? true : nil, recordings: true)
         if stopRequested {
             // Ending: the Mac's own controls revert at once, and so does the phone.
         } else if let running = snapshot.live.first {
@@ -312,6 +312,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
         /// RR-669: the note texts this phone is pulling, by the `client_id`
         /// it asked with. No other connection can pull them.
         var noteTexts: [String: NoteTextTransfer] = [:]
+        /// RR-672: the recordings this phone offered, which it hears about.
+        var recordings: Set<String> = []
         /// RR-563: the phone's Remote mode from its `hello` and `remote_mode`
         /// frames; nil until it sends one.
         var remoteMode: Bool?
@@ -341,6 +343,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let workspace: RelayRemoteWorkspaceFeed?
     /// RR-669: the notes library.
     private let notes: RelayRemoteNotesFeed?
+    /// RR-672: recordings the phone sends for the Mac to make notes of.
+    private let recordings: RelayRemoteRecordings?
     private let media: RelayRemoteMedia?
     /// RR-617: the previews the phone asks for with `link_preview_request`.
     private let linkPreviews: RelayLinkPreviews?
@@ -375,7 +379,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     var onRemoteModeOn: (() -> Void)?
 
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
-         notes: RelayRemoteNotesFeed? = nil, media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
+         notes: RelayRemoteNotesFeed? = nil, recordings: RelayRemoteRecordings? = nil,
+         media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
          commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
          promptCards: AgentPromptRemotePublisher? = nil, agentWork: AgentWorkRemotePublisher? = nil,
          chatRows: AgentChatRowPublisher? = nil,
@@ -386,6 +391,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
         self.commands = commands
         self.workspace = workspace
         self.notes = notes
+        self.recordings = recordings
         self.notesInterval = notesInterval
         self.media = media
         self.linkPreviews = linkPreviews
@@ -417,6 +423,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
         promptCards?.broadcast = { [weak self] frame in self?.broadcast(frame) }
         agentWork?.broadcast = { [weak self] frame in self?.broadcast(frame) }
         chatRows?.broadcast = { [weak self] frame in self?.broadcast(frame) }
+        recordings?.onStatus = { [weak self] status in self?.report(status) }
+        recordings?.resume()
     }
 
     /// RR-563: true while a phone connected here has Remote mode on. A
@@ -556,6 +564,9 @@ final class RelaySessionControlServer: @unchecked Sendable {
             } else if client.role == .remote, object?["type"] as? String == "notes_command",
                       case .notesCommand(let command)? = try? FrameCodec.decode(line) {
                 serveNotes(command, to: client)
+            } else if client.role == .remote, let type = object?["type"] as? String,
+                      type == "recording_offer" || type == "recording_chunk" {
+                takeRecording(line, from: client)
             } else {
                 sessionLines.append(line)
             }
@@ -876,6 +887,40 @@ final class RelaySessionControlServer: @unchecked Sendable {
                     sendNotes(state, to: client)
                 }
             }
+        }
+    }
+
+    // MARK: Recordings from the phone (RR-672)
+
+    /// Hands an offer or a part to `recordings`, which writes it on a queue of
+    /// its own, so nothing else on this socket waits for the disk.
+    private func takeRecording(_ line: Data, from client: Client) {
+        switch try? FrameCodec.decode(line) {
+        case .recordingOffer(let offer):
+            guard let recordings else {
+                let refusal = RecordingStatus(recordingId: offer.recordingId, state: .refused,
+                                              error: RelayRemoteRecordings.unavailable)
+                return write([try? FrameCodec.encode(.recordingStatus(refusal))].compactMap { $0 }, to: client)
+            }
+            client.recordings.insert(RelayRemoteRecordings.key(offer.recordingId))
+            recordings.receive(offer)
+        case .recordingChunk(let chunk):
+            guard client.recordings.contains(RelayRemoteRecordings.key(chunk.recordingId)) else { return }
+            recordings?.receive(chunk)
+        default:
+            let reply = try? FrameCodec.encode(.error(ErrorFrame(code: "invalid_field", message: "Frame rejected")))
+            write([reply].compactMap { $0 }, to: client)
+        }
+    }
+
+    private func report(_ status: RecordingStatus) {
+        guard let line = try? FrameCodec.encode(.recordingStatus(status)) else { return }
+        queue.async { [self] in
+            for client in Array(clients.values) where client.recordings.contains(status.recordingId) {
+                write([line], to: client)
+            }
+            // The list with the new note follows on the next tick.
+            if status.state == .saved { lastNotesPoll = .distantPast }
         }
     }
 

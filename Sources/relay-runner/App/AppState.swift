@@ -5448,9 +5448,14 @@ final class AppState {
             chatRows?.refresh()
             agentWork?.refresh()
         }
+        // RR-672: a recording from the phone becomes a note beside the running agents.
+        let recordingPipeline = RelayRemoteRecordings.Pipeline.live(
+            notetakerIsBusy: { [weak self] in await MainActor.run { [weak self] in self?.meetingNoteSnapshot.phase.isMakingANote ?? false } },
+            model: { [weak self] in await MainActor.run { [weak self] in self?.config.stt.model ?? "" } },
+            provider: { [weak self] in await MainActor.run { [weak self] in self?.config.general.provider.rawValue } })
         let sessionControl = RelaySessionControlServer(
             control: control, commands: commands, workspace: .live(projects: controlHost.projects),
-            notes: .live(), media: media,
+            notes: .live(), recordings: RelayRemoteRecordings(pipeline: recordingPipeline), media: media,
             linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards, agentWork: agentWork,
             chatRows: chatRows)
         sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }

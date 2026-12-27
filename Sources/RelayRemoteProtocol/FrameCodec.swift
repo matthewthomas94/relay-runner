@@ -154,12 +154,20 @@ public enum FrameCodec {
             if let field = f.invalidField { throw FrameError.invalidField(field) }
         case .noteDeleted(let f): try requireUUID(f.clientId)
         case .noteAnswer(let f): try requireUUID(f.clientId)
+        case .recordingOffer(let f): try requireRecording(f.recordingId, f.invalidField)
+        case .recordingChunk(let f): try requireRecording(f.recordingId, f.invalidField)
+        case .recordingStatus(let f): try requireRecording(f.recordingId, f.invalidField)
         default: break
         }
     }
 
     private static func requireMediaID(_ value: String) throws {
         guard UUID(uuidString: value) != nil else { throw FrameError.invalidField("media_id") }
+    }
+
+    private static func requireRecording(_ id: String, _ invalidField: String?) throws {
+        guard UUID(uuidString: id) != nil else { throw FrameError.invalidField("recording_id") }
+        if let invalidField { throw FrameError.invalidField(invalidField) }
     }
 
     /// RR-617: an absolute `http` or `https` URL of bounded length.
