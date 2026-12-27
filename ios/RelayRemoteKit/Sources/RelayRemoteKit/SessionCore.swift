@@ -295,12 +295,13 @@ public struct SessionCore: Sendable {
         case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview,
              .commandListRequest, .commandList, .remoteModeRequest, .promptCard, .promptCardClear, .promptAnswer,
              .promptAnswerResult, .agentWork, .chatRow, .notesCommand, .noteDetail, .noteText, .noteDeleted,
-             .noteAnswer:
+             .noteAnswer, .recordingOffer, .recordingChunk, .recordingStatus:
             // `RemoteSession` answers its uploads and the Mac's media (RR-588)
             // and keeps the link previews (RR-617) and command lists itself, and
             // answers the Mac's Remote mode requests (RR-645) and keeps the
             // chat's prompt cards (RR-644) and the requests about single notes
-            // (RR-669); the core keeps no state for them.
+            // (RR-669) and the recordings it sends (RR-672); the core keeps no
+            // state for them.
             break
         }
         return reaction

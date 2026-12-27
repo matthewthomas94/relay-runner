@@ -951,11 +951,13 @@ public struct SessionState: Codable, Equatable, Sendable {
     public var agents: [AgentStatus]?
     public var notes: Bool?
     public var recording: Bool?
+    /// RR-672: true from a Mac that takes `recording_offer`.
+    public var recordings: Bool?
 
     public init(appRunning: Bool, session: SessionPhase, projectId: String? = nil, projectName: String? = nil,
                 projects: [ProjectSummary]? = nil, error: String? = nil,
                 activeAgent: String? = nil, runningAgents: [String]? = nil, agents: [AgentStatus]? = nil,
-                notes: Bool? = nil, recording: Bool? = nil) {
+                notes: Bool? = nil, recording: Bool? = nil, recordings: Bool? = nil) {
         self.appRunning = appRunning
         self.session = session
         self.projectId = projectId
@@ -967,6 +969,7 @@ public struct SessionState: Codable, Equatable, Sendable {
         self.agents = agents
         self.notes = notes
         self.recording = recording
+        self.recordings = recordings
     }
 }
 
@@ -1297,6 +1300,9 @@ public enum Frame: Equatable, Sendable {
     case noteText(NoteText)
     case noteDeleted(NoteDeleted)
     case noteAnswer(NoteAnswer)
+    case recordingOffer(RecordingOffer)
+    case recordingChunk(RecordingChunk)
+    case recordingStatus(RecordingStatus)
 
     public var typeName: String {
         switch self {
@@ -1344,6 +1350,9 @@ public enum Frame: Equatable, Sendable {
         case .noteText: return "note_text"
         case .noteDeleted: return "note_deleted"
         case .noteAnswer: return "note_answer"
+        case .recordingOffer: return "recording_offer"
+        case .recordingChunk: return "recording_chunk"
+        case .recordingStatus: return "recording_status"
         }
     }
 
@@ -1351,7 +1360,7 @@ public enum Frame: Equatable, Sendable {
         switch self {
         case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .ack, .ping, .workspaceCommand,
              .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest, .promptAnswer,
-             .notesCommand: return .phoneToMac
+             .notesCommand, .recordingOffer, .recordingChunk: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -1442,6 +1451,9 @@ extension Frame: Codable {
         case .noteText(let f): try f.encode(to: encoder)
         case .noteDeleted(let f): try f.encode(to: encoder)
         case .noteAnswer(let f): try f.encode(to: encoder)
+        case .recordingOffer(let f): try f.encode(to: encoder)
+        case .recordingChunk(let f): try f.encode(to: encoder)
+        case .recordingStatus(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1493,6 +1505,9 @@ extension Frame: Codable {
         case "note_text": self = .noteText(try NoteText(from: decoder))
         case "note_deleted": self = .noteDeleted(try NoteDeleted(from: decoder))
         case "note_answer": self = .noteAnswer(try NoteAnswer(from: decoder))
+        case "recording_offer": self = .recordingOffer(try RecordingOffer(from: decoder))
+        case "recording_chunk": self = .recordingChunk(try RecordingChunk(from: decoder))
+        case "recording_status": self = .recordingStatus(try RecordingStatus(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

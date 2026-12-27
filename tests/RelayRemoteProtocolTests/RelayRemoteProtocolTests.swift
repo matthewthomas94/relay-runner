@@ -451,6 +451,24 @@ final class RelayRemoteProtocolTests: XCTestCase {
                                "note_deleted", "note_answer"])
     }
 
+    /// RR-672: the recording frames round-trip byte for byte, as the Rust
+    /// twin reads them, and are not replayed.
+    func testRecordingFrameVectorsRoundTripByteForByte() throws {
+        var types = Set<String>()
+        for entry in try objects("frames_recordings") {
+            let name = entry["name"] as! String
+            let line = Data((entry["line"] as! String).utf8)
+            let frame = try FrameCodec.decode(line)
+            types.insert(frame.typeName)
+            XCTAssertNil(frame.seq, name)
+            XCTAssertEqual(frame.direction == .phoneToMac, entry["direction"] as? String == "phone_to_mac", name)
+            XCTAssertEqual(try FrameCodec.encode(frame), line + Data([0x0A]), name)
+            XCTAssertEqual(try FrameCodec.decode(line + Data([0x0A])), frame, name)
+            if case .recordingOffer(let offer) = frame, offer.byteSize == 14_400_000 { XCTAssertEqual(offer.parts, 586) }
+        }
+        XCTAssertEqual(types, ["session_state", "recording_offer", "recording_chunk", "recording_status"])
+    }
+
     /// RR-669: a long text joins back from its parts, wherever one ends, and
     /// anything else is refused.
     func testNoteTextPartsJoinBackToTheText() throws {

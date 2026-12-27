@@ -1,6 +1,6 @@
 # Relay Remote user guide
 
-Relay Remote lets the Relay Remote iPhone app drive a Relay Runner voice session on your Mac. Speech recognition and speech synthesis stay on the phone; only text crosses the link, inside an SSH connection to the Mac's built-in OpenSSH server. There is no cloud service, account or relay in between. The design is in [the Relay Remote spec](specs/relay-remote.md).
+Relay Remote lets the Relay Remote iPhone app drive a Relay Runner voice session on your Mac. Speech recognition and speech synthesis stay on the phone; what you say to an agent reaches the Mac as text, inside an SSH connection to the Mac's built-in OpenSSH server. The only audio the phone sends is a recording you made with Start Notetaker and saved: it goes over the same connection, and the Mac transcribes it, makes the note and deletes the audio. There is no cloud service, account or relay in between. The design is in [the Relay Remote spec](specs/relay-remote.md).
 
 You need a Mac running Relay Runner with a session started, and an iPhone with the Relay Remote app. Replace `<user>` below with your macOS short user name.
 

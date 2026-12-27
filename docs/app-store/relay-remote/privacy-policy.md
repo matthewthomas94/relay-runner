@@ -85,7 +85,7 @@ Each statement above, with the code that supports it, at the commit this file wa
 
 | Statement | Code |
 | --- | --- |
-| Speech is transcribed on the device; only text is sent | `ios/RelayRemote/Voice/SpeechRecognizer.swift` (`SpeechAnalyzer`/`SpeechTranscriber`, on device), `ios/RelayRemote/Voice/PhononUtterance.swift` (Phonon 2 on device), transcript sent through `RemoteSession.send(text:)` in `ios/RelayRemoteKit/Sources/RelayRemoteKit/RemoteSession.swift`; `NSMicrophoneUsageDescription` in `ios/RelayRemote/Info.plist` |
+| Speech to an agent is transcribed on the device and sent as text | `ios/RelayRemote/Voice/SpeechRecognizer.swift` (`SpeechAnalyzer`/`SpeechTranscriber`, on device), `ios/RelayRemote/Voice/PhononUtterance.swift` (Phonon 2 on device), transcript sent through `RemoteSession.send(text:)` in `ios/RelayRemoteKit/Sources/RelayRemoteKit/RemoteSession.swift`; `NSMicrophoneUsageDescription` in `ios/RelayRemote/Info.plist` |
 | 200 messages per agent kept locally | `ios/RelayRemote/Agents/ChatStore.swift` |
 | Media cache, 500 MB | `ios/RelayRemoteKit/Sources/RelayRemoteKit/MediaInbox.swift` |
 | Save to Photos, add-only | `ios/RelayRemote/Agents/MediaBubble.swift` (`PHPhotoLibrary.requestAuthorization(for: .addOnly)`); `NSPhotoLibraryAddUsageDescription` |
