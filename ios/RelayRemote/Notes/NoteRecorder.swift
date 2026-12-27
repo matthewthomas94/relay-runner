@@ -58,6 +58,9 @@ final class NoteRecorder {
     @ObservationIgnored private var sink: Sink?
     /// When the last of a recovered recording was heard.
     @ObservationIgnored private var recoveredEnd: Date?
+    /// Handed to `onSaved` in this run. One whose end could not be written, the
+    /// storage being full, still looks unsaved on disk and is not offered again.
+    @ObservationIgnored private var handedOver: Set<UUID> = []
     /// Each press waits for the one before it, so none meets a microphone half started.
     @ObservationIgnored private var work: Task<Void, Never>?
 
@@ -154,8 +157,10 @@ final class NoteRecorder {
                 store.discard(saved.id)
                 return refuse(.nothingRecorded)
             }
-            // Written first: killed from here on, it is sent without asking.
+            // Written first: killed from here on, it is sent without asking. If
+            // it cannot be written, the next launch offers it.
             try? store.write(saved)
+            handedOver.insert(saved.id)
             onSaved(saved)
             announce("Saved")
         }
@@ -181,7 +186,7 @@ final class NoteRecorder {
     func recover() -> Task<Void, Never> {
         run { [self] in
             guard phase == .idle else { return }
-            for unsaved in store.all() where unsaved.endedAt == nil {
+            for unsaved in store.all() where unsaved.endedAt == nil && !handedOver.contains(unsaved.id) {
                 let store = store
                 guard let kept = await Task.detached(operation: { store.kept(unsaved.id) }).value else {
                     store.discard(unsaved.id)

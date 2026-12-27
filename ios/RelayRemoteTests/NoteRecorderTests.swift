@@ -393,6 +393,70 @@ final class NoteRecorderTests: XCTestCase {
         session.stop()
     }
 
+    /// The app relaunched with recordings an earlier run made ready: `bootstrap`
+    /// attaches the Mac's session before it loads them.
+    func testARelaunchSendsWhatWasReadyWhicheverComesFirst() async throws {
+        let waiting = try store.prepare(try await record())
+        let onMac = store.handedOver(try store.prepare(try await record()))
+        for loadsFirst in [false, true] {
+            let recordings = RecordingsModel(store: store)
+            let (session, link) = try connection()
+            if loadsFirst { recordings.load() }
+            recordings.attach(session)
+            if !loadsFirst { recordings.load() }
+            await connect(session, link)
+            await eventually { self.offers(link).count == 2 }
+            XCTAssertEqual(Set(offers(link).map(\.recordingId)), [waiting.id.name, onMac.id.name])
+            link.deliver(.recordingStatus(RecordingStatus(recordingId: onMac.id.name, state: .transcribing)))
+            await eventually { recordings.cards(beside: nil).contains { $0.id == onMac.id.name && $0.status == .transcribing } }
+            link.deliver(.recordingStatus(RecordingStatus(recordingId: waiting.id.name, state: .receiving, nextPart: 0)))
+            await eventually { !self.parts(link).isEmpty }
+            session.stop()
+        }
+    }
+
+    /// The storage is full at Save: its end cannot be written.
+    func testARecordingWhoseEndCannotBeWrittenIsSavedOnceAndNotOfferedAgain() async throws {
+        let recordings = RecordingsModel(store: store)
+        recorder.onSaved = { [unowned self] in
+            saved.append($0)
+            recordings.add($0)
+        }
+        await recorder.start().value
+        microphone.say(65)
+        await recorder.pause().value
+        let folder = directory.appendingPathComponent(try XCTUnwrap(folders.first))
+        let allowWrites = { (allowed: Bool) in
+            try FileManager.default.setAttributes([.posixPermissions: allowed ? 0o755 : 0o555], ofItemAtPath: folder.path)
+        }
+        try allowWrites(false)
+        defer { try? allowWrites(true) }
+        await recorder.save().value
+        // Save looks for others to offer once it is done, and so does every later one.
+        await recorder.recover().value
+        XCTAssertEqual(recorder.phase, .idle)
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertNil(store.all().first?.endedAt, "its end is not on disk")
+        let id = try XCTUnwrap(saved.first).id
+        await eventually { recordings.cards(beside: nil).map(\.status) == [.failed(RecordingsModel.notPrepared)] }
+        XCTAssertTrue(store.hasSegments(id), "the audio is kept")
+
+        // Closed before there was room: it is offered, and is not a card as well.
+        let next = launch()
+        await next.recover().value
+        XCTAssertEqual(next.phase, .recovered)
+        let relaunched = RecordingsModel(store: store)
+        relaunched.load()
+        XCTAssertEqual(relaunched.cards(beside: nil), [])
+
+        // There is room again: Retry makes it ready, whole.
+        try allowWrites(true)
+        recordings.retry(id.name)
+        await eventually { recordings.saved.first?.offer != nil }
+        XCTAssertEqual(recordings.saved.count, 1)
+        XCTAssertEqual(Double(try AVAudioFile(forReading: store.audio(id)).length) / 16_000, 65, accuracy: 0.3)
+    }
+
     func testCardsStayWhateverTheMacSays() {
         let card = RecordingsModel.Card(id: "a", startedAt: time, seconds: 724, status: .waiting(macIsTooOld: false))
         XCTAssertEqual(NotetakerPhase.loading.showing([card], isUnreachable: true).kind, 1)

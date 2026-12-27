@@ -44,10 +44,10 @@ final class RecordingsModel {
 
     init(store: RecordingStore) { self.store = store }
 
-    /// Picks up what earlier runs saved.
+    /// Picks up what earlier runs saved. The session may be attached already.
     func load() {
         saved = store.all().filter { $0.endedAt != nil }
-        for recording in saved where recording.offer == nil { prepare(recording) }
+        saved.forEach(prepareOrSend)
     }
 
     func add(_ recording: StoredRecording) {
@@ -64,10 +64,14 @@ final class RecordingsModel {
 
     func retry(_ id: String) {
         guard let recording = saved.first(where: { $0.id.name == id }) else { return }
-        if recording.offer == nil { prepare(recording) } else { send(recording) }
+        prepareOrSend(recording)
     }
 
     // MARK: On its way
+
+    private func prepareOrSend(_ recording: StoredRecording) {
+        if recording.offer == nil { prepare(recording) } else { send(recording) }
+    }
 
     private func prepare(_ recording: StoredRecording) {
         unprepared[recording.id] = nil
