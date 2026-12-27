@@ -936,6 +936,10 @@ mod tests {
         fn remote_ack(&self, _: &str, _: i64, _: bool) -> bool {
             false
         }
+        fn set_recording(&self, _: &str, _: super::super::ports::Recording) {}
+        fn quiet(&self) -> bool {
+            false
+        }
     }
 
     /// RR-520: messenger and lifecycle speech carry only a command seq/id; the

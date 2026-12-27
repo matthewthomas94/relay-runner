@@ -56,6 +56,9 @@ struct AgentDock: View {
     /// A replay or reply has not started playing yet: the control reads
     /// "Preparing message", as on the desktop, and stops it.
     var isPreparing = false
+    /// RR-673: Play was pressed while a note is recorded: for a moment the
+    /// control says why nothing plays.
+    var isPlayRefused = false
     var canStop = true
     /// False while the agent is starting up: the text box, Send and the talk
     /// button are disabled, so nothing is sent by text or voice until it is
@@ -135,7 +138,7 @@ struct AgentDock: View {
         .animation(RelayMotion.enter, value: commands.isEmpty)
     }
 
-    enum ReplayFace { case cancel, preparing, stop, play, replay }
+    enum ReplayFace { case cancel, preparing, stop, takingNotes, play, replay }
 
     @ViewBuilder
     private var replayLabel: some View {
@@ -144,6 +147,7 @@ struct AgentDock: View {
         // No stop square here: only Stop message carries it (user, 2026-11-28).
         case .preparing: Self.fitting("Preparing message", icon: nil)
         case .stop: Self.fitting("Stop message", icon: .square)
+        case .takingNotes: Self.fitting("Taking notes", icon: nil)
         case .play:
             // As much of "Play new message" as fits half the row.
             ViewThatFits(in: .horizontal) {
@@ -166,7 +170,7 @@ struct AgentDock: View {
 
     private var replayEnabled: Bool {
         switch replayFace {
-        case .cancel, .play: return true
+        case .cancel, .play, .takingNotes: return true
         case .stop, .preparing: return canStop
         case .replay: return canReplay
         }
@@ -176,18 +180,20 @@ struct AgentDock: View {
         switch replayFace {
         case .cancel: onCancel()
         case .stop, .preparing: onStop()
+        case .takingNotes: break
         case .play: onPlay()
         case .replay: onReplay()
         }
     }
 
     /// What the playback control reads: Cancel while talking, Preparing until
-    /// a replay or reply starts, Stop while one plays, Play while a reply
-    /// waits to be played, otherwise Replay.
+    /// a replay or reply starts, Stop while one plays, Taking notes when Play
+    /// was just refused, Play while a reply waits to be played, otherwise Replay.
     var replayFace: ReplayFace {
         if isTalking { return .cancel }
         if isPreparing { return .preparing }
         if isPlaying { return .stop }
+        if isPlayRefused { return .takingNotes }
         return canPlay ? .play : .replay
     }
 

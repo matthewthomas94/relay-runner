@@ -34,6 +34,11 @@ const REMOTE_SINK: &str = "relay-remote";
 const REMOTE_HANDOFF: &str = "remote_handoff";
 /// Why a reply left the queue without being played while `auto_play` was off.
 const UNPLAYED: &str = "unplayed";
+/// RR-673: why speech stops when a note starts recording.
+const RECORDING: &str = "recording";
+/// How long after its start a recording whose phone is out of reach keeps the
+/// quiet, in seconds.
+const AWAY_RECORDING_LIMIT: f64 = 4.0 * 60.0 * 60.0;
 const MESSENGER_TIMING_STAGES: [&str; 6] = [
     "user_turn_received",
     "messenger_submitted",
@@ -154,6 +159,27 @@ pub trait Worker: Send + Sync {
     fn shutdown(&self);
     fn remote_audio_available(&self) -> bool;
     fn synthesize_remote(&self, job: RemoteJob);
+    /// RR-673: while quiet the worker plays nothing, the chime included. True
+    /// stops what it plays and forgets what waits.
+    fn set_quiet(&self, quiet: bool);
+    /// Show a reply that waits for Play without giving it to the worker;
+    /// `again` when the overlay has shown it before.
+    fn show_waiting(&self, intent: &SpeechIntent, again: bool);
+    /// Take back what `show_waiting` showed.
+    fn hide_waiting(&self, intent: &SpeechIntent);
+    /// Tell the overlay why a Play did nothing.
+    fn play_refused(&self);
+}
+
+/// RR-673: what a note's recorder last said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recording {
+    /// It records, or is paused.
+    On,
+    /// It was recording when its phone went out of reach.
+    Away,
+    /// It was saved or cancelled.
+    Finished,
 }
 
 pub type IsCurrent = Box<dyn Fn(i64, &str) -> bool + Send + Sync>;
@@ -161,6 +187,8 @@ pub type IsPreserved = Box<dyn Fn(i64, &str, &Json) -> bool + Send + Sync>;
 pub type OnReplyFinished = Box<dyn Fn(&str) + Send + Sync>;
 /// `(state, intent, stop_reason, requeued_as)` for each worker lifecycle state.
 pub type OnPlayback = Box<dyn Fn(&str, &SpeechIntent, Option<&str>, Option<&str>) + Send + Sync>;
+/// The sources whose recordings no longer count, and why (`play` or `expired`).
+pub type OnRecordingsDropped = Box<dyn Fn(&[String], &str) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Options {
@@ -170,6 +198,7 @@ pub struct Options {
     pub control_socket: Option<PathBuf>,
     pub on_reply_finished: Option<OnReplyFinished>,
     pub on_playback: Option<OnPlayback>,
+    pub on_recordings_dropped: Option<OnRecordingsDropped>,
 }
 
 /// An insertion-ordered map for the small bounded tables Python keeps in dicts.
@@ -185,6 +214,9 @@ impl<K: PartialEq + Clone, V> Ordered<K, V> {
     }
     fn len(&self) -> usize {
         self.entries.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
     fn get(&self, key: &K) -> Option<&V> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
@@ -284,6 +316,16 @@ struct RemoteVoice {
 
 type RemoteKey = (String, i64);
 
+/// RR-673: a reply that arrived, or was stopped, while a note was recorded.
+/// It stays out of the queue, so nothing plays it until someone presses Play.
+struct Held {
+    intent: Arc<SpeechIntent>,
+    /// Devices that have its text already.
+    shown_on: HashSet<String>,
+    /// The overlay has shown it as waiting.
+    shown: bool,
+}
+
 struct State {
     accepted_keys: RecentSet<String>,
     // RR-460: commands with an accepted outcome, and those already reported
@@ -318,6 +360,15 @@ struct State {
     remote_mirrors: Ordered<String, Arc<dyn RemoteDevice>>,
     // RR-457: replies still being voiced for a device, by (device, seq).
     remote_voices: HashMap<RemoteKey, Arc<RemoteVoice>>,
+    // RR-673: the recordings under way by source, each with its start and
+    // whether its phone is away. Speech is quiet while there are any.
+    recordings: Ordered<String, (bool, f64)>,
+    held: Vec<Held>,
+    /// The held reply the overlay shows as waiting now.
+    held_showing: Option<String>,
+    // Frames taken back from a device, by the reply's original id: an ack
+    // that crossed the recording's stop still says it was heard.
+    remote_reclaimed: Ordered<RemoteKey, String>,
 }
 
 pub struct SpeechCoordinator {
@@ -327,6 +378,7 @@ pub struct SpeechCoordinator {
     is_preserved: Option<IsPreserved>,
     on_reply_finished: Option<OnReplyFinished>,
     on_playback: Option<OnPlayback>,
+    on_recordings_dropped: Option<OnRecordingsDropped>,
     log: JsonLog,
     state: Mutex<State>,
     shutdown: Arc<AtomicBool>,
@@ -363,6 +415,7 @@ impl SpeechCoordinator {
             is_preserved: options.is_preserved,
             on_reply_finished: options.on_reply_finished,
             on_playback: options.on_playback,
+            on_recordings_dropped: options.on_recordings_dropped,
             log: JsonLog::new(options.event_log),
             state: Mutex::new(State {
                 accepted_keys: RecentSet::new(),
@@ -389,6 +442,10 @@ impl SpeechCoordinator {
                 remote_stopped: HashSet::new(),
                 remote_mirrors: Ordered::new(),
                 remote_voices: HashMap::new(),
+                recordings: Ordered::new(),
+                held: Vec::new(),
+                held_showing: None,
+                remote_reclaimed: Ordered::new(),
             }),
             shutdown: Arc::new(AtomicBool::new(false)),
             control_thread: Mutex::new(None),
@@ -437,11 +494,18 @@ impl SpeechCoordinator {
                 heads.push(intent);
             }
         }
-        let queue: Vec<Value> = heads
+        let mut queue: Vec<Value> = heads
             .into_iter()
             .chain(st.backlog.iter())
             .map(|item| json!({"utterance_id": item.utterance_id, "original_utterance_id": item.original_utterance_id}))
             .collect();
+        queue.extend(st.held.iter().map(|held| {
+            json!({
+                "utterance_id": held.intent.utterance_id,
+                "original_utterance_id": held.intent.original_utterance_id,
+                "wait_for_play": true,
+            })
+        }));
         let mut snapshot = Json::new();
         snapshot.insert(
             "speaking".into(),
@@ -449,8 +513,14 @@ impl SpeechCoordinator {
         );
         snapshot.insert("playing".into(), st.playing_id.is_some().into());
         snapshot.insert("held".into(), st.speech_stopped.into());
-        snapshot.insert("queue_depth".into(), queue_depth(&st).into());
+        snapshot.insert(
+            "queue_depth".into(),
+            (queue_depth(&st) + st.held.len()).into(),
+        );
         snapshot.insert("queue".into(), Value::Array(queue));
+        if quiet(&st) {
+            snapshot.insert("quiet".into(), true.into());
+        }
         snapshot
     }
 
@@ -463,7 +533,8 @@ impl SpeechCoordinator {
             }
         }
         let committed = intent_for(&st, st.committed_id.as_deref());
-        for item in committed.iter().chain(st.backlog.iter()) {
+        let held = st.held.iter().map(|held| &held.intent);
+        for item in committed.iter().chain(st.backlog.iter()).chain(held) {
             if !item.session_key.is_empty() && self.fresh(&st, item) {
                 states.insert(item.session_key.clone(), "play".into());
             }
@@ -490,6 +561,9 @@ impl SpeechCoordinator {
         action: &str,
         waiting_session_key: &str,
     ) -> bool {
+        if action != "stop" && !self.admit_play() {
+            return true;
+        }
         let mut action = action.to_string();
         let mut selected = None;
         {
@@ -529,6 +603,13 @@ impl SpeechCoordinator {
                     st.committed_id = Some(item.utterance_id.clone());
                     selected = Some(item);
                     action = "play".into();
+                } else if st
+                    .held
+                    .iter()
+                    .any(|held| held.intent.session_key == session_key)
+                {
+                    drop(st);
+                    return self.play_held(Some(session_key));
                 } else if action != "replay" {
                     return false;
                 }
@@ -562,6 +643,10 @@ impl SpeechCoordinator {
         if !self.submit(Arc::new(intent), None) {
             return false;
         }
+        if quiet(&self.lock()) {
+            // RR-673: it waits for Play with the other replies.
+            return true;
+        }
         if session_key.is_empty() {
             self.play(None, "");
         } else {
@@ -594,6 +679,7 @@ impl SpeechCoordinator {
         if stop_local {
             self.worker.stop_playback(REMOTE_HANDOFF);
         }
+        self.show_held_on(&sink);
     }
 
     pub fn detach_remote_sink(&self, device_id: &str, reason: &str) {
@@ -610,7 +696,8 @@ impl SpeechCoordinator {
     /// Show Mac speech on a device whose Remote mode is off (RR-454).
     pub fn attach_remote_mirror(&self, sink: Arc<dyn RemoteDevice>) {
         let device_id = sink.device_id().to_string();
-        self.lock().remote_mirrors.insert(device_id, sink);
+        self.lock().remote_mirrors.insert(device_id, sink.clone());
+        self.show_held_on(&sink);
     }
 
     pub fn detach_remote_mirror(&self, device_id: &str) {
@@ -620,9 +707,25 @@ impl SpeechCoordinator {
     /// A device ack: `played` realizes the frame, otherwise receipt only.
     pub fn remote_ack(&self, device_id: &str, seq: i64, played: bool) -> bool {
         let key = (device_id.to_string(), seq);
+        let mut was_held = false;
         let intent = {
             let mut st = self.lock();
-            let intent = st.remote_outstanding.remove(&key);
+            let reclaimed = st.remote_reclaimed.remove(&key).filter(|_| played);
+            let heard = reclaimed.and_then(|id| {
+                let held = &mut st.held;
+                let index = held
+                    .iter()
+                    .position(|held| held.intent.original_utterance_id == id)?;
+                Some(held.remove(index))
+            });
+            if let Some(heard) = &heard {
+                self.worker.hide_waiting(&heard.intent);
+                was_held = true;
+            }
+            let intent = st
+                .remote_outstanding
+                .remove(&key)
+                .or(heard.map(|heard| heard.intent));
             st.remote_stopped.remove(&key);
             if let Some(intent) = &intent
                 && played
@@ -654,6 +757,302 @@ impl SpeechCoordinator {
                 intent.suppression_reason.clone().into(),
             );
         }
+        if was_held {
+            self.show_next_held();
+        }
+        true
+    }
+
+    // -- Recordings (RR-673) ---------------------------------------------------
+
+    /// What a note's recorder says of itself; `source` names it (`mac`, or a
+    /// phone) and `started_at` is the Unix time it began. Returns whether
+    /// speech is quiet now.
+    pub fn set_recording(&self, source: &str, state: Recording, started_at: f64) -> bool {
+        let (was_quiet, is_quiet) = {
+            let mut st = self.lock();
+            let was_quiet = quiet(&st);
+            let expired = support::now() - started_at >= AWAY_RECORDING_LIMIT;
+            if state == Recording::Finished || (state == Recording::Away && expired) {
+                st.recordings.remove(&source.to_string());
+            } else {
+                let away = state == Recording::Away;
+                st.recordings.insert(source.to_string(), (away, started_at));
+            }
+            (was_quiet, quiet(&st))
+        };
+        match (was_quiet, is_quiet) {
+            (false, true) => self.begin_quiet(),
+            (true, false) => self.end_quiet("finished"),
+            _ => {}
+        }
+        is_quiet
+    }
+
+    /// A phone that stays out of reach cannot keep the Mac quiet for good.
+    pub fn expire_recordings(&self, now: f64) {
+        self.drop_recordings("expired", |away, started_at| {
+            away && now - started_at >= AWAY_RECORDING_LIMIT
+        });
+    }
+
+    /// Whether Play may be heard. Pressing Play ends the quiet when only
+    /// phones that are out of reach still hold it.
+    fn admit_play(&self) -> bool {
+        if self.lock().recordings.values().all(|(away, _)| *away) {
+            self.drop_recordings("play", |_, _| true);
+        }
+        let admitted = !quiet(&self.lock());
+        if !admitted {
+            self.worker.play_refused();
+        }
+        admitted
+    }
+
+    fn drop_recordings(&self, reason: &str, drops: impl Fn(bool, f64) -> bool) {
+        let (dropped, is_quiet) = {
+            let mut st = self.lock();
+            let dropped: Vec<String> = st
+                .recordings
+                .entries
+                .iter()
+                .filter(|(_, (away, started_at))| drops(*away, *started_at))
+                .map(|(source, _)| source.clone())
+                .collect();
+            for source in &dropped {
+                st.recordings.remove(source);
+            }
+            (dropped, quiet(&st))
+        };
+        if dropped.is_empty() {
+            return;
+        }
+        if let Some(on_recordings_dropped) = &self.on_recordings_dropped {
+            on_recordings_dropped(&dropped, reason);
+        }
+        if !is_quiet {
+            self.end_quiet(reason);
+        }
+    }
+
+    /// Stop everything, here and on the phones, and hold every unheard reply.
+    fn begin_quiet(&self) {
+        {
+            let mut st = self.lock();
+            self.write(json_record(&[
+                ("event", "speech_quiet".into()),
+                ("at", number(support::now())),
+            ]));
+            for (intent, shown) in take_local_locked(&mut st) {
+                // The Mac attempt's late cancellation must not requeue it.
+                retire_locked(&mut st, &intent, RECORDING);
+                if self.waits_unheard(&st, &intent) {
+                    let copy = copy_locked(&mut st, &intent);
+                    hold_locked(&mut st, copy, shown, HashSet::new());
+                } else {
+                    self.diagnostic("replaced", &intent, &[("replaced_by", RECORDING.into())]);
+                }
+            }
+            let sinks: Vec<Arc<dyn RemoteDevice>> = st.remote_sinks.values().cloned().collect();
+            for sink in sinks {
+                self.reclaim_remote_locked(&mut st, &sink);
+            }
+        }
+        self.worker.set_quiet(true);
+        self.show_next_held();
+    }
+
+    fn end_quiet(&self, reason: &str) {
+        {
+            let mut st = self.lock();
+            if quiet(&st) {
+                return;
+            }
+            // A stop during the recording must not hold what comes after it.
+            st.speech_stopped = false;
+            // Lifting the quiet takes no worker lock.
+            self.worker.set_quiet(false);
+        }
+        self.write(json_record(&[
+            ("event", "speech_quiet_ended".into()),
+            ("at", number(support::now())),
+            ("reason", reason.into()),
+        ]));
+    }
+
+    fn waits_unheard(&self, st: &State, intent: &Arc<SpeechIntent>) -> bool {
+        is_queued_reply_kind(&intent.kind) && intent.replay_of.is_none() && self.fresh(st, intent)
+    }
+
+    /// Stop a phone that speaks for the Mac and take back what it has not played.
+    fn reclaim_remote_locked(&self, st: &mut State, sink: &Arc<dyn RemoteDevice>) {
+        let device_id = sink.device_id().to_string();
+        let stopped_through = st
+            .remote_stopped_through
+            .get(&device_id)
+            .copied()
+            .unwrap_or(0);
+        let unacked: Vec<RemoteKey> = st
+            .remote_outstanding
+            .keys()
+            .into_iter()
+            .filter(|key| {
+                key.0 == device_id && key.1 > stopped_through && !st.remote_stopped.contains(key)
+            })
+            .collect();
+        self.stop_remote_locked(st, sink, "stop", RECORDING, None, false);
+        cancel_remote_voices_locked(st, &device_id, None);
+        for key in unacked {
+            let Some(sent) = st.remote_outstanding.remove(&key) else {
+                continue;
+            };
+            if !self.waits_unheard(st, &sent) {
+                continue;
+            }
+            st.remote_reclaimed
+                .insert(key, sent.original_utterance_id.clone());
+            if st.remote_reclaimed.len() > 128 {
+                st.remote_reclaimed.pop_oldest();
+            }
+            hold_locked(st, sent, false, HashSet::from([device_id.clone()]));
+        }
+    }
+
+    /// Accept speech while a note is recorded: its text goes to every phone,
+    /// to be shown and never spoken, and a reply waits for Play. With `show`
+    /// off the phones have the text already.
+    fn submit_quiet(&self, intent: Arc<SpeechIntent>, show: bool, started: Instant) -> bool {
+        let devices: Vec<Arc<dyn RemoteDevice>> = {
+            let mut st = self.lock();
+            let devices: Vec<Arc<dyn RemoteDevice>> = st
+                .remote_sinks
+                .values()
+                .chain(st.remote_mirrors.values())
+                .cloned()
+                .collect();
+            accept_locked(&mut st, &intent);
+            if is_queued_reply_kind(&intent.kind) {
+                let replaced = st
+                    .held
+                    .iter()
+                    .position(|held| replaces_fallback(&intent, &held.intent));
+                if let Some(index) = replaced {
+                    self.worker.hide_waiting(&st.held.remove(index).intent);
+                }
+                let shown_on = devices
+                    .iter()
+                    .map(|device| device.device_id().to_string())
+                    .collect();
+                hold_locked(&mut st, intent.clone(), false, shown_on);
+            }
+            devices
+        };
+        for device in devices.iter().filter(|_| show) {
+            let _ = device.speech(text_frame(&intent));
+        }
+        self.show_next_held();
+        self.diagnostic(
+            "accepted",
+            &intent,
+            &[
+                ("quiet", true.into()),
+                ("latency_ms", number(elapsed_ms(started))),
+            ],
+        );
+        true
+    }
+
+    /// Queue a reply that waits for Play whether or not a note is recorded: a
+    /// restarted service gets back the ones the old one held.
+    pub fn submit_held(&self, intent: Arc<SpeechIntent>) -> bool {
+        if intent.spoken_text.is_empty()
+            || intent.expired()
+            || self.lock().accepted_keys.contains(&intent.dedup_key)
+        {
+            return false;
+        }
+        self.submit_quiet(intent, false, Instant::now())
+    }
+
+    /// Give a device that just attached the held replies it has not seen.
+    fn show_held_on(&self, device: &Arc<dyn RemoteDevice>) {
+        let unseen: Vec<Arc<SpeechIntent>> = self
+            .lock()
+            .held
+            .iter_mut()
+            .filter_map(|held| {
+                held.shown_on
+                    .insert(device.device_id().to_string())
+                    .then(|| held.intent.clone())
+            })
+            .collect();
+        for intent in unseen {
+            let _ = device.speech(text_frame(&intent));
+        }
+    }
+
+    /// Show the oldest held reply as waiting while nothing else is under way.
+    fn show_next_held(&self) {
+        let mut st = self.lock();
+        if st.committed_id.is_some() || st.playing_id.is_some() || !st.backlog.is_empty() {
+            return;
+        }
+        let State {
+            held, held_showing, ..
+        } = &mut *st;
+        let Some(next) = held.first_mut() else {
+            return;
+        };
+        if held_showing.as_ref() != Some(&next.intent.utterance_id) {
+            self.worker.show_waiting(&next.intent, next.shown);
+            next.shown = true;
+            *held_showing = Some(next.intent.utterance_id.clone());
+        }
+    }
+
+    /// Play the oldest held reply, or the oldest of one session. False when
+    /// there is none.
+    fn play_held(&self, session_key: Option<&str>) -> bool {
+        let (intent, shown_on, displaced) = {
+            let mut st = self.lock();
+            if st.playing_id.is_some() || st.play_dispatched_id.is_some() {
+                return false;
+            }
+            st.held.retain(|held| !held.intent.expired());
+            let Some(index) = st
+                .held
+                .iter()
+                .position(|held| session_key.is_none_or(|key| held.intent.session_key == key))
+            else {
+                return false;
+            };
+            let held = st.held.remove(index);
+            let copy = copy_locked(&mut st, &held.intent);
+            if let Some(sink) = self.active_remote_sink_locked(&mut st) {
+                self.worker.hide_waiting(&held.intent);
+                let sent = self.submit_remote_locked(&mut st, sink, copy, Instant::now());
+                if !sent {
+                    st.held.insert(index, held);
+                }
+                drop(st);
+                self.show_next_held();
+                return true;
+            }
+            let displaced = intent_for(&st, st.committed_id.as_deref());
+            if let Some(displaced) = &displaced {
+                st.backlog.insert(0, displaced.clone());
+            }
+            clear_play_request(&mut st, true);
+            st.speech_stopped = false;
+            commit_locked(&mut st, &copy);
+            st.play_requested = true;
+            (copy, held.shown_on, displaced.is_some())
+        };
+        if displaced {
+            self.worker.skip();
+        }
+        self.enqueue_worker_unless_shown(&intent, &shown_on);
+        self.dispatch_requested_play();
         true
     }
 
@@ -821,16 +1220,7 @@ impl SpeechCoordinator {
             ],
         );
         for mirror in mirrors {
-            let _ = mirror.speech(remote_frame(
-                &intent,
-                [
-                    ("kind", intent.kind.clone().into()),
-                    ("source", intent.source.clone().into()),
-                    ("text", intent.spoken_text.clone().into()),
-                    ("relay_command_seq", opt_int(intent.command_seq)),
-                    ("spoken_by", "mac".into()),
-                ],
-            ));
+            let _ = mirror.speech(text_frame(&intent));
         }
         true
     }
@@ -860,6 +1250,10 @@ impl SpeechCoordinator {
                     &[("latency_ms", number(elapsed_ms(started)))],
                 );
                 return false;
+            }
+            if quiet(&st) {
+                drop(st);
+                return self.submit_quiet(intent, true, started);
             }
             if let Some(sink) = self.active_remote_sink_locked(&mut st) {
                 return self.submit_remote_locked(&mut st, sink, intent, started);
@@ -1237,6 +1631,10 @@ impl SpeechCoordinator {
                 st.committed_id = None;
             } else if !non_advancing(reason) && !st.backlog.is_empty() {
                 target = Some(st.backlog.remove(0));
+            } else if !non_advancing(reason) && !st.held.is_empty() {
+                let held = st.held.remove(0).intent;
+                self.worker.hide_waiting(&held);
+                target = Some(held);
             }
             if let Some(target) = &target {
                 retire_locked(&mut st, target, reason);
@@ -1256,6 +1654,7 @@ impl SpeechCoordinator {
         if let Some(next) = next {
             self.enqueue_worker(&next);
         }
+        self.show_next_held();
     }
 
     /// With `auto_play` off, a waiting head leaves the queue once it has
@@ -1319,10 +1718,22 @@ impl SpeechCoordinator {
     }
 
     pub fn play(&self, session_key: Option<&str>, waiting_session_key: &str) {
+        if !self.admit_play() {
+            return;
+        }
         let mut resumed = None;
         {
             let mut st = self.lock();
             if st.playing_id.is_some() {
+                return;
+            }
+            if st.committed_id.is_none()
+                && st.waiting_preview.is_none()
+                && st.backlog.is_empty()
+                && !st.held.is_empty()
+            {
+                drop(st);
+                self.play_held(session_key);
                 return;
             }
             if st.committed_id.is_none() && st.waiting_preview.is_none() && !st.backlog.is_empty() {
@@ -1374,6 +1785,9 @@ impl SpeechCoordinator {
 
     /// Play queued speech, or replay the last completed current message.
     pub fn play_or_replay(&self) -> bool {
+        if !self.admit_play() {
+            return false;
+        }
         let should_replay = {
             let st = self.lock();
             if st.playing_id.is_some() {
@@ -1391,6 +1805,13 @@ impl SpeechCoordinator {
     }
 
     pub fn replay(&self, session_key: Option<&str>) -> bool {
+        if !self.admit_play() {
+            return false;
+        }
+        // RR-673: a reply nobody has heard yet comes before an old one.
+        if self.play_held(session_key) {
+            return true;
+        }
         let (history, timing) = {
             let st = self.lock();
             (st.replayable_history.clone(), st.play_timing.clone())
@@ -1476,7 +1897,11 @@ impl SpeechCoordinator {
         self.worker.reload_config();
         let next = {
             let mut st = self.lock();
-            if st.committed_id.is_none() && st.playing_id.is_none() && !st.speech_stopped {
+            if st.committed_id.is_none()
+                && st.playing_id.is_none()
+                && !st.speech_stopped
+                && !quiet(&st)
+            {
                 let next = self.next_eligible_locked(&mut st);
                 if let Some(next) = &next {
                     st.committed_id = Some(next.utterance_id.clone());
@@ -1516,6 +1941,7 @@ impl SpeechCoordinator {
         };
         let id = Some(stored.utterance_id.as_str());
         let accepted = !st.speech_stopped
+            && !quiet(&st)
             && (st.committed_id.as_deref() == id || st.playing_id.as_deref() == id)
             && matches_waiting_preview(&st, &stored);
         accepted && self.fresh(&st, &stored)
@@ -1660,6 +2086,8 @@ impl SpeechCoordinator {
             let mut st = self.lock();
             st.utterance_timings.remove(&intent_id);
             st.intent_committed_at.remove(&intent_id);
+            drop(st);
+            self.show_next_held();
         }
     }
 
@@ -2064,22 +2492,24 @@ impl SpeechCoordinator {
     // -- Queue internals -------------------------------------------------------
 
     fn enqueue_worker(&self, intent: &Arc<SpeechIntent>) {
+        self.enqueue_worker_unless_shown(intent, &HashSet::new());
+    }
+
+    /// `enqueue_worker` without a second copy for the devices in `shown_on`.
+    fn enqueue_worker_unless_shown(&self, intent: &Arc<SpeechIntent>, shown_on: &HashSet<String>) {
         self.diagnostic("tts_enqueued", intent, &[("sink", LOCAL_SINK.into())]);
         self.worker.enqueue(WorkItem::for_intent(intent.clone()));
-        let mirrors: Vec<Arc<dyn RemoteDevice>> =
-            self.lock().remote_mirrors.values().cloned().collect();
+        let mirrors: Vec<Arc<dyn RemoteDevice>> = {
+            let mut st = self.lock();
+            // The overlay shows this one now.
+            st.held_showing = None;
+            st.remote_mirrors.values().cloned().collect()
+        };
         for mirror in mirrors {
-            // A display copy must never stop Mac speech.
-            let _ = mirror.speech(remote_frame(
-                intent,
-                [
-                    ("kind", intent.kind.clone().into()),
-                    ("source", intent.source.clone().into()),
-                    ("text", intent.spoken_text.clone().into()),
-                    ("relay_command_seq", opt_int(intent.command_seq)),
-                    ("spoken_by", "mac".into()),
-                ],
-            ));
+            if !shown_on.contains(mirror.device_id()) {
+                // A display copy must never stop Mac speech.
+                let _ = mirror.speech(text_frame(intent));
+            }
         }
     }
 
@@ -2166,7 +2596,7 @@ impl SpeechCoordinator {
 
     /// Commit the queue head when nothing is playing, waiting, or held.
     fn advance_locked(&self, st: &mut State) -> Option<Arc<SpeechIntent>> {
-        if st.committed_id.is_some() || st.playing_id.is_some() || st.speech_stopped {
+        if st.committed_id.is_some() || st.playing_id.is_some() || st.speech_stopped || quiet(st) {
             return None;
         }
         let next = self.next_eligible_locked(st)?;
@@ -2265,6 +2695,11 @@ fn json_record(fields: &[(&str, Value)]) -> Json {
 
 fn intent_for(st: &State, id: Option<&str>) -> Option<Arc<SpeechIntent>> {
     id.and_then(|id| st.intents.get(id).cloned())
+}
+
+/// RR-673: a note is being recorded, so nothing may be heard.
+fn quiet(st: &State) -> bool {
+    !st.recordings.is_empty()
 }
 
 fn queue_depth(st: &State) -> usize {
@@ -2389,14 +2824,53 @@ fn retire_locked(st: &mut State, intent: &SpeechIntent, reason: &str) {
     }
 }
 
-/// Return an unplayed item to the head of the queue (RR-464). The copy gets a
-/// new utterance id so the notch never mistakes its next attempt for a late
-/// event from the stopped one.
-fn requeue_locked(st: &mut State, intent: &SpeechIntent) -> Arc<SpeechIntent> {
+/// Take everything the Mac was speaking or about to, in playing order, each
+/// with whether the overlay has shown it.
+fn take_local_locked(st: &mut State) -> Vec<(Arc<SpeechIntent>, bool)> {
+    let mut local: Vec<(Arc<SpeechIntent>, bool)> = Vec::new();
+    for id in [
+        st.playing_id.take(),
+        st.committed_id.take(),
+        st.play_dispatched_id.take(),
+    ] {
+        if let Some(intent) = intent_for(st, id.as_deref())
+            && !local
+                .iter()
+                .any(|(known, _)| known.utterance_id == intent.utterance_id)
+        {
+            local.push((intent, true));
+        }
+    }
+    clear_play_request(st, false);
+    st.speech_stopped = false;
+    let queued = std::mem::take(&mut st.backlog);
+    local.extend(queued.into_iter().map(|intent| (intent, false)));
+    local
+}
+
+/// The same reply under a new utterance id, so a late event from a stopped
+/// attempt is never mistaken for its next one.
+fn copy_locked(st: &mut State, intent: &SpeechIntent) -> Arc<SpeechIntent> {
     let mut copy = intent.clone();
     copy.utterance_id = intent::support_uuid();
     let copy = Arc::new(copy);
     st.intents.insert(copy.utterance_id.clone(), copy.clone());
+    copy
+}
+
+fn hold_locked(st: &mut State, intent: Arc<SpeechIntent>, shown: bool, shown_on: HashSet<String>) {
+    st.held.push(Held {
+        intent,
+        shown_on,
+        shown,
+    });
+}
+
+/// Return an unplayed item to the head of the queue (RR-464). The copy gets a
+/// new utterance id so the notch never mistakes its next attempt for a late
+/// event from the stopped one.
+fn requeue_locked(st: &mut State, intent: &SpeechIntent) -> Arc<SpeechIntent> {
+    let copy = copy_locked(st, intent);
     st.backlog.insert(0, copy.clone());
     copy
 }
@@ -2454,6 +2928,20 @@ fn remote_frame<const N: usize>(intent: &SpeechIntent, fields: [(&str, Value); N
         frame.insert("session_key".into(), intent.session_key.clone().into());
     }
     frame
+}
+
+/// A `remote_speech` frame the device shows and never speaks.
+fn text_frame(intent: &SpeechIntent) -> Json {
+    remote_frame(
+        intent,
+        [
+            ("kind", intent.kind.clone().into()),
+            ("source", intent.source.clone().into()),
+            ("text", intent.spoken_text.clone().into()),
+            ("relay_command_seq", opt_int(intent.command_seq)),
+            ("spoken_by", "mac".into()),
+        ],
+    )
 }
 
 fn cancel_remote_voices_locked(st: &mut State, device_id: &str, before: Option<i64>) {

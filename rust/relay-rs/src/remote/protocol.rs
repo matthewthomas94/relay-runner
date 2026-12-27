@@ -99,6 +99,9 @@ pub struct Hello {
     pub resume_after_seq: Option<i64>,
     /// RR-454: the phone's Remote mode switch; absent means on.
     pub remote_mode: Option<bool>,
+    /// RR-673: how long the note this phone is recording has run; absent
+    /// means it records none.
+    pub recording_seconds: Option<i64>,
     pub protocol: i64,
 }
 
@@ -124,6 +127,15 @@ pub struct Control {
 pub struct RemoteMode {
     pub client_id: String,
     pub enabled: bool,
+}
+
+/// RR-673: the phone started recording a note, or saved or cancelled it. A
+/// pause is still a recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingState {
+    pub client_id: String,
+    pub recording: bool,
+    pub recording_seconds: Option<i64>,
 }
 
 /// RR-456: list projects, or start, stop or inspect the Mac's session.
@@ -237,6 +249,8 @@ pub struct SessionState {
     pub agents: Option<Vec<AgentEntry>>,
     /// RR-669: true from a Mac that answers `notes_command`.
     pub notes: Option<bool>,
+    /// RR-673: true while the Mac records a note, so nothing may be heard.
+    pub recording: Option<bool>,
 }
 
 /// RR-532: one agent inside `SessionState::agents` (not a frame).
@@ -479,6 +493,7 @@ pub enum Frame {
     Utterance(Utterance),
     Control(Control),
     RemoteMode(RemoteMode),
+    RecordingState(RecordingState),
     SessionCommand(SessionCommand),
     Ack(Ack),
     Ping { t: i64 },
@@ -514,6 +529,7 @@ impl Frame {
             Frame::Utterance(_) => "utterance",
             Frame::Control(_) => "control",
             Frame::RemoteMode(_) => "remote_mode",
+            Frame::RecordingState(_) => "recording_state",
             Frame::SessionCommand(_) => "session_command",
             Frame::Ack(_) => "ack",
             Frame::Ping { .. } => "ping",
@@ -589,6 +605,7 @@ impl Frame {
                 out.insert("app_version", f.app_version.as_str());
                 opt(&mut out, "resume_after_seq", &f.resume_after_seq);
                 opt(&mut out, "remote_mode", &f.remote_mode);
+                opt(&mut out, "recording_seconds", &f.recording_seconds);
                 out.insert("protocol", f.protocol);
             }
             Frame::Utterance(f) => {
@@ -605,6 +622,11 @@ impl Frame {
             Frame::RemoteMode(f) => {
                 out.insert("client_id", f.client_id.as_str());
                 out.insert("enabled", f.enabled);
+            }
+            Frame::RecordingState(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("recording", f.recording);
+                opt(&mut out, "recording_seconds", &f.recording_seconds);
             }
             Frame::SessionCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -708,6 +730,7 @@ impl Frame {
                     out.insert("agents", items);
                 }
                 opt(&mut out, "notes", &f.notes);
+                opt(&mut out, "recording", &f.recording);
             }
             Frame::WorkspaceCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -992,6 +1015,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     req("app_version", Str),
                     opt("resume_after_seq", Int),
                     opt("remote_mode", Bool),
+                    opt("recording_seconds", Int),
                     req("protocol", Int),
                 ]
             }
@@ -1008,6 +1032,15 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
         }
         "control" => const { &[req("client_id", Str), req("action", Str), opt("agent", Str)] },
         "remote_mode" => const { &[req("client_id", Str), req("enabled", Bool)] },
+        "recording_state" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("recording", Bool),
+                    opt("recording_seconds", Int),
+                ]
+            }
+        }
         "session_command" => {
             const {
                 &[
@@ -1094,6 +1127,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     opt("running_agents", StrList),
                     opt("agents", Objects(&AGENTS)),
                     opt("notes", Bool),
+                    opt("recording", Bool),
                 ]
             }
         }
@@ -1307,6 +1341,7 @@ fn is_uuid_field(type_name: &str, field: &str) -> bool {
             "utterance"
                 | "control"
                 | "remote_mode"
+                | "recording_state"
                 | "session_command"
                 | "accepted"
                 | "workspace_command"
@@ -1399,6 +1434,11 @@ fn validate(type_name: &str, frame: &Dict) -> Result<(), FrameError> {
         _ => None,
     };
     match type_name {
+        "hello" | "recording_state" => {
+            if int("recording_seconds").is_some_and(|seconds| seconds < 0) {
+                return Err(FrameError::invalid("recording_seconds"));
+            }
+        }
         "media" => {
             if !int("byte_size").is_some_and(|size| (1..=MAX_MEDIA_BYTES).contains(&size)) {
                 return Err(FrameError::invalid("byte_size"));
@@ -1677,6 +1717,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             app_version: s("app_version"),
             resume_after_seq: int("resume_after_seq"),
             remote_mode: ob("remote_mode"),
+            recording_seconds: int("recording_seconds"),
             protocol: i("protocol"),
         }),
         "utterance" => Frame::Utterance(Utterance {
@@ -1693,6 +1734,11 @@ fn build(type_name: &str, object: &Dict) -> Frame {
         "remote_mode" => Frame::RemoteMode(RemoteMode {
             client_id: s("client_id"),
             enabled: b("enabled"),
+        }),
+        "recording_state" => Frame::RecordingState(RecordingState {
+            client_id: s("client_id"),
+            recording: b("recording"),
+            recording_seconds: int("recording_seconds"),
         }),
         "session_command" => Frame::SessionCommand(SessionCommand {
             client_id: s("client_id"),
@@ -1926,6 +1972,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
                 work_style: optional_text(entry, "work_style"),
             }),
             notes: ob("notes"),
+            recording: ob("recording"),
         }),
     }
 }
@@ -2141,6 +2188,7 @@ mod tests {
                 | Frame::Utterance(_)
                 | Frame::Control(_)
                 | Frame::RemoteMode(_)
+                | Frame::RecordingState(_)
                 | Frame::SessionCommand(_)
                 | Frame::Ack(_)
                 | Frame::Ping { .. }

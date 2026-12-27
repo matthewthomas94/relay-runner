@@ -126,6 +126,7 @@ Intent fields of `speak`. Only `text` is required; `null` and absent mean the de
 | `semantic_brief` | `display_text` | A short description used for `covered_facts` and the derived `dedup_key`. |
 | `session_key` | `""` | The app session the speech belongs to. Its spool's `session_agent` (`puck`, `isabella`, `george` or `sky`) picks the voice, `am_puck`, `bf_isabella`, `bm_george` or `af_sky`, for the Mac and for Relay Remote audio; no session, or no such file, is `am_puck`. A reply keeps the voice it started with. |
 | `waiting_playback_kind` | none | See `arm_waiting_playback`. |
+| `wait_for_play` | `false` | `true`: the reply is held as one from a recording is. See [Recordings](#recordings). |
 
 A value outside a field's list is treated as that field's default.
 
@@ -149,6 +150,25 @@ A value outside a field's list is treated as that field's default.
 | `control_session` | `session_key`, `action` (`play`, `stop` or `replay`), optional `waiting_session_key` | `handled` | Acts for one session only. `stop` stops its playing reply with the reason `wheel_stop`: the reply returns to the head and the queue is held. `play` plays its reply waiting at the head, or brings its queued reply forward and plays it; a reply that was waiting at the head is `cancelled`, keeps its `utterance_id`, and is `queued` again when it returns to the head. `replay` replays its newest reply. `false` when the action does not apply to that session, including `play` while another session's reply is playing. |
 
 `waiting_session_key` names the session whose reply the client announced with `arm_waiting_playback` and has not proposed yet. While that play is armed, the session reports `play`, and a `control_session` `play` for it is kept for the reply.
+
+### Recordings
+
+RR-673. While a note is being recorded, on the Mac or on a phone, nothing the service says is heard. The rule lives here so that no caller can leave it out.
+
+| `op` | Fields | Result | Effect |
+| --- | --- | --- | --- |
+| `recording` | `source`, `state` (`recording`, `away` or `finished`), optional `started_at` (Unix time, default now) | `quiet` | States one recording. `source` names what records: the bridge uses `mac` and `phone:<device_id>`. `recording` covers a pause too; `finished` is Save or Cancel; `away` is a recording phone that went out of reach. Any other `state` is `invalid_request`. |
+
+The service is **quiet** while any source is `recording` or `away`:
+
+- **Nothing sounds.** No speech, preview or chime plays on the Mac, and no sink is sent audio, whatever the `kind`, `source` or `auto_play`. Going quiet stops a playing reply at once and sends a sink with unacknowledged frames one `stop` with the reason `recording`.
+- **Play is refused.** `play`, `play_or_replay`, `replay`, `read_out`, a `control_session` other than `stop`, and the gestures on `TTS_CONTROL_SOCK` start nothing, and the overlay gets `play_refused` with the text "Taking notes". `control_session` still answers `handled: true`, since the refusal was shown.
+- **Replies are held.** A reply that was playing, waiting or queued, one a sink had not acknowledged, and every reply accepted meanwhile go to a list of held replies, oldest first. The first is published as waiting. A held reply does not time out, and its `queue` item says `wait_for_play: true`. Status speech is not held.
+- **Phones get text.** Every sink and mirror is sent each accepted `speak` as `remote_speech` with `spoken_by: "mac"` and no `audio`, and one that attaches later is sent the held replies it has not seen. A phone never voices such a frame.
+
+When the last source is `finished`, nothing starts by itself, with `auto_play` too. Held replies wait: `play` plays the oldest once nothing else is waiting or queued, `replay` and `control_session` play the oldest of their session before repeating anything, and `skip` removes the oldest. A reply accepted from then on plays as usual.
+
+A phone that is `away` cannot keep the Mac quiet for good. Its recording is dropped 4 hours after `started_at`, or when a play request arrives and only phones that are `away` still record; that request then plays. The service reports either as [`recordings_dropped`](#recordings_dropped).
 
 ### Diagnostics
 
@@ -192,11 +212,12 @@ The queue in playing order. Sent when it changes; also the result of `status`.
 
 | Field | Meaning |
 | --- | --- |
-| `speaking` | Audio is playing or a reply is waiting. |
+| `speaking` | Audio is playing or a reply is waiting. A held reply does not count. |
+| `quiet` | `true` while a note is being recorded; absent otherwise. See [Recordings](#recordings). |
 | `playing` | Audio is playing. |
 | `held` | A stop is holding the queue until `play` or `new_turn`. |
-| `queue_depth` | Replies not yet heard: the queue, plus frames a Relay Remote sink has not acknowledged. |
-| `queue` | `{"utterance_id", "original_utterance_id"}` per item, head first. A reply that returned to the queue has a new `utterance_id` and keeps its `original_utterance_id`. |
+| `queue_depth` | Replies not yet heard: the queue, held replies, and frames a Relay Remote sink has not acknowledged. |
+| `queue` | `{"utterance_id", "original_utterance_id"}` per item, head first. A reply that returned to the queue has a new `utterance_id` and keeps its `original_utterance_id`. Held replies come last, each with `wait_for_play: true`. |
 
 ### `playback`
 
@@ -220,6 +241,10 @@ A stop, skip or replacement should end a playing attempt with `cancelled`. The P
 ### `reply_finished`
 
 `{"event": "reply_finished", "reason": "completed" | "user_stop" | "unplayed"}`. A `final` or `fallback` ended, by playing to its end, by a `user_stop`, or by going unplayed with `auto_play` off, and nothing else is queued; a `clarification` does not report it. The bridge uses it to bring forward the next unheard reply of a background session.
+
+### `recordings_dropped`
+
+`{"event": "recordings_dropped", "sources": [...], "reason": "play" | "expired"}`. The service stopped counting the recordings of phones that were `away`. The client forgets them too, so a restarted service is not told of them again.
 
 ### `error`
 
@@ -263,7 +288,7 @@ Freshness is checked when an intent is proposed, when it reaches the head of the
 These existed before the split and are unchanged.
 
 - **`TTS_CONTROL_SOCK`** receives datagrams: `play` and `toggle` act as `play`, `replay` as `replay`, `skip` and `cancel` as `skip`, `pause` and `stop` as `pause`.
-- **State datagrams** to `VOICE_STATE_SOCK` are JSON objects with `source: "tts"` and `state` of `message_waiting`, `preparing`, `speaking`, `idle` or `failed`, the utterance's identity, and the display text where there is one. A datagram is at most 2048 bytes; longer text is shortened. A reply stopped while it plays should end with `idle` carrying its `stop_reason`. The Python worker often sends no `idle` at all in that case, because its playback thread finishes while the stop is still fading the audio; this was so before the split, and the suite does not check it.
+- **State datagrams** to `VOICE_STATE_SOCK` are JSON objects with `source: "tts"` and `state` of `message_waiting`, `preparing`, `speaking`, `idle`, `failed` or `play_refused`, the utterance's identity, and the display text where there is one. A datagram is at most 2048 bytes; longer text is shortened. A reply stopped while it plays should end with `idle` carrying its `stop_reason`. The Python worker often sends no `idle` at all in that case, because its playback thread finishes while the stop is still fading the audio; this was so before the split, and the suite does not check it.
 - **`SPEECH_EVENT_LOG`** gets one JSON object per line for every proposal, decision and playback stage. It never holds reply text.
 - **`voice-audio.lock`** is held with `flock` while audio plays, so two speech processes never play over each other.
 
@@ -277,7 +302,8 @@ When the service ends without being asked to, the client:
 
 1. fails the requests that were waiting for a response;
 2. starts a new service, at most three times a minute, then stops trying and treats every request as refused;
-3. clears the overlay's speech state, attaches its Relay Remote devices again, and sends again every `speak` whose reply the last `state` event still listed, in queue order. They are ordinary `speak` requests, so a reply whose command is no longer fresh is dropped. Replay history, `read_out` text and frames a Relay Remote sink had not acknowledged are not restored.
+3. states every recording again before anything else, so the new service is quiet from the start;
+4. clears the overlay's speech state, attaches its Relay Remote devices again, and sends again every `speak` whose reply the last `state` event still listed, in queue order. They are ordinary `speak` requests, so a reply whose command is no longer fresh is dropped. A held reply is sent with `wait_for_play: true` and is not dropped for that. Replay history, `read_out` text and frames a Relay Remote sink had not acknowledged are not restored.
 
 **The service never outlives its client.** When the connection ends, or the parent process exits before connecting, the service stops speech at once and exits. A restarted bridge starts a new service; nothing queued carries over, exactly as when speech ran inside the bridge. The old service may still be stopping when the new one binds `TTS_CONTROL_SOCK`, so a service removes that path on exit only while it is still the socket it bound.
 
@@ -333,6 +359,8 @@ Everything else runs as in a session: the queue, the sockets, the state datagram
 | `test_speech_contract_remote.py` | `RemoteSinkTests` | [Relay Remote](#relay-remote): a remote synthesis request, acknowledgement, stop, detach, [Ordering](#ordering) rule 5 |
 | | `RemoteMirrorTests` | [Relay Remote](#relay-remote): the `mirror` role |
 | | `RemoteRequestTests` | [Relay Remote](#relay-remote): request fields |
+| `test_speech_contract_recording.py` | `QuietTests`, `AutoPlayQuietTests` | [Recordings](#recordings): silence for every kind, source and play request, held replies, what happens afterwards |
+| | `AwayPhoneTests` | [Recordings](#recordings): a phone out of reach, Play, the 4 hours |
 | `test_speech_contract_restart.py` | `RestartTests` | [Restarts](#restarts): a service restart with queued speech |
 | | `ClientGoneTests`, `OverlapTests` | [Restarts](#restarts): a client that disappears, an old service still stopping |
 

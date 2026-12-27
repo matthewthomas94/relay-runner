@@ -9,11 +9,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
-use super::ports::Speech;
+use super::ports::{self, Speech};
 use super::settings::settings;
 use super::store;
 use crate::json::{self, Dict, Value};
-use crate::remote::server::{Event, Server};
+use crate::remote::server::{Event, Recording, Server};
+use crate::support::now;
 
 /// `relay_remote.INPUT_SOURCE`.
 pub const INPUT_SOURCE: &str = "remote";
@@ -158,6 +159,20 @@ impl RemoteLink {
             } => {
                 speech.remote_ack(&device_id, seq, played);
             }
+            Event::Recording {
+                device_id,
+                recording,
+            } => speech.set_recording(
+                &ports::phone_recording(&device_id),
+                match recording {
+                    // The phone counts the seconds, so its clock does not matter.
+                    Recording::On { seconds } => ports::Recording::On {
+                        started_at: now() - seconds as f64,
+                    },
+                    Recording::Away => ports::Recording::Away,
+                    Recording::Finished => ports::Recording::Finished,
+                },
+            ),
         }
     }
 
@@ -198,6 +213,14 @@ impl RemoteLink {
             .and_then(|server| server.session(device_id))
         {
             session.send_error(code, message);
+        }
+    }
+
+    /// RR-673: a phone whose Play changed nothing, because a note is being
+    /// recorded, is told so.
+    pub fn refuse_play_in_quiet(&self, item: &RemoteItem, speech: &dyn Speech) {
+        if matches!(item.text.as_str(), "__PLAY__" | "__REPLAY__") && speech.quiet() {
+            self.refuse(&item.device_id, "taking_notes", "Taking notes");
         }
     }
 

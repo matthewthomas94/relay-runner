@@ -86,6 +86,18 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
         )
     }
 
+    /// RR-673: speech is silent from the start, through a pause, until Save or Cancel.
+    func testOnlyARecordingOrPausedNoteKeepsRelayQuiet() {
+        XCTAssertTrue(MeetingNoteCoordinatorPhase.recording.isRecordingNote)
+        XCTAssertTrue(MeetingNoteCoordinatorPhase.paused.isRecordingNote)
+        for phase in [MeetingNoteCoordinatorPhase.idle, .preparing, .stopping, .transcribing, .cancelling, .saved,
+                      .interrupted, .error] {
+            XCTAssertFalse(phase.isRecordingNote, "\(phase)")
+        }
+        XCTAssertEqual(AppState.noteRecordingMessage(true), #"__NOTE_RECORDING__:{"recording":true}"#)
+        XCTAssertEqual(AppState.noteRecordingMessage(false), #"__NOTE_RECORDING__:{"recording":false}"#)
+    }
+
     func testInterruptedSystemSourceShowsDegradedNoteStatusUntilRecovery() {
         let events = MeetingNoteEventBuffer()
         events.append(.source(.systemAudio, .capturing))

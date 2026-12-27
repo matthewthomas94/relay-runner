@@ -63,11 +63,19 @@ public enum FrameCodec {
         return frame
     }
 
+    private static func requireElapsed(_ seconds: Int?) throws {
+        if let seconds, seconds < 0 { throw FrameError.invalidField("recording_seconds") }
+    }
+
     private static func validate(_ frame: Frame) throws {
         switch frame {
         case .utterance(let f): try requireUUID(f.clientId)
         case .control(let f): try requireUUID(f.clientId)
         case .remoteMode(let f): try requireUUID(f.clientId)
+        case .hello(let f): try requireElapsed(f.recordingSeconds)
+        case .recordingState(let f):
+            try requireUUID(f.clientId)
+            try requireElapsed(f.recordingSeconds)
         case .sessionCommand(let f): try requireUUID(f.clientId)
         case .workspaceCommand(let f): try requireUUID(f.clientId)
         case .settingsCommand(let f): try requireUUID(f.clientId)

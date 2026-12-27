@@ -29,7 +29,9 @@ import Foundation
 /// - `--scripted-mac=<seconds>` connects to a scripted Mac inside the app that
 ///   sends a reply from George every `seconds`, and `--scripted-mac-drop=<seconds>`
 ///   makes it unreachable after `seconds` (RR-545, reply notifications);
-///   `--scripted-mac-voiced` voices its replies on the phone (RR-568).
+///   `--scripted-mac-voiced` voices its replies on the phone (RR-568),
+/// - `--recording-note` says this phone is recording a note, so nothing speaks
+///   here or on the Mac (RR-673), until RR-671's recorder does.
 /// Release builds ignore them.
 struct LaunchOptions: Equatable {
     var showsGallery = false
@@ -48,6 +50,7 @@ struct LaunchOptions: Equatable {
     var scriptedMacReplyEvery: Double?
     var scriptedMacDropAfter: Double?
     var scriptedMacVoiced = false
+    var recordsNote = false
     var cycleTabsEvery: Double?
     var edgeSwipesEvery: Double?
     /// Debug: switches the sample agent every so many seconds, or opens and
@@ -68,6 +71,7 @@ struct LaunchOptions: Equatable {
             if argument == "--scroll-bottom" { scrollsToBottom = true }
             if argument == "--sample-settings" { sampleSettings = true }
             if argument == "--scripted-mac-voiced" { scriptedMacVoiced = true }
+            if argument == "--recording-note" { recordsNote = true }
             if let value = Self.value(of: "--stage", in: argument) { stage = AppStage(rawValue: value) }
             if let value = Self.value(of: "--pairing-step", in: argument) { pairingStep = value }
             if let value = Self.value(of: "--permission-step", in: argument) { permissionStep = PermissionStep(rawValue: value) }

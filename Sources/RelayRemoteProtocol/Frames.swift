@@ -84,15 +84,20 @@ public struct Hello: Codable, Equatable, Sendable {
     /// The phone's Remote mode switch, restored on every reconnect (RR-454).
     /// Absent means on, matching phones built before the switch existed.
     public var remoteMode: Bool?
+    /// RR-673: how long the note this phone is recording has run, pauses
+    /// included. Absent means it records none.
+    public var recordingSeconds: Int?
 
     public init(protocol: Int = RelayRemoteProtocol.version, deviceId: String, deviceName: String,
-                appVersion: String, resumeAfterSeq: Int? = nil, remoteMode: Bool? = nil) {
+                appVersion: String, resumeAfterSeq: Int? = nil, remoteMode: Bool? = nil,
+                recordingSeconds: Int? = nil) {
         self.protocol = `protocol`
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.appVersion = appVersion
         self.resumeAfterSeq = resumeAfterSeq
         self.remoteMode = remoteMode
+        self.recordingSeconds = recordingSeconds
     }
 }
 
@@ -689,6 +694,23 @@ public struct RemoteMode: Codable, Equatable, Sendable {
     }
 }
 
+/// RR-673: this phone started recording a note, or saved or cancelled it, so
+/// the Mac speaks nothing meanwhile. A pause is still a recording. `hello`
+/// restates it on every connection.
+public struct RecordingState: Codable, Equatable, Sendable {
+    public var clientId: String
+    public var recording: Bool
+    /// How long it has run, when it is recording: seconds, so the two clocks
+    /// never have to agree.
+    public var recordingSeconds: Int?
+
+    public init(clientId: String, recording: Bool, recordingSeconds: Int? = nil) {
+        self.clientId = clientId
+        self.recording = recording
+        self.recordingSeconds = recordingSeconds
+    }
+}
+
 /// RR-645: the Mac asks the phone to turn its Remote mode switch on or off,
 /// from the session wheel. The phone changes the switch as if the user had,
 /// keeps it, and answers with `remote_mode`, which is what the Mac shows. A
@@ -915,6 +937,8 @@ public struct Pong: Codable, Equatable, Sendable {
 /// `agents` is one entry per agent in table order, running or not, from a Mac
 /// that reports per-agent state; absent from an older one. RR-669: `notes` is
 /// true from a Mac that answers `notes_command`; absent from an older one.
+/// RR-673: `recording` is true while the Mac records a note, a pause
+/// included, so the phone plays nothing either; absent otherwise.
 public struct SessionState: Codable, Equatable, Sendable {
     public var appRunning: Bool
     public var session: SessionPhase
@@ -926,11 +950,12 @@ public struct SessionState: Codable, Equatable, Sendable {
     public var runningAgents: [String]?
     public var agents: [AgentStatus]?
     public var notes: Bool?
+    public var recording: Bool?
 
     public init(appRunning: Bool, session: SessionPhase, projectId: String? = nil, projectName: String? = nil,
                 projects: [ProjectSummary]? = nil, error: String? = nil,
                 activeAgent: String? = nil, runningAgents: [String]? = nil, agents: [AgentStatus]? = nil,
-                notes: Bool? = nil) {
+                notes: Bool? = nil, recording: Bool? = nil) {
         self.appRunning = appRunning
         self.session = session
         self.projectId = projectId
@@ -941,6 +966,7 @@ public struct SessionState: Codable, Equatable, Sendable {
         self.runningAgents = runningAgents
         self.agents = agents
         self.notes = notes
+        self.recording = recording
     }
 }
 
@@ -1231,6 +1257,7 @@ public enum Frame: Equatable, Sendable {
     case utterance(Utterance)
     case control(Control)
     case remoteMode(RemoteMode)
+    case recordingState(RecordingState)
     case sessionCommand(SessionCommand)
     case ack(Ack)
     case ping(Ping)
@@ -1277,6 +1304,7 @@ public enum Frame: Equatable, Sendable {
         case .utterance: return "utterance"
         case .control: return "control"
         case .remoteMode: return "remote_mode"
+        case .recordingState: return "recording_state"
         case .sessionCommand: return "session_command"
         case .ack: return "ack"
         case .ping: return "ping"
@@ -1321,7 +1349,7 @@ public enum Frame: Equatable, Sendable {
 
     public var direction: FrameDirection {
         switch self {
-        case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
+        case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .ack, .ping, .workspaceCommand,
              .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest, .promptAnswer,
              .notesCommand: return .phoneToMac
         default: return .macToPhone
@@ -1374,6 +1402,7 @@ extension Frame: Codable {
         case .utterance(let f): try f.encode(to: encoder)
         case .control(let f): try f.encode(to: encoder)
         case .remoteMode(let f): try f.encode(to: encoder)
+        case .recordingState(let f): try f.encode(to: encoder)
         case .sessionCommand(let f): try f.encode(to: encoder)
         case .ack(let f): try f.encode(to: encoder)
         case .ping(let f): try f.encode(to: encoder)
@@ -1424,6 +1453,7 @@ extension Frame: Codable {
         case "utterance": self = .utterance(try Utterance(from: decoder))
         case "control": self = .control(try Control(from: decoder))
         case "remote_mode": self = .remoteMode(try RemoteMode(from: decoder))
+        case "recording_state": self = .recordingState(try RecordingState(from: decoder))
         case "session_command": self = .sessionCommand(try SessionCommand(from: decoder))
         case "ack": self = .ack(try Ack(from: decoder))
         case "ping": self = .ping(try Ping(from: decoder))

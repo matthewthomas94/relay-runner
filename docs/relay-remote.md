@@ -61,6 +61,8 @@ A sleeping Mac drops every connection and cannot be woken from the phone. While 
 
 The **Remote mode** switch at the top of the phone's screen decides which device runs the conversation. It is on by default and the phone remembers it. On, the phone listens and speaks: Relay Runner mutes the Mac microphone so the two don't compete, keeps the Mac quiet, and shows Remote: and the device name in its status. Off, the Mac listens and speaks as usual while the phone stays connected and shows the replies as text. Relay Runner takes the microphone back when the switch goes off or the phone disconnects.
 
+**While you record a note**, on the phone or on the Mac, neither of them speaks, chimes or plays a reply, whatever Remote mode, Replies and Background playback are set to, and also while the note is paused. Replies still show in the notch and in the chats, and reply notifications arrive without a sound. Play and Replay say "Taking notes" instead. Once you save or cancel the note, the replies you missed wait for Play, and only new ones are spoken by themselves. If the phone loses its connection while it records, the Mac stays quiet until the phone is back and has finished, for at most four hours; press Play on the Mac to end that sooner.
+
 ## 9. When the host key changes
 
 The phone pins the Mac's SSH host key at pairing and refuses to connect if it ever differs. That protects you from someone impersonating the Mac, so treat the warning seriously. First work out whether the change is expected:

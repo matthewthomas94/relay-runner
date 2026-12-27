@@ -543,5 +543,40 @@
   "name": "note_answer_client_id_not_uuid",
   "line": "{\"type\":\"note_answer\",\"client_id\":\"abc\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"text\":\"x\"}",
   "error": "invalid_field"
+ },
+ {
+  "name": "hello_recording_seconds_negative",
+  "line": "{\"type\":\"hello\",\"app_version\":\"0.1\",\"device_id\":\"B6F1C0D2-77A4-4E1B-8C39-2A5D9E0F4B13\",\"device_name\":\"iPhone\",\"protocol\":1,\"recording_seconds\":-1}",
+  "error": "invalid_field"
+ },
+ {
+  "name": "hello_recording_seconds_not_integer",
+  "line": "{\"type\":\"hello\",\"app_version\":\"0.1\",\"device_id\":\"B6F1C0D2-77A4-4E1B-8C39-2A5D9E0F4B13\",\"device_name\":\"iPhone\",\"protocol\":1,\"recording_seconds\":\"12\"}",
+  "error": "invalid_field"
+ },
+ {
+  "name": "recording_state_client_id_not_uuid",
+  "line": "{\"type\":\"recording_state\",\"client_id\":\"abc\",\"recording\":true}",
+  "error": "invalid_field"
+ },
+ {
+  "name": "recording_state_missing_recording",
+  "line": "{\"type\":\"recording_state\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\"}",
+  "error": "missing_field"
+ },
+ {
+  "name": "recording_state_recording_not_bool",
+  "line": "{\"type\":\"recording_state\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"recording\":1}",
+  "error": "invalid_field"
+ },
+ {
+  "name": "recording_state_seconds_negative",
+  "line": "{\"type\":\"recording_state\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"recording\":true,\"recording_seconds\":-5}",
+  "error": "invalid_field"
+ },
+ {
+  "name": "session_state_recording_not_bool",
+  "line": "{\"type\":\"session_state\",\"app_running\":true,\"session\":\"ready\",\"recording\":\"yes\"}",
+  "error": "invalid_field"
  }
 ]

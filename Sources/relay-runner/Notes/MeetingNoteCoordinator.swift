@@ -22,6 +22,10 @@ enum MeetingNoteCoordinatorPhase: String, Codable, Equatable, Sendable {
             return false
         }
     }
+
+    /// RR-673: a note is being recorded, a pause included, so Relay speaks
+    /// nothing. Saving and transcribing afterwards are not recording.
+    var isRecordingNote: Bool { self == .recording || self == .paused }
 }
 
 struct MeetingNoteProjectBinding: Codable, Equatable, Sendable {

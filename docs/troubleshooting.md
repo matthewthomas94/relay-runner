@@ -40,6 +40,7 @@ Enable **Relay Runner** in Screen Recording and relaunch the app if requested. V
 ## No audio reply plays
 
 - Check **Settings → TTS → Autoplay**. With autoplay off, use the replay control.
+- If Play shows "Taking notes", a note is being recorded on the Mac or on a paired iPhone. Save or cancel it, then press Play. If that iPhone is out of reach, Play works at once.
 - Confirm macOS output volume and device selection.
 - Preview a voice in TTS Settings to separate local synthesis from provider delivery.
 - A queued or accepted reply is not playback evidence; inspect status until the item reaches its played state.

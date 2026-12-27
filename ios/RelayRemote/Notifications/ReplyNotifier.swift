@@ -11,7 +11,8 @@ struct LocalNotification: Equatable {
     let threadID: String?
     /// The agent whose chat a tap opens; nil opens the app as it was.
     let agent: String?
-    /// RR-568: posted without a sound, because the reply is being spoken.
+    /// RR-568: posted without a sound, because the reply is being spoken, or
+    /// a note is being recorded (RR-673).
     var silent = false
 }
 
@@ -51,6 +52,8 @@ final class ReplyNotifier {
     /// Holds (true) or releases (false) the audio session in the background
     /// for a reason; returns whether it is held. Set by the app to the voice layer's.
     var holdAudio: ((Bool, KeepAliveReason) -> Bool)?
+    /// RR-673: a note is being recorded: notifications post without a sound.
+    var isQuiet: () -> Bool = { false }
     private(set) var isForeground = true
     /// True while the audio session is held for notifications in the background.
     private(set) var isNotifying = false
@@ -113,7 +116,7 @@ final class ReplyNotifier {
         for reply in replies {
             center.post(LocalNotification(id: "reply.\(reply.agent).\(reply.seq)", title: AgentsModel.name(reply.agent),
                                           body: reply.body, threadID: Self.threadID(reply.agent), agent: reply.agent,
-                                          silent: isSpeakingReplies))
+                                          silent: isSpeakingReplies || isQuiet()))
         }
     }
 
@@ -128,7 +131,7 @@ final class ReplyNotifier {
         LifecycleLog.note("background: connection lost, releasing the hold")
         if authorized {
             center.post(LocalNotification(id: Self.lostConnectionID, title: "Relay Remote", body: Self.lostConnectionText,
-                                          threadID: nil, agent: nil))
+                                          threadID: nil, agent: nil, silent: isQuiet()))
         }
         release()
         return true

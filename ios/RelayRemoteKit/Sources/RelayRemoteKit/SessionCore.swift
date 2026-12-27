@@ -59,6 +59,9 @@ public struct SessionCore: Sendable {
     public private(set) var lastError: ErrorFrame?
     /// The Remote mode switch (RR-454), carried by every `hello`.
     public var remoteMode: Bool
+    /// RR-673: when this phone started recording a note (Unix seconds); nil
+    /// while it records none. Carried by every `hello`.
+    public var recordingStartedAt: Int?
     /// The Mac's latest `session_state` (RR-456), across connections. A
     /// state without `projects` keeps the last list.
     public private(set) var macSession: SessionState?
@@ -108,6 +111,13 @@ public struct SessionCore: Sendable {
     }
 
     public var isWelcomed: Bool { welcome != nil }
+    /// RR-673: a note is being recorded here, or on the Mac as far as this
+    /// channel has said.
+    public var isTakingNotes: Bool { recordingStartedAt != nil || macSession?.recording == true }
+
+    public func recordingSeconds(at wallClock: Int) -> Int? {
+        recordingStartedAt.map { max(0, wallClock - $0) }
+    }
     /// Welcomed by a voice bridge, or answered by the session-control socket.
     public var isEstablished: Bool { isWelcomed || isControlLink }
 
@@ -115,7 +125,7 @@ public struct SessionCore: Sendable {
     /// `resumeCeiling` lowers the resume point below a reply whose audio is
     /// still incomplete (RR-458), so the Mac replays that frame and its parts;
     /// the playback queue drops what it already has.
-    public mutating func connectionOpened(resumeCeiling: Int? = nil) -> Hello {
+    public mutating func connectionOpened(resumeCeiling: Int? = nil, wallClock: Int = 0) -> Hello {
         welcome = nil
         replayBarrier = nil
         isControlLink = false
@@ -124,11 +134,12 @@ public struct SessionCore: Sendable {
             lastSeq = max(0, ceiling)
         }
         return Hello(deviceId: deviceID, deviceName: deviceName, appVersion: appVersion, resumeAfterSeq: lastSeq,
-                     remoteMode: remoteMode)
+                     remoteMode: remoteMode, recordingSeconds: recordingSeconds(at: wallClock))
     }
 
     public mutating func connectionClosed() {
         welcome = nil
+        macSession?.recording = nil
         replayBarrier = nil
         isControlLink = false
         channelPhase = nil
@@ -278,7 +289,7 @@ public struct SessionCore: Sendable {
             // The Mac's voice for an earlier `speech` frame (RR-457). It takes no
             // seq of its own, so it never moves the resume point.
             break
-        case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
+        case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .ack, .ping, .workspaceCommand,
              .settingsCommand, .fileUpload:
             break
         case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview,

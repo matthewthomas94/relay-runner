@@ -64,6 +64,7 @@ The speech coordinator (`rust/relay-speech/src/coordinator.rs`) is the single ga
 | Q10 | Replay | Replay plays the last played item again. It never consumes the queue, and Play prefers queued items over replay. | `replayed` |
 | Q11 | 50 items are already queued | The new item is rejected. Below the cap, nothing is dropped. | `queue_full` |
 | Q12 | A Relay Remote device owns playback | Frames leave in arrival order, and each frame gets one ack. A newer command never sends a `speech_control` stop while an unacked reply would be dropped with it. When the device detaches, its unacked replies return to the Mac queue in seq order. | `remote_speech_sent`, `remote_returned` |
+| Q13 | A note is being recorded, on the Mac or a phone (RR-673) | Nothing plays and Play is refused. Unheard replies are held outside the queue and do not time out. Afterwards they wait for Play, and only new replies play by themselves. | `speech_quiet`, `speech_quiet_ended`, `accepted` with `quiet` |
 
 The bridge publishes the queue depth as a `speech_queue` state event whenever it changes. The notch stacks one card for each reply queued behind the current one. It shows at most three cards; `TranscriptionPill.queuedReplyCount` keeps the full count. RR-488: an unfocused session's final reply joins the same queue instead of an unread badge, so the Workspace and the session wheel show no per-session reply counts.
 

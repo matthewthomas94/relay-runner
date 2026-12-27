@@ -122,6 +122,7 @@ fn start_speech_service(config_path: Option<&str>) -> Option<Arc<SpeechServiceCl
         Box::new(|_reason: &str| targets::on_reply_finished()),
         Box::new(publish_idle),
     ));
+    client.keep_phone_recordings(&settings.phone_recordings_file);
     if let Err(error) = client.start() {
         eprintln!("[voice_bridge] Speech service unavailable: {error}");
         return None;

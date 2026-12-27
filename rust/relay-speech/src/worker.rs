@@ -126,6 +126,8 @@ pub struct TtsWorker {
     spec_ready: Condvar,
     remote_jobs: Mutex<mpsc::Sender<RemoteJob>>,
     remote_encoding_failed: AtomicBool,
+    /// RR-673: a note is being recorded, so nothing is played.
+    quiet: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -177,6 +179,7 @@ impl TtsWorker {
             spec_ready: Condvar::new(),
             remote_jobs: Mutex::new(remote_jobs),
             remote_encoding_failed: AtomicBool::new(!remote_audio::encoder_available()),
+            quiet: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
         let collector = worker.clone();
@@ -257,10 +260,7 @@ impl TtsWorker {
     ) {
         let mut fields = presentation_fields(intent, stop_reason);
         if let Some(text) = text {
-            fields.insert(
-                "text".into(),
-                text.chars().take(PREVIEW_CHARS).collect::<String>().into(),
-            );
+            fields.insert("text".into(), preview_text(text).into());
         }
         self.overlay.notify(state, fields);
     }
@@ -480,7 +480,7 @@ impl TtsWorker {
 
     fn play_now(&self) {
         let mut st = self.lock();
-        if self.playing.load(Ordering::Acquire) {
+        if self.playing.load(Ordering::Acquire) || self.quiet.load(Ordering::Acquire) {
             return;
         }
         while st.pending_text.trim().is_empty() {
@@ -613,7 +613,7 @@ impl TtsWorker {
     /// The tutorial's replay: the waiting or skipped text, else the last audio.
     fn replay_last(&self) {
         let mut st = self.lock();
-        if self.playing.load(Ordering::Acquire) {
+        if self.playing.load(Ordering::Acquire) || self.quiet.load(Ordering::Acquire) {
             return;
         }
         let mut text = std::mem::take(&mut st.pending_text).trim().to_string();
@@ -1139,6 +1139,9 @@ impl TtsWorker {
     // -- Chime ---------------------------------------------------------------
 
     fn play_chime(&self, st: &mut State) {
+        if self.quiet.load(Ordering::Acquire) {
+            return;
+        }
         if self.test_log.is_some() {
             self.log("chime", &[]);
             return;
@@ -1279,6 +1282,41 @@ impl Worker for TtsWorker {
             let _ = jobs.send(job);
         }
     }
+
+    fn set_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::Release);
+        if quiet {
+            self.skip_with("recording");
+        }
+    }
+
+    fn show_waiting(&self, intent: &SpeechIntent, again: bool) {
+        let mut fields = presentation_fields(Some(intent), None);
+        if again {
+            // The overlay shows a new delivery only once.
+            fields.insert("presentation_mode".into(), "retained_replay".into());
+        }
+        let preview = if intent.display_text.trim().is_empty() {
+            &intent.spoken_text
+        } else {
+            &intent.display_text
+        };
+        fields.insert("text".into(), preview_text(preview).into());
+        self.overlay.notify("message_waiting", fields);
+    }
+
+    fn hide_waiting(&self, intent: &SpeechIntent) {
+        self.notify("idle", None, Some(intent), None);
+        self.notify("replay_invalidated", None, Some(intent), None);
+    }
+
+    fn play_refused(&self) {
+        self.notify("play_refused", Some("Taking notes"), None, None);
+    }
+}
+
+fn preview_text(text: &str) -> String {
+    text.trim().chars().take(PREVIEW_CHARS).collect()
 }
 
 /// The tutorial voice's standalone mode: lines from stdin are queued, and

@@ -36,6 +36,26 @@ pub struct SpeechText {
     pub text_only: bool,
 }
 
+/// RR-673: what a note's recorder last said, for `Speech::set_recording`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recording {
+    /// It records, or is paused, since this Unix time.
+    On {
+        started_at: f64,
+    },
+    /// It was recording when its phone went out of reach.
+    Away,
+    Finished,
+}
+
+/// The `Speech::set_recording` source of the Mac's own notes.
+pub const MAC_RECORDING: &str = "mac";
+
+/// The `Speech::set_recording` source of one phone's notes.
+pub fn phone_recording(device_id: &str) -> String {
+    format!("phone:{device_id}")
+}
+
 /// The speech service, as the bridge drives it in service mode
 /// (`SpeechServiceClient`).
 pub trait Speech: Send + Sync {
@@ -100,6 +120,10 @@ pub trait Speech: Send + Sync {
     fn detach_remote_mirror(&self, device_id: &str);
     /// Relay Remote's `ack` event: whether the service knew the frame.
     fn remote_ack(&self, device_id: &str, seq: i64, played: bool) -> bool;
+    /// RR-673: nothing is heard while any source records a note.
+    fn set_recording(&self, source: &str, recording: Recording);
+    /// RR-673: a note is being recorded, so Play was refused.
+    fn quiet(&self) -> bool;
 }
 
 /// `MessengerRuntime`, as the bridge calls it.

@@ -688,12 +688,18 @@ fn handle_entry(
         .filter(|item| item.control && item.agent.is_some())
     {
         super::remote_agents::control(bridge, item);
+        if let Some(remote) = remote {
+            remote.refuse_play_in_quiet(item, bridge.speech());
+        }
         return;
     }
     if text == "__CANCEL__" {
         *pinned_target_key = None;
     }
     if controls::handle_relay_control_message(bridge, &text, &PublishPaths::default()) {
+        if let (Some(item), Some(remote)) = (&entry.remote, remote) {
+            remote.refuse_play_in_quiet(item, bridge.speech());
+        }
         return;
     }
     if let Some(rest) = pattern::group(&SLASH_RE, &text, 1) {
