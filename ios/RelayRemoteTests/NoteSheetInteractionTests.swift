@@ -20,13 +20,13 @@ final class NoteSheetInteractionTests: XCTestCase {
         model = AppModel()
         window = UIWindow(windowScene: scene)
         window.windowLevel = .alert
-        window.isHidden = false
-        show(note: nil)
     }
 
-    private func show(note: String?) {
+    /// Once per test: a second screen's sample would replace the first's.
+    private func show(note: String? = nil) {
         window.rootViewController = UIHostingController(rootView: MainTabView(
             model: model, initialTab: .notetaker, notesSample: NotesSample.debugSample(list: "list", note: note)))
+        window.isHidden = false
     }
 
     override func tearDown() async throws {
@@ -64,6 +64,7 @@ final class NoteSheetInteractionTests: XCTestCase {
     }
 
     func testDeleteAsksFirstThenClosesTheSheetAndRemovesTheCard() async throws {
+        show()
         for tab in ["Agents", "Workspace", "Notetaker", "Settings"] { _ = try await element(tab) }
         _ = try await element("This week")
         try await press("N19")
@@ -107,6 +108,7 @@ final class NoteSheetInteractionTests: XCTestCase {
     }
 
     func testEveryTabIsReachedByATap() async throws {
+        show()
         for (tab, shows) in [("Settings", "Settings"), ("Notetaker", "This week"), ("Agents", "Agents"), ("Notetaker", "This week")] {
             try await press(tab)
             try await wait("\(tab) is selected") {
