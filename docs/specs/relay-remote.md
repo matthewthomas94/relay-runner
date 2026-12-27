@@ -51,6 +51,7 @@ Mac                                         v
           <-> /tmp/relay_session_control-<uid>.sock              (Unix stream socket, app-owned, RR-456)
                  - session_command -> list projects, start, stop, state
                  - workspace_command, settings_command (RR-532) -> Workspace feed, settings
+                 - notes_command (RR-669) -> the notes library
   Relay Runner.app
      - pairing UI, authorized_keys writer, /tmp/relay_remote_pair-<uid>.sock
      - microphone and speaker gate while a remote device is active, status, keep-awake
@@ -93,6 +94,10 @@ phone -> Mac
 {"type":"session_command","client_id":"...","action":"start","project_id":"...","agent":"george"}   list_projects | start | stop | state
 {"type":"workspace_command","client_id":"...","action":"list"}
 {"type":"workspace_command","client_id":"...","action":"get","project_id":"...","ticket_id":"RR-120"}
+{"type":"notes_command","client_id":"...","action":"list"}
+{"type":"notes_command","client_id":"...","action":"get","note_id":"note-..."}                                      get | delete
+{"type":"notes_command","client_id":"...","action":"text","note_id":"note-...","format":"transcript"}               markdown | transcript
+{"type":"notes_command","client_id":"...","action":"ask","note_id":"note-...","messages":[{"role":"user","text":"Who owns it?"}]}
 {"type":"settings_command","client_id":"...","action":"get"}
 {"type":"settings_command","client_id":"...","action":"set","model":"sonnet","speech_speed_percent":150}
 {"type":"ack","seq":44,"played":true}
@@ -118,13 +123,18 @@ Mac -> phone
 {"type":"workspace_state","projects":[{"id":"...","name":"relay-runner"}],"tickets":[{"id":"RR-120","title":"...","status":"in_progress","project_id":"...","agent":"puck"},{"id":"RR-121","title":"...","status":"queued","project_id":"..."}],"truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-120","title":"...","status":"in_progress","agent":"puck","markdown":"## Description\n\n...","truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-999","error":"That ticket no longer exists."}
+{"type":"notes_state","notes":[{"id":"note-...","code":"N19","title":"...","started_at":"2026-12-25T09:00:00Z","duration_seconds":1920,"recording_state":"completed"}]}
+{"type":"note_detail","client_id":"...","note_id":"note-...","summary":"...","has_markdown":true,"has_transcript":true}
+{"type":"note_text","client_id":"...","note_id":"note-...","format":"transcript","part":0,"parts":9,"sha256":"9f2c...","data":"V2UgYWdy..."}
+{"type":"note_deleted","client_id":"...","note_id":"note-...","deleted":true}
+{"type":"note_answer","client_id":"...","note_id":"note-...","text":"Alice owns it."}
 {"type":"media","seq":3,"media_id":"...","agent":"puck","kind":"video","mime":"video/mp4","filename":"notch-animation.mp4","byte_size":1843311,"sha256":"3a6e...c8b7","caption":"The new notch animation.","width":1920,"height":1080,"duration_ms":4033}
 {"type":"media_chunk","media_id":"...","part":0,"parts":76,"data":"AAAAIGZ0eXBpc29t..."}
 {"type":"media_chunk","media_id":"...","part":75,"parts":76,"data":"...","last":true}
 {"type":"settings_state","speech_speed_percent":130,"provider":"claude","model":"opus","effort":"medium","sizing":"orchestrator_decides","model_options":[{"value":"opus","label":"Opus"}],"effort_options":[{"value":"medium","label":"Medium"}],"sizing_options":[{"value":"orchestrator_decides","label":"Orchestrator decides"}]}
 ```
 
-Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields, `frames_media.json` RR-588's media frames; `invalid.json` holds the refusals of all three. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
+Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields, `frames_media.json` RR-588's media frames, `frames_notes.json` RR-669's notes frames; `invalid.json` holds the refusals of all four. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
 
 - `accepted` is the phone's receipt that an utterance entered the intent inbox, the remote equivalent of the notch's visual receipt. The phone shows it; it does not speak it.
 - `speech` mirrors `SpeechIntent` from `services/speech_coordinator.py`: the same `kind` values (`handoff`, `progress`, `clarification`, `final`, `fallback`, `control`) and `source` values (`messenger`, `orchestrator`, `lifecycle`, `completion`, `fallback`). With `audio: true` the Mac's voice for that text follows in `speech_audio` frames and the phone plays it; with `audio: false`, or no `audio` key, the phone speaks the text with its own synthesizer. Either way the phone answers `ack` with `played` once the frame has played, so the coordinator's realization record and played coverage stay truthful.
@@ -148,6 +158,7 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 - RR-645 adds the `remote_mode_request` frame type, Mac to phone, so protocol version 1 is unchanged. The session wheel's Remote mode tile (Settings submenu, beside Keep Awake) sends it with `enabled` to one phone: the active device (`RelayRemoteDeviceSession.activeDeviceID`) when it is connected, else the phone that connected last. The app writes it on that phone's session-control connection, which every phone has (see [Media from agents](#media-from-agents)), and the helper copies it to the phone beside the bridge's frames. The phone sets its Remote mode switch as if the user had, keeps it (`RemoteModePreference`), and answers with its normal `remote_mode` frame on the same channel, also when the switch was already so; beside a bridge that answer reaches the bridge, which posts `remote_device` `active` or `inactive`, and with no session it reaches the app directly. The tile changes only on that answer, and is disabled with "No phone connected" while no phone is. It carries no `seq` and never reaches the voice bridge, so the Rust twin has no copy of it. A phone built before it logs the unknown type and changes nothing, so the tile stays as it was.
 - RR-644 adds the Agents chat's cards on the phone: the `prompt_card`, `prompt_card_clear` and `prompt_answer_result` frame types, Mac to phone, and `prompt_answer`, phone to Mac, so protocol version 1 is unchanged. Whenever the Mac's chat shows or changes the card for an agent's AskUserQuestion question, approval, picker or live panel (`AgentChatModel.promptCards`), the app sends `prompt_card` to every phone on its session-control connection, and offers the cards still showing when a phone identifies; when the card goes (answered on either device, or the provider moved on) it sends `prompt_card_clear` with the same `agent` and `card_id`. A card carries `agent`, `card_id`, `card_version` (1; a phone ignores a higher one), `kind` (`permission`, `question`, `picker` or `panel`), `title`, and as the kind needs: `subtitle`, a permission's `subject` and `permission` kind, a question's `message`, `tabs` with `active_tab` (`tabs_selectable` for a panel's), `rows` (`label`, `detail`, `note`, `mark`, `checked`, `current`, `disabled`) with `highlighted` and `multi_select`, a `field` (`label`, `text`, `placeholder` and the `action` its text answers: `instead`, `other`, `search` or `type`), a `chooser`, a panel's `blocks` in screen order (`text`, `heading`, `row`, `field`, `chooser`, `control`, `more`, `rule`; a phone skips a type it does not know), a submit step's `summary`, `actions` (`id`, `title`, `primary`), `sending` and `notice`. Long text is cut and rows are dropped from the end so a card fits one line. `card_id` changes whenever what the card offers changes (its rows, buttons, tabs or kind), but not when only the highlight, ticks, typed text, slider position or sending state move. The phone answers with `prompt_answer`: `agent`, `card_id` and exactly one of `action` (a button's id, or the field's action with `text`), `row`, `tab` or `option`. The app applies it on the main thread through the handler the Mac card's own click or text box uses (`AgentChatModel.answerFromPhone`: `answerPrompt`, `actOnPanel`, or the text box typing into a panel's field then Return), so both devices send the terminal the same keys; it refuses an answer whose `card_id` is no longer showing, one sent while the last answer is still on its way, or one the card does not offer, sending nothing to the terminal, and answers every `prompt_answer` with `prompt_answer_result` (`accepted`, and a `reason` when refused, which the phone shows on the card). None of the four carries a `seq` or is replayed; the phone drops its cards when the channel ends and is offered the current ones when it is next established. They never reach the voice bridge (the helper routes `prompt_answer` to the app), so the Rust twin has no copy of them. A phone built before it logs the unknown types and shows no cards; a Mac built before it never sends one.
 - RR-668 adds the `chat_row` frame type, Mac to phone, so protocol version 1 is unchanged: each row of the Mac's Agents chat, so the phone's chat is a copy of it. See [The agents' chats](#the-agents-chats).
+- RR-669 adds `notes_command`, phone to Mac, its answers `notes_state`, `note_detail`, `note_text`, `note_deleted` and `note_answer`, and an optional `notes` in `session_state`, so protocol version 1 is unchanged. See [Notes](#notes).
 
 ### Which side serves each command
 
@@ -157,7 +168,8 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 | `session_command` | App, `/tmp/relay_session_control-<uid>.sock` (`RelaySessionControl.swift`) | `session_state` |
 | `workspace_command` (RR-532) | App, `RelayRemoteWorkspaceFeed.swift` | `workspace_state`; RR-551: `get` is answered with `workspace_ticket` |
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
-| `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked. RR-668: for a long chat row (`AgentChatRemote.swift`), its `chat_row` parts |
+| `notes_command` (RR-669) | App, `RelayRemoteNotesFeed.swift` | `notes_state`, `note_detail`, `note_text`, `note_deleted` or `note_answer`, by action |
+| `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked. RR-668: for a long chat row (`AgentChatRemote.swift`), its `chat_row` parts. RR-669: for a note's text, its `note_text` parts |
 | `link_preview_request` (RR-617) | App, `RelaySessionControl.swift` with `RelayLinkPreview.swift` | `link_preview` |
 | `command_list_request` | App, `RelaySessionControl.swift` with `AgentChatCommands.swift` | `command_list` |
 | `prompt_answer` (RR-644) | App, `RelaySessionControl.swift` with `AgentPromptRemote.swift` | `prompt_answer_result`; the app also sends `prompt_card` and `prompt_card_clear` unasked |
@@ -218,6 +230,43 @@ Both lists are always present, even when empty. The feed is read-only: the phone
 **Source.** The Mac reads the ticket the way the desktop Workspace shows an open ticket (`ProgramTicketDetail`, the ticket file under the project's `.orchestrator/`), found on the program dashboard in the same lanes as the list plus Done. A ticket is served only when it is in a registered, available project and the `list` would expose it, or it is Done; a cancelled ticket, an unknown id and an unregistered project are errors.
 
 **Privacy boundary (replaces RR-535's "no ticket bodies leave the Mac").** A body is sent only for the one ticket the phone asks for, and only for a ticket in a registered project that the list would also expose, or one that has since become Done. It is never in `workspace_state`, in the list or in a push. The frontmatter is not sent, and the Mac adds no filesystem or repository path. Text the ticket's author wrote in the body is sent as written, including any path they typed there. The daemon's own error text is still never passed on.
+
+### Notes
+
+RR-669: `notes_command` gives the phone the Mac's global notes library, the one the Mac's Notetaker tab shows. Every action but `list` names a note by its `id` from the list, and its answer repeats the command's `client_id` and `note_id`, so several requests can wait at once. The app answers each in a task of its own: a question that takes two minutes holds up no other frame.
+
+| `action` | Also carries | Answer |
+| --- | --- | --- |
+| `list` | | `notes_state`, and a fresh one whenever the library changes |
+| `get` | | `note_detail` |
+| `text` | `format`: `markdown` or `transcript` | `note_text`, in parts |
+| `delete` | | `note_deleted` |
+| `ask` | `messages`: the conversation so far as `{role, text}`, `role` being `user` or `assistant`, oldest first, ending with the user's question | `note_answer` |
+
+Both codecs refuse a command without the fields its action needs as `invalid_field`.
+
+**The list.** `notes_state.notes` is in the Notetaker tab's order, newest first. Each note has:
+
+- `id`, stable for the note's life; `code`, as the Mac shows it (`N19`); `title`, "Meeting transcript" until there is one, cut to 120 characters; and `started_at`, ISO 8601.
+- `duration_seconds`: from the start of the recording to its end, pauses included. It is absent while the note records and when the Mac does not know it. The daemon's list route works it out from the note's document, once for each version, and keeps it. It never downloads a document for this, so a note whose local copy was already reclaimed by personal storage has no duration until something opens it.
+- `recording_state`: `recording`, `paused` or `completed`.
+- `status`: the line the Mac shows while the title and summary are being prepared or could not be; absent otherwise.
+
+`error`, `truncated` and `stale` mean what they do in `workspace_state`: an `error` with no notes only until there has been one good list, then that list again with `stale: true`. The frame is kept under 60 KB, a few hundred notes, by leaving out the oldest and setting `truncated`. The Mac reads the library at most every 5 seconds while a phone is subscribed, and once more right after the phone deletes a note, and sends a list only when it differs from the last one that phone got.
+
+**One note.** `note_detail` has the `summary`, when there is one, and `has_markdown` and `has_transcript`, whether there is anything to copy. It does not subscribe the phone.
+
+**Copying.** `note_text` is exactly what the Mac's Copy note (`markdown`) or Copy transcript (`transcript`) puts on the clipboard, always whole. It comes in parts of at most 24 KB of UTF-8, base64 in `data`, each with `part`, `parts` and the `sha256` of the whole text. The Mac sends the first 4 parts (`mediaWindow`) unasked; the phone acknowledges each part with `media_ack`, whose `media_id` is the command's `client_id` and `next_part` the part it wants next, and the Mac sends on within the same window media keeps to, so speech never waits behind a long transcript. The phone ends with `received: true`, or with a `reason` when the checksum does not match. Only the connection that asked can pull a text; one cut off by a lost connection is asked for again.
+
+**Deleting.** `note_deleted` has `deleted: true` once the note is gone, by the same daemon call as the Mac's Delete. A note that no longer exists counts as deleted, so a retry after a lost answer succeeds. A note that is recording or paused is refused.
+
+**Asking.** `ask` goes to the daemon's `POST /v1/artifacts/notes/chat` with that note as its scope, answered by whichever provider the Mac's notes use, Claude or Codex. The daemon uses the 10 newest turns before the question and allows the provider 120 seconds. The question is at most 8,000 characters. The conversation lives on the phone; the Mac keeps none of it. An answer too long for one frame is cut and has `truncated: true`. Asking about the whole library is not offered.
+
+**Failures.** Every command is answered. A `note_detail`, `note_text`, `note_deleted` or `note_answer` that could not be served carries an `error` to show in place of its content: the note no longer exists, the notes service is not running or did not answer in time (8 seconds for reads, 30 for a delete), the note is still recording, there is nothing to copy, or why a question got no answer (time ran out, Claude is not signed in with a subscription, no CLI, too long). The sentences are the app's own; the daemon's error text, which can name a path, is never passed on.
+
+**Privacy boundary.** A list carries titles, never a summary, transcript or path. A summary, text or answer goes only to the connection that asked, for the note it named, and is never pushed. The Markdown of a note is sent as the Mac copies it, front matter included.
+
+**Older peers.** A Mac that answers `notes_command` says `notes: true` in every `session_state`, which a phone gets on either kind of channel as soon as it is established. A `session_state` with `app_running: true` and no `notes` is a Mac built before RR-669: the phone says at once that notes are not available there and never sends it the command. Should one be sent anyway, an attached bridge answers `unknown_type`. A phone built before RR-669 never sends the command and is sent none of the answers; it ignores `notes`.
 
 ### Settings
 
@@ -325,6 +374,7 @@ RR-617. An agent hands the user text to copy, which is never spoken, and web lin
 - `RemoteSession.agents` and `MacSessionStatus.agents` (with `agent(_:)`) publish the Mac's per-agent state; empty from a Mac that does not report it, and in `MacSessionStatus` while the Mac is not reached.
 - `RemoteSession.requestWorkspace()` asks for the feed, which lands in `workspace`.
 - RR-551: `RemoteSession.requestWorkspaceTicket(projectID:ticketID:)` asks for one ticket's text; the reply lands in `workspaceTickets` (keyed by `SessionCore.ticketKey`) and stays until `forgetWorkspaceTicket(projectID:ticketID:)`. `ticketUnsupported` is set by a Mac that rejects `get`. `WorkspaceTicketReading` turns the tapped row, the latest list and the reply into the modal's header and body states, and `MarkdownBlocks.parse` splits a body into headings, paragraphs, lists (with task items) and code blocks.
+- RR-669: `RemoteSession.requestNotes()` asks for the notes library, which lands in `notes` and is asked for again on every new channel; `notesUnsupported` is true for a Mac that predates it. `noteDetail(_:)`, `noteText(_:format:)`, `deleteNote(_:)` and `askNote(_:messages:)` are `async` and throw a `NotesFailure`, whose `message` can be shown, when the Mac refuses, does not answer in time or is lost. `askNote` leaves out the oldest turns when the conversation does not fit one frame.
 - `RemoteSession.requestSettings()` and `updateSettings(speechSpeedPercent:model:effort:sizing:)` read and change settings; the answer lands in `settings`, and a refusal's reason in `settingsError`, cleared by the next settings command.
 - `send(sessionCommand: .start, projectID: nil, agent:)` starts in the general-tasks project.
 - RR-588: `RemoteSession.media` holds each received item's state (`ReceivedMedia`: receiving with its parts, ready with its file, or failed), and `retryMedia(_:)` asks the Mac to send a failed one again.
@@ -434,6 +484,7 @@ No iOS code, SSH prototype or model inference was run while preparing this spec.
 - The coordinator's remote sink records realization from device `ack` frames, keeps the Mac's speaker closed for remote-routed speech while streaming its synthesised audio, and cancels that synthesis on every stop, with the speech event log showing the sink and first-audio latency.
 - A per-user `sshd -D -f <temporary config> -p <high port>` with a temporary host key and `authorized_keys` runs the real helper end to end on a Mac, with no privileged setup.
 - On a physical iPhone: pair by QR, send an utterance, hear the reply in the Mac's voice, lock the phone during a reply, reconnect and receive the replayed frames; repeat over Tailscale from cellular.
+- RR-669: the Swift and Rust codecs share the notes vectors, valid and invalid; the daemon tests cover durations of new and existing notes, kept after a local copy is reclaimed; the app tests cover the list matching the Notetaker tab's notes and order with no summary, transcript or path in the frame, the frame budget, each failure, the stale list, a delete and its refusals, and, through the real socket, one push for each change and none otherwise, a list answered while a question waits, and both texts of a note over 200 KB arriving as the Mac copies them; the helper test covers the command reaching the app beside a bridge; the kit tests cover each call, an older Mac, and every way a request can end without an answer.
 - RR-551: the Swift and Rust codecs share the `get` and `workspace_ticket` vectors, valid and invalid; the app tests cover a `get` answered with the body and no frontmatter, a body over the cap cut on a character boundary and marked `truncated`, a body that escapes large still fitting one frame, the error replies (unknown project, unknown ticket, daemon unreachable or silent), the list still carrying no body, and, through the real socket, a `get` answered without subscribing the phone; the helper test covers `get` reaching the app and `workspace_ticket` coming back; the kit tests cover the round trip, an older Mac's refusal, the modal's header and body states and the Markdown mapping.
 - RR-535: the app tests cover the lane mapping, owners, the 200-ticket cap with `truncated`, the frame budget, the privacy boundary (no body, branch, activity or path in the frame), the error replies for an unreachable and an unanswering daemon, and, through the real session-control socket, a `list` answered and a burst of board changes pushed once. The Swift and Rust codecs share the `truncated` vectors.
 - RR-532: the kit tests cover sending to a named agent, agent-tagged speech, per-agent state updates, a Workspace round trip and settings get and set including a refused set against the scripted Mac; the app tests cover each new command reaching its own handler with a well-formed reply and a start without a project; the helper test covers the new commands reaching the app beside a bridge; the bridge test covers an agent-tagged utterance and control being delivered as before.

@@ -50,6 +50,11 @@ final class FakeMac: @unchecked Sendable {
     /// RR-532: the app's answer to each `settings_command`.
     var settingsReply: (SettingsCommand) -> SettingsState = { _ in SettingsState() }
     private(set) var workspaceCommands: [WorkspaceCommand] = []
+    /// RR-669: the app's answers to a `notes_command`. Nil is a Mac that
+    /// predates it: its bridge refuses the frame and its app ignores it.
+    var notesReply: ((NotesCommand) -> [Frame])?
+    private(set) var notesCommands: [NotesCommand] = []
+    private(set) var mediaAcks: [MediaAck] = []
     /// RR-603: how many more list requests the helper answers with
     /// `app_unavailable`, as when it cannot reach Relay Runner beside a bridge.
     var workspaceRefusals = 0
@@ -87,7 +92,8 @@ final class FakeMac: @unchecked Sendable {
                      projectName: phase == .noSession ? nil : "relay-runner",
                      projects: includingProjects ? projects : nil,
                      activeAgent: phase == .noSession ? nil : startedAgent,
-                     runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents)
+                     runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents,
+                     notes: notesReply == nil ? nil : true)
     }
 
     /// RR-532: the app pushes a changed `session_state`, as it does once a second.
@@ -136,6 +142,19 @@ final class FakeMac: @unchecked Sendable {
             connection.deliver(.workspaceState(workspace))
             return
         }
+        if case .notesCommand(let command) = frame {
+            notesCommands.append(command)
+            if let notesReply {
+                notesReply(command).forEach(connection.deliver)
+            } else if !connection.isControlLink {
+                connection.deliver(.error(ErrorFrame(code: "unknown_type", message: "Frame rejected")))
+            }
+            return
+        }
+        if case .mediaAck(let ack) = frame {
+            mediaAcks.append(ack)
+            return
+        }
         if case .settingsCommand(let command) = frame {
             settingsCommands.append(command)
             connection.deliver(.settingsState(settingsReply(command)))
@@ -177,6 +196,11 @@ final class FakeMac: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// Sends a frame nobody asked for.
+    func push(_ frame: Frame) {
+        lock.withLock { connection?.deliver(frame) }
     }
 
     /// Emits a sequenced speech frame, held for replay while disconnected.
@@ -353,6 +377,9 @@ final class TestClock: @unchecked Sendable {
     var graceElapses = false
     /// RR-603: a refused Workspace request is asked again at once; otherwise never.
     var workspaceRetriesReturn = false
+    /// RR-669: a notes request waits this long before it gives up; otherwise forever.
+    var notesTimeoutElapses = false
+    var notesRetriesReturn = false
 
     var now: Double { lock.withLock { current } }
 
@@ -376,6 +403,10 @@ final class TestClock: @unchecked Sendable {
                 case .grace where lock.withLock({ graceElapses }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 case .workspaceRetry where lock.withLock({ workspaceRetriesReturn }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .notes where lock.withLock({ notesTimeoutElapses }):
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                case .notesRetry where lock.withLock({ notesRetriesReturn }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 default:
                     try await Task.sleep(nanoseconds: 3_600_000_000_000)

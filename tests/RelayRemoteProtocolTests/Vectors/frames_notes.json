@@ -1,0 +1,97 @@
+[
+ {
+  "name": "session_state_notes",
+  "direction": "mac_to_phone",
+  "line": "{\"app_running\":true,\"notes\":true,\"session\":\"none\",\"type\":\"session_state\"}"
+ },
+ {
+  "name": "notes_command_list",
+  "direction": "phone_to_mac",
+  "line": "{\"action\":\"list\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"type\":\"notes_command\"}"
+ },
+ {
+  "name": "notes_command_get",
+  "direction": "phone_to_mac",
+  "line": "{\"action\":\"get\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"notes_command\"}"
+ },
+ {
+  "name": "notes_command_text",
+  "direction": "phone_to_mac",
+  "line": "{\"action\":\"text\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"format\":\"transcript\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"notes_command\"}"
+ },
+ {
+  "name": "notes_command_delete",
+  "direction": "phone_to_mac",
+  "line": "{\"action\":\"delete\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"notes_command\"}"
+ },
+ {
+  "name": "notes_command_ask",
+  "direction": "phone_to_mac",
+  "line": "{\"action\":\"ask\",\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"messages\":[{\"role\":\"user\",\"text\":\"What did we agree?\"},{\"role\":\"assistant\",\"text\":\"To ship — on Friday.\"},{\"role\":\"user\",\"text\":\"Who owns it?\"}],\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"notes_command\"}"
+ },
+ {
+  "name": "notes_state",
+  "direction": "mac_to_phone",
+  "line": "{\"notes\":[{\"code\":\"N20\",\"id\":\"note-1b4cadf893a22bbf7cc00d1ad749a6808da4a12b\",\"recording_state\":\"recording\",\"started_at\":\"2026-12-27T09:00:00Z\",\"title\":\"Meeting transcript\"},{\"code\":\"N19\",\"duration_seconds\":1920,\"id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"recording_state\":\"completed\",\"started_at\":\"2026-12-25T09:00:00Z\",\"title\":\"Café planning ☕\"},{\"code\":\"N18\",\"duration_seconds\":60,\"id\":\"note-9c\",\"recording_state\":\"completed\",\"started_at\":\"2026-12-24T09:00:00Z\",\"status\":\"Preparing title and summary…\",\"title\":\"Meeting transcript\"},{\"code\":\"N17\",\"id\":\"note-8c\",\"recording_state\":\"paused\",\"started_at\":\"2026-12-23T09:00:00Z\",\"title\":\"Paused\"}],\"type\":\"notes_state\"}"
+ },
+ {
+  "name": "notes_state_empty",
+  "direction": "mac_to_phone",
+  "line": "{\"notes\":[],\"type\":\"notes_state\"}"
+ },
+ {
+  "name": "notes_state_stale_truncated",
+  "direction": "mac_to_phone",
+  "line": "{\"notes\":[{\"code\":\"N19\",\"id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"recording_state\":\"completed\",\"started_at\":\"2026-12-25T09:00:00Z\",\"title\":\"Kept\"}],\"stale\":true,\"truncated\":true,\"type\":\"notes_state\"}"
+ },
+ {
+  "name": "notes_state_error",
+  "direction": "mac_to_phone",
+  "line": "{\"error\":\"Relay Runner's notes service is not running on this Mac.\",\"notes\":[],\"type\":\"notes_state\"}"
+ },
+ {
+  "name": "note_detail",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"has_markdown\":true,\"has_transcript\":true,\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"summary\":\"- Ship on Friday\\n- Alice owns it\",\"type\":\"note_detail\"}"
+ },
+ {
+  "name": "note_detail_error",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"error\":\"That note no longer exists.\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"note_detail\"}"
+ },
+ {
+  "name": "note_text",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"data\":\"Q2Fmw6kg4piVCgpXZSBhZ3JlZWQgdG8gc2hpcC4=\",\"format\":\"transcript\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"part\":0,\"parts\":1,\"sha256\":\"9423f04d5f4889d0b2b14011f0c174b46439eb07246506b13cc65e1cc974523f\",\"type\":\"note_text\"}"
+ },
+ {
+  "name": "note_text_error",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"error\":\"That note no longer exists.\",\"format\":\"markdown\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"note_text\"}"
+ },
+ {
+  "name": "note_deleted",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"deleted\":true,\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"note_deleted\"}"
+ },
+ {
+  "name": "note_deleted_refused",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"deleted\":false,\"error\":\"Stop and save this note before deleting it.\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"note_deleted\"}"
+ },
+ {
+  "name": "note_answer",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"text\":\"Alice owns it.\",\"type\":\"note_answer\"}"
+ },
+ {
+  "name": "note_answer_truncated",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"text\":\"A long answer…\",\"truncated\":true,\"type\":\"note_answer\"}"
+ },
+ {
+  "name": "note_answer_error",
+  "direction": "mac_to_phone",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"error\":\"No answer arrived in time.\",\"note_id\":\"note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c\",\"type\":\"note_answer\"}"
+ }
+]

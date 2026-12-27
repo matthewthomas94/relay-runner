@@ -9,7 +9,7 @@ import Foundation
 // running; otherwise the app's session-control socket, which reports the
 // session and starts or stops one. While attached to the bridge, the phone's
 // app commands (`session_command`, and RR-532's `workspace_command` and
-// `settings_command`, and RR-588's `media_ack`) go to the app socket instead. With neither socket
+// `settings_command`, RR-588's `media_ack` and RR-669's `notes_command`) go to the app socket instead. With neither socket
 // listening the helper reports `session_state` with `app_running: false`.
 
 let maxLineBytes = 64 * 1024
@@ -172,8 +172,9 @@ guard writeAll(sock, identifyLine) else {
 /// RR-617: the phone's `link_preview_request` too; the app fetches the page.
 /// And `command_list_request`: the app lists the agent's commands and skills.
 /// RR-644: the phone's `prompt_answer` too; the app's chat answers the card.
+/// RR-669: and `notes_command`; the app reads the notes library.
 let appCommandTypes: Set<String> = ["session_command", "workspace_command", "settings_command", "media_ack",
-                                    "link_preview_request", "command_list_request", "prompt_answer"]
+                                    "link_preview_request", "command_list_request", "prompt_answer", "notes_command"]
 
 /// The app's session-control socket beside the bridge, opened by the first
 /// app command so its replies always follow the bridge's `welcome`.

@@ -433,6 +433,43 @@ final class RelayRemoteProtocolTests: XCTestCase {
         XCTAssertEqual(Frame.media(snippet).agent, "sky")
     }
 
+    /// RR-669: the notes frames round-trip byte for byte, as the Rust twin
+    /// reads them, and are not replayed.
+    func testNotesFrameVectorsRoundTripByteForByte() throws {
+        var types = Set<String>()
+        for entry in try objects("frames_notes") {
+            let name = entry["name"] as! String
+            let line = Data((entry["line"] as! String).utf8)
+            let frame = try FrameCodec.decode(line)
+            types.insert(frame.typeName)
+            XCTAssertNil(frame.seq, name)
+            XCTAssertEqual(frame.direction == .phoneToMac, entry["direction"] as? String == "phone_to_mac", name)
+            XCTAssertEqual(try FrameCodec.encode(frame), line + Data([0x0A]), name)
+            XCTAssertEqual(try FrameCodec.decode(line + Data([0x0A])), frame, name)
+        }
+        XCTAssertEqual(types, ["session_state", "notes_command", "notes_state", "note_detail", "note_text",
+                               "note_deleted", "note_answer"])
+    }
+
+    /// RR-669: a long text joins back from its parts, wherever one ends, and
+    /// anything else is refused.
+    func testNoteTextPartsJoinBackToTheText() throws {
+        let command = NotesCommand(clientId: UUID().uuidString.lowercased(), action: .text, noteId: "note-1",
+                                   format: .markdown)
+        for text in ["", "Short.", String(repeating: "\"é\\☕\n", count: 30_000)] {
+            let transfer = NoteTextTransfer(command: command, format: .markdown, text: text)
+            var bytes = Data()
+            for part in 0..<transfer.parts {
+                let line = try FrameCodec.encode(.noteText(transfer.frame(part: part)))
+                XCTAssertLessThanOrEqual(line.count, RelayRemoteProtocol.maxLineBytes)
+                bytes += try XCTUnwrap(Data(base64Encoded: transfer.frame(part: part).data ?? ""))
+            }
+            let sha256 = try XCTUnwrap(transfer.frame(part: 0).sha256)
+            XCTAssertEqual(NoteTextTransfer.text(from: bytes, sha256: sha256), text)
+            XCTAssertNil(NoteTextTransfer.text(from: bytes + Data([0x20]), sha256: sha256))
+        }
+    }
+
     /// RR-617: the phone asks for a link's preview and the Mac answers with it,
     /// inline and bounded; only `http(s)` URLs are accepted either way.
     func testLinkPreviewFramesRoundTripAndAreBounded() throws {

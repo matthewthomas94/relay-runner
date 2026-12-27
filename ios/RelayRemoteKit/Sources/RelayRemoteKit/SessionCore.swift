@@ -68,6 +68,8 @@ public struct SessionCore: Sendable {
     /// RR-532: the Mac's latest `workspace_state`, across connections.
     /// RR-585: an error after a good list keeps that list, marked `stale`.
     public private(set) var workspace: WorkspaceState?
+    /// RR-669: the Mac's latest `notes_state`, kept as `workspace` is.
+    public private(set) var notes: NotesState?
     /// RR-551: the Mac's `workspace_ticket` replies, keyed by `ticketKey`. A
     /// reply stays until `forgetTicket` so a ticket open on the phone keeps its
     /// text while a refresh is in flight.
@@ -171,6 +173,18 @@ public struct SessionCore: Sendable {
         return last
     }
 
+    /// RR-669: the same for the notes library.
+    public static func notes(_ state: NotesState, keeping previous: NotesState?) -> NotesState {
+        guard state.error != nil, var last = previous, last.error == nil else { return state }
+        last.stale = true
+        return last
+    }
+
+    /// RR-669: the Mac could not be asked for its notes.
+    public mutating func notesFailed(_ reason: String) {
+        notes = Self.notes(NotesState(notes: [], error: reason), keeping: notes)
+    }
+
     /// Queues an utterance; returns it when it can be sent right away.
     public mutating func enqueue(_ utterance: Utterance, now: Double) -> Utterance? {
         pending.append(PendingUtterance(utterance: utterance, queuedAt: now))
@@ -249,6 +263,8 @@ public struct SessionCore: Sendable {
         case .workspaceState(let state):
             workspace = Self.workspace(state, keeping: workspace)
             reaction.isNew = true
+        case .notesState(let state):
+            notes = Self.notes(state, keeping: notes)
         case .workspaceTicket(let ticket):
             workspaceTickets[Self.ticketKey(projectID: ticket.projectId, ticketID: ticket.ticketId)] = ticket
             awaitingTicket = false
@@ -267,11 +283,13 @@ public struct SessionCore: Sendable {
             break
         case .uploadResult, .media, .mediaChunk, .mediaAck, .linkPreviewRequest, .linkPreview,
              .commandListRequest, .commandList, .remoteModeRequest, .promptCard, .promptCardClear, .promptAnswer,
-             .promptAnswerResult, .agentWork, .chatRow:
+             .promptAnswerResult, .agentWork, .chatRow, .notesCommand, .noteDetail, .noteText, .noteDeleted,
+             .noteAnswer:
             // `RemoteSession` answers its uploads and the Mac's media (RR-588)
             // and keeps the link previews (RR-617) and command lists itself, and
             // answers the Mac's Remote mode requests (RR-645) and keeps the
-            // chat's prompt cards (RR-644); the core keeps no state for them.
+            // chat's prompt cards (RR-644) and the requests about single notes
+            // (RR-669); the core keeps no state for them.
             break
         }
         return reaction

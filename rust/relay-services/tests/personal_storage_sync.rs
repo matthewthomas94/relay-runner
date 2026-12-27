@@ -334,6 +334,16 @@ fn configure_sync_migrate_evict_and_retrieve() {
     let reference = storage.reference(&document, None).unwrap();
     let cached = root.state_root().join(reference.string("local_path"));
     assert!(cached.is_file());
+    // RR-669: the list's duration outlives the note's local copy.
+    let duration = || {
+        let page = library.list(50, None).unwrap();
+        let note = page.get("notes").and_then(Value::as_list).unwrap()[0].clone();
+        note.as_dict()
+            .unwrap()
+            .get("duration_seconds")
+            .and_then(Value::py_int)
+    };
+    assert_eq!(duration(), Some(60));
     let evicted = post(
         &storage,
         "policy",
@@ -351,6 +361,7 @@ fn configure_sync_migrate_evict_and_retrieve() {
             > 0
     );
     assert!(!cached.exists());
+    assert_eq!(duration(), Some(60));
     assert!(!documents.join("plan.md").exists());
     let retrieved = post(
         &storage,

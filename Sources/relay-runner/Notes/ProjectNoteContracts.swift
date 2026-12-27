@@ -252,6 +252,8 @@ struct RelayProjectNoteCard: Codable, Equatable, Identifiable, Sendable {
     var repositoryPath: String? = nil
     var legacyRecovery: RelayNoteLegacyRecovery? = nil
     var globalCode: String? = nil
+    /// RR-669: a completed note's length, pauses included, when it is known.
+    var durationSeconds: Int? = nil
 
     var id: String { artifactID }
 
@@ -260,6 +262,7 @@ struct RelayProjectNoteCard: Codable, Equatable, Identifiable, Sendable {
         case repositoryPath = "repository_path"
         case legacyRecovery = "legacy_recovery"
         case globalCode = "global_code"
+        case durationSeconds = "duration_seconds"
         case noteID = "note_id"
         case artifactID = "artifact_id"
         case projectID = "project_id"

@@ -419,6 +419,12 @@ struct ProgramBoardNoteItem: Equatable, Identifiable {
         return value
     }
 
+    /// The Notetaker tab's order.
+    static func newestFirst(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.card.createdAt != rhs.card.createdAt { return lhs.card.createdAt > rhs.card.createdAt }
+        return lhs.noteNumber > rhs.noteNumber
+    }
+
     var isArchived: Bool {
         card.archivedAt != nil
     }
@@ -503,6 +509,19 @@ struct ProgramBoardNoteDetail: Equatable {
         guard canCopyTranscript, let transcript else { return false }
         pasteboard.clearContents()
         return pasteboard.setString(transcript, forType: .string)
+    }
+}
+
+extension ProgramBoardNoteDetail {
+    /// A note whose document has been read.
+    init(item: ProgramBoardNoteItem, response: RelayProjectNoteResponse) {
+        self.init(
+            item: item,
+            transcript: response.note.segments.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            isLoading: false,
+            errorMessage: nil,
+            markdown: response.markdown
+        )
     }
 }
 
@@ -2090,10 +2109,7 @@ final class ProgramBoardViewModel {
         return noteItems.filter { item in
             query.isEmpty || [item.title, item.card.metadata?.summary ?? "", item.code]
                 .joined(separator: " ").localizedStandardContains(query)
-        }.sorted {
-            if $0.card.createdAt != $1.card.createdAt { return $0.card.createdAt > $1.card.createdAt }
-            return $0.noteNumber > $1.noteNumber
-        }
+        }.sorted(by: ProgramBoardNoteItem.newestFirst)
     }
 
     @MainActor
@@ -2176,13 +2192,7 @@ final class ProgramBoardViewModel {
 
     func finishNoteDetail(_ response: RelayProjectNoteResponse, for item: ProgramBoardNoteItem) {
         guard selectedNoteDetail?.item.id == item.id else { return }
-        selectedNoteDetail = ProgramBoardNoteDetail(
-            item: item,
-            transcript: response.note.segments.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"),
-            isLoading: false,
-            errorMessage: nil,
-            markdown: response.markdown
-        )
+        selectedNoteDetail = ProgramBoardNoteDetail(item: item, response: response)
     }
 
     func failNoteDetail(_ message: String, for item: ProgramBoardNoteItem) {
