@@ -58,7 +58,7 @@ private struct LiveAgentsScreen: View {
         let snapshot = VoiceSnapshot(isTalking: voice.isListening, transcript: voice.transcript,
                                      playingSeq: voice.isSpeaking ? voice.currentSeq : nil,
                                      waitingSeqs: voice.waitingSeqs, isPreparing: voice.isPreparing,
-                                     isPlayRefused: voice.isPlayRefused,
+                                     isPlayRefused: voice.isPlayRefused, isTalkRefused: voice.isTalkRefused,
                                      microphoneNotice: voice.microphoneNotice)
         AgentsScreen(state: AgentsScreenState(agents: agents, voice: snapshot, talkMode: talkMode),
                      actions: actions(playing: agents.agent(ofSeq: snapshot.playingSeq)

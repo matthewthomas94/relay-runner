@@ -21,10 +21,13 @@ enum TalkAction {
         /// A reply is playing on the phone.
         var isPlaying: Bool
         var talkMode: TalkMode
+        /// RR-671: this phone is recording a note, which has the microphone.
+        var isRecordingNote = false
     }
 
     enum Refusal: Equatable {
         case notPaired
+        case takingNotes
         /// The Mac owns the microphone (Remote mode off).
         case remoteModeOff
         case unreachable
@@ -55,6 +58,7 @@ enum TalkAction {
         // Talk mode does not matter: the action always toggles.
         if context.isTalking { return .stopAndSend }
         guard context.isPaired else { return .refuse(.notPaired) }
+        guard !context.isRecordingNote else { return .refuse(.takingNotes) }
         guard context.remoteMode else { return .refuse(.remoteModeOff) }
         switch context.reachability {
         case .unreachable: return .refuse(.unreachable)

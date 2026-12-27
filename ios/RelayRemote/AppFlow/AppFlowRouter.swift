@@ -67,7 +67,8 @@ struct AppFlowRouter: View {
             MainTabView(model: model, initialTab: launch.initialTab,
                         workspaceSample: launch.workspaceSample ?? (launch.ticketSample == nil ? nil : "list"),
                         ticketSample: launch.ticketSample,
-                        notesSample: NotesSample.debugSample(list: launch.notesSample, note: launch.noteSample))
+                        notesSample: NotesSample.debugSample(list: launch.notesSample, note: launch.noteSample,
+                                                             dock: launch.dockSample, recording: launch.recordingSample))
         }
     }
 

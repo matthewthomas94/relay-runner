@@ -46,10 +46,15 @@ final class AudioSessionController {
     }
 
     var onInterruption: ((Interruption) -> Void)?
+    /// RR-671: the same, for the note recorder, after the voice layer.
+    var onNoteInterruption: ((Interruption) -> Void)?
     /// The output route went away (headphones unplugged, a car disconnected).
     var onRouteLost: (() -> Void)?
     private(set) var isActive = false
     private var recording = false
+    /// RR-671: the note recorder has the microphone, or gets it back when the
+    /// interruption under way ends.
+    private var takingNote = false
     private var playing = false
     private var keepAliveReasons: Set<KeepAliveReason> = []
     private var hold: Hold?
@@ -75,6 +80,9 @@ final class AudioSessionController {
         /// `playAndRecord`, pausing other audio so it stays out of what the
         /// user says, or ducking it if iOS refuses.
         case voice
+        /// RR-671: recording a note: `playAndRecord` on the phone's own
+        /// microphone, pausing other audio.
+        case note
         /// Only kept alive: mixable `playback` and silence.
         case silent
         /// RR-579: playing a reply: `playback`, interrupting other audio.
@@ -104,6 +112,9 @@ final class AudioSessionController {
                                   options: [.duckOthers, .allowBluetoothHFP, .defaultToSpeaker]),
                     Configuration(category: .playAndRecord, mode: .default,
                                   options: [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker])]
+        case .note:
+            // No Bluetooth: a headset's microphone hears its wearer, not the meeting.
+            return [Configuration(category: .playAndRecord, mode: .default, options: [.defaultToSpeaker])]
         case .silent:
             return [Configuration(category: .playback, mode: .default, options: [.mixWithOthers])]
         case .spoken:
@@ -159,11 +170,29 @@ final class AudioSessionController {
     /// talk button's press until the microphone was up (user, 2026-11-27).
     func startRecording() async throws {
         recording = true
+        do { try await startCapture() } catch {
+            recording = false
+            restoreAfterRefusal()
+            throw error
+        }
+    }
+
+    /// RR-671: the same for the note recorder.
+    func startNote() async throws {
+        takingNote = true
+        do { try await startCapture() } catch {
+            takingNote = false
+            restoreAfterRefusal()
+            throw error
+        }
+    }
+
+    private func startCapture() async throws {
         settle()
         // RR-616: the system activated the session for Push to Talk.
         if systemVoice != nil { return }
         let held = hold
-        guard held != .voice else { return }
+        guard let wanted, held != wanted else { return }
         stopSilence()
         do {
             // RR-616: from the background hold this goes through `apply`, which
@@ -172,30 +201,32 @@ final class AudioSessionController {
             // ('!int'), which is what a ring press with the phone locked met.
             try await Task.detached(priority: .userInitiated) {
                 try RelayPerf.measure("TalkAudioSession") {
-                    try Self.apply(.voice, from: held, to: AVAudioSession.sharedInstance())
+                    try Self.apply(wanted, from: held, to: AVAudioSession.sharedInstance())
                 }
             }.value
         } catch {
             // RR-616: names what iOS refused, for example recording from the
             // background ('!rec', cannot start recording).
-            LifecycleLog.note("audio session voice failed: \(Self.describe(error)) from \(Self.name(held)) "
+            LifecycleLog.note("audio session \(Self.name(wanted)) failed: \(Self.describe(error)) from \(Self.name(held)) "
                               + "app \(LifecycleLog.appState)")
-            recording = false
-            if held == .silent {
-                // The switch let the hold go: take it back, so the app keeps
-                // running and the next press can try again.
-                hold = nil
-                isActive = false
-                try? update()
-            } else {
-                updateSilence()
-            }
             throw error
         }
-        LifecycleLog.note("audio session \(Self.name(held)) to voice app \(LifecycleLog.appState)")
-        hold = .voice
+        LifecycleLog.note("audio session \(Self.name(held)) to \(Self.name(wanted)) app \(LifecycleLog.appState)")
+        hold = wanted
         isActive = true
         updateSilence()
+    }
+
+    private func restoreAfterRefusal() {
+        if hold == .silent {
+            // The switch let the hold go: take it back, so the app keeps
+            // running and the next press can try again.
+            hold = nil
+            isActive = false
+            try? update()
+        } else {
+            updateSilence()
+        }
     }
 
     /// RR-616: the hold, its reasons and the shared session, for the log.
@@ -224,6 +255,16 @@ final class AudioSessionController {
     /// one (`settle`), so they still happen in order.
     func stopRecording() async {
         recording = false
+        await stopCapture()
+    }
+
+    /// RR-671: the same for the note recorder.
+    func stopNote() async {
+        takingNote = false
+        await stopCapture()
+    }
+
+    private func stopCapture() async {
         settle()
         // RR-616: the session goes back to the hold once the system
         // deactivates it (`endSystemVoice`).
@@ -322,11 +363,14 @@ final class AudioSessionController {
     }
 
     private var wanted: Hold? {
-        Self.hold(recording: recording, playing: playing, reasons: keepAliveReasons, current: hold)
+        Self.hold(recording: recording, takingNote: takingNote, playing: playing, reasons: keepAliveReasons, current: hold)
     }
 
     /// The configuration the session should be in.
-    static func hold(recording: Bool, playing: Bool, reasons: Set<KeepAliveReason>, current: Hold?) -> Hold? {
+    static func hold(recording: Bool, takingNote: Bool = false, playing: Bool, reasons: Set<KeepAliveReason>,
+                     current: Hold?) -> Hold? {
+        // Nothing else records or plays while a note is recorded (RR-673).
+        if takingNote { return .note }
         if recording { return .voice }
         if playing {
             // A reply that started while recording keeps that configuration,
@@ -371,16 +415,16 @@ final class AudioSessionController {
 
     nonisolated private static func apply(_ hold: Hold?, from held: Hold?, to session: AVAudioSession) throws {
         switch hold {
-        case .voice:
+        case .voice, .note:
             // As for a reply: an active mixable hold cannot become an
             // interrupting session in the background, an inactive one can try.
             if held == .silent { try? session.setActive(false) }
-            try applyVoice(session)
+            try applyRecording(hold == .note ? .note : .voice, session)
         case .silent:
             // Ducked or paused audio comes back only when the session that
             // ducked or interrupted it deactivates, not when its options
             // change (RR-568, RR-579).
-            if held == .voice || held == .spoken {
+            if held == .voice || held == .note || held == .spoken {
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
             }
             try activate(configurations(for: .silent)[0], on: session)
@@ -415,11 +459,11 @@ final class AudioSessionController {
         try session.setActive(true)
     }
 
-    /// The voice configuration: record and play, interrupting other audio,
-    /// or ducking it when iOS refuses to interrupt.
-    nonisolated private static func applyVoice(_ session: AVAudioSession) throws {
+    /// A recording configuration: record and play, interrupting other audio,
+    /// or (for talking) ducking it when iOS refuses to interrupt.
+    nonisolated private static func applyRecording(_ hold: Hold, _ session: AVAudioSession) throws {
         var refused: Error?
-        for voice in configurations(for: .voice) {
+        for voice in configurations(for: hold) {
             do {
                 try session.setCategory(voice.category, mode: voice.mode, options: voice.options)
                 // iOS mutes haptics while recording unless asked, which left
@@ -427,11 +471,11 @@ final class AudioSessionController {
                 try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 try session.setActive(true)
                 if let refused {
-                    LifecycleLog.note("audio session voice \(voice.options.rawValue) after \(describe(refused))")
+                    LifecycleLog.note("audio session \(name(hold)) \(voice.options.rawValue) after \(describe(refused))")
                 }
                 return
             } catch {
-                LifecycleLog.note("audio session voice \(voice.options.rawValue) refused: \(describe(error))")
+                LifecycleLog.note("audio session \(name(hold)) \(voice.options.rawValue) refused: \(describe(error))")
                 refused = error
             }
         }
@@ -485,11 +529,13 @@ final class AudioSessionController {
             let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
             LifecycleLog.note("audio interruption began: reason \(reason.map(String.init) ?? "none") hold \(Self.name(hold))")
             onInterruption?(.began)
+            onNoteInterruption?(.began)
         case .ended:
             let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: raw)
             LifecycleLog.note("audio interruption ended: resume \(options.contains(.shouldResume))")
             onInterruption?(.ended(shouldResume: options.contains(.shouldResume)))
+            onNoteInterruption?(.ended(shouldResume: options.contains(.shouldResume)))
         @unknown default:
             break
         }

@@ -3,9 +3,13 @@ import RelayRemoteKit
 import RelayRemoteProtocol
 
 /// Debug-only notes for a screenshot, made up as the design's are
-/// (`--notes-sample=<name>` and `--note-sample=<name>`, see `LaunchOptions`).
+/// (`--notes-sample=<name>`, `--note-sample=<name>`, `--dock-sample=<name>` and
+/// `--recording-sample=<name>`, see `LaunchOptions`).
 struct NotesSample {
     var feed: NotesFeed
+    /// The dock and the recordings on their way; nil leaves the app's own.
+    var dock: NotetakerDockState?
+    var cards: [RecordingsModel.Card]?
     var service: NotesService
     /// The note open over the list, and what is under way in it.
     var opens: NoteEntry?
@@ -15,10 +19,14 @@ struct NotesSample {
     var startsFocused = false
     var startsArmed = false
 
-    static func debugSample(list: String?, note: String?) -> NotesSample? {
+    static func debugSample(list: String?, note: String?, dock: String? = nil, recording: String? = nil) -> NotesSample? {
         #if DEBUG
-        guard list != nil || note != nil else { return nil }
-        return make(list: list ?? "list", note: note)
+        guard list != nil || note != nil || dock != nil || recording != nil else { return nil }
+        // Waiting is for a Mac that is not reached.
+        var sample = make(list: list ?? (recording == "waiting" ? "unreachable" : "list"), note: note)
+        sample.dock = dock.flatMap(dockState)
+        sample.cards = recording.flatMap(card).map { [$0] }
+        return sample
         #else
         return nil
         #endif
@@ -41,6 +49,39 @@ extension NotesSample {
         """
 
     private static let launched = Date()
+
+    /// `--dock-sample`: the time is the design's.
+    private static func dockState(_ name: String) -> NotetakerDockState? {
+        switch name {
+        case "recording": return NotetakerDockState(phase: .recording, seconds: 724)
+        case "long": return NotetakerDockState(phase: .recording, seconds: 3 * 3600 + 724)
+        case "confirm": return NotetakerDockState(phase: .recording, seconds: 724, startsArmed: true)
+        case "paused": return NotetakerDockState(phase: .paused(.user), seconds: 724)
+        case "interrupted": return NotetakerDockState(phase: .paused(.interrupted), seconds: 724)
+        case "stopped": return NotetakerDockState(phase: .paused(.stopped), seconds: 724)
+        case "recovered": return NotetakerDockState(phase: .recovered, seconds: 724)
+        case "microphone-off": return NotetakerDockState(notice: .microphoneOff)
+        case "microphone-in-use": return NotetakerDockState(notice: .microphoneUnavailable)
+        case "nothing-recorded": return NotetakerDockState(notice: .nothingRecorded)
+        case "rest": return NotetakerDockState()
+        default: return nil
+        }
+    }
+
+    /// `--recording-sample`: one saved recording on its way.
+    private static func card(_ name: String) -> RecordingsModel.Card? {
+        let status: RecordingsModel.Status
+        switch name {
+        case "waiting": status = .waiting(macIsTooOld: false)
+        case "old-mac": status = .waiting(macIsTooOld: true)
+        case "sending": status = .sending(percent: 35)
+        case "queued": status = .queued
+        case "transcribing": status = .transcribing
+        case "failed": status = .failed("The speech model is not installed on your Mac. Set up transcription in Relay Runner, then try again.")
+        default: return nil
+        }
+        return RecordingsModel.Card(id: "sample", startedAt: launched, seconds: 724, status: status)
+    }
 
     /// The design's five notes, three of them this week whenever it is run.
     private static func entries() -> [NoteEntry] {

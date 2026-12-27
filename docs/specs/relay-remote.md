@@ -304,6 +304,8 @@ A status goes to the connections that offered that recording, and only to them.
 
 **Sending.** The phone sends no part until it is told which one is wanted, and keeps at most 4 ahead of the last `next_part`, one recording at a time, so an utterance or control waits behind at most 128 KiB. On the Mac the parts are written on a queue of their own, and the helper keeps taking the bridge's lines first, so `speech` and every other answer go out while a recording arrives.
 
+**On the phone (RR-671).** The phone records with its own microphone in closed 30-second segments of one AAC stream, in Application Support and out of backups, so a crash loses at most the open segment. Save joins them without encoding again. The file's length is what was heard; `duration_ms` also counts the pauses. The phone deletes its copy at `received` and keeps the offer until the note is in its list. It shows the recording as a card in the note's place, and leaves the card out as soon as `notes_state` has a note with that start time, because the list can arrive before `saved`.
+
 **Resuming.** The partial file is all the state there is. After a lost connection, or a restart of either side, the phone offers the recording again and the answer names the first part the Mac lacks. The Mac ignores a part it did not ask for. Beside a bridge the phone is not told that Relay Runner restarted, so when it hears nothing about its recordings for 30 seconds it offers them again. A file whose checksum is wrong is deleted, and a retry starts from the first part.
 
 **One note.** The id makes a repeat harmless. While the Mac works on a recording a second offer reports its state, and once the note is saved it answers `saved` with the same `note_id`, also after a restart, and also when the user has since deleted the note. The Mac writes down its request to the notes library before sending it and sends the very same one after a failure or a restart, which the library answers with the note it already made. An id the Mac has a stored recording or a note for is refused with any other checksum.
@@ -442,7 +444,7 @@ RR-673. While the user records a note, on the phone or on the Mac, nothing Relay
 - **A phone that goes away.** The Mac stays quiet when a recording phone disconnects, until it is back and says it finished, or until 4 hours after the recording started. Meanwhile Play on the Mac ends the quiet. The bridge keeps the phones' recordings in a file beside its sockets, so a restarted bridge still counts them.
 - **Notifications.** Reply notifications still post, without a sound.
 
-A Mac built before this answers `recording_state` with `unknown_type`, which the phone logs and survives; the phone then keeps only itself silent. RR-671 adds the phone's recorder. Until then the Debug launch argument `--recording-note` stands in for it.
+A Mac built before this answers `recording_state` with `unknown_type`, which the phone logs and survives; the phone then keeps only itself silent. The phone's recorder (RR-671) sets its state; the Debug launch argument `--recording-note` sets it without recording.
 
 ### Session control
 

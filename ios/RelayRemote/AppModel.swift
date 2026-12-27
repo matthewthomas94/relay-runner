@@ -35,6 +35,10 @@ final class AppModel {
     let agents: AgentsModel
     /// The Notetaker tab's open note and its conversations (RR-670).
     let notes = NotesModel()
+    /// RR-671: records a note on this phone, and what it saved until each is a
+    /// note on the Mac.
+    let recorder: NoteRecorder
+    let recordings: RecordingsModel
     /// RR-616: the Relay Ring, whose buttons talk, play and cancel.
     let ring: RingController
     /// RR-616: the Push to Talk channel a ring press records through away from the app.
@@ -93,15 +97,22 @@ final class AppModel {
     }
 
     /// RR-673: when this phone started recording a note; nil once it is saved
-    /// or cancelled. Nothing speaks meanwhile, here or on the Mac. The recorder
-    /// (RR-671) sets it; until then only `--recording-note` does.
+    /// or cancelled. Nothing speaks meanwhile, here or on the Mac, and nothing
+    /// else takes the microphone. The recorder (RR-671) sets it, and in Debug
+    /// `--recording-note`.
     var recordingStartedAt: Date? {
         didSet {
             guard recordingStartedAt != oldValue else { return }
             session?.setRecording(startedAt: recordingStartedAt)
+            voice?.isRecordingNote = recordingStartedAt != nil
             voice?.syncQuiet()
+            // The system's own Talk button would take the microphone too.
+            if recordingStartedAt != nil { ringChannel.leave() } else { joinRingChannel() }
         }
     }
+
+    /// The one audio session, for the voice layer and the note recorder.
+    @ObservationIgnored private let audio = AudioSessionController()
 
     @ObservationIgnored private let secrets = KeychainStore()
     @ObservationIgnored private var pairingStore: PairingStore { PairingStore(store: secrets) }
@@ -120,7 +131,19 @@ final class AppModel {
          agents: AgentsModel? = nil,
          notificationCenter: LocalNotificationCenter? = nil,
          phonon: PhononModel? = nil,
-         ring: RingController? = nil) {
+         ring: RingController? = nil,
+         recordingStore: RecordingStore = RecordingStore(),
+         noteMicrophone: NoteMicrophone? = nil) {
+        var microphone = noteMicrophone
+        #if DEBUG
+        if LaunchOptions.current.syntheticMicrophone { microphone = SyntheticMicrophone() }
+        #endif
+        if let microphone {
+            recorder = NoteRecorder(store: recordingStore, microphone: microphone, permission: { true })
+        } else {
+            recorder = NoteRecorder(store: recordingStore, microphone: PhoneMicrophone(audio: audio))
+        }
+        recordings = RecordingsModel(store: recordingStore)
         self.phonon = phonon ?? PhononModel()
         self.ring = ring ?? RingController()
         self.remoteModePreference = remoteModePreference
@@ -143,6 +166,20 @@ final class AppModel {
         }
         self.ring.onForget = { [weak self] in self?.ringChannel.leave() }
         wireRingChannel()
+        wireRecorder()
+    }
+
+    private func wireRecorder() {
+        recorder.beforeStart = { [weak self] in await self?.voice?.giveUpMicrophone() }
+        recorder.onLevel = { [weak self] in self?.voice?.micLevel.update($0) }
+        recorder.onSaved = { [weak self] in self?.recordings.add($0) }
+        recorder.onChange = { [weak self] in
+            guard let self else { return }
+            recordingStartedAt = recorder.startedAt
+            // Paused away from the app, nothing may be left keeping it awake.
+            if !audio.isActive { audioBecameIdle() }
+        }
+        audio.onNoteInterruption = { [weak self] in self?.recorder.interrupted($0) }
     }
 
     /// RR-545: a tapped reply notification opens that agent's chat on the Agents tab.
@@ -201,6 +238,8 @@ final class AppModel {
         #else
         if let mac = pairingStore.load() { activate(mac) }
         #endif
+        recordings.load()
+        recorder.recover()
         Task { await notifier.refreshAuthorization() }
         // RR-557: nothing is recording at launch, whatever the control last showed.
         TalkControlState.setTalking(false)
@@ -280,7 +319,8 @@ final class AppModel {
             triggerStopped: agents.isStopped(trigger),
             triggerStarting: agents.isStarting(trigger),
             isPlaying: voice?.isSpeaking ?? false,
-            talkMode: TalkModePreference().mode)
+            talkMode: TalkModePreference().mode,
+            isRecordingNote: recordingStartedAt != nil)
         switch TalkAction.decide(context) {
         case .stopAndSend:
             voice?.pressToTalkEnded()
@@ -288,6 +328,8 @@ final class AppModel {
         case .refuse(let refusal):
             // The Agents tab shows the connection message (and Get Tailscale).
             if refusal != .notPaired { openAgentChat(trigger) }
+            // Its dock says "Taking notes".
+            if refusal == .takingNotes { _ = voice?.admitTalk() }
             RelayHaptics.failure()
         case .start(let start):
             guard let voice else { return }
@@ -326,6 +368,11 @@ final class AppModel {
         case .startTalking:
             guard remoteMode else {
                 // The Mac owns the microphone.
+                RelayHaptics.failure()
+                return
+            }
+            guard voice.admitTalk() else {
+                notifier.talkRefused()
                 RelayHaptics.failure()
                 return
             }
@@ -397,7 +444,7 @@ final class AppModel {
     /// channel afterwards. A user who left it from the system's interface is
     /// joined again the next time the app opens.
     private func joinRingChannel() {
-        guard ring.isPaired, !isAway else { return }
+        guard ring.isPaired, !isAway, recordingStartedAt == nil else { return }
         ringChannel.join()
     }
 
@@ -407,6 +454,7 @@ final class AppModel {
         ringChannel.onBegan = { [weak self] in
             // From the system's own Talk button; the ring's press already began.
             guard let self, let voice, !voice.isListening, remoteMode else { return }
+            guard voice.admitTalk() else { return ringChannel.stopTransmitting() }
             voice.beginSystemTalk(agent: agents.selected)
         }
         ringChannel.onActivated = { [weak self] in self?.voice?.systemAudioActivated() }
@@ -464,6 +512,9 @@ final class AppModel {
             ringHeld = false
             voice?.setKeepAlive(false, for: .relayRing)
         }
+        // Kept, for the next Mac this phone pairs with.
+        recorder.pause()
+        recordings.attach(nil)
         voice?.shutdown()
         voice = nil
         session?.stop()
@@ -481,6 +532,7 @@ final class AppModel {
             isForeground = true
             LifecycleLog.note("foreground")
             phonon.setBackground(false)
+            recorder.appBecameActive()
             if voice != nil { startPhononIfChosen() }
             if isVoiceSurfaceShown { speechLikely() }
             notifier.enteredForeground(showing: agents.selected)
@@ -554,7 +606,8 @@ final class AppModel {
                                     endpoints: endpoints ?? MacEndpointResolver(mac: mac))
         session.setRecording(startedAt: recordingStartedAt)
         self.session = session
-        let voice = VoiceController(session: session, phonon: phonon)
+        let voice = VoiceController(session: session, phonon: phonon, audio: audio)
+        voice.isRecordingNote = recordingStartedAt != nil
         voice.syncQuiet()
         voice.remoteMode = remoteMode
         voice.playbackMode = playbackMode
@@ -564,6 +617,7 @@ final class AppModel {
         // spoken request goes to the selected agent like a typed one.
         agents.session = session
         notes.service = .live(session)
+        recordings.attach(session)
         obeyRemoteModeRequests(from: session)
         session.onInbound = { [weak self] frame in
             guard let self else { return }

@@ -76,33 +76,48 @@ enum NotetakerPhase: Equatable {
     }
 }
 
-/// Notetaker (30): the Mac's notes, this week's and the earlier ones. A tapped
-/// note opens over the list (`NoteSheetHost`). The tab has no panel above the
-/// tab bar, so the list runs down to it as Settings does.
+/// Notetaker (30): the Mac's notes, this week's and the earlier ones, with the
+/// recordings still on their way to being notes at the top. A tapped note opens
+/// over the list (`NoteSheetHost`). The dock (RR-671) works without a Mac.
 struct NotetakerTabView: View {
     let model: AppModel
-    var sample: NotesFeed?
+    var sample: NotesSample?
 
     /// Retry was tapped on the "Couldn't refresh" banner.
     @State private var isRetrying = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
+    @Environment(\.hostsPanels) private var hostsPanels
 
-    private var feed: NotesFeed { sample ?? NotesFeed(session: model.session) }
+    private var feed: NotesFeed { sample?.feed ?? NotesFeed(session: model.session) }
+    private var cards: [RecordingsModel.Card] { sample?.cards ?? model.recordings.cards(beside: feed.notes) }
+    private var dockState: NotetakerDockState {
+        sample?.dock ?? NotetakerDockState(phase: model.recorder.phase, seconds: model.recorder.seconds,
+                                           notice: model.recorder.notice)
+    }
 
     var body: some View {
         let feed = feed
-        let phase = NotetakerPhase(feed, hiding: model.notes.deleted)
-        ZStack {
-            if phase.kind == 0 {
-                content(phase, feed: feed).transition(.relaySkeleton)
-            } else {
-                content(phase, feed: feed)
-                    .id(phase.kind)
-                    .transition(reduceMotion ? .opacity : .relayAfterSkeleton)
+        let dockState = dockState
+        let phase = NotetakerPhase(feed, hiding: model.notes.deleted).showing(cards, isUnreachable: feed.isUnreachable)
+        ZStack(alignment: .bottom) {
+            ZStack {
+                if phase.kind == 0 {
+                    content(phase, feed: feed).transition(.relaySkeleton)
+                } else {
+                    content(phase, feed: feed)
+                        .id(phase.kind)
+                        .transition(reduceMotion ? .opacity : .relayAfterSkeleton)
+                }
             }
+            .animation(RelayMotion.enter, value: phase.kind)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            NotetakerDock(state: dockState, actions: dockActions, drawsGlass: !hostsPanels)
+                .hostedPanel(.notetaker, hosted: hostsPanels, textKey: dockState.layoutKey)
+                .padding(.horizontal, RelayMetrics.barMargin)
+                .padding(.bottom, ProjectTabStrip.bottomGap)
         }
-        .animation(RelayMotion.enter, value: phase.kind)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Drawn by `MainTabView`, above the open note and its scrim.
         .floatingBanner(banner(feed))
@@ -110,6 +125,15 @@ struct NotetakerTabView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, sample == nil { feed.refresh() }
         }
+    }
+
+    private var dockActions: NotetakerDockActions {
+        guard sample?.dock == nil else { return NotetakerDockActions() }
+        let recorder = model.recorder
+        return NotetakerDockActions(
+            start: { recorder.start() }, pause: { recorder.pause() }, resume: { recorder.resume() },
+            save: { recorder.save() }, cancel: { recorder.cancel() },
+            openSettings: { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } })
     }
 
     @ViewBuilder
@@ -140,7 +164,9 @@ struct NotetakerTabView: View {
                 .padding(.horizontal, 32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .list(let listing):
-            NotesList(listing: listing, dimmed: feed.isUnreachable, open: model.notes.open) { await refresh(feed) }
+            NotesList(listing: listing, cards: cards, rowID: model.recordings.rowID,
+                      dimmed: feed.isUnreachable, bottomInset: NotetakerDock.reserved(dockState),
+                      open: model.notes.open, retry: model.recordings.retry) { await refresh(feed) }
         }
     }
 
@@ -174,33 +200,82 @@ struct NotetakerTabView: View {
     }
 }
 
+extension NotetakerPhase {
+    /// Recordings on this phone show whatever the Mac says, or without it;
+    /// while it is only being asked, the skeleton stays.
+    func showing(_ cards: [RecordingsModel.Card], isUnreachable: Bool) -> NotetakerPhase {
+        if cards.isEmpty || kind == 1 || (self == .loading && !isUnreachable) { return self }
+        return .list(NotesListing(NotesState(notes: [])))
+    }
+}
+
 /// The grouped notes, or "No notes yet".
 private struct NotesList: View {
     let listing: NotesListing
+    let cards: [RecordingsModel.Card]
+    let rowID: (NoteEntry) -> String
     let dimmed: Bool
+    let bottomInset: CGFloat
     let open: (NoteEntry) -> Void
+    let retry: (String) -> Void
     let refresh: () async -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// A card and the note it becomes are the same row, so it changes in place.
+    private struct Row: Identifiable {
+        let id: String
+        var card: RecordingsModel.Card?
+        var note: NoteEntry?
+    }
+
+    private struct Section {
+        let period: NotesListing.Period
+        let rows: [Row]
+    }
+
+    private var sections: [Section] {
+        let weekStart = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
+        return [NotesListing.Period.thisWeek, .earlier].compactMap { period in
+            let recordings = cards.filter { ($0.startedAt >= weekStart) == (period == .thisWeek) }
+            let notes = listing.groups.first { $0.period == period }?.notes ?? []
+            let rows = recordings.map { Row(id: $0.id, card: $0) } + notes.map { Row(id: rowID($0), note: $0) }
+            return rows.isEmpty ? nil : Section(period: period, rows: rows)
+        }
+    }
+
     var body: some View {
+        let sections = sections
         ScrollView {
-            if listing.isEmpty {
+            if sections.isEmpty {
                 Text("No notes yet")
                     .relayTextStyle(.body).foregroundStyle(RelayColor.neutral7)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 120)
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(listing.groups, id: \.period) { group in
-                        CardGroupHeading(title: group.period.rawValue, count: group.notes.count)
+                    ForEach(sections, id: \.period) { section in
+                        CardGroupHeading(title: section.period.rawValue, count: section.rows.count)
                             .accessibilityAddTraits(.isHeader)
+                            .opacity(dimmed && section.rows.allSatisfy { $0.card == nil } ? 0.3 : 1)
                         VStack(spacing: 8) {
-                            ForEach(group.notes, id: \.id) { note in
-                                Button { open(note) } label: { ListCard(eyebrow: note.eyebrow(), title: note.title) }
-                                    .buttonStyle(CardButtonStyle())
-                                    .accessibilityHint("Opens the note")
-                                    .transition(.relayRise)
+                            ForEach(section.rows) { row in
+                                ZStack {
+                                    if let note = row.note {
+                                        Button { open(note) } label: { ListCard(eyebrow: note.eyebrow(), title: note.title) }
+                                            .buttonStyle(CardButtonStyle())
+                                            .accessibilityHint("Opens the note")
+                                            .transition(.opacity)
+                                            // What the phone still has works without the Mac.
+                                            .opacity(dimmed ? 0.3 : 1)
+                                    } else if let card = row.card {
+                                        // Where it is, in place of a title.
+                                        ListCard(eyebrow: card.eyebrow(), title: card.title, detail: card.reason,
+                                                 action: card.reason == nil ? nil : .init(title: "Retry") { retry(card.id) })
+                                            .transition(.opacity)
+                                    }
+                                }
+                                .transition(.relayRise)
                             }
                         }
                         .padding(.top, 12)
@@ -214,14 +289,18 @@ private struct NotesList: View {
                 }
                 .padding(.horizontal, RelayMetrics.screenMargin)
                 .padding(.top, 72)
-                .padding(.bottom, AgentChatFeed.bottomFade)
+                // The last note scrolls clear of the dock.
+                .padding(.bottom, bottomInset)
+                .animation(RelayMotion.move, value: bottomInset)
+                .animation(RelayMotion.enter, value: dimmed)
+                .animation(RelayMotion.enter, value: cards)
                 // Notes arriving, leaving or changing group animate instead of
                 // jumping; with Reduce Motion nothing moves.
-                .animation(reduceMotion ? nil : RelayMotion.move, value: listing.groups.map { $0.notes.map(\.id) })
+                .animation(reduceMotion ? nil : RelayMotion.move, value: sections.map { $0.rows.map(\.id) })
             }
         }
         .refreshable { await refresh() }
-        .modifier(CardListSurface(dimmed: dimmed))
+        .modifier(CardListSurface(dimmed: false))
         .accessibilityElement(children: .contain)
     }
 }
