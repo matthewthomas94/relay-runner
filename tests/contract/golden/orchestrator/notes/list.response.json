@@ -8,6 +8,7 @@
       "archived_at": null,
       "artifact_id": "note-34adf893a22bbf7cc00d1ad749a6808da4a12b6c",
       "created_at": "<TIMESTAMP>",
+      "duration_seconds": "<DURATION_SECONDS>",
       "global_code": "N1",
       "legacy_recovery": null,
       "materialized": true,

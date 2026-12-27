@@ -453,6 +453,13 @@ final class RelayRemoteShellTests: XCTestCase {
         let ticket = try vectorLine("workspace_ticket", file: "frames_extended")
         app.send(ticket + "\n")
         XCTAssertEqual(readLine(stdout), ticket)
+        // RR-669: so does the notes library.
+        let ask = try vectorLine("notes_command_ask", file: "frames_notes")
+        try stdin.write(contentsOf: Data((ask + "\n").utf8))
+        XCTAssertEqual(app.readLine(), ask)
+        let answer = try vectorLine("note_answer", file: "frames_notes")
+        app.send(answer + "\n")
+        XCTAssertEqual(readLine(stdout), answer)
         let utterance = try vectorLine("utterance_agent", file: "frames_extended")
         try stdin.write(contentsOf: Data((utterance + "\n").utf8))
         XCTAssertEqual(bridge.readLine(), utterance)

@@ -130,3 +130,27 @@ fn personal_notes_read_back_through_a_reopened_manager() {
     let reopened = PersonalNoteManager::new(storage, DEVICE).unwrap();
     assert_same(&ours, &view(&reopened, &["RR-N1", "N1"]), "personal note");
 }
+
+/// The `duration_seconds` of the library's first card.
+fn listed_duration(library: &GlobalNoteLibrary) -> Option<Value> {
+    let page = library.list(50, None).unwrap();
+    let card = page.get("notes").and_then(Value::as_list).unwrap()[0].clone();
+    card.as_dict().unwrap().get("duration_seconds").cloned()
+}
+
+/// RR-669: the global list gives a completed note its length, also one
+/// written before the list had durations, and a recording none.
+#[test]
+fn the_library_lists_durations_of_completed_notes() {
+    let root = TempRoot::new("note-durations");
+    let library = GlobalNoteLibrary::new(&root.state_root(), DEVICE, Box::new(Vec::new));
+    let manager = library.manager().unwrap();
+    manager.create(&first_create()).unwrap();
+    assert!(listed_duration(&library).is_none(), "still recording");
+    write_note(manager.as_ref());
+    assert!(matches!(listed_duration(&library), Some(Value::Int(180))));
+
+    // The catalog itself is unchanged: a fresh library reads the document.
+    let reopened = GlobalNoteLibrary::new(&root.state_root(), DEVICE, Box::new(Vec::new));
+    assert!(matches!(listed_duration(&reopened), Some(Value::Int(180))));
+}

@@ -274,7 +274,7 @@ struct RelayRemoteWorkspaceFeed {
 
     // MARK: Failure
 
-    private struct TimedOut: Error {}
+    struct TimedOut: Error {}
 
     static func message(for error: Error) -> String {
         if error is TimedOut { return timedOut }
@@ -282,7 +282,7 @@ struct RelayRemoteWorkspaceFeed {
         return unreadable
     }
 
-    private static func withTimeout<T: Sendable>(
+    static func withTimeout<T: Sendable>(
         _ seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in

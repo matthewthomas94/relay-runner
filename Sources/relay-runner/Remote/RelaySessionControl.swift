@@ -78,7 +78,7 @@ struct RelaySessionControlHost {
 /// each connection with `identify`; the phone then sends `hello`, `ping` and
 /// `session_command` frames. Commands are answered, and changes pushed, as
 /// `session_state`. RR-532: `settings_command` is answered here too, by its
-/// own handler; `workspace_command` is validated here and answered by the server. The phone's provider, model
+/// own handler; `workspace_command` and `notes_command` are validated here and answered by the server. The phone's provider, model
 /// and effort are not chosen by a start: a session started from the phone
 /// uses the Mac's defaults and is otherwise identical to one started from the
 /// Workspace. Main-thread only, like the `AppState` it calls; the server hops
@@ -110,7 +110,7 @@ final class RelaySessionControl {
         switch type {
         case "identify":
             return [.sessionState(state(includingProjects: true))]
-        case "ping", "session_command", "workspace_command", "settings_command":
+        case "ping", "session_command", "workspace_command", "settings_command", "notes_command":
             if type == "settings_command", let reply = RelayRemoteSettings.refusal(forKeysIn: object, host: host) {
                 return [.settingsState(reply)]
             }
@@ -126,7 +126,8 @@ final class RelaySessionControl {
             case .sessionCommand(let command): return [.sessionState(perform(command))]
             // RR-535: the Workspace needs the daemon, so the socket server answers it
             // asynchronously (`RelaySessionControlServer.serveWorkspace`).
-            case .workspaceCommand: return []
+            // RR-669: and the notes library (`serveNotes`).
+            case .workspaceCommand, .notesCommand: return []
             case .settingsCommand(let command):
                 let reply = RelayRemoteSettings.reply(to: command, host: host)
                 lastSettings = RelayRemoteSettings.state(host.config())
@@ -158,7 +159,7 @@ final class RelaySessionControl {
     func state(includingProjects: Bool = false, error: String? = nil) -> SessionState {
         let snapshot = host.snapshot()
         if stopRequested, snapshot.live.isEmpty, !snapshot.launching { stopRequested = false }
-        var result = SessionState(appRunning: true, session: .noSession)
+        var result = SessionState(appRunning: true, session: .noSession, notes: true)
         if stopRequested {
             // Ending: the Mac's own controls revert at once, and so does the phone.
         } else if let running = snapshot.live.first {
@@ -302,6 +303,12 @@ final class RelaySessionControlServer: @unchecked Sendable {
         /// `workspace_state` whenever the board changes.
         var workspaceSubscribed = false
         var lastWorkspace: WorkspaceState?
+        /// RR-669: the same for the phone's `notes_command` `list`.
+        var notesSubscribed = false
+        var lastNotes: NotesState?
+        /// RR-669: the note texts this phone is pulling, by the `client_id`
+        /// it asked with. No other connection can pull them.
+        var noteTexts: [String: NoteTextTransfer] = [:]
         /// RR-563: the phone's Remote mode from its `hello` and `remote_mode`
         /// frames; nil until it sends one.
         var remoteMode: Bool?
@@ -329,6 +336,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private let control: RelaySessionControl
     private let commands: RelayAppCommands?
     private let workspace: RelayRemoteWorkspaceFeed?
+    /// RR-669: the notes library.
+    private let notes: RelayRemoteNotesFeed?
     private let media: RelayRemoteMedia?
     /// RR-617: the previews the phone asks for with `link_preview_request`.
     private let linkPreviews: RelayLinkPreviews?
@@ -341,6 +350,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
     /// RR-668: the rows of the agents' chats.
     private let chatRows: AgentChatRowPublisher?
     private let workspaceInterval: TimeInterval
+    private let notesInterval: TimeInterval
     private let queue = DispatchQueue(label: "com.relayrunner.session-control")
     // Confined to `queue`.
     private var listenSource: DispatchSourceRead?
@@ -349,6 +359,8 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private var acceptedClients = 0
     private var workspacePollInFlight = false
     private var lastWorkspacePoll = Date.distantPast
+    private var notesPollInFlight = false
+    private var lastNotesPoll = Date.distantPast
 
     /// `workspaceInterval` is the least time between two Workspace board reads
     /// (RR-535), so a burst of changes becomes one push.
@@ -360,15 +372,18 @@ final class RelaySessionControlServer: @unchecked Sendable {
     var onRemoteModeOn: (() -> Void)?
 
     init(control: RelaySessionControl, commands: RelayAppCommands? = nil, workspace: RelayRemoteWorkspaceFeed? = nil,
-         media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
+         notes: RelayRemoteNotesFeed? = nil, media: RelayRemoteMedia? = nil, linkPreviews: RelayLinkPreviews? = nil,
          commandCatalog: (@Sendable (String) async -> [CommandEntry])? = nil,
          promptCards: AgentPromptRemotePublisher? = nil, agentWork: AgentWorkRemotePublisher? = nil,
          chatRows: AgentChatRowPublisher? = nil,
          path: String = defaultSocketPath,
-         bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2) {
+         bridgePath: String = defaultBridgeSocketPath, tickInterval: TimeInterval = 1, workspaceInterval: TimeInterval = 2,
+         notesInterval: TimeInterval = 5) {
         self.control = control
         self.commands = commands
         self.workspace = workspace
+        self.notes = notes
+        self.notesInterval = notesInterval
         self.media = media
         self.linkPreviews = linkPreviews
         self.commandCatalog = commandCatalog
@@ -535,6 +550,9 @@ final class RelaySessionControlServer: @unchecked Sendable {
                 } else {
                     serveWorkspace(to: client)
                 }
+            } else if client.role == .remote, object?["type"] as? String == "notes_command",
+                      case .notesCommand(let command)? = try? FrameCodec.decode(line) {
+                serveNotes(command, to: client)
             } else {
                 sessionLines.append(line)
             }
@@ -620,6 +638,7 @@ final class RelaySessionControlServer: @unchecked Sendable {
     private func receiveMediaAck(_ line: Data, from client: Client) {
         guard case .mediaAck(let ack)? = try? FrameCodec.decode(line) else { return }
         if let row = chatRows?.transfer(ack.mediaId) { return sendChatRow(row, ack: ack, to: client) }
+        if client.noteTexts[ack.mediaId] != nil { return sendNoteText(ack, to: client) }
         guard let media, let header = media.outbox.header(ack.mediaId) else { return }
         switch client.media.receive(ack, parts: header.parts) {
         case .send(let parts):
@@ -769,8 +788,97 @@ final class RelaySessionControlServer: @unchecked Sendable {
         }
     }
 
+    // MARK: Notes (RR-669)
+
+    /// Answers a `notes_command`, each in its own task, so a question that
+    /// takes two minutes holds up nothing else. `list` also subscribes the
+    /// connection to the library's changes.
+    private func serveNotes(_ command: NotesCommand, to client: Client) {
+        let id = command.noteId ?? ""
+        guard let notes else {
+            let error = RelayRemoteNotesFeed.unavailable
+            let reply: Frame
+            switch command.action {
+            case .list: reply = .notesState(NotesState(notes: [], error: error))
+            case .get: reply = .noteDetail(NoteDetail(clientId: command.clientId, noteId: id, error: error))
+            case .text: reply = .noteText(NoteText(clientId: command.clientId, noteId: id,
+                                                   format: command.format ?? .markdown, error: error))
+            case .delete: reply = .noteDeleted(NoteDeleted(clientId: command.clientId, noteId: id, deleted: false, error: error))
+            case .ask: reply = .noteAnswer(NoteAnswer(clientId: command.clientId, noteId: id, error: error))
+            }
+            return write([try? FrameCodec.encode(reply)].compactMap { $0 }, to: client)
+        }
+        if command.action == .list { client.notesSubscribed = true }
+        Task { [self] in
+            var reply: Frame?
+            switch command.action {
+            case .list:
+                let state = await notes.list()
+                return queue.async { [self] in sendNotes(state, to: client) }
+            case .get: reply = .noteDetail(await notes.detail(command))
+            case .text:
+                switch await notes.text(command) {
+                case .failed(let failed): reply = .noteText(failed)
+                case .transfer(let transfer):
+                    return queue.async { [self] in
+                        client.noteTexts[command.clientId] = transfer
+                        client.media.forget(command.clientId)
+                        sendNoteText(MediaAck(mediaId: command.clientId, received: false, nextPart: 0), to: client)
+                    }
+                }
+            case .delete: reply = .noteDeleted(await notes.delete(command))
+            case .ask: reply = .noteAnswer(await notes.ask(command))
+            }
+            let line = reply.flatMap { try? FrameCodec.encode($0) }
+            queue.async { [self] in
+                write([line].compactMap { $0 }, to: client)
+                if case .noteDeleted(let result)? = reply, result.deleted {
+                    // The shorter list follows on the next tick.
+                    lastNotesPoll = .distantPast
+                }
+            }
+        }
+    }
+
+    private func sendNotes(_ state: NotesState, to client: Client) {
+        guard let line = try? FrameCodec.encode(.notesState(state)) else { return }
+        client.lastNotes = state
+        write([line], to: client)
+    }
+
+    /// The parts of a note's text the phone's `media_ack` opens the window
+    /// for, as media goes, so speech never waits behind a long transcript.
+    private func sendNoteText(_ ack: MediaAck, to client: Client) {
+        guard let transfer = client.noteTexts[ack.mediaId] else { return }
+        guard case .send(let parts) = client.media.receive(ack, parts: transfer.parts) else {
+            client.noteTexts[ack.mediaId] = nil
+            return
+        }
+        write(parts.compactMap { try? FrameCodec.encode(.noteText(transfer.frame(part: $0))) }, to: client)
+    }
+
+    /// While a phone is subscribed, reads the library every `notesInterval`
+    /// and sends it to each subscriber whose last list differs.
+    private func pollNotes() {
+        guard let notes, !notesPollInFlight, clients.values.contains(where: { $0.notesSubscribed }),
+              Date().timeIntervalSince(lastNotesPoll) >= notesInterval else { return }
+        notesPollInFlight = true
+        lastNotesPoll = Date()
+        Task { [self] in
+            let state = await notes.list()
+            queue.async { [self] in
+                notesPollInFlight = false
+                // A list still being answered goes out from `serveNotes`.
+                for client in Array(clients.values) where client.lastNotes != nil && client.lastNotes != state {
+                    sendNotes(state, to: client)
+                }
+            }
+        }
+    }
+
     private func tick() {
         pollWorkspace()
+        pollNotes()
         guard clients.values.contains(where: { $0.role != .app }) else { return }
         let accepting = Self.bridgeAccepting(at: bridgePath)
         DispatchQueue.main.async { [self] in

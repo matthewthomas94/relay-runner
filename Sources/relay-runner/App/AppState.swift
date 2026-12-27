@@ -5425,7 +5425,8 @@ final class AppState {
             agentWork?.refresh()
         }
         let sessionControl = RelaySessionControlServer(
-            control: control, commands: commands, workspace: .live(projects: controlHost.projects), media: media,
+            control: control, commands: commands, workspace: .live(projects: controlHost.projects),
+            notes: .live(), media: media,
             linkPreviews: .shared, commandCatalog: commandCatalog, promptCards: promptCards, agentWork: agentWork,
             chatRows: chatRows)
         sessionControl.onRemoteModeOn = { [weak self] in self?.keepAwakeForRemoteMode() }

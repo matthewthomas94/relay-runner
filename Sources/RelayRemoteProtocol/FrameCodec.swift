@@ -87,9 +87,7 @@ public enum FrameCodec {
             guard (1...RelayRemoteProtocol.maxMediaVideoBytes).contains(f.byteSize) else {
                 throw FrameError.invalidField("byte_size")
             }
-            guard f.sha256.utf8.count == 64, f.sha256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
-                throw FrameError.invalidField("sha256")
-            }
+            guard RelayRemoteProtocol.isSHA256(f.sha256) else { throw FrameError.invalidField("sha256") }
         case .mediaChunk(let f):
             try requireMediaID(f.mediaId)
             guard f.parts > 0 else { throw FrameError.invalidField("parts") }
@@ -139,6 +137,15 @@ public enum FrameCodec {
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
         case .chatRow(let f):
             guard f.isValid else { throw FrameError.invalidField("chat_row") }
+        case .notesCommand(let f):
+            try requireUUID(f.clientId)
+            if let field = f.invalidField { throw FrameError.invalidField(field) }
+        case .noteDetail(let f): try requireUUID(f.clientId)
+        case .noteText(let f):
+            try requireUUID(f.clientId)
+            if let field = f.invalidField { throw FrameError.invalidField(field) }
+        case .noteDeleted(let f): try requireUUID(f.clientId)
+        case .noteAnswer(let f): try requireUUID(f.clientId)
         default: break
         }
     }
