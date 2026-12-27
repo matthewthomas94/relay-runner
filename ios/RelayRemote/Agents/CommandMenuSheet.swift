@@ -119,12 +119,13 @@ enum CommandMenuSheetMetrics {
     /// Dragged down this far, or flicked, the menu closes.
     static let dismissDistance: CGFloat = 110
     static let flickVelocity: CGFloat = 700
+    static let titleStyle = RelayTextStyle(weight: .semiBold, size: 20, lineHeight: 24)
 }
 
-/// Draws the menu sheet over everything beneath it: a black scrim, and the
-/// sheet rising from the bottom. Tapping the scrim, Close, or dragging the
-/// sheet's top down sends the menu's dismiss key; the sheet goes at once and
-/// the Mac clears the card. Back steps out of a nested menu.
+/// Draws the menu sheet over everything beneath it (`RelaySheetHost`).
+/// Tapping the scrim, Close, or dragging the sheet's top down sends the
+/// menu's dismiss key; the sheet goes at once and the Mac clears the card.
+/// Back steps out of a nested menu.
 struct CommandMenuSheetHost: View {
     let presentation: CommandMenuPresentation?
     /// The card the user put away, hidden until the Mac replaces or clears it.
@@ -137,8 +138,6 @@ struct CommandMenuSheetHost: View {
     /// it closes is not sent another, which would reach the chat's input.
     @State private var closingTitle: String?
     static let maxCloseSteps = 5
-    @State private var drag: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shown: CommandMenuPresentation? {
         guard let presentation, closeSteps == 0, presentation.model.card.cardId != dismissedCard else { return nil }
@@ -146,37 +145,12 @@ struct CommandMenuSheetHost: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if let shown {
-                Color.black
-                    .opacity(CommandMenuSheetMetrics.scrimOpacity * Double(1 - min(drag / 400, 1)))
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { dismiss(shown) }
-                    .accessibilityHidden(true)
-                    .transition(.opacity)
-                GeometryReader { proxy in
-                    VStack {
-                        Spacer(minLength: 0)
-                        CommandMenuSheet(model: shown.model,
-                                         maxHeight: proxy.size.height - CommandMenuSheetMetrics.topGap
-                                            - CommandMenuSheetMetrics.inset + proxy.safeAreaInsets.top,
-                                         answer: shown.answer,
-                                         dismiss: { dismiss(shown) },
-                                         dragHandle: dragHandle(shown))
-                            .padding(.horizontal, CommandMenuSheetMetrics.inset)
-                            .padding(.bottom, CommandMenuSheetMetrics.inset)
-                            .offset(y: drag)
-                    }
-                }
-                .ignoresSafeArea(.container, edges: .vertical)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
+        RelaySheetHost(item: shown, dragReset: presentation?.model.card.cardId, dismiss: dismiss) { shown, room, dragHandle in
+            CommandMenuSheet(model: shown.model, maxHeight: room, answer: shown.answer,
+                             dismiss: { dismiss(shown) }, dragHandle: dragHandle)
         }
-        .animation(.spring(duration: 0.42, bounce: 0.12), value: shown?.model.card.agent)
-        .animation(.spring(duration: 0.42, bounce: 0.12), value: shown == nil)
+        .animation(RelaySheetMotion.rise, value: shown?.model.card.agent)
         .onChange(of: presentation?.model.card.cardId) { _, id in
-            drag = 0
             guard let id, let presentation else {
                 closeSteps = 0
                 dismissedCard = nil
@@ -211,21 +185,71 @@ struct CommandMenuSheetHost: View {
             RelayHaptics.failure()
             return
         }
-        withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.24)) {
+        withAnimation(RelaySheetMotion.close) {
             dismissedCard = presentation.model.card.cardId
             closingTitle = presentation.model.card.title
             closeSteps = 1
         }
     }
+}
+
+enum RelaySheetMotion {
+    static let rise = Animation.spring(duration: 0.42, bounce: 0.12)
+    static let close = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.24)
+}
+
+/// The app's sheet over everything beneath it, for a slash command's menu and
+/// an open note (RR-670): a black scrim, and the sheet rising from the bottom
+/// while `item` is there. Tapping the scrim or dragging the sheet's top down
+/// calls `dismiss`. `sheet` gets the item, the tallest it may be, and the
+/// gesture for its top.
+struct RelaySheetHost<Item, Sheet: View>: View {
+    let item: Item?
+    /// A change puts a dragged sheet back in place.
+    var dragReset: String?
+    let dismiss: (Item) -> Void
+    @ViewBuilder let sheet: (Item, CGFloat, AnyGesture<Void>) -> Sheet
+    @State private var drag: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let item {
+                Color.black
+                    .opacity(CommandMenuSheetMetrics.scrimOpacity * Double(1 - min(drag / 400, 1)))
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismiss(item) }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                GeometryReader { proxy in
+                    VStack {
+                        Spacer(minLength: 0)
+                        sheet(item,
+                              proxy.size.height - CommandMenuSheetMetrics.topGap
+                                  - CommandMenuSheetMetrics.inset + proxy.safeAreaInsets.top,
+                              AnyGesture(dragHandle(item).map { _ in }))
+                            .padding(.horizontal, CommandMenuSheetMetrics.inset)
+                            .padding(.bottom, CommandMenuSheetMetrics.inset)
+                            .offset(y: drag)
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .vertical)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(RelaySheetMotion.rise, value: item == nil)
+        .onChange(of: dragReset) { drag = 0 }
+    }
 
     /// Dragging the sheet's top down: past the distance, or flicked, it closes.
-    private func dragHandle(_ presentation: CommandMenuPresentation) -> some Gesture {
+    private func dragHandle(_ item: Item) -> some Gesture<DragGesture.Value> {
         DragGesture(minimumDistance: 6)
             .onChanged { drag = max(0, $0.translation.height) }
             .onEnded { value in
                 if value.translation.height > CommandMenuSheetMetrics.dismissDistance
                     || value.velocity.height > CommandMenuSheetMetrics.flickVelocity {
-                    dismiss(presentation)
+                    dismiss(item)
                     var still = Transaction()
                     still.disablesAnimations = true
                     withTransaction(still) { drag = 0 }
@@ -251,13 +275,13 @@ struct CommandMenuSheet<Handle: Gesture>: View {
 
     private typealias M = CommandMenuSheetMetrics
     static var noteStyle: RelayTextStyle { RelayTextStyle(weight: .regular, size: 13, lineHeight: 16) }
-    static var titleStyle: RelayTextStyle { RelayTextStyle(weight: .semiBold, size: 20, lineHeight: 24) }
+    static var titleStyle: RelayTextStyle { M.titleStyle }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: M.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: M.spacing) {
             VStack(spacing: M.spacing) {
-                Capsule().fill(Color.white.opacity(0.25)).frame(width: 36, height: 5).padding(.top, 8)
+                SheetGrabber()
                 header
                 if let tabs = model.card.tabs, !tabs.isEmpty, model.card.tabsSelectable == true { tabBar(tabs) }
             }
@@ -599,6 +623,13 @@ struct CommandMenuSheet<Handle: Gesture>: View {
     }
 }
 
+/// The bar at the top of a sheet that says it can be dragged down.
+struct SheetGrabber: View {
+    var body: some View {
+        Capsule().fill(Color.white.opacity(0.25)).frame(width: 36, height: 5).padding(.top, 8)
+    }
+}
+
 /// Choices in the tab bar's style (user, 2026-12-20): one dark container, a
 /// glass pill under the one chosen. Scrolls sideways when they don't fit.
 struct MenuSegments: View {
@@ -649,7 +680,7 @@ struct MenuSegments: View {
 }
 
 /// A square glass key holding one icon: close, back and a control's arrows.
-private struct MenuIconButtonStyle: ButtonStyle {
+struct MenuIconButtonStyle: ButtonStyle {
     static let size: CGFloat = 36
 
     func makeBody(configuration: Configuration) -> some View {

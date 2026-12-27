@@ -8,12 +8,14 @@ final class TabEdgeSwipeTests: XCTestCase {
 
     func testTheRightEdgeMovesOneTabRight() {
         XCTAssertEqual(TabEdgeSwipe.target(from: .agents, edge: .trailing), .workspace)
-        XCTAssertEqual(TabEdgeSwipe.target(from: .workspace, edge: .trailing), .settings)
+        XCTAssertEqual(TabEdgeSwipe.target(from: .workspace, edge: .trailing), .notetaker)
+        XCTAssertEqual(TabEdgeSwipe.target(from: .notetaker, edge: .trailing), .settings)
         XCTAssertNil(TabEdgeSwipe.target(from: .settings, edge: .trailing))
     }
 
     func testTheLeftEdgeMovesOneTabLeft() {
-        XCTAssertEqual(TabEdgeSwipe.target(from: .settings, edge: .leading), .workspace)
+        XCTAssertEqual(TabEdgeSwipe.target(from: .settings, edge: .leading), .notetaker)
+        XCTAssertEqual(TabEdgeSwipe.target(from: .notetaker, edge: .leading), .workspace)
         XCTAssertEqual(TabEdgeSwipe.target(from: .workspace, edge: .leading), .agents)
         XCTAssertNil(TabEdgeSwipe.target(from: .agents, edge: .leading))
     }

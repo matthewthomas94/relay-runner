@@ -6,7 +6,7 @@ import Foundation
 ///   `--gallery=<page>` opens it on one of its pages,
 /// - `--stage=<splash|permissions|pairing|tutorial|app>` starts at a stage,
 /// - `--pairing-step=<scan|check>` opens the pairing flow on a step,
-/// - `--tab=<agents|workspace|settings>` opens the app on a tab,
+/// - `--tab=<agents|workspace|notetaker|settings>` opens the app on a tab,
 /// - `--permission-step=<microphone|localNetwork|camera|notifications>` opens the
 ///   permissions stage on that step even if it was already decided,
 /// - `--workspace-sample=<list|empty|error|unreachable|truncated|stale>` fills the Workspace tab
@@ -17,6 +17,10 @@ import Foundation
 ///   sample data (RR-542),
 /// - `--ticket-sample=<short|long|loading|error|truncated|unsupported|done>` opens the Workspace
 ///   tab's ticket modal on sample data (add `--workspace-sample=unreachable` for the banner),
+/// - `--notes-sample=<list|empty|loading|error|stale|unreachable|unsupported|truncated>` fills the
+///   Notetaker tab with sample data (RR-670),
+/// - `--note-sample=<open|empty|long|loading|error|pending|summary-failed|no-transcript|no-duration|waiting|failed|failing|refused|copied|confirm|keyboard>`
+///   opens a sample note over it (add `--notes-sample=unreachable` for the banner),
 /// - `--sample-settings` fills the Settings tab with sample data, unpaired,
 /// - `--open-dropdown=<title>` opens the dropdown with that title (such as
 ///   `Model`) once it shows (RR-600, screenshots of the open menu),
@@ -41,6 +45,8 @@ struct LaunchOptions: Equatable {
     var agentsSample: String?
     var tutorialSample: String?
     var ticketSample: String?
+    var notesSample: String?
+    var noteSample: String?
     var resetsOnboarding = false
     var permissionStep: PermissionStep?
     var sampleSettings = false
@@ -73,6 +79,8 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--permission-step", in: argument) { permissionStep = PermissionStep(rawValue: value) }
             if let value = Self.value(of: "--workspace-sample", in: argument) { workspaceSample = value }
             if let value = Self.value(of: "--ticket-sample", in: argument) { ticketSample = value }
+            if let value = Self.value(of: "--notes-sample", in: argument) { notesSample = value }
+            if let value = Self.value(of: "--note-sample", in: argument) { noteSample = value }
             if let value = Self.value(of: "--tab", in: argument) { tab = MainTab(rawValue: value) }
             if let value = Self.value(of: "--agents-sample", in: argument) { agentsSample = value }
             if let value = Self.value(of: "--tutorial-step", in: argument) { tutorialSample = value }
@@ -85,6 +93,11 @@ struct LaunchOptions: Equatable {
             if let value = Self.value(of: "--sample-glow", in: argument) { sampleGlow = value }
             if let value = Self.value(of: "--open-dropdown", in: argument) { openDropdown = value }
         }
+    }
+
+    /// The tab asked for, or the one whose sample opens over it.
+    var initialTab: MainTab {
+        tab ?? (ticketSample != nil ? .workspace : noteSample != nil ? .notetaker : .agents)
     }
 
     static var current: LaunchOptions {
