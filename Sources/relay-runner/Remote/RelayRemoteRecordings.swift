@@ -92,7 +92,7 @@ final class RelayRemoteRecordings: @unchecked Sendable {
     /// Stored recordings waiting for their turn, oldest first.
     private var waiting: [String] = []
     private var processing: String?
-    private var processingState = RecordingState.received
+    private var processingState = RecordingTransferState.received
 
     init(directory: URL = defaultDirectory, pipeline: Pipeline) {
         self.directory = directory
@@ -329,7 +329,7 @@ final class RelayRemoteRecordings: @unchecked Sendable {
 
     // MARK: Helpers
 
-    private func send(_ id: String, _ state: RecordingState, nextPart: Int? = nil, noteID: String? = nil, error: String? = nil) {
+    private func send(_ id: String, _ state: RecordingTransferState, nextPart: Int? = nil, noteID: String? = nil, error: String? = nil) {
         if state != .receiving { NSLog("[RelayRemoteRecordings] %@ %@%@", id, state.rawValue, error.map { ": " + $0 } ?? "") }
         onStatus?(RecordingStatus(recordingId: id, state: state, nextPart: nextPart, noteId: noteID, error: error))
     }

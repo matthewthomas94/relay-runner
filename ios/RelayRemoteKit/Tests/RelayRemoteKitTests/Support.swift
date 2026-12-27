@@ -159,10 +159,12 @@ final class FakeMac: @unchecked Sendable {
             }
             return
         }
-        if frame.typeName.hasPrefix("recording_") {
+        switch frame {
+        case .recordingOffer, .recordingChunk:
             recordingFrames.append(frame)
             recordingReply?(frame).forEach { connection.deliver(.recordingStatus($0)) }
             return
+        default: break
         }
         if case .mediaAck(let ack) = frame {
             mediaAcks.append(ack)

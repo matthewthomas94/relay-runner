@@ -63,7 +63,7 @@ public struct RecordingChunk: Codable, Equatable, Sendable {
     }
 }
 
-public enum RecordingState: String, Codable, Sendable {
+public enum RecordingTransferState: String, Codable, Sendable {
     /// The Mac holds every part before `next_part` and wants the rest.
     case receiving
     /// The Mac has stored the whole file and checked it; it waits its turn.
@@ -81,14 +81,14 @@ public enum RecordingState: String, Codable, Sendable {
 /// every later change, to the connections that offered the recording.
 public struct RecordingStatus: Codable, Equatable, Sendable {
     public var recordingId: String
-    public var state: RecordingState
+    public var state: RecordingTransferState
     public var nextPart: Int?
     /// The note's `id` in `notes_state`.
     public var noteId: String?
     /// A sentence to show.
     public var error: String?
 
-    public init(recordingId: String, state: RecordingState, nextPart: Int? = nil, noteId: String? = nil,
+    public init(recordingId: String, state: RecordingTransferState, nextPart: Int? = nil, noteId: String? = nil,
                 error: String? = nil) {
         self.recordingId = recordingId
         self.state = state
