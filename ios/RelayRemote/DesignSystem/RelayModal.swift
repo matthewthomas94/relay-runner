@@ -172,22 +172,7 @@ struct RelayModal<Header: View, Content: View>: View {
         .scrollDisabled(dragArmed)
         .modifier(OptionalRefresh(refresh: refresh))
         .frame(maxHeight: .infinity)
-        .onScrollGeometryChange(for: EdgeFade.self) { geometry in
-            let overflow = geometry.contentSize.height - geometry.containerSize.height
-            guard overflow > 1 else { return .none }
-            let offset = min(max(geometry.contentOffset.y + geometry.contentInsets.top, 0), overflow)
-            return EdgeFade(top: min(RelayModalMetrics.edgeFade, offset),
-                            bottom: min(RelayModalMetrics.edgeFade, overflow - offset))
-        } action: { _, new in
-            fade = new
-        }
-        .mask {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: fade.top)
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade.bottom)
-            }
-        }
+        .modifier(ScrollEdgeFade(fade: $fade))
     }
 
     /// Drags the panel down from the top of the body. A drag that starts
@@ -224,8 +209,33 @@ struct RelayModal<Header: View, Content: View>: View {
     }
 }
 
-/// How much of each edge of the modal's body is faded out.
-private struct EdgeFade: Equatable {
+/// Fades a scroll view out at each edge it has scrolled under.
+struct ScrollEdgeFade: ViewModifier {
+    @Binding var fade: EdgeFade
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: EdgeFade.self) { geometry in
+                let overflow = geometry.contentSize.height - geometry.containerSize.height
+                guard overflow > 1 else { return .none }
+                let offset = min(max(geometry.contentOffset.y + geometry.contentInsets.top, 0), overflow)
+                return EdgeFade(top: min(RelayModalMetrics.edgeFade, offset),
+                                bottom: min(RelayModalMetrics.edgeFade, overflow - offset))
+            } action: { _, new in
+                fade = new
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: fade.top)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade.bottom)
+                }
+            }
+    }
+}
+
+/// How much of each edge of a scrolling body is faded out.
+struct EdgeFade: Equatable {
     var top: CGFloat
     var bottom: CGFloat
     static let none = EdgeFade(top: 0, bottom: 0)

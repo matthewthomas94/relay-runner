@@ -64,9 +64,10 @@ struct AppFlowRouter: View {
         case .pairing: PairingFlowView(model: model, onFinished: advance, initialStep: launch.pairingStep)
         case .tutorial: TutorialView(model: model, onFinished: advance, sample: launch.tutorialSample)
         case .app:
-            MainTabView(model: model, initialTab: launch.tab ?? (launch.ticketSample == nil ? .agents : .workspace),
+            MainTabView(model: model, initialTab: launch.initialTab,
                         workspaceSample: launch.workspaceSample ?? (launch.ticketSample == nil ? nil : "list"),
-                        ticketSample: launch.ticketSample)
+                        ticketSample: launch.ticketSample,
+                        notesSample: NotesSample.debugSample(list: launch.notesSample, note: launch.noteSample))
         }
     }
 

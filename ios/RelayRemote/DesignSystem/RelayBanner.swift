@@ -67,7 +67,7 @@ struct RelayBannerView: View {
         .padding(.leading, 16)
         .padding(.trailing, banner.action == nil ? 16 : 12)
         .padding(.vertical, 12)
-        .frame(minHeight: 64)
+        .frame(minHeight: RelayBannerMetrics.height)
         .relayGlass(.panel)
         .accessibilityElement(children: .contain)
     }
@@ -93,6 +93,8 @@ private struct RelayBannerLinkStyle: ButtonStyle {
 enum RelayBannerMetrics {
     static let top: CGFloat = 2
     static let sideMargin: CGFloat = 12
+    /// The least height of a banner (a title and one line).
+    static let height: CGFloat = 64
 }
 
 /// A banner a screen asks its container to float, for a screen whose container

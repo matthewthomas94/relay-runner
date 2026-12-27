@@ -3,7 +3,7 @@ import UIKit
 
 /// RR-602: a swipe in from a screen edge moves one tab along, in the tab
 /// bar's order. In from the right edge moves one tab right (Agents to
-/// Workspace, Workspace to Settings); in from the left edge one tab left.
+/// Workspace, then Notetaker, then Settings); in from the left edge one tab left.
 /// The pages and the tab bar's pill follow the finger, and letting go
 /// before halfway, unless flung, puts them back.
 enum TabEdgeSwipe {

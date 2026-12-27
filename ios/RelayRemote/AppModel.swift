@@ -33,6 +33,8 @@ final class AppModel {
     let phonon: PhononModel
     /// The Agents tab's chats, selection and per-agent state (RR-540).
     let agents: AgentsModel
+    /// The Notetaker tab's open note and its conversations (RR-670).
+    let notes = NotesModel()
     /// RR-616: the Relay Ring, whose buttons talk, play and cancel.
     let ring: RingController
     /// RR-616: the Push to Talk channel a ring press records through away from the app.
@@ -136,6 +138,7 @@ final class AppModel {
         guard AgentsModel.slugs.contains(slug) else { return }
         agents.select(slug)
         closeTicket()
+        notes.close()
         agentsTabRequests += 1
         notifier.chatOpened(slug)
     }
@@ -451,6 +454,7 @@ final class AppModel {
         session?.stop()
         session = nil
         agents.session = nil
+        notes.reset()
         if let mac = paired { UserDefaults.standard.removeObject(forKey: Self.resumeKey(mac)) }
         paired = nil
         try? pairingStore.clear()
@@ -542,6 +546,7 @@ final class AppModel {
         // Each reply is filed under its agent's chat before it plays, and a
         // spoken request goes to the selected agent like a typed one.
         agents.session = session
+        notes.service = .live(session)
         obeyRemoteModeRequests(from: session)
         session.onInbound = { [weak self] frame in
             guard let self else { return }

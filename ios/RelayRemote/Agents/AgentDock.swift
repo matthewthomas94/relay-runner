@@ -295,13 +295,13 @@ struct AgentDock: View {
                         // always does something; the paperclip's close
                         // curves read heavier, so its line is a little finer
                         // to match the arrow (user, 2026-11-28).
-                        sendFace(.paperclip, lit: true, iconColor: RelayColor.neutral10, strokeWidth: 1.25)
+                        Self.sendFace(.paperclip, lit: true, iconColor: RelayColor.neutral10, strokeWidth: 1.25)
                     }
                     .accessibilityLabel("Paste, or attach a photo or file")
                     .transition(.relayDockSwap)
                 } else {
                     Button(action: sendIfPossible) {
-                        sendFace(.arrowUp, lit: canSend, iconColor: canSend ? RelayColor.neutral10 : RelayColor.neutral7)
+                        Self.sendFace(.arrowUp, lit: canSend, iconColor: canSend ? RelayColor.neutral10 : RelayColor.neutral7)
                     }
                     .buttonStyle(.relayPlain)
                     .disabled(!canSend)
@@ -317,7 +317,7 @@ struct AgentDock: View {
         }
     }
 
-    private func sendFace(_ icon: LucideIcon, lit: Bool, iconColor: Color, strokeWidth: CGFloat = 1.5) -> some View {
+    static func sendFace(_ icon: LucideIcon, lit: Bool, iconColor: Color, strokeWidth: CGFloat = 1.5) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return LucideImage(icon, size: 18, strokeWidth: strokeWidth)
             .foregroundStyle(iconColor)
@@ -327,7 +327,7 @@ struct AgentDock: View {
                     shape.fill(RelayGlass.selected.tint)
                         .overlay(RelayGlassRim(shape: shape, light: RelayGlass.selected.rimLight))
                 } else {
-                    shape.fill(Self.sendFill)
+                    shape.fill(sendFill)
                 }
             }
             .contentShape(shape)
