@@ -649,7 +649,7 @@ private extension Result where Success == [String: Any], Failure == RelayAppComm
 }
 
 /// The helper's side of a phone's session-control connection.
-private final class PhoneClient {
+final class PhoneClient {
     private let fd: Int32
     private var buffer = Data()
 

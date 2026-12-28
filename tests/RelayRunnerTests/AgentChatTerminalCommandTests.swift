@@ -117,6 +117,55 @@ final class AgentChatTerminalCommandTests: XCTestCase {
         XCTAssertTrue(log.events(naming).isEmpty, "the line naming the command shows nothing")
     }
 
+    private func userLine(_ content: String) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "type": "user", "timestamp": "2026-12-26T04:10:00.690Z",
+            "message": ["role": "user", "content": content],
+        ])
+    }
+
+    /// User, 2026-12-26: the phone never said the model had changed. Claude
+    /// Code files "Set model to…" as a user message, "Kept model as…" not.
+    func testAModelChangeFiledAsAUserMessageIsCommandOutput() throws {
+        var log = AgentChatProviderLog()
+        let set = "Set model to `Fable 5.2` and saved as your default for new sessions"
+        guard case .commandOutput(let text, _)? = log.events(
+            try userLine("<local-command-stdout>\(set)</local-command-stdout>")).first
+        else { return XCTFail("no command output") }
+        XCTAssertEqual(text, set)
+
+        for silent in ["<command-name>/model</command-name>\n<command-message>model</command-message>",
+                       "<local-command-caveat>The command below was run directly</local-command-caveat>",
+                       "<local-command-stdout>(no content)</local-command-stdout>",
+                       "<local-command-stdout>Compacted </local-command-stdout>",
+                       "Why does it say <local-command-stdout>Set model</local-command-stdout>?"] {
+            XCTAssertTrue(log.events(try userLine(silent)).isEmpty, silent)
+        }
+    }
+
+    /// The menu the phone's command opened leaves a row of its own before
+    /// the output arrives; the output still goes to the phone.
+    func testOutputReachesThePhoneAfterItsMenuClosed() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cmd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("relay_chat_events.jsonl")
+        let model = AgentChatModel(store: AgentChatStore(directory: nil), link: FakeLink())
+        var toPhone: [String] = []
+        model.sendToPhone = { _, command, output in toPhone.append("\(command): \(output)") }
+        let session = AgentChatSessionSnapshot(agent: .sky, journalPath: journal.path, turnActive: false,
+                                               signals: .init(phase: .running, lastOutputAt: Date()))
+        let phone = try JSONSerialization.data(withJSONObject: [
+            "relay_command_seq": 72, "relay_command_id": "cmd-72", "input_source": "remote", "device_id": "phone-1",
+        ])
+        SwiftTermEmbeddedProcess.appendCommandTurn("/model", metadata: phone, to: journal.path)
+        model.refresh([session])
+        model.apply(.status(text: "Select model · Fable 5.2", kind: .notice, date: Date()), to: .sky)
+        SwiftTermEmbeddedProcess.appendCommandOutput("Set model to Fable 5.2", command: "/model", to: journal.path)
+        model.refresh([session])
+        XCTAssertEqual(toPhone, ["/model: Set model to Fable 5.2"])
+    }
+
     func testTheSettingsPanelIsReadUnderItsTabBar() {
         let screen = """
              /context all to expand

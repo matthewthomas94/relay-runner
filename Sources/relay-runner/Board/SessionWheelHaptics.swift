@@ -69,13 +69,11 @@ final class SessionWheelHaptics {
         guard let slot = model.hoveredSlot else { return nil }
         let bounds = CGRect(origin: .zero, size: CGSize(width: geometry.diameter, height: geometry.diameter))
         if let control = model.hoveredSettingsControl {
-            // The whole slider is one target, so crossing its subdivisions stays silent.
-            let enabled = control == .intensity ? model.particleFieldEnabled
-                : control == .keepAwake ? !model.keepAwake.isPending
+            let enabled = control == .keepAwake ? !model.keepAwake.isPending
                 : control == .remoteMode ? model.remoteMode != .unavailable : true
             let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
                                            outerRadius: geometry.actionOuterRadius,
-                                           subdivision: control.rawValue, span: control.span,
+                                           subdivision: control.rawValue,
                                            subdivisions: SessionWheelSettingsControl.subdivisionCount)
             return enabled && shape.path(in: bounds).contains(point) ? .action(slot: slot, index: control.rawValue) : nil
         }

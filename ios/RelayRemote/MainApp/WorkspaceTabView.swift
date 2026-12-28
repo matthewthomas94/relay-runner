@@ -211,14 +211,13 @@ private struct WorkspaceList: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(listing.groups, id: \.status) { group in
-                        (Text(group.status.heading).font(RelayTextStyle.section.font).foregroundStyle(RelayColor.neutral10)
-                            + Text("  \(group.tickets.count)").font(RelayTextStyle.body.font).foregroundStyle(RelayColor.neutral7))
+                        CardGroupHeading(title: group.status.heading, count: group.tickets.count)
                         VStack(spacing: 8) {
                             ForEach(group.tickets, id: \.id) { ticket in
                                 Button { open(ticket, frames.byID[ticket.id]) } label: {
                                     TicketRow(ticket: ticket, project: listing.projectName(of: ticket))
                                 }
-                                .buttonStyle(TicketRowButtonStyle())
+                                .buttonStyle(CardButtonStyle())
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                                     frames.byID[ticket.id] = $0
                                 }
@@ -243,21 +242,7 @@ private struct WorkspaceList: View {
             }
         }
         .refreshable { await refresh() }
-        .scrollIndicators(.hidden)
-        // The list fades out at its top edge, as the Agents chat does. Tickets
-        // pass straight under the project tabs' glass (user, 2026-11-27).
-        .mask {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: AgentChatFeed.topFade)
-                Rectangle().fill(.black)
-            }
-            // The mask reaches under the bars, so the list shows through
-            // their glass instead of stopping at their edge.
-            .ignoresSafeArea(edges: .bottom)
-        }
-        .opacity(dimmed ? 0.3 : 1)
-        .animation(RelayMotion.enter, value: dimmed)
+        .modifier(CardListSurface(dimmed: dimmed))
         .accessibilityElement(children: .contain)
     }
 }
@@ -288,40 +273,13 @@ enum WorkspaceRetry {
     }
 }
 
-/// A row that can be tapped: plain, and a little dimmer while pressed.
-private struct TicketRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .contentShape(Rectangle())
-            .relayPressed(configuration.isPressed)
-    }
-}
-
 private struct TicketRow: View {
     let ticket: WorkspaceTicket
     let project: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text([ticket.id, project].compactMap { $0 }.joined(separator: " · "))
-                .relayTextStyle(.caption).foregroundStyle(RelayColor.neutral7)
-            Text(ticket.title)
-                .relayTextStyle(.cardTitle).foregroundStyle(RelayColor.neutral10)
-                .fixedSize(horizontal: false, vertical: true)
-            if let agent = ticket.agent {
-                Text(agent.prefix(1).uppercased() + agent.dropFirst())
-                    .relayTextStyle(.body).foregroundStyle(RelayColor.neutral10)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        // Panel glass, so the state glow behind the list shows faintly
-        // through it (user, 2026-11-28).
-        .background {
-            RelayGlassBackground(glass: .panel, shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-        .accessibilityElement(children: .combine)
+        ListCard(eyebrow: [ticket.id, project].compactMap { $0 }.joined(separator: " · "), title: ticket.title,
+                 detail: ticket.agent.map { $0.prefix(1).uppercased() + $0.dropFirst() })
     }
 }
 

@@ -34,6 +34,12 @@ enum AgentsSample: String, CaseIterable {
     /// command's output drawn as its parts.
     case work
     case report
+    /// RR-668: rows of the Mac's chat: a command's output and messages from
+    /// the Mac's chat, voice and terminal, a full reply in Markdown, and every
+    /// kind of quiet row.
+    case macRows = "mac-rows"
+    case macReply = "mac-reply"
+    case macStatus = "mac-status"
 
     @MainActor
     var state: AgentsScreenState {
@@ -93,6 +99,11 @@ enum AgentsSample: String, CaseIterable {
                                                    caption: "/context", report: Self.sampleReport))),
             ]
         }
+        if [.macRows, .macReply, .macStatus].contains(self) {
+            for frame in macRowFrames(at(9, 40)) { agents.receive(.chatRow(frame)) }
+            agents.fileQueuedRows()
+            george = agents.chat("george")
+        }
         agents.setSample(activities: ["puck": .off, "isabella": .off, "george": self == .work ? .working : .ready,
                                       "sky": .working],
                          marked: [], reachability: self == .unreachable ? .unreachable : .reachable,
@@ -110,10 +121,62 @@ enum AgentsSample: String, CaseIterable {
         case .playing: voice.playingSeq = 13
         case .notRunning, .unreachable, .longDraft, .snippet, .snippetExpanded, .linkCard, .commandMenu,
              .cardApproval, .cardQuestion, .cardPicker, .cardPanel, .cardEffort, .cardMCP, .cardMCPServer,
-             .cardStatus, .work, .report: break
+             .cardStatus, .work, .report, .macRows, .macReply, .macStatus: break
         }
         return voice
     }
+
+    // MARK: RR-668 the Mac's rows
+
+    private func macRowFrames(_ start: Date) -> [ChatRowFrame] {
+        let rows: [(ChatRowKind, String)] = self == .macStatus ? [
+            (.messagePhone, "Fix the trail list and run the tests"),
+            (.progress, "Reading the trail list and its tests"),
+            (.ticket, "Created TJ-43 in trail-journal"),
+            (.worker, "TJ-43 worker started"),
+            (.allowed, "Allowed · swift test --filter TrailListTests"),
+            (.denied, "Denied · git push origin main"),
+            (.answered, "Which suite first? · Trail list"),
+            (.notice, "Couldn’t reach George’s session. The message was not sent."),
+            (.compaction, "Compacted the conversation"),
+            (.other, "A row from a later version of Relay Runner"),
+        ] : self == .macReply ? [(.reply, Self.fullReply)] : [
+            (.messageTerminal, "/model"),
+            (.commandOutput, "```\nSet model to Fable 5.2 and saved as your default for new sessions\n```"),
+            (.messageChat, "Which map tiles can we ship offline?"),
+            (.reply, "OpenStreetMap’s own tiles can’t be bundled, but two hosts allow it."),
+            (.messageVoice, "Compare the two that do"),
+        ]
+        return rows.enumerated().map { index, row in
+            let id = { (index: Int) in String(format: "00000000-0000-0000-0000-%012d", index) }
+            var chatRow = ChatRow(id: id(index), kind: row.0, date: start.addingTimeInterval(Double(index)).timeIntervalSince1970,
+                                  text: row.1)
+            if row.1 == Self.fullReply { chatRow.acknowledgement = "I’m comparing their terms and prices now." }
+            return ChatRowFrame(agent: "george", rowId: id(index), after: index > 0 ? id(index - 1) : nil, row: chatRow)
+        }
+    }
+
+    static let fullReply = """
+    ## Offline tiles
+
+    **Protomaps** fits best: one file, *no* per-tile fee.
+
+    | Host | Offline use | Price | Limits |
+    |---|---|---|---|
+    | Protomaps | Yes, one `.pmtiles` file for a region you choose | Free | None |
+    | MapTiler | Yes, on the paid plan | $25 a month | 500k tiles |
+
+    > Both need the OpenStreetMap credit.
+
+    - [x] Check the licence
+    - [ ] Measure the file
+
+    ```bash
+    pmtiles extract world.pmtiles region.pmtiles --bbox=-0.5,51.2,0.3,51.7
+    ```
+
+    Terms: https://docs.protomaps.com
+    """
 
     // MARK: Work
 

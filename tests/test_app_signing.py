@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "services"))
 from app_signing import (  # noqa: E402
     AppSigningError,
     BUNDLED_GIT_REQUIREMENT,
+    LIPREAD_HELPER_REQUIREMENT,
     POWER_HELPER_LABEL,
     POWER_HELPER_PLIST,
     POWER_HELPER_PROGRAM,
@@ -26,6 +27,7 @@ from app_signing import (  # noqa: E402
     RUST_HELPER_REQUIREMENT,
     SIGNING_TEAM,
     check_bundled_git,
+    check_lipread_helper,
     check_power_helper,
     check_rust_helper,
     check_speech_helper,
@@ -286,6 +288,66 @@ class RustHelperPackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(AppSigningError, "not signed as relay-orchestrator"):
                     check_orchestrator_helper(app, signed=True)
             self.assertIn("=" + ORCHESTRATOR_HELPER_REQUIREMENT, run.call_args.args[0])
+
+    def test_build_embeds_and_signs_the_lip_reading_service_with_its_shaders_and_licences(self):
+        script = (ROOT / "scripts" / "build-dmg.sh").read_text()
+        build = '(cd "$RUST_DIR" && cargo build --release --locked --target "$RUST_TARGET")'
+        for copy in (
+            'cp "$RUST_DIR/target/$RUST_TARGET/release/relay-lipread" "$APP_DIR/Contents/MacOS/relay-lipread"',
+            'cp "$RUST_DIR/target/mlx/mlx.metallib" "$APP_DIR/Contents/Resources/mlx.metallib"',
+        ):
+            self.assertLess(script.index(build), script.index(copy))
+        # Where the build leaves the shaders.
+        self.assertIn('MLX_RS_METAL_PATH = { value = "target/mlx", relative = true }',
+                      (ROOT / "rust" / ".cargo" / "config.toml").read_text())
+        signed = re.findall(
+            r'codesign --force --timestamp --options runtime \\\n\s+--sign "\$SIGN_IDENTITY" \\\n'
+            r'\s+"\$APP_DIR/Contents/MacOS/([^"]+)"', script)
+        self.assertIn("relay-lipread", signed)
+        self.assertLess(script.index('"$APP_DIR/Contents/MacOS/relay-lipread"\n    #'), script.index('"$APP_DIR"\nelse'))
+        # Every source the MLX build fetches has its licence copied.
+        pins = (ROOT / "rust" / "relay-lipread" / "native" / "mlx-pins.cmake").read_text()
+        copied = re.search(r"for MLX_SOURCE in (.+); do", script).group(1).split()
+        self.assertEqual({*re.findall(r"FetchContent_Declare\(\s*(\w+)", pins), "gguflib"}, set(copied))
+
+    def test_lip_reading_service_must_be_packaged_with_its_shaders_start_and_be_signed_as_itself(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Relay Runner.app"
+            with self.assertRaisesRegex(AppSigningError, "lip-reading service is missing"):
+                check_lipread_helper(app)
+            helper = app / "Contents/MacOS/relay-lipread"
+            helper.parent.mkdir(parents=True)
+
+            def install(body):
+                helper.write_text(f"#!{sys.executable}\nimport os, socket, sys\n{body}\n")
+                os.chmod(helper, 0o755)
+
+            serve = (
+                "assert os.environ['RELAY_LIPREAD_TEST_MODE'] == '1'\n"
+                "listener = socket.socket(socket.AF_UNIX)\n"
+                "listener.bind(sys.argv[sys.argv.index('--socket') + 1])\n"
+                "listener.listen()\n"
+                "listener.accept()[0].sendall(b'{\"event\": \"%s\"}\\n')"
+            )
+            install(serve % "ready")
+            with self.assertRaisesRegex(AppSigningError, "shaders are missing"):
+                check_lipread_helper(app)
+            shaders = app / "Contents/Resources/mlx.metallib"
+            shaders.parent.mkdir()
+            shaders.write_bytes(b"MTLB")
+            check_lipread_helper(app)
+            for body, complaint in (
+                ("sys.exit('Library not loaded')", "does not start.*Library not loaded"),
+                (serve % "error", "does not start.*'event': 'error'"),
+            ):
+                with self.subTest(body=body):
+                    install(body)
+                    with self.assertRaisesRegex(AppSigningError, complaint):
+                        check_lipread_helper(app)
+            with mock.patch("app_signing.subprocess.run", return_value=result(stderr="not signed", code=3)) as run:
+                with self.assertRaisesRegex(AppSigningError, "not signed as relay-lipread"):
+                    check_lipread_helper(app, signed=True)
+            self.assertIn("=" + LIPREAD_HELPER_REQUIREMENT, run.call_args.args[0])
 
     def test_build_bundles_signs_and_publishes_the_source_of_relays_git(self):
         script = (ROOT / "scripts" / "build-dmg.sh").read_text()

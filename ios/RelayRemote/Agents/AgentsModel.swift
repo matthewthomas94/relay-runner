@@ -52,7 +52,9 @@ final class AgentsModel {
     private(set) var work: [String: AgentWork] = [:]
 
     /// The session messages and starts go through; nil before pairing.
-    @ObservationIgnored weak var session: RemoteSession?
+    @ObservationIgnored weak var session: RemoteSession? {
+        didSet { session?.holdsChatRow = { [weak self] in self?.holds($0) ?? false } }
+    }
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored private let store: ChatStore
     @ObservationIgnored private let defaults: UserDefaults
@@ -65,6 +67,8 @@ final class AgentsModel {
     /// stopped agent is started once per message, never again after the Mac
     /// refuses; the message stays pending until the agent runs.
     @ObservationIgnored private var startRequested: Set<UUID> = []
+    /// RR-668: rows of the Mac's chats not filed yet.
+    @ObservationIgnored private var queuedRows: [ChatRowFrame] = []
 
     init(store: ChatStore = .standard, defaults: UserDefaults = .standard) {
         self.store = store
@@ -103,23 +107,37 @@ final class AgentsModel {
     /// Files every inbound `speech` and `status` frame under its agent and
     /// follows the Mac's active agent.
     func receive(_ frame: Frame) {
+        if case .chatRow(let row) = frame { return queue(row) }
+        // Frames are filed in the order they came.
+        fileQueuedRows()
         switch frame {
         case .speech(let speech):
             let agent = owner(of: speech.agent)
             if replaying.contains(agent),
-               chats[agent]?.suffix(10).contains(where: { $0.role == .agent && $0.text == speech.text }) == true {
+               chats[agent]?.suffix(10).contains(where: { $0.role == .agent && $0.says(speech.text) }) == true {
                 replaying.remove(agent)
                 seqOwners[speech.seq] = agent
                 return
             }
+            if join(speech, to: agent) { return }
             file(reply(speech), to: owner(of: speech.agent))
+        case .accepted(let accepted):
+            guard let id = UUID(uuidString: accepted.clientId),
+                  let agent = Self.slugs.first(where: { chats[$0]?.contains { $0.id == id } == true }) else { return }
+            change(agent) { ChatCopy.accepted(id, seq: accepted.relayCommandSeq, in: &$0) }
         case .status(let status):
             file(ChatMessage(role: .status, text: status.text, date: now(), seq: status.seq), to: owner(of: status.agent))
         case .media(let header):
             // RR-588: shown in order with the agent's replies; the Mac offers
             // an item again on every connection until the phone has it.
             let agent = owner(of: header.agent)
-            guard !(chats[agent] ?? []).contains(where: { $0.media?.id == header.mediaId }) else { return }
+            if let index = chats[agent]?.lastIndex(where: { $0.media?.id == header.mediaId }) {
+                // RR-668: its row in the Mac's chat came first.
+                guard chats[agent]?[index].media?.offered == nil else { return }
+                change(agent) { $0[index].media = ChatMedia(header) }
+                if agent != selected { marked.insert(agent) }
+                return
+            }
             file(ChatMessage(role: .media, text: header.caption ?? "", date: now(), media: ChatMedia(header)), to: agent)
         case .sessionState(let state):
             activeAgent = state.session == .ready || state.session == .starting ? state.activeAgent : nil
@@ -132,6 +150,88 @@ final class AgentsModel {
         }
     }
 
+    // MARK: The Mac's rows (RR-668)
+
+    /// A phone that connects gets a chat's rows at once: they are filed
+    /// together, so the chat is laid out and saved once.
+    private func queue(_ frame: ChatRowFrame) {
+        guard Self.slugs.contains(frame.agent) else { return }
+        queuedRows.append(frame)
+        guard queuedRows.count == 1 else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(30))
+            self?.fileQueuedRows()
+        }
+    }
+
+    /// Files the rows in the agents' chats. They are shown and nothing more:
+    /// no notification, no sound, and the agent is not marked unread.
+    func fileQueuedRows() {
+        guard !queuedRows.isEmpty else { return }
+        let rows = Dictionary(grouping: queuedRows, by: \.agent)
+        queuedRows = []
+        for (agent, frames) in rows {
+            change(agent) { chat in
+                for frame in frames { ChatCopy.file(frame, in: &chat) }
+            }
+        }
+    }
+
+    /// Whether the chat has the content of the long row `frame` offers.
+    private func holds(_ frame: ChatRowFrame) -> Bool {
+        guard let version = frame.transferId else { return false }
+        return queuedRows.contains { $0.transferId == version }
+            || chats[frame.agent]?.contains { $0.macRowId == frame.rowId && $0.macVersion == version } == true
+    }
+
+    private func change(_ agent: String, _ edit: (inout [ChatMessage]) -> Void) {
+        let before = chats[agent] ?? []
+        var chat = before
+        edit(&chat)
+        chat = ChatStore.capped(chat)
+        guard chat != before else { return }
+        chats[agent] = chat
+        store.save(chat, for: agent)
+    }
+
+    /// A spoken text in a chat that copies the Mac's: it belongs to a row the
+    /// chat has, or is one the Mac's chat shows another way. False when it is
+    /// filed as in a chat of the phone's own.
+    private func join(_ speech: Speech, to agent: String) -> Bool {
+        let chat = chats[agent] ?? []
+        guard chat.contains(where: { $0.rowKind != nil }) else { return false }
+        if let index = ChatCopy.row(heard: speech, in: chat) {
+            // An acknowledgement gives way to the reply, as it does below.
+            if chat[index].isAcknowledgement == true, reply(speech).isAcknowledgement != true { return false }
+            let isNew = chat[index].seq != speech.seq
+            seqOwners[speech.seq] = agent
+            // An acknowledgement that comes after its reply was heard changes nothing.
+            if reply(speech).isAcknowledgement == true, chat[index].seq != nil { return true }
+            change(agent) {
+                $0[index].seq = speech.seq
+                $0[index].spoken = speech.text
+            }
+            if isNew, agent != selected, reply(speech).isAcknowledgement != true { marked.insert(agent) }
+            return true
+        }
+        switch speech.kind {
+        case .handoff, .final, .fallback:
+            return false
+        case .clarification:
+            // A row of its own on the Mac, never the reply in progress.
+            var question = reply(speech)
+            question.rowKind = .question
+            question.commandSeq = nil
+            file(question, to: agent)
+            return true
+        case .progress, .control:
+            // The Mac's chat shows the progress itself as a quiet row.
+            seqOwners[speech.seq] = agent
+            if agent != selected { marked.insert(agent) }
+            return true
+        }
+    }
+
     /// The Mac chat's rows of tool calls and its compaction rows, in the
     /// phone's chat: a row the chat has is brought up to date; a new one
     /// joins at the bottom only while the agent works (or compacts), so a
@@ -141,14 +241,15 @@ final class AgentsModel {
         var chat = chats[agent] ?? []
         var changed = false
         if let rowId = work.rowId, !work.steps.isEmpty {
-            if let index = chat.indices.suffix(40).last(where: { chat[$0].macRowId == rowId }) {
-                if chat[index].tools != work.steps {
+            if let index = chat.lastIndex(where: { $0.macRowId == rowId }) {
+                // RR-668: a row the Mac sent itself is kept up by it.
+                if chat[index].rowKind == nil, chat[index].tools != work.steps {
                     chat[index].tools = work.steps
                     changed = true
                 }
             } else if work.working {
                 // The row before it never heard its last calls end.
-                if let index = chat.lastIndex(where: { $0.tools != nil }) {
+                if let index = chat.lastIndex(where: { $0.tools != nil && $0.rowKind == nil }) {
                     changed = Self.finish(&chat[index]) || changed
                 }
                 chat.append(ChatMessage(role: .status, text: "", date: now(), tools: work.steps, macRowId: rowId))
@@ -156,12 +257,12 @@ final class AgentsModel {
             }
         }
         // The turn ended: no call of its is running any more.
-        if !work.working, let index = chat.lastIndex(where: { $0.tools != nil }) {
+        if !work.working, let index = chat.lastIndex(where: { $0.tools != nil && $0.rowKind == nil }) {
             changed = Self.finish(&chat[index]) || changed
         }
         if let id = work.compactionId, let text = work.compaction {
-            if let index = chat.indices.suffix(40).last(where: { chat[$0].macRowId == id }) {
-                if chat[index].text != text {
+            if let index = chat.lastIndex(where: { $0.macRowId == id }) {
+                if chat[index].rowKind == nil, chat[index].text != text {
                     chat[index].text = text
                     changed = true
                 }
@@ -226,7 +327,7 @@ final class AgentsModel {
     private func merge(_ message: ChatMessage, into chat: inout [ChatMessage]) -> Bool {
         guard message.role == .agent, message.media == nil, let command = message.commandSeq,
               let index = chat.indices.suffix(20).last(where: {
-                  chat[$0].role == .agent && chat[$0].commandSeq == command
+                  chat[$0].role == .agent && chat[$0].commandSeq == command && chat[$0].rowKind != .question
               })
         else { return false }
         // A replayed acknowledgement is not a second message; one that comes
@@ -241,6 +342,7 @@ final class AgentsModel {
         guard chat[index].isAcknowledgement == true else { return false }
         chat[index].acknowledgement = chat[index].text
         chat[index].text = message.text
+        chat[index].spoken = nil
         chat[index].isAcknowledgement = nil
         chat[index].seq = message.seq
         return true
@@ -250,7 +352,7 @@ final class AgentsModel {
         var chat = chats[agent] ?? []
         // A reconnect after a relaunch can replay a reply already filed.
         if let seq = message.seq,
-           chat.suffix(20).contains(where: { $0.seq == seq && $0.role == message.role && $0.text == message.text }) {
+           chat.suffix(20).contains(where: { $0.seq == seq && $0.role == message.role && $0.says(message.text) }) {
             seqOwners[seq] = agent
             return
         }
@@ -282,8 +384,10 @@ final class AgentsModel {
         // An agent starting up takes nothing until it is ready (user, 2026-11-28).
         guard !trimmed.isEmpty || !files.isEmpty, !isStarting(agent), let session else { return false }
         if isStopped(agent) { start(agent) }
-        guard session.send(text: Self.messageText(trimmed, files: files), agent: agent) else { return false }
-        file(ChatMessage(role: .user, text: trimmed, date: now(), files: files.isEmpty ? nil : files.map(\.name)),
+        let id = UUID()
+        guard session.send(text: Self.messageText(trimmed, files: files), agent: agent,
+                           clientID: id.uuidString.lowercased()) else { return false }
+        file(ChatMessage(id: id, role: .user, text: trimmed, date: now(), files: files.isEmpty ? nil : files.map(\.name)),
              to: agent)
         return true
     }
@@ -315,7 +419,8 @@ final class AgentsModel {
             startRequested.formUnion(waiting)
         }
         outbox.deliver(canReceive: canReceive) { item in
-            guard let session, session.send(text: item.text, agent: item.agent) else { return false }
+            guard let session, session.send(text: item.text, agent: item.agent,
+                                                      clientID: item.id.uuidString.lowercased()) else { return false }
             file(ChatMessage(id: item.id, role: .user, text: item.text, date: item.date), to: item.agent)
             return true
         }

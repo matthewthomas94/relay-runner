@@ -1,0 +1,10 @@
+# Python 3.12 on Apple silicon: the versions Speechless pins in script/requirements.txt
+# at commit 4daee8985574f964437d9e2fedc8a8fbed4e52a6.
+numpy==1.26.4
+opencv-contrib-python==4.10.0.84
+mediapipe==0.10.33
+onnxruntime==1.23.2
+sentencepiece==0.2.0
+torch==2.3.1
+safetensors==0.4.3
+einops==0.8.1

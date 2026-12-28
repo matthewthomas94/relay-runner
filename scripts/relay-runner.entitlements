@@ -6,7 +6,7 @@
     <key>com.apple.security.device.audio-input</key>
     <true/>
 
-    <!-- Camera access for True Whisper lip reading. Paired with NSCameraUsageDescription in Info.plist. -->
+    <!-- Camera access for TrueWhisper lip reading. Paired with NSCameraUsageDescription in Info.plist. -->
     <key>com.apple.security.device.camera</key>
     <true/>
 

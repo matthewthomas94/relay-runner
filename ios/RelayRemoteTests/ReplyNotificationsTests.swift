@@ -170,7 +170,7 @@ final class ReplyNotificationsTests: XCTestCase {
         notifier.enteredBackground(sessionUsable: true)
         notifier.enteredForeground(showing: "sky")
         XCTAssertEqual(center.removedThreads, ["agent.sky"])
-        XCTAssertEqual(center.removedIDs, [ReplyNotifier.lostConnectionID])
+        XCTAssertEqual(center.removedIDs, [ReplyNotifier.lostConnectionID, ReplyNotifier.takingNotesID])
         notifier.chatOpened("george")
         XCTAssertEqual(center.removedThreads, ["agent.sky", "agent.george"])
     }
@@ -257,6 +257,30 @@ final class ReplyNotificationsTests: XCTestCase {
         notifier.enteredBackground(sessionUsable: true, backgroundPlayback: false)
         notifier.receive(speech(1, .final, "It passed."), agent: "george")
         XCTAssertEqual(center.posted.map(\.silent), [false])
+    }
+
+    /// RR-673: while a note is recorded a reply still posts, without a sound,
+    /// and only when the user has notifications on.
+    func testNotificationsHaveNoSoundWhileANoteIsRecorded() async {
+        let notifier = await notifier()
+        var recording = true
+        notifier.isQuiet = { recording }
+        notifier.enteredBackground(sessionUsable: true)
+        notifier.receive(speech(1, .final, "During."), agent: "george")
+        recording = false
+        notifier.receive(speech(2, .final, "After."), agent: "george")
+        XCTAssertEqual(center.posted.map(\.body), ["During.", "After."])
+        XCTAssertEqual(center.posted.map(\.silent), [true, false])
+        recording = true
+        notifier.sessionStateChanged(.failed(.unreachable))
+        XCTAssertEqual(center.posted.last?.silent, true)
+
+        center.posted = []
+        let off = await self.notifier(preferenceOn: false)
+        off.isQuiet = { true }
+        off.enteredBackground(sessionUsable: true)
+        off.receive(speech(1, .final, "During."), agent: "george")
+        XCTAssertEqual(center.posted, [])
     }
 
     func testALostConnectionReleasesBackgroundPlaybackAndPostsOnce() async {

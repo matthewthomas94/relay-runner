@@ -1,6 +1,6 @@
 # Relay Remote user guide
 
-Relay Remote lets the Relay Remote iPhone app drive a Relay Runner voice session on your Mac. Speech recognition and speech synthesis stay on the phone; only text crosses the link, inside an SSH connection to the Mac's built-in OpenSSH server. There is no cloud service, account or relay in between. The design is in [the Relay Remote spec](specs/relay-remote.md).
+Relay Remote lets the Relay Remote iPhone app drive a Relay Runner voice session on your Mac. Speech recognition and speech synthesis stay on the phone; what you say to an agent reaches the Mac as text, inside an SSH connection to the Mac's built-in OpenSSH server. The only audio the phone sends is a recording you made with Start Notetaker and saved: it goes over the same connection, and the Mac transcribes it, makes the note and deletes the audio. There is no cloud service, account or relay in between. The design is in [the Relay Remote spec](specs/relay-remote.md).
 
 You need a Mac running Relay Runner with a session started, and an iPhone with the Relay Remote app. Replace `<user>` below with your macOS short user name.
 
@@ -60,6 +60,10 @@ Forwarding port 22 on your router puts your Mac's SSH server on the public inter
 A sleeping Mac drops every connection and cannot be woken from the phone. While at least one phone has Remote mode on, Relay Runner holds a power assertion that stops idle system sleep, and releases it when the last such phone turns Remote mode off or disconnects. It does not stop a closed lid or a manual sleep, and the phone will say the connection dropped. For a Mac you want reachable all day, set Energy settings to prevent automatic sleep on power adapter, or run `caffeinate -s` in a Terminal.
 
 The **Remote mode** switch at the top of the phone's screen decides which device runs the conversation. It is on by default and the phone remembers it. On, the phone listens and speaks: Relay Runner mutes the Mac microphone so the two don't compete, keeps the Mac quiet, and shows Remote: and the device name in its status. Off, the Mac listens and speaks as usual while the phone stays connected and shows the replies as text. Relay Runner takes the microphone back when the switch goes off or the phone disconnects.
+
+**Recording a meeting.** On the phone's Notetaker tab, tap Start Notetaker. It records with the phone's microphone, also with the phone locked or another tab or app open, until you tap Save or Cancel; Cancel asks once more. A call pauses it. Agents on the Mac keep working, but Hold to talk, the Action button and the Relay Ring do not listen until you finish. A saved recording goes to the Mac, which makes the note; if the Mac cannot be reached it waits on the phone and goes when the app is open and the Mac is back. If the app was closed while it recorded, the tab offers what was kept.
+
+**While you record a note**, on the phone or on the Mac, neither of them speaks, chimes or plays a reply, whatever Remote mode, Replies and Background playback are set to, and also while the note is paused. Replies still show in the notch and in the chats, and reply notifications arrive without a sound. Play and Replay say "Taking notes" instead. Once you save or cancel the note, the replies you missed wait for Play, and only new ones are spoken by themselves. If the phone loses its connection while it records, the Mac stays quiet until the phone is back and has finished, for at most four hours; press Play on the Mac to end that sooner.
 
 ## 9. When the host key changes
 

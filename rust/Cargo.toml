@@ -2,12 +2,25 @@
 # release mode and ships each binary in Contents/MacOS of the app bundle.
 [workspace]
 resolver = "3"
-members = ["relay-artifacts", "relay-intents", "relay-orchestrator", "relay-rs", "relay-services", "relay-speech", "relay-store"]
+members = ["relay-artifacts", "relay-intents", "relay-lipread", "relay-orchestrator", "relay-rs", "relay-services", "relay-speech", "relay-store"]
 # The speech prototype (RR-479) is a workspace of its own: it is not built into
 # the app. relay-speech (RR-481) is the production speech service built from it.
-exclude = ["relay-speech-proto"]
+# The lip-reading prototype (RR-653) is kept apart in the same way; its
+# production crate is relay-lipread (RR-654).
+exclude = ["relay-lipread-proto", "relay-speech-proto"]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
 publish = false
+
+# Left unset, clippy and test build the crates that build scripts share with the
+# binaries differently, and MLX, minutes of C++ in relay-lipread's dependency,
+# compiles once for each.
+[profile.dev.build-override]
+debug = false
+
+# It works on every pixel of every camera frame. Unoptimised, it cannot keep up
+# with the camera, and its contract suite takes minutes.
+[profile.dev.package.relay-lipread]
+opt-level = 3

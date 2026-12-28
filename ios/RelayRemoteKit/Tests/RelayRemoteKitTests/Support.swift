@@ -21,6 +21,9 @@ final class FakeMac: @unchecked Sendable {
     private(set) var acks: [Ack] = []
     private(set) var controls: [Control] = []
     private(set) var modes: [RemoteMode] = []
+    private(set) var recordings: [RecordingState] = []
+    /// RR-673: what `session_state.recording` reports.
+    var isRecording: Bool?
     /// When false, utterances are recorded but not accepted (a drop before the receipt).
     var acceptsUtterances = true
     /// Sent once before `welcome`, like the bridge's reply to the helper's `identify` line.
@@ -50,6 +53,15 @@ final class FakeMac: @unchecked Sendable {
     /// RR-532: the app's answer to each `settings_command`.
     var settingsReply: (SettingsCommand) -> SettingsState = { _ in SettingsState() }
     private(set) var workspaceCommands: [WorkspaceCommand] = []
+    /// RR-669: the app's answers to a `notes_command`. Nil is a Mac that
+    /// predates it: its bridge refuses the frame and its app ignores it.
+    var notesReply: ((NotesCommand) -> [Frame])?
+    private(set) var notesCommands: [NotesCommand] = []
+    private(set) var mediaAcks: [MediaAck] = []
+    /// RR-672: the app's answer to an offer or a part. Nil is a Mac that
+    /// predates recordings from the phone.
+    var recordingReply: ((Frame) -> [RecordingStatus])?
+    private(set) var recordingFrames: [Frame] = []
     /// RR-603: how many more list requests the helper answers with
     /// `app_unavailable`, as when it cannot reach Relay Runner beside a bridge.
     var workspaceRefusals = 0
@@ -87,7 +99,9 @@ final class FakeMac: @unchecked Sendable {
                      projectName: phase == .noSession ? nil : "relay-runner",
                      projects: includingProjects ? projects : nil,
                      activeAgent: phase == .noSession ? nil : startedAgent,
-                     runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents)
+                     runningAgents: phase == .noSession ? nil : [startedAgent], agents: agents,
+                     notes: notesReply == nil ? nil : true, recording: isRecording,
+                     recordings: recordingReply == nil ? nil : true)
     }
 
     /// RR-532: the app pushes a changed `session_state`, as it does once a second.
@@ -136,6 +150,26 @@ final class FakeMac: @unchecked Sendable {
             connection.deliver(.workspaceState(workspace))
             return
         }
+        if case .notesCommand(let command) = frame {
+            notesCommands.append(command)
+            if let notesReply {
+                notesReply(command).forEach(connection.deliver)
+            } else if !connection.isControlLink {
+                connection.deliver(.error(ErrorFrame(code: "unknown_type", message: "Frame rejected")))
+            }
+            return
+        }
+        switch frame {
+        case .recordingOffer, .recordingChunk:
+            recordingFrames.append(frame)
+            recordingReply?(frame).forEach { connection.deliver(.recordingStatus($0)) }
+            return
+        default: break
+        }
+        if case .mediaAck(let ack) = frame {
+            mediaAcks.append(ack)
+            return
+        }
         if case .settingsCommand(let command) = frame {
             settingsCommands.append(command)
             connection.deliver(.settingsState(settingsReply(command)))
@@ -172,11 +206,18 @@ final class FakeMac: @unchecked Sendable {
             controls.append(control)
         case .remoteMode(let mode):
             modes.append(mode)
+        case .recordingState(let recording):
+            recordings.append(recording)
         case .ping(let ping):
             connection.deliver(.pong(Pong(t: ping.t)))
         default:
             break
         }
+    }
+
+    /// Sends a frame nobody asked for.
+    func push(_ frame: Frame) {
+        lock.withLock { connection?.deliver(frame) }
     }
 
     /// Emits a sequenced speech frame, held for replay while disconnected.
@@ -353,6 +394,11 @@ final class TestClock: @unchecked Sendable {
     var graceElapses = false
     /// RR-603: a refused Workspace request is asked again at once; otherwise never.
     var workspaceRetriesReturn = false
+    /// RR-669: a notes request waits this long before it gives up; otherwise forever.
+    var notesTimeoutElapses = false
+    var notesRetriesReturn = false
+    /// RR-672: the Mac is taken to have gone quiet about a recording at once; otherwise never.
+    var recordingTimeoutElapses = false
 
     var now: Double { lock.withLock { current } }
 
@@ -376,6 +422,12 @@ final class TestClock: @unchecked Sendable {
                 case .grace where lock.withLock({ graceElapses }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 case .workspaceRetry where lock.withLock({ workspaceRetriesReturn }):
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                case .notes where lock.withLock({ notesTimeoutElapses }):
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                case .recording where lock.withLock({ recordingTimeoutElapses }):
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                case .notesRetry where lock.withLock({ notesRetriesReturn }):
                     try await Task.sleep(nanoseconds: 1_000_000)
                 default:
                     try await Task.sleep(nanoseconds: 3_600_000_000_000)

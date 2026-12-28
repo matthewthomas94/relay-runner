@@ -237,7 +237,7 @@ final class OnboardingManagedMacTests: XCTestCase {
         XCTAssertEqual(managed.continueTitle, "Continue without Accessibility")
         XCTAssertNotNil(intro.managedActions)
 
-        intro.managedActions?.copyITRequest()
+        intro.managedActions?.copyITRequest?()
         XCTAssertEqual(copied.count, 1)
         let request = copied[0]
         XCTAssertTrue(request.contains("Bundle ID: com.relayrunner.app"))
@@ -893,7 +893,7 @@ private final class SpeechHost: @unchecked Sendable {
             engine.setCaptureAllowed(AppState.commandCaptureAllowed(
                 hasActiveSession: false,
                 sessionControlsTutorialActive: true,
-                noteOwnsForeground: false
+                noteOwnsMicrophone: false
             ))
             Task { [weak self] in
                 try await engine.start()

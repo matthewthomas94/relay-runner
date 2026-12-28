@@ -38,10 +38,13 @@ struct MainTabView: View {
     /// Debug only: sample Workspace data for a screenshot (`LaunchOptions`).
     private let workspaceSample: String?
     private let ticketSample: TicketSample?
+    private let notesSample: NotesSample?
 
-    init(model: AppModel, initialTab: MainTab = .agents, workspaceSample: String? = nil, ticketSample: String? = nil) {
+    init(model: AppModel, initialTab: MainTab = .agents, workspaceSample: String? = nil, ticketSample: String? = nil,
+         notesSample: NotesSample? = nil) {
         self.model = model
         self.workspaceSample = workspaceSample
+        self.notesSample = notesSample
         self.ticketSample = TicketSample.debugSample(ticketSample, unreachable: workspaceSample == "unreachable")
         _selection = State(initialValue: initialTab)
         _pages = State(initialValue: [initialTab])
@@ -55,7 +58,7 @@ struct MainTabView: View {
         ZStack {
             // The pages swipe through in the direction the tab bar's pill
             // moves, with every page between the two (Agents to Settings
-            // passes Workspace), at the pill's speed (user, 2026-11-28).
+            // passes Workspace and Notetaker), at the pill's speed (user, 2026-11-28).
             // No blur: the pages read as they pass (user, 2026-11-28).
             ForEach(pages, id: \.self) { tab in
                 page(tab)
@@ -73,16 +76,16 @@ struct MainTabView: View {
         // steps aside and the content sits on the keyboard.
         .safeAreaPadding(.bottom, keyboardShown ? 0 : GlassTabBar.contentInset)
         // The voice beam rises from the base of the whole app: on Agents over
-        // the chat; on Workspace and Settings behind the tickets and the
+        // the chat; on the other tabs behind the tickets, the notes and the
         // Settings panel (user, 2026-11-28 and 2026-12-13). Both stay alive
         // so a tab switch keeps the beam where it is.
-        .background { VoiceBeamLayer(model: model, sample: beamSample).opacity(selection == .agents ? 0 : 1) }
-        .overlay { VoiceBeamLayer(model: model, sample: beamSample).opacity(selection == .agents ? 1 : 0) }
+        .background { VoiceBeamLayer(model: model, sample: beam).opacity(selection == .agents ? 0 : 1) }
+        .overlay { VoiceBeamLayer(model: model, sample: beam).opacity(selection == .agents ? 1 : 0) }
         .overlayPreferenceValue(HostedPanelKey.self) { panels in
             glassLayer(panels)
         }
         // RR-602: in from the right edge, one tab right; from the left, one
-        // tab left. Off while the ticket modal is up.
+        // tab left. Off while the ticket modal or a note is up.
         .gesture(edgeSwipe(.leading))
         .gesture(edgeSwipe(.trailing))
         .onChange(of: selection) { old, tab in
@@ -100,13 +103,18 @@ struct MainTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardShown = false
         }
-        // RR-551: the ticket modal covers the tab bar too, and what is behind it is out of reach.
-        .disabled(model.isTicketOpen)
-        .accessibilityHidden(model.isTicketOpen)
+        // RR-551: the ticket modal covers the tab bar too, as an open note
+        // does (RR-670), and what is behind them is out of reach.
+        .disabled(isCovered)
+        .accessibilityHidden(isCovered)
         .overlay { TicketModalView(model: model, sample: ticketSample) }
         // A slash command's menu, as a sheet over the chat and the tab bar.
         .overlayPreferenceValue(CommandMenuSheetKey.self) { menu in
             CommandMenuSheetHost(presentation: selection == .agents && !model.isTicketOpen ? menu : nil)
+        }
+        .overlay {
+            NoteSheetHost(model: model, sample: notesSample?.feed, startsFocused: notesSample?.startsFocused ?? false,
+                          startsArmed: notesSample?.startsArmed ?? false)
         }
         // Banners float over the modal and its scrim, so they are drawn here, last.
         .overlayPreferenceValue(FloatingBannerKey.self) { banner in
@@ -116,16 +124,26 @@ struct MainTabView: View {
         // RR-545: a tapped reply notification opens the Agents tab on its agent.
         .onChange(of: model.agentsTabRequests) { withAnimation(RelayMotion.move) { tabSelection.wrappedValue = .agents } }
         #if DEBUG
+        .onAppear { notesSample?.show(in: model.notes) }
         .task { await playBeamSample() }
         .task { await cycleTabsForRecording() }
         .task { await edgeSwipesForRecording() }
         .task { await cycleTicketForRecording() }
+        .task { await cycleNoteRecording() }
         #endif
     }
 
-    /// Between Agents and Workspace the dock morphs straight into the project
-    /// tabs and back (user, 2026-11-28). To or from Settings, which has no
-    /// panel, the panel sinks into the tab bar, or pushes out of it, as the
+    /// The debug beam: `--sample-glow`'s, or a sample recording's.
+    private var beam: AppGlowState? {
+        beamSample ?? (notesSample?.dock?.phase == .recording ? .listening : nil)
+    }
+
+    /// The ticket modal or a note is up over the tabs.
+    private var isCovered: Bool { model.isTicketOpen || model.notes.isOpen }
+
+    /// Between Agents, Workspace and Notetaker one tab's panel morphs straight
+    /// into the next one's (user, 2026-11-28). To or from Settings, which has
+    /// no panel, the panel sinks into the tab bar, or pushes out of it, as the
     /// desktop wheel's submenus do (`PanelPop`).
     private func movePanel(to tab: MainTab) {
         let hasPanel = hasPanel(tab)
@@ -153,7 +171,7 @@ struct MainTabView: View {
     /// The dock reshaping into the project tabs and back: no bounce.
     private static let morph = Animation.spring(duration: 0.44, bounce: 0)
     /// The tabs with a panel above the tab bar.
-    private static let panelTabs: Set<MainTab> = [.agents, .workspace]
+    private static let panelTabs: Set<MainTab> = [.agents, .workspace, .notetaker]
 
     /// Whether `tab` has its panel up now. The Workspace has its project
     /// tabs only once its list has loaded; until then the dock sinks into
@@ -328,12 +346,12 @@ struct MainTabView: View {
     /// same handler as a finger (RR-602), so the tracking, a cancelled swipe
     /// and committed ones both ways can be recorded in the simulator, which
     /// cannot swipe on its own: right edge part way and back, right edge to
-    /// Workspace and on to Settings, left edge back to Workspace and Agents.
+    /// Workspace, Notetaker and Settings, left edge back again to Agents.
     private func edgeSwipesForRecording() async {
         guard let every = LaunchOptions.current.edgeSwipesEvery else { return }
         let width = 402.0
         let swipes: [(HorizontalEdge, Double)] = [(.trailing, 0.35), (.trailing, 0.7), (.trailing, 0.7),
-                                                  (.leading, 0.7), (.leading, 0.7)]
+                                                  (.trailing, 0.7), (.leading, 0.7), (.leading, 0.7), (.leading, 0.7)]
         while !Task.isCancelled {
             for (edge, distance) in swipes {
                 try? await Task.sleep(for: .seconds(every))
@@ -350,9 +368,24 @@ struct MainTabView: View {
         }
     }
 
+    /// `--cycle-recording=<seconds>`: works the Notetaker dock by itself, since
+    /// the simulator cannot be tapped from a script.
+    private func cycleNoteRecording() async {
+        guard let every = LaunchOptions.current.cycleRecordingEvery else { return }
+        let recorder = model.recorder
+        while !Task.isCancelled {
+            for step in [{ recorder.start() }, { recorder.pause() }, { recorder.resume() }, { recorder.save() }] {
+                try? await Task.sleep(for: .seconds(every))
+                await step().value
+            }
+            try? await Task.sleep(for: .seconds(14))
+        }
+    }
+
     private func cycleTabsForRecording() async {
         guard let every = LaunchOptions.current.cycleTabsEvery else { return }
-        let order: [MainTab] = [.workspace, .agents, .settings, .agents, .workspace, .settings, .workspace, .agents]
+        let order: [MainTab] = [.workspace, .agents, .notetaker, .agents, .settings, .workspace, .notetaker, .workspace,
+                                .settings, .notetaker, .settings, .agents]
         while !Task.isCancelled {
             for tab in order {
                 try? await Task.sleep(for: .seconds(every))
@@ -367,6 +400,7 @@ struct MainTabView: View {
         switch tab {
         case .agents: AgentsTabView(model: model)
         case .workspace: WorkspaceTabView(model: model, sample: WorkspaceFeed.debugSample(workspaceSample))
+        case .notetaker: NotetakerTabView(model: model, sample: notesSample)
         case .settings: SettingsTabView(model: model)
         }
     }
@@ -376,8 +410,8 @@ struct MainTabView: View {
     }
 
     /// Swipes the pages from `old` to `new` on the tab bar pill's own
-    /// animation, so they travel with it: one page to the next, two pages
-    /// across. With Reduce Motion the pages crossfade.
+    /// animation, so they travel with it: one page to the next, or several
+    /// pages across. With Reduce Motion the pages crossfade.
     private func swipe(from old: MainTab, to new: MainTab) {
         let target = Self.index(new)
         guard !reduceMotion else {
@@ -396,7 +430,7 @@ struct MainTabView: View {
     }
 
     private func edgeSwipe(_ edge: HorizontalEdge) -> TabEdgeSwipeGesture {
-        TabEdgeSwipeGesture(edge: edge, isEnabled: !model.isTicketOpen,
+        TabEdgeSwipeGesture(edge: edge, isEnabled: !isCovered,
                             canBegin: { TabEdgeSwipe.target(from: selection, edge: edge) != nil },
                             onPhase: { followEdgeSwipe(edge, $0) })
     }
@@ -473,8 +507,8 @@ private struct PageSwipe: ViewModifier, Animatable {
 }
 
 /// The voice beam along the base of the app, fed by the live voice layer
-/// (or, in Debug, `--sample-glow`): listening while the user talks, playing
-/// while a reply plays on the phone. Its own view, so the voice layer's
+/// (or, in Debug, `--sample-glow`): listening while the user talks or a note
+/// is recorded (RR-671), playing while a reply plays on the phone. Its own view, so the voice layer's
 /// changes redraw only it.
 private struct VoiceBeamLayer: View {
     let model: AppModel
@@ -487,6 +521,7 @@ private struct VoiceBeamLayer: View {
 
     private var state: AppGlowState {
         if let sample { return sample }
+        if model.recorder.phase == .recording { return .listening }
         guard let voice = model.voice else { return .none }
         let listening = voice.isListening || voice.activity == .listening || voice.activity == .hearing
         return .resolve(listening: listening, playing: voice.isSpeaking)

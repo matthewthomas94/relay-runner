@@ -600,6 +600,28 @@ final class StateMachineAcknowledgementTests: XCTestCase {
         }
     }
 
+    /// RR-673: Option during a note is refused, so the reply goes back to
+    /// waiting instead of staying on "Preparing speech".
+    func testARefusedPlayPutsTheReplyBackToWaiting() {
+        for mode in [SpeechPresentationMode.newDelivery, .retainedReplay] {
+            let reply = SpeechPresentation(utteranceID: "u-1", originalUtteranceID: "u-1", mode: mode,
+                                           commandSequence: 1, commandID: "command-1")
+            let machine = StateMachine()
+            machine.handleServiceEvent(source: "tts", newState: "message_waiting", text: "Held reply.",
+                                       presentation: reply)
+            let waiting = machine.state
+            machine.setPlaybackRequested()
+            XCTAssertEqual(machine.state, .preparing)
+            for _ in 0..<2 {
+                machine.handleServiceEvent(source: "tts", newState: "play_refused", text: "Taking notes")
+                XCTAssertEqual(machine.state, waiting)
+                XCTAssertEqual(machine.messagePreview, "Held reply.")
+            }
+            machine.setPlaybackRequested()
+            XCTAssertEqual(machine.state, .preparing, "Option works again afterwards")
+        }
+    }
+
     func testBlankWaitingAndPlaybackEventsPreserveAvailableResponsePreview() {
         let stateMachine = StateMachine()
 

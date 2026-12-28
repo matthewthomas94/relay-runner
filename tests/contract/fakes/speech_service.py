@@ -59,6 +59,7 @@ class Service:
         self.replied = threading.Condition()
         self.requests: queue.Queue = queue.Queue()
         self.last_state = None
+        self.recordings: set[str] = set()
 
     # -- Output ------------------------------------------------------------
 
@@ -77,6 +78,7 @@ class Service:
                 {"utterance_id": item["utterance_id"], "original_utterance_id": item["utterance_id"]}
                 for item in self.queue
             ],
+            **({"quiet": True} if self.recordings else {}),
         }
 
     def publish_state(self) -> None:
@@ -181,6 +183,12 @@ class Service:
             if device_id in devices:
                 devices.remove(device_id)
             return {}
+        if op == "recording":
+            if params.get("state") == "finished":
+                self.recordings.discard(params.get("source"))
+            else:
+                self.recordings.add(params.get("source"))
+            return {"quiet": bool(self.recordings)}
         if op == "remote_ack":
             return {"known": False}
         return {}

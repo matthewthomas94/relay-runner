@@ -15,11 +15,8 @@ final class SessionWheelController {
     var noteAction: ((SessionWheelNoteAction) -> Bool)?
     /// RR-614: the Workspace submenu: a new ticket, a new project or an existing one.
     var workspaceAction: ((SessionWheelWorkspaceAction) -> Void)?
-    /// Live particle preview while dragging; `commitIntensity` persists the final value.
-    var previewIntensity: ((Double) -> Void)?
-    var commitIntensity: ((Double) -> Void)?
-    /// True while the slider is hovered or dragged: shows the message-playback particles.
-    var previewParticles: ((Bool) -> Void)?
+    /// RR-662: a click on the voice input tile.
+    var voiceInputAction: ((VoiceInput) -> VoiceInputSwitch.Pick)?
     var keepAwakeAction: (() -> Bool)?
     /// RR-645: asks the connected phone for Remote mode on (true) or off;
     /// false when no phone took the request. The tile follows the phone's answer.
@@ -39,7 +36,6 @@ final class SessionWheelController {
     private var screenObserver: NSObjectProtocol?
     private var sleepObservers: [NSObjectProtocol] = []
     private(set) var isVisible = false
-    private(set) var isPreviewingParticles = false
 
     init(haptics: SessionWheelHaptics = SessionWheelHaptics()) {
         self.haptics = haptics
@@ -68,9 +64,7 @@ final class SessionWheelController {
                 performNoteAction: { [weak self] in self?.performNoteAction($0) },
                 performWorkspaceAction: { [weak self] in self?.performWorkspaceAction($0) },
                 hoverFeedback: { [weak self] point, target in self?.hoverFeedback(at: point, target: target) },
-                adjustIntensity: { [weak self] in self?.adjustIntensity(to: $0) },
-                finishIntensity: { [weak self] in self?.finishIntensity(at: $0) },
-                stepIntensity: { [weak self] in self?.stepIntensity($0) },
+                performVoiceInput: { [weak self] in self?.performVoiceInput($0) },
                 performKeepAwake: { [weak self] in self?.performKeepAwake() },
                 performRemoteMode: { [weak self] in self?.performRemoteMode() },
                 performAutoPlay: { [weak self] in self?.performAutoPlay() },
@@ -91,7 +85,6 @@ final class SessionWheelController {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.refresh?(self.model)
-            self.syncParticlePreview()
         }
         animate(visible: true, panel: panel)
         showClickShields()
@@ -128,10 +121,8 @@ final class SessionWheelController {
 
     func dismiss() {
         guard isVisible else { return }
-        finishIntensity(confirm: false)
         isVisible = false
         removeClickShields()
-        syncParticlePreview()
         refreshTimer?.invalidate()
         refreshTimer = nil
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
@@ -184,7 +175,6 @@ final class SessionWheelController {
     }
 
     func hoverFeedback(at point: CGPoint?, target: SessionWheelHaptics.Target?) {
-        syncParticlePreview()
         guard isVisible else { return }
         haptics.hover(target, at: point)
     }
@@ -254,41 +244,22 @@ final class SessionWheelController {
         workspaceAction(action)
     }
 
-    func adjustIntensity(to point: CGPoint) {
-        guard isVisible, model.particleFieldEnabled else { return }
-        let previous = model.particleIntensity
-        let value = model.adjustIntensity(to: point)
-        if value != previous { previewIntensity?(value) }
-        syncParticlePreview()
-    }
-
-    /// One confirmation per drag, never per step; dismissal mid-drag still saves silently.
-    /// The release point resumes hover, so the preview ends when released off the slider.
-    func finishIntensity(at point: CGPoint? = nil, confirm: Bool = true) {
-        guard model.isAdjustingIntensity else { return }
-        model.endAdjustingIntensity()
-        if let point { model.hover(at: point) }
-        commitIntensity?(model.particleIntensity)
-        if confirm { haptics.activate() }
-        syncParticlePreview()
-    }
-
-    /// Reports only changes, so repeated hover ticks never restart the entrance.
-    private func syncParticlePreview() {
-        let previewing = isVisible && model.isPreviewingIntensity
-        guard previewing != isPreviewingParticles else { return }
-        isPreviewingParticles = previewing
-        previewParticles?(previewing)
-    }
-
-    func stepIntensity(_ direction: Int) {
-        guard isVisible, model.particleFieldEnabled else { return }
-        let value = SessionWheelIntensity.quantized(model.particleIntensity + Double(direction) * SessionWheelIntensity.step)
-        guard value != model.particleIntensity else { return }
-        model.particleIntensity = value
-        previewIntensity?(value)
-        commitIntensity?(value)
-        haptics.activate()
+    /// RR-662: the icon turns orange when a refresh reports the choice in effect.
+    func performVoiceInput(_ input: VoiceInput) {
+        guard isVisible, model.voiceInput.takesClicks(input) else { return }
+        switch voiceInputAction?(input) ?? .refused {
+        case .accepted:
+            model.notice = nil
+            haptics.activate()
+            refresh?(model)
+            panel?.orderFrontRegardless()
+        case .askedForCamera:
+            // The wheel and its click shields would cover macOS's prompt.
+            haptics.activate()
+            dismiss()
+        case .refused:
+            model.notice = "Voice input unavailable"
+        }
     }
 
     func performKeepAwake() {

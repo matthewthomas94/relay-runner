@@ -38,11 +38,14 @@ The design for the Relay Remote iPhone app, as agreed with the user on 2026-11-2
 | 26 | Workspace | 2139:49283 | `26-workspace.jpg` |
 | 27 | Settings (full scroll length) | 2139:49386 | `27-settings.jpg` |
 | 28 | Notification · Lock screen | 2139:49523 | `28-notification-lock-screen.jpg` |
+| 30 | Notetaker | 2493:365 | `30-notetaker.png` |
+| 30b | Notetaker · Recording | 2493:533 | `30b-notetaker-recording.png` |
+| 30c | Notetaker · Note open | 2493:2331 | `30c-notetaker-note-open.png` |
 | Board | Styles (tokens, buttons, status glyph, banners) | 2139:67622 | `styles-board.jpg` |
 
 ## App flow
 
-First launch: splash (01–05) → permissions (06–11) → pairing (12–14) → tutorial (15–20) → the app (21 onward). Later launches go straight to the app when the phone is paired, and to pairing when it is not. The app has three tabs, mirroring the desktop: Agents, Workspace, Settings.
+First launch: splash (01–05) → permissions (06–11) → pairing (12–14) → tutorial (15–20) → the app (21 onward). Later launches go straight to the app when the phone is paired, and to pairing when it is not. The app has four tabs, mirroring the desktop: Agents, Workspace, Notetaker, Settings.
 
 ## Style
 
@@ -103,7 +106,7 @@ Each step advances only when the user does the action; there are no Next buttons
 
 - The tab opens straight into the selected agent's chat. There is no nested chat view and no project picker; agents infer the project from the conversation.
 - Bottom to top: tab bar; the dock, one glass message panel (10 pt padding, 8 pt gaps, radius 20, RR-553) holding a horizontally scrollable strip of agent tabs (Puck, Isabella, George, Sky) styled like the desktop terminal tabs, the text box with the white talk/Send button, and labelled Replay and Stop sharing a row. While the Mac is unreachable the panel's contents dim once, the agent tabs with them.
-- **Tab transitions (RR-553):** the tab bar stays put; the glass above it is one liquid glass in the tab bar's `GlassEffectContainer`. Agents to Workspace: the dock reshapes straight into the project tabs container, and back. Agents or Workspace to Settings: the panel melts down into the tab bar, and rises back out. Its contents fade, so only the glass morphs. The pages swap without overlapping: the old page is gone in 100 ms, then the new one fades in over 200 ms drifting 8 pt. Reduce Motion crossfades the panels and drops the drift.
+- **Tab transitions (RR-553):** the tab bar stays put; the glass above it is one liquid glass in the tab bar's `GlassEffectContainer`. Between Agents, Workspace and Notetaker: the dock, the project tabs container and the Notetaker dock reshape straight into each other. To or from Settings, which has no panel: the panel melts down into the tab bar, and rises back out. Its contents fade, so only the glass morphs. The pages swap without overlapping: the old page is gone in 100 ms, then the new one fades in over 200 ms drifting 8 pt. Reduce Motion crossfades the panels and drops the drift.
 - The dock is pinned just above the tab bar. As the text box fills while the user speaks it grows upward; it never overlaps the tab bar.
 - **Header:** just the agent's blob over the agent's name. No Mac subtitle.
 - **Blob:** a port of the desktop Settings agent-card orb, `buildOrbGrid` in `Sources/relay-runner/Overlay/ParticleFieldRenderer.swift`: three Gaussian lobes on a halftone dot grid with a white core (168 × 112 pt, 7 pt grid in the design). Its edge colour follows the agent's state: orange when listening, blue-purple when playing back, navy `#11161D` when idle. It is never dimmed, even when the agent is not running. No blob and no glow inside the agent tabs.
@@ -142,6 +145,19 @@ There is no Figma screen for this; it is built from the styles above and the scr
 - **Live.** The text is asked for each time the ticket is opened and on pull to refresh. While it is open a pushed Workspace list updates the header's status and agent; if the ticket leaves the open list the header says Done and the text stays.
 - **Debug.** `--ticket-sample=<short|long|loading|error|truncated|unsupported|done>` opens it on sample data (with `--workspace-sample=unreachable` for the banner), and `--gallery=modal` shows the component.
 
+## Notetaker tab (30)
+
+RR-670, and RR-671 for the dock. Approved by the user on 2026-12-27. The frames are named 29, 29b and 29c in Figma, in the section at node `2492:13628`; 29 here is the ticket modal, so the images are 30, 30b and 30c.
+
+- **List.** The Mac's notes under "This week" (the current calendar week in the phone's locale) and "Earlier", each with its count; an empty group is not shown. A card is the Workspace ticket card (`ListCard`): the note's code, day and length on one small line, then the title, which wraps. The length is left out when the Mac does not send one. A note without a title yet reads "Meeting transcript", as on the Mac. No page title and no search box.
+- **Dock (30, 30b).** At rest one white button, Start Notetaker. While a note is recorded: "Recording" and the time (`h:mm:ss` from an hour on), then Cancel (red label), Pause and Save, three equal secondary buttons. The listening glow follows the microphone on every tab and the list stays usable. Paused, the title reads "Paused", the time holds, the glow goes and Pause reads Resume. Cancel asks "Confirm?" for 4 s, as Delete does. The dock works without a Mac.
+- **Dock, other states.** Built from the same parts, with no Figma screen: "Paused by another app" (a call, or another app has the microphone), "Recording stopped" (the microphone or the storage failed), "Unsaved recording" with only Cancel and Save (the app was killed while it recorded), and, over the white button, "Microphone access is off" with Open iOS Settings, "The microphone is in use" and "Nothing was recorded".
+- **A recording on its way.** A card at the top of the list from the moment it is saved, with its day and length on the small line and where it is in place of a title: Waiting for your Mac, Sending to your Mac · 35%, Waiting to transcribe, Transcribing, or Update Relay Runner on your Mac. It turns into the note in place. A failure says why, with Retry. While the Mac is unreachable the notes dim and these cards do not.
+- **Note, open (30c).** The slash command menus' sheet (`RelaySheetHost`): black, grabber, the small line and title, X at top right, over a scrim that covers the tab bar. It always takes its full height. The summary, the actions, a divider and the chat scroll together above the text box, which stays at the bottom and rides above the keyboard. While the title and summary are being prepared, or could not be, the Mac's line saying so is under the actions.
+- **Actions.** Copy note and Copy transcript share the row equally and say "Copied" for 1.6 s; Delete is a red bin that asks "Confirm?" for 4 s and only then deletes (RR-593's rule), after which the sheet closes and the note leaves the list. Why one failed shows under the row. One that cannot work yet is disabled.
+- **Ask about this note.** The Agents chat's bubbles, with "You · 9:41" and "Notetaker · 9:41" under them. While an answer is on its way the chat's working row shows and Send is held; a failed question stays, with Retry. No Hold to talk here (user, 2026-12-27). Conversations last while the app runs.
+- **States.** Loading: a skeleton. Empty: "No notes yet". Could not refresh: the last list with a floating banner and Retry. Mac unreachable: the floating banner, over the dimmed list and note. Older Mac: one line asking to update Relay Runner, with no Retry.
+
 ## Settings tab (27)
 
 No page title.
@@ -167,6 +183,7 @@ The finished app was compared screen by screen on the iOS 26.2 simulator (iPhone
 - **Agents screens (21–25) have no textured background.** The reference shows a faint dark wave behind the chat; the build is flat black under the state glows.
 - **Pairing check (14)** uses a slightly larger size for the full host key and the "Waiting for your Mac" lines than the reference.
 - **Agents samples (22, 23) draw no state glow.** The glow is driven by the live voice layer (`AppGlowLayer` reads `AppModel.voice`), and the sample screens build screen state without it. The glows are on the gallery's Listening and Playback pages (`--gallery=listening`, `--gallery=playback`).
+- **The Notetaker tab's icon (30)** is Rune's `file-text`, a page with lines, which is what the Mac draws for its `notebook-text`. The Figma screen shows Lucide's spiral notebook; Rune, the icon set of both apps, has no notebook.
 - **Screens 07 and 28** (the iOS permission prompt and the lock-screen notification) are drawn by iOS and were not captured on the simulator.
 
 ## Not in scope

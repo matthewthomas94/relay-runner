@@ -39,6 +39,11 @@ public enum RelayRemoteProtocol {
     /// The work styles an agent can have (`ProjectWorkStyle` on the Mac). A
     /// string on the wire, like the agent slugs.
     public static let workStyles = ["auto", "direct", "orchestrated"]
+
+    /// Lowercase hex of 32 bytes.
+    static func isSHA256(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
 }
 
 /// Same values as `SPEECH_KINDS` in services/speech_coordinator.py.
@@ -79,15 +84,20 @@ public struct Hello: Codable, Equatable, Sendable {
     /// The phone's Remote mode switch, restored on every reconnect (RR-454).
     /// Absent means on, matching phones built before the switch existed.
     public var remoteMode: Bool?
+    /// RR-673: how long the note this phone is recording has run, pauses
+    /// included. Absent means it records none.
+    public var recordingSeconds: Int?
 
     public init(protocol: Int = RelayRemoteProtocol.version, deviceId: String, deviceName: String,
-                appVersion: String, resumeAfterSeq: Int? = nil, remoteMode: Bool? = nil) {
+                appVersion: String, resumeAfterSeq: Int? = nil, remoteMode: Bool? = nil,
+                recordingSeconds: Int? = nil) {
         self.protocol = `protocol`
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.appVersion = appVersion
         self.resumeAfterSeq = resumeAfterSeq
         self.remoteMode = remoteMode
+        self.recordingSeconds = recordingSeconds
     }
 }
 
@@ -684,6 +694,23 @@ public struct RemoteMode: Codable, Equatable, Sendable {
     }
 }
 
+/// RR-673: this phone started recording a note, or saved or cancelled it, so
+/// the Mac speaks nothing meanwhile. A pause is still a recording. `hello`
+/// restates it on every connection.
+public struct RecordingState: Codable, Equatable, Sendable {
+    public var clientId: String
+    public var recording: Bool
+    /// How long it has run, when it is recording: seconds, so the two clocks
+    /// never have to agree.
+    public var recordingSeconds: Int?
+
+    public init(clientId: String, recording: Bool, recordingSeconds: Int? = nil) {
+        self.clientId = clientId
+        self.recording = recording
+        self.recordingSeconds = recordingSeconds
+    }
+}
+
 /// RR-645: the Mac asks the phone to turn its Remote mode switch on or off,
 /// from the session wheel. The phone changes the switch as if the user had,
 /// keeps it, and answers with `remote_mode`, which is what the Mac shows. A
@@ -908,7 +935,10 @@ public struct Pong: Codable, Equatable, Sendable {
 /// refused or failed command. RR-523: `active_agent` is the active agent's
 /// slug and `running_agents` every running agent's, in table order. RR-532:
 /// `agents` is one entry per agent in table order, running or not, from a Mac
-/// that reports per-agent state; absent from an older one.
+/// that reports per-agent state; absent from an older one. RR-669: `notes` is
+/// true from a Mac that answers `notes_command`; absent from an older one.
+/// RR-673: `recording` is true while the Mac records a note, a pause
+/// included, so the phone plays nothing either; absent otherwise.
 public struct SessionState: Codable, Equatable, Sendable {
     public var appRunning: Bool
     public var session: SessionPhase
@@ -919,10 +949,15 @@ public struct SessionState: Codable, Equatable, Sendable {
     public var activeAgent: String?
     public var runningAgents: [String]?
     public var agents: [AgentStatus]?
+    public var notes: Bool?
+    public var recording: Bool?
+    /// RR-672: true from a Mac that takes `recording_offer`.
+    public var recordings: Bool?
 
     public init(appRunning: Bool, session: SessionPhase, projectId: String? = nil, projectName: String? = nil,
                 projects: [ProjectSummary]? = nil, error: String? = nil,
-                activeAgent: String? = nil, runningAgents: [String]? = nil, agents: [AgentStatus]? = nil) {
+                activeAgent: String? = nil, runningAgents: [String]? = nil, agents: [AgentStatus]? = nil,
+                notes: Bool? = nil, recording: Bool? = nil, recordings: Bool? = nil) {
         self.appRunning = appRunning
         self.session = session
         self.projectId = projectId
@@ -932,6 +967,9 @@ public struct SessionState: Codable, Equatable, Sendable {
         self.activeAgent = activeAgent
         self.runningAgents = runningAgents
         self.agents = agents
+        self.notes = notes
+        self.recording = recording
+        self.recordings = recordings
     }
 }
 
@@ -1222,6 +1260,7 @@ public enum Frame: Equatable, Sendable {
     case utterance(Utterance)
     case control(Control)
     case remoteMode(RemoteMode)
+    case recordingState(RecordingState)
     case sessionCommand(SessionCommand)
     case ack(Ack)
     case ping(Ping)
@@ -1254,6 +1293,16 @@ public enum Frame: Equatable, Sendable {
     case promptAnswer(PromptAnswer)
     case promptAnswerResult(PromptAnswerResult)
     case agentWork(AgentWork)
+    case chatRow(ChatRowFrame)
+    case notesCommand(NotesCommand)
+    case notesState(NotesState)
+    case noteDetail(NoteDetail)
+    case noteText(NoteText)
+    case noteDeleted(NoteDeleted)
+    case noteAnswer(NoteAnswer)
+    case recordingOffer(RecordingOffer)
+    case recordingChunk(RecordingChunk)
+    case recordingStatus(RecordingStatus)
 
     public var typeName: String {
         switch self {
@@ -1261,6 +1310,7 @@ public enum Frame: Equatable, Sendable {
         case .utterance: return "utterance"
         case .control: return "control"
         case .remoteMode: return "remote_mode"
+        case .recordingState: return "recording_state"
         case .sessionCommand: return "session_command"
         case .ack: return "ack"
         case .ping: return "ping"
@@ -1293,13 +1343,24 @@ public enum Frame: Equatable, Sendable {
         case .promptAnswer: return "prompt_answer"
         case .promptAnswerResult: return "prompt_answer_result"
         case .agentWork: return "agent_work"
+        case .chatRow: return "chat_row"
+        case .notesCommand: return "notes_command"
+        case .notesState: return "notes_state"
+        case .noteDetail: return "note_detail"
+        case .noteText: return "note_text"
+        case .noteDeleted: return "note_deleted"
+        case .noteAnswer: return "note_answer"
+        case .recordingOffer: return "recording_offer"
+        case .recordingChunk: return "recording_chunk"
+        case .recordingStatus: return "recording_status"
         }
     }
 
     public var direction: FrameDirection {
         switch self {
-        case .hello, .utterance, .control, .remoteMode, .sessionCommand, .ack, .ping, .workspaceCommand,
-             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest, .promptAnswer: return .phoneToMac
+        case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .ack, .ping, .workspaceCommand,
+             .settingsCommand, .fileUpload, .mediaAck, .linkPreviewRequest, .commandListRequest, .promptAnswer,
+             .notesCommand, .recordingOffer, .recordingChunk: return .phoneToMac
         default: return .macToPhone
         }
     }
@@ -1322,6 +1383,7 @@ public enum Frame: Equatable, Sendable {
         case .promptAnswer(let f): return f.agent
         case .promptAnswerResult(let f): return f.agent
         case .agentWork(let f): return f.agent
+        case .chatRow(let f): return f.agent
         default: return nil
         }
     }
@@ -1349,6 +1411,7 @@ extension Frame: Codable {
         case .utterance(let f): try f.encode(to: encoder)
         case .control(let f): try f.encode(to: encoder)
         case .remoteMode(let f): try f.encode(to: encoder)
+        case .recordingState(let f): try f.encode(to: encoder)
         case .sessionCommand(let f): try f.encode(to: encoder)
         case .ack(let f): try f.encode(to: encoder)
         case .ping(let f): try f.encode(to: encoder)
@@ -1381,6 +1444,16 @@ extension Frame: Codable {
         case .promptAnswer(let f): try f.encode(to: encoder)
         case .promptAnswerResult(let f): try f.encode(to: encoder)
         case .agentWork(let f): try f.encode(to: encoder)
+        case .chatRow(let f): try f.encode(to: encoder)
+        case .notesCommand(let f): try f.encode(to: encoder)
+        case .notesState(let f): try f.encode(to: encoder)
+        case .noteDetail(let f): try f.encode(to: encoder)
+        case .noteText(let f): try f.encode(to: encoder)
+        case .noteDeleted(let f): try f.encode(to: encoder)
+        case .noteAnswer(let f): try f.encode(to: encoder)
+        case .recordingOffer(let f): try f.encode(to: encoder)
+        case .recordingChunk(let f): try f.encode(to: encoder)
+        case .recordingStatus(let f): try f.encode(to: encoder)
         }
     }
 
@@ -1392,6 +1465,7 @@ extension Frame: Codable {
         case "utterance": self = .utterance(try Utterance(from: decoder))
         case "control": self = .control(try Control(from: decoder))
         case "remote_mode": self = .remoteMode(try RemoteMode(from: decoder))
+        case "recording_state": self = .recordingState(try RecordingState(from: decoder))
         case "session_command": self = .sessionCommand(try SessionCommand(from: decoder))
         case "ack": self = .ack(try Ack(from: decoder))
         case "ping": self = .ping(try Ping(from: decoder))
@@ -1424,6 +1498,16 @@ extension Frame: Codable {
         case "prompt_answer": self = .promptAnswer(try PromptAnswer(from: decoder))
         case "prompt_answer_result": self = .promptAnswerResult(try PromptAnswerResult(from: decoder))
         case "agent_work": self = .agentWork(try AgentWork(from: decoder))
+        case "chat_row": self = .chatRow(try ChatRowFrame(from: decoder))
+        case "notes_command": self = .notesCommand(try NotesCommand(from: decoder))
+        case "notes_state": self = .notesState(try NotesState(from: decoder))
+        case "note_detail": self = .noteDetail(try NoteDetail(from: decoder))
+        case "note_text": self = .noteText(try NoteText(from: decoder))
+        case "note_deleted": self = .noteDeleted(try NoteDeleted(from: decoder))
+        case "note_answer": self = .noteAnswer(try NoteAnswer(from: decoder))
+        case "recording_offer": self = .recordingOffer(try RecordingOffer(from: decoder))
+        case "recording_chunk": self = .recordingChunk(try RecordingChunk(from: decoder))
+        case "recording_status": self = .recordingStatus(try RecordingStatus(from: decoder))
         default: throw FrameError.unknownType(type)
         }
     }

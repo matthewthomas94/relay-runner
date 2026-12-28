@@ -27,6 +27,15 @@ public struct SessionTiming: Sendable {
     /// RR-617: a link preview the Mac has not answered within this shows as
     /// a plain row. The Mac itself gives up after 5 seconds.
     public var linkPreviewTimeout: Double = 10
+    /// RR-669: how long the phone waits for the notes list, a summary, or the
+    /// next part of a note's text; for a delete; and for an answer. Each is
+    /// longer than the Mac itself takes to give up.
+    public var notesTimeout: Double = 25
+    public var noteDeleteTimeout: Double = 45
+    public var noteAskTimeout: Double = 160
+    /// RR-672: when the Mac says nothing about any recording for this long,
+    /// they are offered again, and it answers with where each one is.
+    public var recordingTimeout: Double = 30
     public var backoff = Backoff()
 
     public init() {}
@@ -34,7 +43,7 @@ public struct SessionTiming: Sendable {
 
 /// Injected time and randomness so reconnect scheduling is testable.
 public struct SessionEnvironment: Sendable {
-    public enum SleepReason: Sendable { case backoff, handshake, ping, grace, workspaceRetry, linkPreview }
+    public enum SleepReason: Sendable { case backoff, handshake, ping, grace, workspaceRetry, linkPreview, notes, notesRetry, recording }
 
     /// Monotonic seconds.
     public var now: @Sendable () -> Double
@@ -135,6 +144,15 @@ public final class RemoteSession {
     public private(set) var appUnavailable = false
     /// RR-532: the Mac's latest Workspace feed, from `requestWorkspace()`.
     public private(set) var workspace: WorkspaceState?
+    /// RR-669: the Mac's notes library, from `requestNotes()`.
+    public private(set) var notes: NotesState?
+    /// RR-669: the Mac's Relay Runner predates notes on the phone.
+    public var notesUnsupported: Bool { macSession.map { $0.appRunning && $0.notes != true } ?? false }
+    /// RR-672: how far each recording handed to `sendRecording(_:file:)` has got, by its id.
+    public private(set) var recordings: [String: RecordingProgress] = [:]
+    /// RR-672: the Mac's Relay Runner predates recordings from the phone;
+    /// they wait until it is updated.
+    public var recordingsUnsupported: Bool { macSession.map { $0.appRunning && $0.recordings != true } ?? false }
     /// RR-603: the helper kept answering the Workspace request with
     /// `app_unavailable`, so Relay Runner could not serve it. Cleared by the
     /// next request or list.
@@ -201,6 +219,11 @@ public final class RemoteSession {
     /// app changes its switch, as if the user had, which keeps the preference;
     /// the session then answers the Mac with `remote_mode`.
     public var onRemoteModeRequest: ((Bool) -> Void)?
+    /// RR-668: whether the chat already holds the version of a long row the
+    /// Mac offers, so it is not pulled again on every connection.
+    @ObservationIgnored public var holdsChatRow: ((ChatRowFrame) -> Bool)?
+    /// RR-668: puts the Mac's long chat rows together.
+    @ObservationIgnored private var chatRowInbox = ChatRowInbox()
     private var ackOutbox: [Ack] = []
     /// Files on their way to the Mac, by upload id.
     @ObservationIgnored private var uploads: [String: UploadJob] = [:]
@@ -239,6 +262,20 @@ public final class RemoteSession {
     @ObservationIgnored private var workspaceSentAt: Double?
     @ObservationIgnored private var workspaceRetriesLeft = 0
     @ObservationIgnored private var workspaceRetry: Task<Void, Never>?
+    /// RR-669: the notes were asked for, and whether this channel's Mac has
+    /// been sent the request, which also renews its pushes.
+    @ObservationIgnored private var notesWanted = false
+    @ObservationIgnored private var notesAsked = false
+    /// RR-669: runs while the list is awaited.
+    @ObservationIgnored private var notesTimer: Task<Void, Never>?
+    @ObservationIgnored private var notesRetriesLeft = 0
+    @ObservationIgnored private var notesRetry: Task<Void, Never>?
+    @ObservationIgnored private let noteRequests = NotesRequests()
+    /// RR-672: the recordings on their way, whether this channel's Mac has
+    /// been offered them, and the wait for its next word.
+    @ObservationIgnored private var recordingOutbox = RecordingOutbox()
+    @ObservationIgnored private var recordingsOffered = false
+    @ObservationIgnored private var recordingTimer: Task<Void, Never>?
     /// RR-603: counts down `timing.connectionGrace` while no channel is established.
     @ObservationIgnored private var graceTimer: Task<Void, Never>?
 
@@ -276,6 +313,8 @@ public final class RemoteSession {
         loop = nil
         endGrace()
         failUploads(.offline)
+        clearNotesRequests()
+        pauseRecordings()
         connection?.close()
         connection = nil
         core.connectionClosed()
@@ -295,11 +334,12 @@ public final class RemoteSession {
     /// RR-532: `agent` is the slug of the agent it is for (one of
     /// `RelayRemoteProtocol.agents`); nil sends it to the agent focused on the
     /// Mac, as before. A retry keeps its agent.
+    /// RR-668: the Mac's `accepted` names `clientID`.
     @discardableResult
-    public func send(text: String, agent: String? = nil) -> Bool {
+    public func send(text: String, agent: String? = nil, clientID: String = UUID().uuidString.lowercased()) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let utterance = Utterance(clientId: UUID().uuidString.lowercased(), text: trimmed,
+        let utterance = Utterance(clientId: clientID, text: trimmed,
                                   capturedAt: Self.timestamp(Date()), agent: agent)
         guard (try? FrameCodec.encode(.utterance(utterance))) != nil else { return false }
         if let now = core.enqueue(utterance, now: environment.now()) {
@@ -481,6 +521,8 @@ public final class RemoteSession {
         if !promptRefusals.isEmpty { promptRefusals = [:] }
         // The Mac sends every agent's work again on the next channel.
         if !agentWork.isEmpty { agentWork = [:] }
+        // It offers a long chat row cut off here again too.
+        chatRowInbox = ChatRowInbox()
     }
 
     private func receive(_ preview: LinkPreview) {
@@ -634,6 +676,178 @@ public final class RemoteSession {
         workspaceTickets = core.workspaceTickets
     }
 
+    // MARK: Notes (RR-669)
+
+    /// Asks the Mac for its notes library; the answer, and a fresh list
+    /// whenever the library changes, lands in `notes`. Like
+    /// `requestWorkspace()`, the ask is kept while no channel is up and sent
+    /// again on every later one. `notesUnsupported` says when the Mac is too
+    /// old to answer, and it is then not asked.
+    @discardableResult
+    public func requestNotes() -> Bool {
+        notesWanted = true
+        notesAsked = false
+        notesRetriesLeft = configuration.timing.workspaceRetries
+        guard let connection, core.isEstablished else { return false }
+        askForNotes(on: connection)
+        return true
+    }
+
+    /// Sends the wanted request once the Mac has said it has notes. A list
+    /// that does not come in time ends as an error, or a stale list.
+    private func askForNotes(on connection: RemoteConnection) {
+        guard notesWanted, !notesAsked else { return }
+        guard !notesUnsupported else { return endNotesWait() }
+        if notesTimer == nil {
+            let wait = configuration.timing.notesTimeout
+            notesTimer = Task { [environment, weak self] in
+                guard (try? await environment.sleep(.notes, wait)) != nil, !Task.isCancelled else { return }
+                self?.notesFailed(NotesFailure.noAnswer.message)
+            }
+        }
+        guard core.macSession?.notes == true else { return }
+        notesAsked = true
+        transmit(.notesCommand(NotesCommand(clientId: UUID().uuidString.lowercased())), on: connection)
+    }
+
+    private func notesFailed(_ reason: String) {
+        endNotesWait()
+        core.notesFailed(reason)
+        notes = core.notes
+    }
+
+    private func endNotesWait() {
+        notesTimer?.cancel()
+        notesTimer = nil
+        notesRetry?.cancel()
+        notesRetry = nil
+    }
+
+    /// The helper could not reach Relay Runner. It tries again on the next
+    /// request (RR-603), so the list is asked for again a few times.
+    private func notesRefused(on connection: RemoteConnection) {
+        noteRequests.failAll(.refused(NotesFailure.appNotRunning))
+        guard notesTimer != nil, notesRetry == nil else { return }
+        guard notesRetriesLeft > 0 else { return notesFailed(NotesFailure.appNotRunning) }
+        notesRetriesLeft -= 1
+        let delay = configuration.timing.workspaceRetryDelay
+        notesRetry = Task { [environment, weak self] in
+            try? await environment.sleep(.notesRetry, delay)
+            guard !Task.isCancelled, let self else { return }
+            self.notesRetry = nil
+            guard self.connection === connection, self.core.isEstablished else { return }
+            self.notesAsked = false
+            // Until the Mac has said it has notes, ask it that.
+            if self.core.macSession?.notes != true {
+                self.transmit(.sessionCommand(Self.sessionCommand(.state)), on: connection)
+            }
+            self.askForNotes(on: connection)
+        }
+    }
+
+    private func clearNotesRequests() {
+        noteRequests.failAll(.offline)
+        endNotesWait()
+        notesAsked = false
+    }
+
+    /// One note's summary, and whether it has text and a transcript to copy.
+    /// This and the other calls about one note throw `NotesFailure`.
+    public func noteDetail(_ noteID: String) async throws -> NoteDetail {
+        let answer = try await askAboutNote(NotesCommand(clientId: UUID().uuidString.lowercased(), action: .get, noteId: noteID),
+                                            wait: configuration.timing.notesTimeout)
+        guard case .detail(let detail) = answer else { throw NotesFailure.noAnswer }
+        return detail
+    }
+
+    /// One note's whole Markdown or transcript, as the Mac copies it.
+    public func noteText(_ noteID: String, format: NoteTextFormat) async throws -> String {
+        let answer = try await askAboutNote(NotesCommand(clientId: UUID().uuidString.lowercased(), action: .text, noteId: noteID,
+                                                         format: format), wait: configuration.timing.notesTimeout)
+        guard case .text(let text) = answer else { throw NotesFailure.noAnswer }
+        return text
+    }
+
+    /// Deletes one note on the Mac. The Mac then sends the shorter list.
+    public func deleteNote(_ noteID: String) async throws {
+        _ = try await askAboutNote(NotesCommand(clientId: UUID().uuidString.lowercased(), action: .delete, noteId: noteID),
+                                   wait: configuration.timing.noteDeleteTimeout)
+    }
+
+    /// Asks about one note. `messages` is the conversation so far, oldest
+    /// first, ending with the new question; the oldest turns are left out
+    /// when they do not fit one frame.
+    public func askNote(_ noteID: String, messages: [NoteTurn]) async throws -> NoteAnswer {
+        let whole = NotesCommand(clientId: UUID().uuidString.lowercased(), action: .ask, noteId: noteID, messages: messages)
+        guard let command = NotesRequests.fitting(whole) else { throw NotesFailure.refused(NotesFailure.questionTooLong) }
+        let answer = try await askAboutNote(command, wait: configuration.timing.noteAskTimeout)
+        guard case .reply(let reply) = answer else { throw NotesFailure.noAnswer }
+        return reply
+    }
+
+    private func askAboutNote(_ command: NotesCommand, wait: Double) async throws -> NotesRequests.Answer {
+        guard let connection, core.isEstablished else { throw NotesFailure.offline }
+        guard !notesUnsupported else { throw NotesFailure.unsupported }
+        return try await withCheckedThrowingContinuation { continuation in
+            noteRequests.add(command.clientId, continuation) { [environment] in try await environment.sleep(.notes, wait) }
+            transmit(.notesCommand(command), on: connection)
+        }
+    }
+
+    // MARK: Recordings (RR-672)
+
+    /// Hands a saved recording to the Mac, which makes the note. It needs no
+    /// connection: it goes when there is one, carries on from the part it had
+    /// reached, and `recordings` says how far it is. Call it again to retry
+    /// one that was refused or failed, and after a launch for each one not yet
+    /// `saved`; the same offer never makes a second note.
+    public func sendRecording(_ offer: RecordingOffer, file: URL) {
+        recordingOutbox.add(offer, file: file)
+        publishRecordings()
+        recordingsOffered = false
+        if let connection, core.isEstablished { offerRecordings(on: connection) }
+    }
+
+    /// Offers the recordings once the Mac has said it takes them.
+    private func offerRecordings(on connection: RemoteConnection) {
+        guard !recordingsOffered, core.macSession?.recordings == true else { return }
+        recordingsOffered = true
+        recordingOutbox.offers().forEach { transmit($0, on: connection) }
+        awaitRecordingStatus(on: connection)
+    }
+
+    private func receive(_ status: RecordingStatus, on connection: RemoteConnection) {
+        recordingOutbox.receive(status).forEach { transmit($0, on: connection) }
+        publishRecordings()
+        awaitRecordingStatus(on: connection)
+    }
+
+    private func awaitRecordingStatus(on connection: RemoteConnection) {
+        recordingTimer?.cancel()
+        recordingTimer = nil
+        guard recordingOutbox.isWaitingForTheMac else { return }
+        let wait = configuration.timing.recordingTimeout
+        recordingTimer = Task { [environment, weak self] in
+            guard (try? await environment.sleep(.recording, wait)) != nil, !Task.isCancelled, let self,
+                  self.connection === connection, self.core.isEstablished else { return }
+            self.recordingsOffered = false
+            self.offerRecordings(on: connection)
+        }
+    }
+
+    private func pauseRecordings() {
+        recordingTimer?.cancel()
+        recordingTimer = nil
+        recordingsOffered = false
+        recordingOutbox.disconnected()
+        publishRecordings()
+    }
+
+    private func publishRecordings() {
+        let progress = recordingOutbox.progress
+        if recordings != progress { recordings = progress }
+    }
+
     /// RR-532: asks the Mac for its settings; the answer lands in `settings`.
     /// False when no channel is up.
     @discardableResult
@@ -676,6 +890,26 @@ public final class RemoteSession {
         guard core.remoteMode != enabled else { return }
         core.remoteMode = enabled
         transmit(.remoteMode(RemoteMode(clientId: UUID().uuidString.lowercased(), enabled: enabled)))
+    }
+
+    /// RR-673: this phone started recording a note at `startedAt`, or (nil)
+    /// saved or cancelled it; a pause changes nothing. A connected Mac hears it
+    /// at once and speaks nothing meanwhile; every `hello` restates it.
+    public func setRecording(startedAt: Date?) {
+        let started = startedAt.map { Int($0.timeIntervalSince1970) }
+        guard core.recordingStartedAt != started else { return }
+        core.recordingStartedAt = started
+        if let connection, core.isWelcomed { sendRecordingState(on: connection) }
+    }
+
+    /// RR-673: a note is being recorded, on this phone or on the connected
+    /// Mac: nothing may be heard and Play is refused.
+    public var isTakingNotes: Bool { core.isTakingNotes }
+
+    private func sendRecordingState(on connection: RemoteConnection) {
+        let seconds = core.recordingSeconds(at: environment.wallClock())
+        transmit(.recordingState(RecordingState(clientId: UUID().uuidString.lowercased(), recording: seconds != nil,
+                                                recordingSeconds: seconds)), on: connection)
     }
 
     /// RR-645: applies the Mac's Remote mode request and answers with the
@@ -787,7 +1021,8 @@ public final class RemoteSession {
             pinger?.cancel()
         }
 
-        let hello = core.connectionOpened(resumeCeiling: resumeCeiling?())
+        let hello = core.connectionOpened(resumeCeiling: resumeCeiling?(), wallClock: environment.wallClock())
+        let recordingInHello = core.recordingStartedAt
         transmit(.hello(hello), on: connection)
         var welcomedAt: Double?
         var welcome: OSSignpostIntervalState? = RelayPerf.begin("ConnectWelcome")
@@ -811,7 +1046,10 @@ public final class RemoteSession {
                 workspaceSentAt = nil
                 workspaceUnavailable = false
             }
-            if case .error(let error) = frame, error.code == "app_unavailable" { workspaceRefused(on: connection) }
+            if case .error(let error) = frame, error.code == "app_unavailable" {
+                workspaceRefused(on: connection)
+                notesRefused(on: connection)
+            }
             if case .uploadResult(let result) = frame {
                 receive(result)
                 continue
@@ -832,6 +1070,15 @@ public final class RemoteSession {
             case .promptCard, .promptCardClear, .promptAnswerResult:
                 receivePrompt(frame)
                 continue
+            // RR-669: answers about one note go to whoever asked, never the record.
+            case .noteDetail, .noteText, .noteDeleted, .noteAnswer:
+                if let ack = noteRequests.receive(frame) { transmit(.mediaAck(ack), on: connection) }
+                continue
+            case .recordingStatus(let status):
+                receive(status, on: connection)
+                continue
+            case .notesState:
+                endNotesWait()
             case .agentWork(let work):
                 // Also reaches `onInbound`, which files its tool calls in the chat.
                 if agentWork[work.agent] != work { agentWork[work.agent] = work }
@@ -845,8 +1092,16 @@ public final class RemoteSession {
                 continue
             }
             if case .media = frame { receiveMedia(frame, on: connection) }
+            // RR-668: a long row reaches `onInbound` once it is whole.
+            if case .chatRow(let row) = frame {
+                let reaction = chatRowInbox.receive(row, holds: holdsChatRow?(row) ?? false)
+                for ack in reaction.acks { transmit(.mediaAck(ack), on: connection) }
+                if let whole = reaction.whole { onInbound?(.chatRow(whole)) }
+                continue
+            }
             if case .error(let error) = frame, ["unknown_type", "unexpected_frame"].contains(error.code) {
                 failUploads(.unsupported)
+                noteRequests.failAll(.unsupported)
             }
             let wasEstablished = core.isEstablished
             let reaction = core.receive(frame, now: environment.now())
@@ -866,6 +1121,8 @@ public final class RemoteSession {
                     flushAckOutbox(on: connection)
                     // The first ping doubles as the replay barrier.
                     transmit(.ping(Ping(t: environment.wallClock())), on: connection)
+                    // RR-673: it changed after `hello` went out.
+                    if core.recordingStartedAt != recordingInHello { sendRecordingState(on: connection) }
                     // Which project this session belongs to (RR-456).
                     transmit(.sessionCommand(Self.sessionCommand(.state)), on: connection)
                 } else {
@@ -888,9 +1145,14 @@ public final class RemoteSession {
             appUnavailable = core.appUnavailable
             workspace = core.workspace
             workspaceTickets = core.workspaceTickets
+            notes = core.notes
             ticketUnsupported = core.ticketUnsupported
             settings = core.settings
             settingsError = core.settingsError
+            if core.isEstablished {
+                askForNotes(on: connection)
+                offerRecordings(on: connection)
+            }
             if reaction.isNew || frame.seq == nil { onInbound?(frame) }
             if let reattach = reaction.reattach {
                 reattachNow = reattach == .now
@@ -983,6 +1245,8 @@ public final class RemoteSession {
         workspaceRetry?.cancel()
         workspaceRetry = nil
         failUploads(.offline)
+        clearNotesRequests()
+        pauseRecordings()
         connection?.close()
         connection = nil
         core.connectionClosed()
@@ -998,7 +1262,7 @@ public final class RemoteSession {
         guard let line = try? FrameCodec.encode(frame) else { return }
         connection.send(line)
         switch frame {
-        case .hello, .utterance, .control, .remoteMode, .sessionCommand, .workspaceCommand, .settingsCommand:
+        case .hello, .utterance, .control, .remoteMode, .recordingState, .sessionCommand, .workspaceCommand, .settingsCommand:
             append(.sent, frame)
         default: break
         }

@@ -29,6 +29,12 @@ The legacy `working_directory` key can still be read for migration, but registry
 - **Talk** (Settings > Interface > Activation) — the key that talks to the active agent, saved as `[stt] activation_mode`. `hold` (the default on a new install): hold Control and Option to record and release to send; pressing another key during the hold makes it a shortcut and drops the recording. `caps_lock`: press Caps Lock to open the mic and again to send. An install that predates the setting stays on Caps Lock until changed.
 - **Dictate** — always the other key: Caps Lock when Talk holds Control and Option, and hold Control and Option when Talk is Caps Lock (or a legacy custom key). Dictated words are typed at the cursor of the focused text field in any app, through Accessibility or, if the field refuses, a paste that puts your clipboard back. They never reach an agent, need no running session, and press no Return. With no text field focused, or without Accessibility, the words are copied to the clipboard instead. Double-tap Control cancels a dictation. Changing either row flips both; nothing extra is saved.
 - **VAD sensitivity** — Low, Medium, or High voice-activity sensitivity.
+- **Voice input** (experimental; Settings > Transcription > TrueWhisper) — what a recording listens to. Choosing Lip reading or Both downloads the lip-reading model (1.01 GB, into `~/Library/Application Support/relay-runner/models/lipread`) when it is missing and asks for the camera when macOS has not yet; until both are there voice input stays as it was. The same three choices are on the session wheel's Settings submenu (RR-662). The camera is on only during a recording. Dictation at the cursor always uses the microphone.
+  - **Voice** (the default) — the microphone. The camera stays off.
+  - **Lip reading** — the lips, read through the camera: mouth the words without making a sound, and the text shows as it is read. The microphone and the speech model stay off. If lip reading fails, the recording ends with a message and nothing is sent.
+  - **Both** (RR-663) — the microphone and the lips at once, so you can speak or mouth. Each phrase comes from one of the two, chosen by the rules in [Voice input from both](specs/voice-input-both.md). If one side fails, the recording goes on with the other and says so. Onboarding's **Use TrueWhisper** turns this on once its model is downloaded, onboarding is finished and the camera is allowed.
+- The choice is saved as `true_whisper` (false for Voice) and `true_whisper_mode` (`sentences` for Lip reading, or `both`). A saved `commands`, the removed mode of four enrolled words, loads as Voice. A download that is cut short goes on at the next launch or with **Retry**; choosing Voice stops it. **Remove** deletes the model and goes back to Voice; it keeps the lip calibration. Relay App's `set_settings` cannot turn `true_whisper` on while the model is missing. The model loads with the first recording and is unloaded five minutes after the last one, when the session ends, or when voice input no longer uses it.
+- **Lip calibration** (RR-665; Settings > Transcription > TrueWhisper) — teaches lip reading your lips. You mouth 28 sentences, one after another, and can stop and carry on later. Then a personal reader is trained in the background, once the model is there and while no lips are read, and is used only when it reads you better. The row shows the result, starts another round and deletes it all. It needs the camera. Onboarding offers it too, after **Use TrueWhisper** and the camera (RR-666). See [Lip calibration](specs/lipread-calibration.md#in-the-app).
 
 Models download on first use and are cached locally by FluidAudio; switching models never deletes another model's cache. A model change applies from the next recording: a command still being captured, an active note, and a pending note recovery keep the model they started with.
 
@@ -45,7 +51,7 @@ The decision is recorded in `[stt] phonon_migration` (`completed`, `rolled_back`
 ## Speech (`[tts]`)
 
 - **Voice** — installed Kokoro English voice.
-- **Autoplay** — speak completed responses immediately or retain them for replay.
+- **Autoplay** — speak completed responses immediately, or show each one for as long as speaking it would take (at least 5 seconds) and then dismiss it. Double-tap Option plays the one showing, or replays the last. While you record a note nothing is spoken, whatever this is set to: replies are shown, and wait for Play once the note is saved or cancelled.
 - **Rate** — playback speed.
 - **Chime** — optional system sound before speech.
 - **Notification** — optional macOS notification.
@@ -54,7 +60,7 @@ Kokoro model and voice files download during setup to `~/.local/share/kokoro/`.
 
 ## Interface (`[awareness]`)
 
-- Screen glow and particle intensity (also adjustable from the session wheel's Settings submenu)
+- Screen glow and particle intensity
 - Live transcription
 - Response preview and captions
 - On-screen session state

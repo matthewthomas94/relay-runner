@@ -45,6 +45,20 @@ const TICKET_STATUSES: &[&str] = &["in_progress", "queued", "backlog"];
 /// while the phone had it open.
 const TICKET_DETAIL_STATUSES: &[&str] = &["in_progress", "queued", "backlog", "done"];
 const SETTINGS_ACTIONS: &[&str] = &["get", "set"];
+/// RR-669: the notes library.
+const NOTES_ACTIONS: &[&str] = &["list", "get", "text", "delete", "ask"];
+const NOTE_TEXT_FORMATS: &[&str] = &["markdown", "transcript"];
+const NOTE_TURN_ROLES: &[&str] = &["user", "assistant"];
+const NOTE_RECORDING_STATES: &[&str] = &["recording", "paused", "completed"];
+/// RR-672: where a recording from the phone is on the Mac.
+const RECORDING_STATES: &[&str] = &[
+    "receiving",
+    "received",
+    "transcribing",
+    "saved",
+    "refused",
+    "failed",
+];
 /// RR-588: what a `media` frame carries.
 const MEDIA_KINDS: &[&str] = &["image", "gif", "video", "snippet"];
 /// `speech_coordinator.SPEECH_KINDS` and `SPEECH_SOURCES`.
@@ -94,6 +108,9 @@ pub struct Hello {
     pub resume_after_seq: Option<i64>,
     /// RR-454: the phone's Remote mode switch; absent means on.
     pub remote_mode: Option<bool>,
+    /// RR-673: how long the note this phone is recording has run; absent
+    /// means it records none.
+    pub recording_seconds: Option<i64>,
     pub protocol: i64,
 }
 
@@ -119,6 +136,15 @@ pub struct Control {
 pub struct RemoteMode {
     pub client_id: String,
     pub enabled: bool,
+}
+
+/// RR-673: the phone started recording a note, or saved or cancelled it. A
+/// pause is still a recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingState {
+    pub client_id: String,
+    pub recording: bool,
+    pub recording_seconds: Option<i64>,
 }
 
 /// RR-456: list projects, or start, stop or inspect the Mac's session.
@@ -230,6 +256,12 @@ pub struct SessionState {
     pub running_agents: Option<Vec<String>>,
     /// RR-532: one entry per agent in table order, running or not.
     pub agents: Option<Vec<AgentEntry>>,
+    /// RR-669: true from a Mac that answers `notes_command`.
+    pub notes: Option<bool>,
+    /// RR-673: true while the Mac records a note, so nothing may be heard.
+    pub recording: Option<bool>,
+    /// RR-672: true from a Mac that takes `recording_offer`.
+    pub recordings: Option<bool>,
 }
 
 /// RR-532: one agent inside `SessionState::agents` (not a frame).
@@ -378,12 +410,133 @@ pub struct MediaAck {
     pub next_part: Option<i64>,
 }
 
+/// RR-669: asks the Mac about its notes library. Every action but `list`
+/// names a note, and its answer repeats `client_id`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotesCommand {
+    pub client_id: String,
+    /// One of `list`, `get`, `text`, `delete`, `ask`.
+    pub action: String,
+    pub note_id: Option<String>,
+    /// `text` only: `markdown` or `transcript`.
+    pub format: Option<String>,
+    /// `ask` only: the conversation, ending with the user's question.
+    pub messages: Option<Vec<NoteTurn>>,
+}
+
+/// RR-669: one turn inside `NotesCommand::messages` (not a frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteTurn {
+    /// `user` or `assistant`.
+    pub role: String,
+    pub text: String,
+}
+
+/// RR-669: a note inside `NotesState::notes` (not a frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteEntry {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub started_at: String,
+    pub duration_seconds: Option<i64>,
+    /// One of `recording`, `paused`, `completed`.
+    pub recording_state: String,
+    pub status: Option<String>,
+}
+
+/// RR-669: the answer to `notes_command` `list`, sent again when it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotesState {
+    pub notes: Vec<NoteEntry>,
+    pub error: Option<String>,
+    pub truncated: Option<bool>,
+    pub stale: Option<bool>,
+}
+
+/// RR-669: the answer to `get`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteDetail {
+    pub client_id: String,
+    pub note_id: String,
+    pub summary: Option<String>,
+    pub has_markdown: Option<bool>,
+    pub has_transcript: Option<bool>,
+    pub error: Option<String>,
+}
+
+/// RR-669: one part of the answer to `text`, or only its `error`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteText {
+    pub client_id: String,
+    pub note_id: String,
+    pub format: String,
+    pub part: Option<i64>,
+    pub parts: Option<i64>,
+    /// Lowercase hex SHA-256 of the whole text.
+    pub sha256: Option<String>,
+    pub data: Option<String>,
+    pub error: Option<String>,
+}
+
+/// RR-669: the answer to `delete`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteDeleted {
+    pub client_id: String,
+    pub note_id: String,
+    pub deleted: bool,
+    pub error: Option<String>,
+}
+
+/// RR-669: the answer to `ask`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteAnswer {
+    pub client_id: String,
+    pub note_id: String,
+    pub text: Option<String>,
+    pub truncated: Option<bool>,
+    pub error: Option<String>,
+}
+
+/// RR-672: the phone offers a recording for the Mac to make a note of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingOffer {
+    pub recording_id: String,
+    pub byte_size: i64,
+    /// Lowercase hex SHA-256 of the whole file.
+    pub sha256: String,
+    pub started_at: String,
+    /// From start to Save, pauses included.
+    pub duration_ms: i64,
+}
+
+/// RR-672: one slice of a recording's file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingChunk {
+    pub recording_id: String,
+    pub part: i64,
+    pub parts: i64,
+    pub data: String,
+}
+
+/// RR-672: where a recording is on the Mac.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingStatus {
+    pub recording_id: String,
+    /// One of `RECORDING_STATES`.
+    pub state: String,
+    pub next_part: Option<i64>,
+    pub note_id: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
     Hello(Hello),
     Utterance(Utterance),
     Control(Control),
     RemoteMode(RemoteMode),
+    RecordingState(RecordingState),
     SessionCommand(SessionCommand),
     Ack(Ack),
     Ping { t: i64 },
@@ -404,6 +557,15 @@ pub enum Frame {
     Media(Media),
     MediaChunk(MediaChunk),
     MediaAck(MediaAck),
+    NotesCommand(NotesCommand),
+    NotesState(NotesState),
+    NoteDetail(NoteDetail),
+    NoteText(NoteText),
+    NoteDeleted(NoteDeleted),
+    NoteAnswer(NoteAnswer),
+    RecordingOffer(RecordingOffer),
+    RecordingChunk(RecordingChunk),
+    RecordingStatus(RecordingStatus),
 }
 
 impl Frame {
@@ -413,6 +575,7 @@ impl Frame {
             Frame::Utterance(_) => "utterance",
             Frame::Control(_) => "control",
             Frame::RemoteMode(_) => "remote_mode",
+            Frame::RecordingState(_) => "recording_state",
             Frame::SessionCommand(_) => "session_command",
             Frame::Ack(_) => "ack",
             Frame::Ping { .. } => "ping",
@@ -433,6 +596,15 @@ impl Frame {
             Frame::Media(_) => "media",
             Frame::MediaChunk(_) => "media_chunk",
             Frame::MediaAck(_) => "media_ack",
+            Frame::NotesCommand(_) => "notes_command",
+            Frame::NotesState(_) => "notes_state",
+            Frame::NoteDetail(_) => "note_detail",
+            Frame::NoteText(_) => "note_text",
+            Frame::NoteDeleted(_) => "note_deleted",
+            Frame::NoteAnswer(_) => "note_answer",
+            Frame::RecordingOffer(_) => "recording_offer",
+            Frame::RecordingChunk(_) => "recording_chunk",
+            Frame::RecordingStatus(_) => "recording_status",
         }
     }
 
@@ -482,6 +654,7 @@ impl Frame {
                 out.insert("app_version", f.app_version.as_str());
                 opt(&mut out, "resume_after_seq", &f.resume_after_seq);
                 opt(&mut out, "remote_mode", &f.remote_mode);
+                opt(&mut out, "recording_seconds", &f.recording_seconds);
                 out.insert("protocol", f.protocol);
             }
             Frame::Utterance(f) => {
@@ -498,6 +671,11 @@ impl Frame {
             Frame::RemoteMode(f) => {
                 out.insert("client_id", f.client_id.as_str());
                 out.insert("enabled", f.enabled);
+            }
+            Frame::RecordingState(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("recording", f.recording);
+                opt(&mut out, "recording_seconds", &f.recording_seconds);
             }
             Frame::SessionCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -600,6 +778,9 @@ impl Frame {
                         .collect::<Vec<_>>();
                     out.insert("agents", items);
                 }
+                opt(&mut out, "notes", &f.notes);
+                opt(&mut out, "recording", &f.recording);
+                opt(&mut out, "recordings", &f.recordings);
             }
             Frame::WorkspaceCommand(f) => {
                 out.insert("client_id", f.client_id.as_str());
@@ -696,6 +877,96 @@ impl Frame {
                 opt(&mut out, "reason", &f.reason);
                 opt(&mut out, "next_part", &f.next_part);
             }
+            Frame::NotesCommand(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("action", f.action.as_str());
+                opt(&mut out, "note_id", &f.note_id);
+                opt(&mut out, "format", &f.format);
+                if let Some(messages) = &f.messages {
+                    let items = messages
+                        .iter()
+                        .map(|turn| {
+                            let mut item = Dict::new();
+                            item.insert("role", turn.role.as_str());
+                            item.insert("text", turn.text.as_str());
+                            Value::Dict(item)
+                        })
+                        .collect::<Vec<_>>();
+                    out.insert("messages", items);
+                }
+            }
+            Frame::NotesState(f) => {
+                let notes = f
+                    .notes
+                    .iter()
+                    .map(|note| {
+                        let mut item = Dict::new();
+                        item.insert("id", note.id.as_str());
+                        item.insert("code", note.code.as_str());
+                        item.insert("title", note.title.as_str());
+                        item.insert("started_at", note.started_at.as_str());
+                        opt(&mut item, "duration_seconds", &note.duration_seconds);
+                        item.insert("recording_state", note.recording_state.as_str());
+                        opt(&mut item, "status", &note.status);
+                        Value::Dict(item)
+                    })
+                    .collect::<Vec<_>>();
+                out.insert("notes", notes);
+                opt(&mut out, "error", &f.error);
+                opt(&mut out, "truncated", &f.truncated);
+                opt(&mut out, "stale", &f.stale);
+            }
+            Frame::NoteDetail(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("note_id", f.note_id.as_str());
+                opt(&mut out, "summary", &f.summary);
+                opt(&mut out, "has_markdown", &f.has_markdown);
+                opt(&mut out, "has_transcript", &f.has_transcript);
+                opt(&mut out, "error", &f.error);
+            }
+            Frame::NoteText(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("note_id", f.note_id.as_str());
+                out.insert("format", f.format.as_str());
+                opt(&mut out, "part", &f.part);
+                opt(&mut out, "parts", &f.parts);
+                opt(&mut out, "sha256", &f.sha256);
+                opt(&mut out, "data", &f.data);
+                opt(&mut out, "error", &f.error);
+            }
+            Frame::NoteDeleted(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("note_id", f.note_id.as_str());
+                out.insert("deleted", f.deleted);
+                opt(&mut out, "error", &f.error);
+            }
+            Frame::NoteAnswer(f) => {
+                out.insert("client_id", f.client_id.as_str());
+                out.insert("note_id", f.note_id.as_str());
+                opt(&mut out, "text", &f.text);
+                opt(&mut out, "truncated", &f.truncated);
+                opt(&mut out, "error", &f.error);
+            }
+            Frame::RecordingOffer(f) => {
+                out.insert("recording_id", f.recording_id.as_str());
+                out.insert("byte_size", f.byte_size);
+                out.insert("sha256", f.sha256.as_str());
+                out.insert("started_at", f.started_at.as_str());
+                out.insert("duration_ms", f.duration_ms);
+            }
+            Frame::RecordingChunk(f) => {
+                out.insert("recording_id", f.recording_id.as_str());
+                out.insert("part", f.part);
+                out.insert("parts", f.parts);
+                out.insert("data", f.data.as_str());
+            }
+            Frame::RecordingStatus(f) => {
+                out.insert("recording_id", f.recording_id.as_str());
+                out.insert("state", f.state.as_str());
+                opt(&mut out, "next_part", &f.next_part);
+                opt(&mut out, "note_id", &f.note_id);
+                opt(&mut out, "error", &f.error);
+            }
         }
         out
     }
@@ -712,7 +983,8 @@ enum Kind {
     StrList,
     /// A list of objects, each checked against its own field table:
     /// `session_state.projects` and `agents`, `workspace_state.projects` and
-    /// `tickets`, and the `settings_state` option lists.
+    /// `tickets`, the `settings_state` option lists, `notes_state.notes` and
+    /// `notes_command.messages`.
     Objects(&'static Nested),
 }
 
@@ -784,6 +1056,23 @@ const OPTIONS: Nested = Nested {
     fields: &[req("value", Str), req("label", Str)],
 };
 
+const NOTES: Nested = Nested {
+    scope: "note",
+    fields: &[
+        req("id", Str),
+        req("code", Str),
+        req("title", Str),
+        req("started_at", Str),
+        opt("duration_seconds", Int),
+        req("recording_state", Str),
+        opt("status", Str),
+    ],
+};
+const NOTE_TURNS: Nested = Nested {
+    scope: "note_turn",
+    fields: &[req("role", Str), req("text", Str)],
+};
+
 /// Each frame's fields in the Python dataclass order, which decides which
 /// field an error names first.
 fn fields(type_name: &str) -> Option<&'static [Field]> {
@@ -796,6 +1085,7 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     req("app_version", Str),
                     opt("resume_after_seq", Int),
                     opt("remote_mode", Bool),
+                    opt("recording_seconds", Int),
                     req("protocol", Int),
                 ]
             }
@@ -812,6 +1102,15 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
         }
         "control" => const { &[req("client_id", Str), req("action", Str), opt("agent", Str)] },
         "remote_mode" => const { &[req("client_id", Str), req("enabled", Bool)] },
+        "recording_state" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("recording", Bool),
+                    opt("recording_seconds", Int),
+                ]
+            }
+        }
         "session_command" => {
             const {
                 &[
@@ -897,6 +1196,9 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                     opt("active_agent", Str),
                     opt("running_agents", StrList),
                     opt("agents", Objects(&AGENTS)),
+                    opt("notes", Bool),
+                    opt("recording", Bool),
+                    opt("recordings", Bool),
                 ]
             }
         }
@@ -1004,6 +1306,106 @@ fn fields(type_name: &str) -> Option<&'static [Field]> {
                 ]
             }
         }
+        "notes_command" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("action", Str),
+                    opt("note_id", Str),
+                    opt("format", Str),
+                    opt("messages", Objects(&NOTE_TURNS)),
+                ]
+            }
+        }
+        "notes_state" => {
+            const {
+                &[
+                    req("notes", Objects(&NOTES)),
+                    opt("error", Str),
+                    opt("truncated", Bool),
+                    opt("stale", Bool),
+                ]
+            }
+        }
+        "note_detail" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("note_id", Str),
+                    opt("summary", Str),
+                    opt("has_markdown", Bool),
+                    opt("has_transcript", Bool),
+                    opt("error", Str),
+                ]
+            }
+        }
+        "note_text" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("note_id", Str),
+                    req("format", Str),
+                    opt("part", Int),
+                    opt("parts", Int),
+                    opt("sha256", Str),
+                    opt("data", Str),
+                    opt("error", Str),
+                ]
+            }
+        }
+        "note_deleted" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("note_id", Str),
+                    req("deleted", Bool),
+                    opt("error", Str),
+                ]
+            }
+        }
+        "note_answer" => {
+            const {
+                &[
+                    req("client_id", Str),
+                    req("note_id", Str),
+                    opt("text", Str),
+                    opt("truncated", Bool),
+                    opt("error", Str),
+                ]
+            }
+        }
+        "recording_offer" => {
+            const {
+                &[
+                    req("recording_id", Str),
+                    req("byte_size", Int),
+                    req("sha256", Str),
+                    req("started_at", Str),
+                    req("duration_ms", Int),
+                ]
+            }
+        }
+        "recording_chunk" => {
+            const {
+                &[
+                    req("recording_id", Str),
+                    req("part", Int),
+                    req("parts", Int),
+                    req("data", Str),
+                ]
+            }
+        }
+        "recording_status" => {
+            const {
+                &[
+                    req("recording_id", Str),
+                    req("state", Str),
+                    opt("next_part", Int),
+                    opt("note_id", Str),
+                    opt("error", Str),
+                ]
+            }
+        }
         _ => return None,
     })
 }
@@ -1024,6 +1426,11 @@ fn allowed_values(type_name: &str, field: &str) -> Option<&'static [&'static str
         ("workspace_ticket", "status") => TICKET_DETAIL_STATUSES,
         ("settings_command", "action") => SETTINGS_ACTIONS,
         ("media", "kind") => MEDIA_KINDS,
+        ("notes_command", "action") => NOTES_ACTIONS,
+        ("notes_command" | "note_text", "format") => NOTE_TEXT_FORMATS,
+        ("note_turn", "role") => NOTE_TURN_ROLES,
+        ("note", "recording_state") => NOTE_RECORDING_STATES,
+        ("recording_status", "state") => RECORDING_STATES,
         _ => return None,
     })
 }
@@ -1032,17 +1439,34 @@ fn is_uuid_field(type_name: &str, field: &str) -> bool {
     if field == "media_id" {
         return matches!(type_name, "media" | "media_chunk" | "media_ack");
     }
+    if field == "recording_id" {
+        return true;
+    }
     field == "client_id"
         && matches!(
             type_name,
             "utterance"
                 | "control"
                 | "remote_mode"
+                | "recording_state"
                 | "session_command"
                 | "accepted"
                 | "workspace_command"
                 | "settings_command"
+                | "notes_command"
+                | "note_detail"
+                | "note_text"
+                | "note_deleted"
+                | "note_answer"
         )
+}
+
+/// Lowercase hex of 32 bytes.
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// What Python's `uuid.UUID(value)` accepts, short of the sign, whitespace
@@ -1117,6 +1541,11 @@ fn validate(type_name: &str, frame: &Dict) -> Result<(), FrameError> {
         _ => None,
     };
     match type_name {
+        "hello" | "recording_state" => {
+            if int("recording_seconds").is_some_and(|seconds| seconds < 0) {
+                return Err(FrameError::invalid("recording_seconds"));
+            }
+        }
         "media" => {
             if !int("byte_size").is_some_and(|size| (1..=MAX_MEDIA_BYTES).contains(&size)) {
                 return Err(FrameError::invalid("byte_size"));
@@ -1125,15 +1554,11 @@ fn validate(type_name: &str, frame: &Dict) -> Result<(), FrameError> {
                 .get("sha256")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if sha.len() != 64
-                || !sha
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
+            if !is_sha256(sha) {
                 return Err(FrameError::invalid("sha256"));
             }
         }
-        "media_chunk" => {
+        "media_chunk" | "recording_chunk" => {
             let parts = int("parts").unwrap_or_default();
             if parts <= 0 {
                 return Err(FrameError::invalid("parts"));
@@ -1154,7 +1579,100 @@ fn validate(type_name: &str, frame: &Dict) -> Result<(), FrameError> {
                 return Err(FrameError::invalid("next_part"));
             }
         }
+        "notes_command" => validate_notes_command(frame)?,
+        "note_text" => validate_note_text(frame)?,
+        "recording_offer" => {
+            if int("byte_size").is_none_or(|size| size < 1) {
+                return Err(FrameError::invalid("byte_size"));
+            }
+            if !is_sha256(&frame.string("sha256")) {
+                return Err(FrameError::invalid("sha256"));
+            }
+            if int("duration_ms").is_none_or(|duration| duration < 0) {
+                return Err(FrameError::invalid("duration_ms"));
+            }
+        }
+        "recording_status" => validate_recording_status(frame)?,
         _ => {}
+    }
+    Ok(())
+}
+
+/// The fields each `recording_status` state needs.
+fn validate_recording_status(frame: &Dict) -> Result<(), FrameError> {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or_default();
+    let state = text("state");
+    let next_part_valid = match frame.get("next_part") {
+        Some(Value::Int(next)) => *next >= 0,
+        _ => state != "receiving",
+    };
+    if !next_part_valid {
+        return Err(FrameError::invalid("next_part"));
+    }
+    if state == "saved" && text("note_id").is_empty() {
+        return Err(FrameError::invalid("note_id"));
+    }
+    if matches!(state, "refused" | "failed") && text("error").is_empty() {
+        return Err(FrameError::invalid("error"));
+    }
+    Ok(())
+}
+
+/// The fields each `notes_command` action needs.
+fn validate_notes_command(frame: &Dict) -> Result<(), FrameError> {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or_default();
+    let action = text("action");
+    if action != "list" && text("note_id").is_empty() {
+        return Err(FrameError::invalid("note_id"));
+    }
+    if action == "text" && text("format").is_empty() {
+        return Err(FrameError::invalid("format"));
+    }
+    if action == "ask" {
+        let turns: Vec<&Dict> = frame
+            .get("messages")
+            .and_then(Value::as_list)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_dict)
+            .collect();
+        let asks = turns
+            .last()
+            .is_some_and(|turn| turn.get("role").is_some_and(|role| role.is_str("user")));
+        if !asks || turns.iter().any(|turn| turn.string("text").is_empty()) {
+            return Err(FrameError::invalid("messages"));
+        }
+    }
+    Ok(())
+}
+
+/// A `note_text` is one whole part, or only an error.
+fn validate_note_text(frame: &Dict) -> Result<(), FrameError> {
+    let present = |key: &str| !matches!(frame.get(key), None | Some(Value::Null));
+    if present("error") {
+        return if ["part", "parts", "sha256", "data"].into_iter().any(present) {
+            Err(FrameError::invalid("error"))
+        } else {
+            Ok(())
+        };
+    }
+    let int = |key: &str| match frame.get(key) {
+        Some(Value::Int(number)) => *number,
+        _ => -1,
+    };
+    let text = |key: &str| frame.get(key).and_then(Value::as_str);
+    let parts = int("parts");
+    if parts <= 0 {
+        return Err(FrameError::invalid("parts"));
+    }
+    if !(0..parts).contains(&int("part")) {
+        return Err(FrameError::invalid("part"));
+    }
+    if !text("sha256").is_some_and(is_sha256) {
+        return Err(FrameError::invalid("sha256"));
+    }
+    if text("data").is_none_or(|data| data.len() > MAX_MEDIA_CHUNK_DATA_BYTES) {
+        return Err(FrameError::invalid("data"));
     }
     Ok(())
 }
@@ -1338,6 +1856,7 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             app_version: s("app_version"),
             resume_after_seq: int("resume_after_seq"),
             remote_mode: ob("remote_mode"),
+            recording_seconds: int("recording_seconds"),
             protocol: i("protocol"),
         }),
         "utterance" => Frame::Utterance(Utterance {
@@ -1354,6 +1873,11 @@ fn build(type_name: &str, object: &Dict) -> Frame {
         "remote_mode" => Frame::RemoteMode(RemoteMode {
             client_id: s("client_id"),
             enabled: b("enabled"),
+        }),
+        "recording_state" => Frame::RecordingState(RecordingState {
+            client_id: s("client_id"),
+            recording: b("recording"),
+            recording_seconds: int("recording_seconds"),
         }),
         "session_command" => Frame::SessionCommand(SessionCommand {
             client_id: s("client_id"),
@@ -1498,6 +2022,85 @@ fn build(type_name: &str, object: &Dict) -> Frame {
             reason: os("reason"),
             next_part: int("next_part"),
         }),
+        "notes_command" => Frame::NotesCommand(NotesCommand {
+            client_id: s("client_id"),
+            action: s("action"),
+            note_id: os("note_id"),
+            format: os("format"),
+            messages: objects(object, "messages", |entry| NoteTurn {
+                role: text(entry, "role"),
+                text: text(entry, "text"),
+            }),
+        }),
+        "notes_state" => Frame::NotesState(NotesState {
+            notes: objects(object, "notes", |entry| NoteEntry {
+                id: text(entry, "id"),
+                code: text(entry, "code"),
+                title: text(entry, "title"),
+                started_at: text(entry, "started_at"),
+                duration_seconds: match entry.get("duration_seconds") {
+                    Some(Value::Int(seconds)) => Some(*seconds),
+                    _ => None,
+                },
+                recording_state: text(entry, "recording_state"),
+                status: optional_text(entry, "status"),
+            })
+            .unwrap_or_default(),
+            error: os("error"),
+            truncated: ob("truncated"),
+            stale: ob("stale"),
+        }),
+        "note_detail" => Frame::NoteDetail(NoteDetail {
+            client_id: s("client_id"),
+            note_id: s("note_id"),
+            summary: os("summary"),
+            has_markdown: ob("has_markdown"),
+            has_transcript: ob("has_transcript"),
+            error: os("error"),
+        }),
+        "note_text" => Frame::NoteText(NoteText {
+            client_id: s("client_id"),
+            note_id: s("note_id"),
+            format: s("format"),
+            part: int("part"),
+            parts: int("parts"),
+            sha256: os("sha256"),
+            data: os("data"),
+            error: os("error"),
+        }),
+        "note_deleted" => Frame::NoteDeleted(NoteDeleted {
+            client_id: s("client_id"),
+            note_id: s("note_id"),
+            deleted: b("deleted"),
+            error: os("error"),
+        }),
+        "note_answer" => Frame::NoteAnswer(NoteAnswer {
+            client_id: s("client_id"),
+            note_id: s("note_id"),
+            text: os("text"),
+            truncated: ob("truncated"),
+            error: os("error"),
+        }),
+        "recording_offer" => Frame::RecordingOffer(RecordingOffer {
+            recording_id: s("recording_id"),
+            byte_size: i("byte_size"),
+            sha256: s("sha256"),
+            started_at: s("started_at"),
+            duration_ms: i("duration_ms"),
+        }),
+        "recording_chunk" => Frame::RecordingChunk(RecordingChunk {
+            recording_id: s("recording_id"),
+            part: i("part"),
+            parts: i("parts"),
+            data: s("data"),
+        }),
+        "recording_status" => Frame::RecordingStatus(RecordingStatus {
+            recording_id: s("recording_id"),
+            state: s("state"),
+            next_part: int("next_part"),
+            note_id: os("note_id"),
+            error: os("error"),
+        }),
         _ => Frame::SessionState(SessionState {
             app_running: b("app_running"),
             session: s("session"),
@@ -1527,6 +2130,9 @@ fn build(type_name: &str, object: &Dict) -> Frame {
                 working_on: optional_text(entry, "working_on"),
                 work_style: optional_text(entry, "work_style"),
             }),
+            notes: ob("notes"),
+            recording: ob("recording"),
+            recordings: ob("recordings"),
         }),
     }
 }
@@ -1742,12 +2348,16 @@ mod tests {
                 | Frame::Utterance(_)
                 | Frame::Control(_)
                 | Frame::RemoteMode(_)
+                | Frame::RecordingState(_)
                 | Frame::SessionCommand(_)
                 | Frame::Ack(_)
                 | Frame::Ping { .. }
                 | Frame::WorkspaceCommand(_)
                 | Frame::SettingsCommand(_)
                 | Frame::MediaAck(_)
+                | Frame::NotesCommand(_)
+                | Frame::RecordingOffer(_)
+                | Frame::RecordingChunk(_)
         )
     }
 
@@ -2024,6 +2634,72 @@ mod tests {
             assert_eq!(decode(&expected).unwrap(), frame, "{name}");
         }
         let expected: HashSet<&str> = ["media", "media_chunk", "media_ack"].into_iter().collect();
+        assert_eq!(types, expected);
+    }
+
+    /// RR-669: the notes frames round-trip byte for byte, as the Swift twin
+    /// reads them, and take no replayable seq.
+    #[test]
+    fn notes_frame_vectors_round_trip_byte_for_byte() {
+        let mut types = HashSet::new();
+        for entry in list(&vectors("frames_notes")) {
+            let name = text(entry, "name");
+            let line = text(entry, "line").as_bytes().to_vec();
+            let frame = decode(&line).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            types.insert(frame.type_name());
+            assert_eq!(frame.seq(), None, "{name}");
+            assert_eq!(
+                phone_to_mac(&frame),
+                text(entry, "direction") == "phone_to_mac",
+                "{name}"
+            );
+            let mut expected = line.clone();
+            expected.push(b'\n');
+            assert_eq!(encode(&frame).unwrap(), expected, "{name}");
+            assert_eq!(decode(&expected).unwrap(), frame, "{name}");
+        }
+        for name in [
+            "session_state",
+            "notes_command",
+            "notes_state",
+            "note_detail",
+            "note_text",
+            "note_deleted",
+            "note_answer",
+        ] {
+            assert!(types.contains(name), "{name}");
+        }
+    }
+
+    /// RR-672: the recording frames round-trip byte for byte, as the Swift
+    /// twin reads them, and take no replayable seq.
+    #[test]
+    fn recording_frame_vectors_round_trip_byte_for_byte() {
+        let mut types = HashSet::new();
+        for entry in list(&vectors("frames_recordings")) {
+            let name = text(entry, "name");
+            let line = text(entry, "line").as_bytes().to_vec();
+            let frame = decode(&line).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            types.insert(frame.type_name());
+            assert_eq!(frame.seq(), None, "{name}");
+            assert_eq!(
+                phone_to_mac(&frame),
+                text(entry, "direction") == "phone_to_mac",
+                "{name}"
+            );
+            let mut expected = line.clone();
+            expected.push(b'\n');
+            assert_eq!(encode(&frame).unwrap(), expected, "{name}");
+            assert_eq!(decode(&expected).unwrap(), frame, "{name}");
+        }
+        let expected: HashSet<&str> = [
+            "session_state",
+            "recording_offer",
+            "recording_chunk",
+            "recording_status",
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(types, expected);
     }
 

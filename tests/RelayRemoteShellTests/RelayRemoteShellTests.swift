@@ -427,6 +427,54 @@ final class RelayRemoteShellTests: XCTestCase {
         XCTAssertEqual(waitExit(p), 0)
     }
 
+    /// RR-672: a recording from the phone goes to the app, never the bridge.
+    /// While its parts pour in as fast as the helper takes them, the bridge's
+    /// speech and the app's list still reach the phone, and an utterance sent
+    /// after a window of parts still reaches the bridge.
+    func testARecordingGoesToTheAppAndHoldsNothingUp() throws {
+        let bridge = try FakeServer(path: dir + "/d.sock")
+        let app = try FakeServer(path: dir + "/c.sock")
+        defer { bridge.shutdown(); app.shutdown() }
+        let (p, stdin, stdout) = try spawn(["--device", "dev-1"])
+        bridge.accept()
+        _ = bridge.readLine()
+        let offer = try vectorLine("recording_offer", file: "frames_recordings")
+        try stdin.write(contentsOf: Data((offer + "\n").utf8))
+        app.accept()
+        XCTAssertEqual(app.readLine(), #"{"device_id":"dev-1","type":"identify"}"#)
+        XCTAssertEqual(app.readLine(), offer)
+
+        let data = Data(repeating: 0x5A, count: 24 * 1024).base64EncodedString()
+        func chunk(_ part: Int) -> Data {
+            Data(#"{"data":"\#(data)","part":\#(part),"parts":400,"recording_id":"5d0c7a1e-93b4-4c2f-8e61-7a2b9c0d1e3f","type":"recording_chunk"}"#.utf8 + [0x0A])
+        }
+        let sent = expectation(description: "the phone sent everything")
+        let utterance = try vectorLine("utterance_agent", file: "frames_extended")
+        let parts = 200
+        Thread {
+            for part in 0..<parts { try? stdin.write(contentsOf: chunk(part)) }
+            try? stdin.write(contentsOf: Data((utterance + "\n").utf8))
+            sent.fulfill()
+        }.start()
+
+        // The app takes a few parts, then stops reading: the rest wait.
+        for _ in 0..<5 { XCTAssertTrue((app.readLine() ?? "").contains(#""type":"recording_chunk""#)) }
+        let audio = try vectorLine("speech_audio_first_part")
+        bridge.send(audio + "\n")
+        let list = try vectorLine("notes_state", file: "frames_notes")
+        app.send(list + "\n")
+        let drained = expectation(description: "the app read every part")
+        Thread {
+            for _ in 5..<parts { _ = app.readLine() }
+            drained.fulfill()
+        }.start()
+        XCTAssertEqual(Set([readLine(stdout), readLine(stdout)]), [audio, list])
+        XCTAssertEqual(bridge.readLine(), utterance, "and no part of the recording")
+        wait(for: [sent, drained], timeout: 20)
+        try stdin.close()
+        XCTAssertEqual(waitExit(p), 0)
+    }
+
     /// RR-532: Workspace and settings commands go to the app like session
     /// commands; an agent-tagged utterance still goes to the bridge.
     func testWorkspaceAndSettingsCommandsGoToTheAppWhileAttachedToTheBridge() throws {
@@ -453,6 +501,13 @@ final class RelayRemoteShellTests: XCTestCase {
         let ticket = try vectorLine("workspace_ticket", file: "frames_extended")
         app.send(ticket + "\n")
         XCTAssertEqual(readLine(stdout), ticket)
+        // RR-669: so does the notes library.
+        let ask = try vectorLine("notes_command_ask", file: "frames_notes")
+        try stdin.write(contentsOf: Data((ask + "\n").utf8))
+        XCTAssertEqual(app.readLine(), ask)
+        let answer = try vectorLine("note_answer", file: "frames_notes")
+        app.send(answer + "\n")
+        XCTAssertEqual(readLine(stdout), answer)
         let utterance = try vectorLine("utterance_agent", file: "frames_extended")
         try stdin.write(contentsOf: Data((utterance + "\n").utf8))
         XCTAssertEqual(bridge.readLine(), utterance)

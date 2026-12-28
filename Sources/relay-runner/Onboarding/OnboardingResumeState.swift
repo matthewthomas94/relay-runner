@@ -10,6 +10,11 @@ enum OnboardingStepID: String, CaseIterable {
     /// Legacy resume value from builds that showed one combined parent
     /// permission screen.
     case parentPermissions
+    /// RR-661: use TrueWhisper or not, then camera access whatever the answer.
+    case trueWhisper
+    case camera
+    /// RR-666: only after Use TrueWhisper with the camera allowed.
+    case lipCalibration
     /// Installs the speech model, skills and the orchestrator. Stored as
     /// `pythonSetup` by releases that also set up a Python environment.
     case voiceSetup
@@ -37,7 +42,7 @@ enum OnboardingStepID: String, CaseIterable {
         case .inputMonitoring: self = .inputMonitoring
         case .accessibility: self = .parentAccessibility
         case .screenRecording: self = .parentScreenRecording
-        case .camera: return nil
+        case .camera: self = .camera
         }
     }
 
@@ -47,6 +52,7 @@ enum OnboardingStepID: String, CaseIterable {
         case .inputMonitoring: return .inputMonitoring
         case .parentAccessibility: return .accessibility
         case .parentScreenRecording: return .screenRecording
+        case .camera: return .camera
         default: return nil
         }
     }
@@ -75,18 +81,32 @@ enum OnboardingResumeState {
         UserDefaults.standard.set(true, forKey: permissionsSkippedKey)
     }
 
-    private static let microphonePromptAfterRelaunchKey = "com.relayrunner.onboarding.resume.microphonePromptAfterRelaunch"
-
-    /// Relay Runner relaunched to ask for a denied mic again, so the
-    /// relaunched onboarding asks without another click.
-    static func markMicrophonePromptAfterRelaunch() {
-        UserDefaults.standard.set(true, forKey: microphonePromptAfterRelaunchKey)
+    /// RR-661: the answer to onboarding's TrueWhisper step.
+    enum TrueWhisperAnswer: String {
+        case use
+        case notNow
     }
 
-    static func consumeMicrophonePromptAfterRelaunch() -> Bool {
+    private static let trueWhisperAnswerKey = "com.relayrunner.onboarding.resume.trueWhisperAnswer"
+
+    /// Kept until onboarding finishes. Nil until the step is answered.
+    static var trueWhisperAnswer: TrueWhisperAnswer? {
+        get { UserDefaults.standard.string(forKey: trueWhisperAnswerKey).flatMap(TrueWhisperAnswer.init) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: trueWhisperAnswerKey) }
+    }
+
+    private static let promptAfterRelaunchKey = "com.relayrunner.onboarding.resume.promptAfterRelaunch"
+
+    /// Relay Runner relaunched to ask for a denied mic or camera again, so
+    /// the relaunched onboarding asks without another click.
+    static func markPromptAfterRelaunch(_ permission: PermissionKind) {
+        UserDefaults.standard.set(permission.rawValue, forKey: promptAfterRelaunchKey)
+    }
+
+    static func consumePromptAfterRelaunch(_ permission: PermissionKind) -> Bool {
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: microphonePromptAfterRelaunchKey) else { return false }
-        defaults.removeObject(forKey: microphonePromptAfterRelaunchKey)
+        guard defaults.string(forKey: promptAfterRelaunchKey) == permission.rawValue else { return false }
+        defaults.removeObject(forKey: promptAfterRelaunchKey)
         return true
     }
 
@@ -137,7 +157,8 @@ enum OnboardingResumeState {
         defaults.removeObject(forKey: providerKey)
         defaults.removeObject(forKey: parentReviewedKey)
         defaults.removeObject(forKey: permissionsSkippedKey)
-        defaults.removeObject(forKey: microphonePromptAfterRelaunchKey)
+        defaults.removeObject(forKey: trueWhisperAnswerKey)
+        defaults.removeObject(forKey: promptAfterRelaunchKey)
         defaults.removeObject(forKey: requestedPermissionKey)
     }
 }

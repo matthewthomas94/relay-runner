@@ -13,7 +13,8 @@ import RelayRemoteProtocol
 /// `--scripted-mac-drop=<s>` drops the connection after `s` seconds and then
 /// refuses every reconnect, as an unreachable Mac does. RR-568:
 /// `--scripted-mac-voiced` voices each reply on the phone with a short tone
-/// instead, for checking Background playback.
+/// instead, for checking Background playback. RR-671: it lists notes and takes
+/// recordings from the phone, slowly enough to watch, and makes a note of each.
 final class ScriptedMac: RemoteTransport, @unchecked Sendable {
     static let mac = PairedMac(deviceID: "scripted-mac", deviceName: "Simulator", user: "me", hosts: ["Mac.local"],
                                port: 22, hostKeyFingerprints: ["SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"])
@@ -26,6 +27,10 @@ final class ScriptedMac: RemoteTransport, @unchecked Sendable {
     private var seq = 0
     private var command = 0
     private var dropped = false
+    private var recordings: [String: (offer: RecordingOffer, parts: Int)] = [:]
+    private var notes = [NoteEntry(id: "scripted-1", code: "N1", title: "A note already on the Mac",
+                                   startedAt: Date().addingTimeInterval(-3_600).ISO8601Format(), durationSeconds: 840,
+                                   recordingState: .completed)]
 
     init(replyEvery: Double, dropAfter: Double?, voiced: Bool = false) {
         self.replyEvery = replyEvery
@@ -56,6 +61,35 @@ final class ScriptedMac: RemoteTransport, @unchecked Sendable {
                 frames.append(Self.voice(seq, tone))
             }
             return frames
+        }
+    }
+
+    fileprivate var notesState: NotesState { lock.withLock { NotesState(notes: notes) } }
+
+    /// Takes a recording's next part (or none, for an offer); says which is wanted then.
+    fileprivate func take(_ id: String, offer: RecordingOffer? = nil, part: Int? = nil) -> RecordingStatus? {
+        lock.withLock {
+            if let offer, recordings[id] == nil { recordings[id] = (offer, 0) }
+            guard let held = recordings[id] else { return nil }
+            if let part {
+                guard part == held.parts else { return nil }
+                recordings[id]?.parts += 1
+            }
+            let next = recordings[id]?.parts ?? 0
+            return RecordingStatus(recordingId: id, state: next < held.offer.parts ? .receiving : .received, nextPart: next)
+        }
+    }
+
+    /// The note of a whole recording, made once.
+    fileprivate func makeNote(_ id: String) -> String {
+        lock.withLock {
+            let noteID = "note-\(id)"
+            if let offer = recordings[id]?.offer, !notes.contains(where: { $0.id == noteID }) {
+                notes.insert(NoteEntry(id: noteID, code: "N\(notes.count + 1)", title: "The note of your recording",
+                                       startedAt: offer.startedAt, durationSeconds: offer.durationMs / 1_000,
+                                       recordingState: .completed), at: 0)
+            }
+            return noteID
         }
     }
 
@@ -113,10 +147,16 @@ final class ScriptedMac: RemoteTransport, @unchecked Sendable {
             case .hello:
                 deliver(.welcome(Welcome(sessionState: "running", serverSeq: mac.serverSeq, dropped: false)))
                 deliver(.sessionState(SessionState(appRunning: true, session: .ready, projectName: "relay-runner",
-                                                   activeAgent: "george", runningAgents: ["george"])))
+                                                   activeAgent: "george", runningAgents: ["george"], notes: true, recordings: true)))
                 start()
             case .ping(let ping):
                 deliver(.pong(Pong(t: ping.t)))
+            case .notesCommand(let command) where command.action == .list:
+                deliver(.notesState(mac.notesState))
+            case .recordingOffer(let offer):
+                answer(mac.take(offer.recordingId, offer: offer))
+            case .recordingChunk(let chunk):
+                answer(mac.take(chunk.recordingId, part: chunk.part))
             default:
                 break
             }
@@ -146,6 +186,24 @@ final class ScriptedMac: RemoteTransport, @unchecked Sendable {
                 })
             }
             lock.withLock { tasks += started }
+        }
+
+        private func answer(_ status: RecordingStatus?) {
+            guard let status else { return }
+            let task = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.deliver(.recordingStatus(status))
+                guard status.state == .received else { return }
+                try? await Task.sleep(for: .seconds(2))
+                self?.deliver(.recordingStatus(RecordingStatus(recordingId: status.recordingId, state: .transcribing)))
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled else { return }
+                let noteID = mac.makeNote(status.recordingId)
+                // The list first, as the Mac's can come first too.
+                deliver(.notesState(mac.notesState))
+                deliver(.recordingStatus(RecordingStatus(recordingId: status.recordingId, state: .saved, noteId: noteID)))
+            }
+            lock.withLock { tasks.append(task) }
         }
 
         private func deliver(_ frame: Frame) {

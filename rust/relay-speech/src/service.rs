@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::coordinator::{AudioPart, CallFailed, Options, RemoteDevice, SpeechCoordinator, Worker};
+use crate::coordinator::{
+    AudioPart, CallFailed, Options, Recording, RemoteDevice, SpeechCoordinator, Worker,
+};
 use crate::intent::{
     self, Malformed, SpeechIntent, py_float, py_int, py_str, py_str_or_empty, truthy,
 };
@@ -483,6 +485,7 @@ impl SpeechService {
         });
         let (current_path, preserved_path) = (settings.state_path.clone(), settings.state_path);
         let (playback, finished) = (shared.clone(), shared.clone());
+        let dropped = shared.clone();
         let coordinator = SpeechCoordinator::new(
             worker,
             Options {
@@ -504,6 +507,11 @@ impl SpeechService {
                 })),
                 on_playback: Some(Box::new(move |state, intent, stop_reason, requeued_as| {
                     playback.on_playback(state, intent, stop_reason, requeued_as);
+                })),
+                on_recordings_dropped: Some(Box::new(move |sources, reason| {
+                    dropped.emit(
+                        json!({"event": "recordings_dropped", "sources": sources, "reason": reason}),
+                    );
                 })),
             },
         );
@@ -556,6 +564,12 @@ impl SpeechService {
                 let intent = Arc::new(intent::build(spec));
                 if request.get("text_only").and_then(Value::as_bool) == Some(true) {
                     let accepted = coordinator.show_text(intent.clone());
+                    return result(
+                        json!({"accepted": accepted, "utterance_id": intent.utterance_id}),
+                    );
+                }
+                if request.get("wait_for_play").and_then(Value::as_bool) == Some(true) {
+                    let accepted = coordinator.submit_held(intent.clone());
                     return result(
                         json!({"accepted": accepted, "utterance_id": intent.utterance_id}),
                     );
@@ -682,6 +696,21 @@ impl SpeechService {
                 return result(json!({"recorded": recorded}));
             }
             "reload_config" => coordinator.reload_config(),
+            "recording" => {
+                let state = match py_str_or_empty(request.get("state")).as_str() {
+                    "recording" => Recording::On,
+                    "away" => Recording::Away,
+                    "finished" => Recording::Finished,
+                    _ => {
+                        return Err(invalid("state must be recording, away or finished"));
+                    }
+                };
+                let started_at =
+                    optional_float(request, "started_at")?.unwrap_or_else(crate::support::now);
+                let quiet =
+                    coordinator.set_recording(&str_field(request, "source")?, state, started_at);
+                return result(json!({"quiet": quiet}));
+            }
             "remote_attach" => {
                 let device = Arc::new(ClientDevice {
                     shared: self.shared.clone(),
@@ -828,6 +857,7 @@ impl SpeechService {
         while !self.shared.done.is_set() {
             std::thread::sleep(STATE_POLL);
             if self.shared.greeted.load(Ordering::SeqCst) && !self.shared.done.is_set() {
+                self.coordinator.expire_recordings(crate::support::now());
                 self.shared.emit_state();
             }
         }

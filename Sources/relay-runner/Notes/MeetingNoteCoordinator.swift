@@ -22,6 +22,19 @@ enum MeetingNoteCoordinatorPhase: String, Codable, Equatable, Sendable {
             return false
         }
     }
+
+    /// RR-673: a note is being recorded, a pause included, so Relay speaks
+    /// nothing. Saving and transcribing afterwards are not recording.
+    var isRecordingNote: Bool { self == .recording || self == .paused }
+
+    /// RR-672: capture or transcription is under way, so a recording from the
+    /// phone waits. A failed or interrupted note waits for the user instead.
+    var isMakingANote: Bool {
+        switch self {
+        case .preparing, .recording, .paused, .transcribing, .stopping, .cancelling: return true
+        case .idle, .saved, .interrupted, .error: return false
+        }
+    }
 }
 
 struct MeetingNoteProjectBinding: Codable, Equatable, Sendable {
@@ -72,6 +85,18 @@ struct MeetingNoteCoordinatorSnapshot: Equatable, Sendable {
     var unhealthySourceIDs: Set<MeetingAudioSourceID> = []
     /// Capture ended on its own while recording or paused, not through Stop.
     var captureInterrupted = false
+
+    /// RR-674: whether the note has the Mac's microphone. Nil while a capture
+    /// may still be closing, and while a note is saved after it closed: the
+    /// answer is then what it was.
+    var ownsMicrophone: Bool? {
+        switch phase {
+        case .preparing, .recording, .paused: return true
+        case .stopping: return nil
+        case .cancelling: return errorMessage == nil ? nil : false
+        case .idle, .transcribing, .saved, .interrupted, .error: return false
+        }
+    }
 
     var captureStatusMessage: String? {
         guard phase == .recording else { return nil }
@@ -1409,7 +1434,7 @@ actor MeetingNoteCoordinator {
             .map { $0.projectNoteSegment(capturedAt: capturedAt) }
     }
 
-    private static func revisionOrder(
+    static func revisionOrder(
         _ left: MeetingTranscriptSegmentRevision,
         _ right: MeetingTranscriptSegmentRevision
     ) -> Bool {
@@ -1832,7 +1857,7 @@ private struct MeetingNoteRecordingReader: MeetingRecordedAudioReading {
 }
 
 /// Only the unfolding stream calls `next`, one call at a time.
-private final class MeetingNoteRecordingCursor: @unchecked Sendable {
+final class MeetingNoteRecordingCursor: @unchecked Sendable {
     private var legacy: IndexingIterator<[MeetingAcceptedAudio]>
     private var recorded: MeetingCompressedAudioRecording.Chunks.Iterator
 
@@ -1851,7 +1876,7 @@ private final class MeetingNoteRecordingCursor: @unchecked Sendable {
 }
 
 /// Lock-backed because the batch transcriber delivers events synchronously.
-private final class MeetingNoteRevisionCollector: @unchecked Sendable {
+final class MeetingNoteRevisionCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var revisions: [MeetingTranscriptSegmentRevision] = []
 

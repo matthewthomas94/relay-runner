@@ -4,7 +4,7 @@
 
 Proposed direction, 22 October 2026. Source inspected at Relay commit `7341421d7d63eb2e1fd6baab2e28e7a9427ba02b`.
 
-Relay Remote is the proposed path for a native iOS app to drive a Relay Runner voice session on the user's own Mac. Speech-to-text stays on the phone and only text travels from the phone to the Mac. Replies travel back as text and, in Remote mode, as audio in the Mac's own configured voice, synthesised on the Mac and streamed sentence by sentence (RR-457). Both directions run inside an SSH connection to the Mac's built-in OpenSSH server. It sits beside [Relay Actions](relay-actions.md) and [Relay Vision](relay-vision.md), which keep owning screen manipulation and observation on the Mac. Relay Remote owns nothing on screen: it adds a second voice input and output device to the existing voice contract and routes replies back to whichever device asked.
+Relay Remote is the proposed path for a native iOS app to drive a Relay Runner voice session on the user's own Mac. Speech-to-text stays on the phone and spoken requests travel to the Mac as text. The one audio that goes that way is a recording the user made with the phone's Notetaker and saved ([Recordings from the phone](#recordings-from-the-phone), RR-672). Replies travel back as text and, in Remote mode, as audio in the Mac's own configured voice, synthesised on the Mac and streamed sentence by sentence (RR-457). Both directions run inside an SSH connection to the Mac's built-in OpenSSH server. It sits beside [Relay Actions](relay-actions.md) and [Relay Vision](relay-vision.md), which keep owning screen manipulation and observation on the Mac. Relay Remote owns nothing on screen: it adds a second voice input and output device to the existing voice contract and routes replies back to whichever device asked.
 
 ## Validation of the SSH and TCP proposal
 
@@ -27,7 +27,7 @@ Relay Remote is the proposed path for a native iOS app to drive a Relay Runner v
 ## Non-goals
 
 - No hosted relay, account, push notification service or Relay-operated server. Push notifications would require a server and are out of scope; instead the phone posts local notifications for replies while it is alive in the background with its audio session active (RR-532, design `docs/design/relay-remote-ios/README.md`).
-- No audio from the phone to the Mac: the phone sends text only. From the Mac to the phone, audio is limited to synthesised reply speech (RR-457 retired the earlier text-only rule for that direction). The Mac's microphone and speaker output are never streamed.
+- No audio from the phone to the Mac, with one exception (RR-672): a recording the user started with Start Notetaker on the phone and saved. It goes only over the paired SSH connection, is transcribed on the Mac, and is deleted once its note is saved ([Recordings from the phone](#recordings-from-the-phone)). Nothing is sent while it records, and a cancelled recording is never sent. Spoken requests to agents still leave the phone as text. From the Mac to the phone, audio is limited to synthesised reply speech (RR-457 retired the earlier text-only rule for that direction). The Mac's microphone and speaker output are never streamed.
 - No remote screen viewing or screen control from the phone. Relay Actions and Relay Vision remain Mac-local.
 - No choice of provider from the phone, and no switching projects while a session runs. The phone attaches to a running session, or starts one for a registered project, or for the built-in general-tasks project when it names none, when none is running (RR-456, RR-532, [Session control](#session-control)); that session uses the Mac's current defaults, and starting a different project is refused until the running one is stopped. Since RR-532 the phone can read the provider and change the orchestrator model, effort, sub-agent sizing and speech speed ([Settings](#settings)).
 - No multi-user access. One Mac login user, that user's keys, that user's session.
@@ -51,6 +51,8 @@ Mac                                         v
           <-> /tmp/relay_session_control-<uid>.sock              (Unix stream socket, app-owned, RR-456)
                  - session_command -> list projects, start, stop, state
                  - workspace_command, settings_command (RR-532) -> Workspace feed, settings
+                 - notes_command (RR-669) -> the notes library
+                 - recording_offer, recording_chunk (RR-672) -> a note
   Relay Runner.app
      - pairing UI, authorized_keys writer, /tmp/relay_remote_pair-<uid>.sock
      - microphone and speaker gate while a remote device is active, status, keep-awake
@@ -90,9 +92,16 @@ phone -> Mac
 {"type":"utterance","client_id":"...","text":"move RR-120 to ready","captured_at":"2026-10-22T09:14:03Z","agent":"george"}
 {"type":"control","client_id":"...","action":"stop","agent":"george"}           stop | interrupt | cancel | play | replay
 {"type":"remote_mode","client_id":"...","enabled":false}
+{"type":"recording_state","client_id":"...","recording":true,"recording_seconds":0}
 {"type":"session_command","client_id":"...","action":"start","project_id":"...","agent":"george"}   list_projects | start | stop | state
 {"type":"workspace_command","client_id":"...","action":"list"}
 {"type":"workspace_command","client_id":"...","action":"get","project_id":"...","ticket_id":"RR-120"}
+{"type":"notes_command","client_id":"...","action":"list"}
+{"type":"notes_command","client_id":"...","action":"get","note_id":"note-..."}                                      get | delete
+{"type":"notes_command","client_id":"...","action":"text","note_id":"note-...","format":"transcript"}               markdown | transcript
+{"type":"notes_command","client_id":"...","action":"ask","note_id":"note-...","messages":[{"role":"user","text":"Who owns it?"}]}
+{"type":"recording_offer","recording_id":"...","byte_size":14400000,"sha256":"3a6e...c8b7","started_at":"2026-12-27T09:00:00Z","duration_ms":3600250}
+{"type":"recording_chunk","recording_id":"...","part":0,"parts":586,"data":"AAAAHGZ0eXBNNEEg..."}
 {"type":"settings_command","client_id":"...","action":"get"}
 {"type":"settings_command","client_id":"...","action":"set","model":"sonnet","speech_speed_percent":150}
 {"type":"ack","seq":44,"played":true}
@@ -118,13 +127,21 @@ Mac -> phone
 {"type":"workspace_state","projects":[{"id":"...","name":"relay-runner"}],"tickets":[{"id":"RR-120","title":"...","status":"in_progress","project_id":"...","agent":"puck"},{"id":"RR-121","title":"...","status":"queued","project_id":"..."}],"truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-120","title":"...","status":"in_progress","agent":"puck","markdown":"## Description\n\n...","truncated":true}
 {"type":"workspace_ticket","project_id":"...","ticket_id":"RR-999","error":"That ticket no longer exists."}
+{"type":"notes_state","notes":[{"id":"note-...","code":"N19","title":"...","started_at":"2026-12-25T09:00:00Z","duration_seconds":1920,"recording_state":"completed"}]}
+{"type":"note_detail","client_id":"...","note_id":"note-...","summary":"...","has_markdown":true,"has_transcript":true}
+{"type":"note_text","client_id":"...","note_id":"note-...","format":"transcript","part":0,"parts":9,"sha256":"9f2c...","data":"V2UgYWdy..."}
+{"type":"note_deleted","client_id":"...","note_id":"note-...","deleted":true}
+{"type":"note_answer","client_id":"...","note_id":"note-...","text":"Alice owns it."}
+{"type":"recording_status","recording_id":"...","state":"receiving","next_part":17}
+{"type":"recording_status","recording_id":"...","state":"saved","note_id":"note-..."}
+{"type":"recording_status","recording_id":"...","state":"failed","error":"The recording could not be read on your Mac."}
 {"type":"media","seq":3,"media_id":"...","agent":"puck","kind":"video","mime":"video/mp4","filename":"notch-animation.mp4","byte_size":1843311,"sha256":"3a6e...c8b7","caption":"The new notch animation.","width":1920,"height":1080,"duration_ms":4033}
 {"type":"media_chunk","media_id":"...","part":0,"parts":76,"data":"AAAAIGZ0eXBpc29t..."}
 {"type":"media_chunk","media_id":"...","part":75,"parts":76,"data":"...","last":true}
 {"type":"settings_state","speech_speed_percent":130,"provider":"claude","model":"opus","effort":"medium","sizing":"orchestrator_decides","model_options":[{"value":"opus","label":"Opus"}],"effort_options":[{"value":"medium","label":"Medium"}],"sizing_options":[{"value":"orchestrator_decides","label":"Orchestrator decides"}]}
 ```
 
-Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields, `frames_media.json` RR-588's media frames; `invalid.json` holds the refusals of all three. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
+Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`: `frames.json` holds the frames before RR-532, which carry none of its fields, and `frames_extended.json` the RR-532 frames and fields, `frames_media.json` RR-588's media frames, `frames_notes.json` RR-669's notes frames, `frames_recordings.json` RR-672's recording frames; `invalid.json` holds the refusals of all five. The Swift codec (`Sources/RelayRemoteProtocol`) and its Rust twin (`rust/relay-rs/src/remote/protocol.rs`) must encode and decode all of them byte for byte.
 
 - `accepted` is the phone's receipt that an utterance entered the intent inbox, the remote equivalent of the notch's visual receipt. The phone shows it; it does not speak it.
 - `speech` mirrors `SpeechIntent` from `services/speech_coordinator.py`: the same `kind` values (`handoff`, `progress`, `clarification`, `final`, `fallback`, `control`) and `source` values (`messenger`, `orchestrator`, `lifecycle`, `completion`, `fallback`). With `audio: true` the Mac's voice for that text follows in `speech_audio` frames and the phone plays it; with `audio: false`, or no `audio` key, the phone speaks the text with its own synthesizer. Either way the phone answers `ack` with `played` once the frame has played, so the coordinator's realization record and played coverage stay truthful.
@@ -147,16 +164,23 @@ Every frame above has golden vectors in `tests/RelayRemoteProtocolTests/Vectors`
 - The command menu (2026-12-16) adds the `command_list_request` and `command_list` frame types, so protocol version 1 is unchanged. The phone sends `command_list_request` (`agent`, a slug) when the user starts typing `/` at the start of a message or a `$` word, at most every 30 seconds per agent, and the Mac answers `command_list`: `agent` and `commands`, each `trigger` (`/` or `$`), `name` and `detail` (at most 120 characters), from the same catalog its own chat lists (`AgentChatCommandCatalog`), cut from the end to fit one line. Neither carries a `seq` or is replayed, and neither reaches the voice bridge, so the Rust twin has no copy of them. A Mac built before it answers `unknown_type` from an attached bridge, or not at all, and the phone shows no menu.
 - RR-645 adds the `remote_mode_request` frame type, Mac to phone, so protocol version 1 is unchanged. The session wheel's Remote mode tile (Settings submenu, beside Keep Awake) sends it with `enabled` to one phone: the active device (`RelayRemoteDeviceSession.activeDeviceID`) when it is connected, else the phone that connected last. The app writes it on that phone's session-control connection, which every phone has (see [Media from agents](#media-from-agents)), and the helper copies it to the phone beside the bridge's frames. The phone sets its Remote mode switch as if the user had, keeps it (`RemoteModePreference`), and answers with its normal `remote_mode` frame on the same channel, also when the switch was already so; beside a bridge that answer reaches the bridge, which posts `remote_device` `active` or `inactive`, and with no session it reaches the app directly. The tile changes only on that answer, and is disabled with "No phone connected" while no phone is. It carries no `seq` and never reaches the voice bridge, so the Rust twin has no copy of it. A phone built before it logs the unknown type and changes nothing, so the tile stays as it was.
 - RR-644 adds the Agents chat's cards on the phone: the `prompt_card`, `prompt_card_clear` and `prompt_answer_result` frame types, Mac to phone, and `prompt_answer`, phone to Mac, so protocol version 1 is unchanged. Whenever the Mac's chat shows or changes the card for an agent's AskUserQuestion question, approval, picker or live panel (`AgentChatModel.promptCards`), the app sends `prompt_card` to every phone on its session-control connection, and offers the cards still showing when a phone identifies; when the card goes (answered on either device, or the provider moved on) it sends `prompt_card_clear` with the same `agent` and `card_id`. A card carries `agent`, `card_id`, `card_version` (1; a phone ignores a higher one), `kind` (`permission`, `question`, `picker` or `panel`), `title`, and as the kind needs: `subtitle`, a permission's `subject` and `permission` kind, a question's `message`, `tabs` with `active_tab` (`tabs_selectable` for a panel's), `rows` (`label`, `detail`, `note`, `mark`, `checked`, `current`, `disabled`) with `highlighted` and `multi_select`, a `field` (`label`, `text`, `placeholder` and the `action` its text answers: `instead`, `other`, `search` or `type`), a `chooser`, a panel's `blocks` in screen order (`text`, `heading`, `row`, `field`, `chooser`, `control`, `more`, `rule`; a phone skips a type it does not know), a submit step's `summary`, `actions` (`id`, `title`, `primary`), `sending` and `notice`. Long text is cut and rows are dropped from the end so a card fits one line. `card_id` changes whenever what the card offers changes (its rows, buttons, tabs or kind), but not when only the highlight, ticks, typed text, slider position or sending state move. The phone answers with `prompt_answer`: `agent`, `card_id` and exactly one of `action` (a button's id, or the field's action with `text`), `row`, `tab` or `option`. The app applies it on the main thread through the handler the Mac card's own click or text box uses (`AgentChatModel.answerFromPhone`: `answerPrompt`, `actOnPanel`, or the text box typing into a panel's field then Return), so both devices send the terminal the same keys; it refuses an answer whose `card_id` is no longer showing, one sent while the last answer is still on its way, or one the card does not offer, sending nothing to the terminal, and answers every `prompt_answer` with `prompt_answer_result` (`accepted`, and a `reason` when refused, which the phone shows on the card). None of the four carries a `seq` or is replayed; the phone drops its cards when the channel ends and is offered the current ones when it is next established. They never reach the voice bridge (the helper routes `prompt_answer` to the app), so the Rust twin has no copy of them. A phone built before it logs the unknown types and shows no cards; a Mac built before it never sends one.
+- RR-668 adds the `chat_row` frame type, Mac to phone, so protocol version 1 is unchanged: each row of the Mac's Agents chat, so the phone's chat is a copy of it. See [The agents' chats](#the-agents-chats).
+- RR-669 adds `notes_command`, phone to Mac, its answers `notes_state`, `note_detail`, `note_text`, `note_deleted` and `note_answer`, and an optional `notes` in `session_state`, so protocol version 1 is unchanged. See [Notes](#notes).
+- RR-672 adds `recording_offer` and `recording_chunk`, phone to Mac, their answer `recording_status`, and an optional `recordings` in `session_state`, so protocol version 1 is unchanged. See [Recordings from the phone](#recordings-from-the-phone).
+
+- RR-673 adds the `recording_state` frame type, phone to Mac, an optional `recording_seconds` in `hello` and an optional `recording` in `session_state`, so protocol version 1 is unchanged. See [Recordings](#recordings).
 
 ### Which side serves each command
 
 | Phone frame | Served by | Answer |
 | --- | --- | --- |
-| `hello`, `utterance`, `control`, `remote_mode`, `ack`, `ping` | Voice bridge (`rust/relay-rs/src/remote/server.rs`) | `welcome`, `accepted`, `speech`, `speech_audio`, `speech_control`, `status`, `pong` |
+| `hello`, `utterance`, `control`, `remote_mode`, `recording_state` (RR-673), `ack`, `ping` | Voice bridge (`rust/relay-rs/src/remote/server.rs`) | `welcome`, `accepted`, `speech`, `speech_audio`, `speech_control`, `status`, `pong` |
 | `session_command` | App, `/tmp/relay_session_control-<uid>.sock` (`RelaySessionControl.swift`) | `session_state` |
 | `workspace_command` (RR-532) | App, `RelayRemoteWorkspaceFeed.swift` | `workspace_state`; RR-551: `get` is answered with `workspace_ticket` |
 | `settings_command` (RR-532) | App, `RelayRemoteSettings.swift` | `settings_state` |
-| `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked |
+| `notes_command` (RR-669) | App, `RelayRemoteNotesFeed.swift` | `notes_state`, `note_detail`, `note_text`, `note_deleted` or `note_answer`, by action |
+| `recording_offer`, `recording_chunk` (RR-672) | App, `RelaySessionControl.swift` with `RelayRemoteRecordings.swift` | `recording_status` |
+| `media_ack` (RR-588) | App, `RelaySessionControl.swift` with `RelayRemoteMedia.swift` | `media_chunk`; the app also sends `media` unasked. RR-668: for a long chat row (`AgentChatRemote.swift`), its `chat_row` parts. RR-669: for a note's text, its `note_text` parts |
 | `link_preview_request` (RR-617) | App, `RelaySessionControl.swift` with `RelayLinkPreview.swift` | `link_preview` |
 | `command_list_request` | App, `RelaySessionControl.swift` with `AgentChatCommands.swift` | `command_list` |
 | `prompt_answer` (RR-644) | App, `RelaySessionControl.swift` with `AgentPromptRemote.swift` | `prompt_answer_result`; the app also sends `prompt_card` and `prompt_card_clear` unasked |
@@ -218,6 +242,82 @@ Both lists are always present, even when empty. The feed is read-only: the phone
 
 **Privacy boundary (replaces RR-535's "no ticket bodies leave the Mac").** A body is sent only for the one ticket the phone asks for, and only for a ticket in a registered project that the list would also expose, or one that has since become Done. It is never in `workspace_state`, in the list or in a push. The frontmatter is not sent, and the Mac adds no filesystem or repository path. Text the ticket's author wrote in the body is sent as written, including any path they typed there. The daemon's own error text is still never passed on.
 
+### Notes
+
+RR-669: `notes_command` gives the phone the Mac's global notes library, the one the Mac's Notetaker tab shows. Every action but `list` names a note by its `id` from the list, and its answer repeats the command's `client_id` and `note_id`, so several requests can wait at once. The app answers each in a task of its own: a question that takes two minutes holds up no other frame.
+
+| `action` | Also carries | Answer |
+| --- | --- | --- |
+| `list` | | `notes_state`, and a fresh one whenever the library changes |
+| `get` | | `note_detail` |
+| `text` | `format`: `markdown` or `transcript` | `note_text`, in parts |
+| `delete` | | `note_deleted` |
+| `ask` | `messages`: the conversation so far as `{role, text}`, `role` being `user` or `assistant`, oldest first, ending with the user's question | `note_answer` |
+
+Both codecs refuse a command without the fields its action needs as `invalid_field`.
+
+**The list.** `notes_state.notes` is in the Notetaker tab's order, newest first. Each note has:
+
+- `id`, stable for the note's life; `code`, as the Mac shows it (`N19`); `title`, "Meeting transcript" until there is one, cut to 120 characters; and `started_at`, ISO 8601.
+- `duration_seconds`: from the start of the recording to its end, pauses included. It is absent while the note records and when the Mac does not know it. The daemon's list route works it out from the note's document, once for each version, and keeps it. It never downloads a document for this, so a note whose local copy was already reclaimed by personal storage has no duration until something opens it.
+- `recording_state`: `recording`, `paused` or `completed`.
+- `status`: the line the Mac shows while the title and summary are being prepared or could not be; absent otherwise.
+
+`error`, `truncated` and `stale` mean what they do in `workspace_state`: an `error` with no notes only until there has been one good list, then that list again with `stale: true`. The frame is kept under 60 KB, a few hundred notes, by leaving out the oldest and setting `truncated`. The Mac reads the library at most every 5 seconds while a phone is subscribed, and once more right after the phone deletes a note, and sends a list only when it differs from the last one that phone got.
+
+**One note.** `note_detail` has the `summary`, when there is one, and `has_markdown` and `has_transcript`, whether there is anything to copy. It does not subscribe the phone.
+
+**Copying.** `note_text` is exactly what the Mac's Copy note (`markdown`) or Copy transcript (`transcript`) puts on the clipboard, always whole. It comes in parts of at most 24 KB of UTF-8, base64 in `data`, each with `part`, `parts` and the `sha256` of the whole text. The Mac sends the first 4 parts (`mediaWindow`) unasked; the phone acknowledges each part with `media_ack`, whose `media_id` is the command's `client_id` and `next_part` the part it wants next, and the Mac sends on within the same window media keeps to, so speech never waits behind a long transcript. The phone ends with `received: true`, or with a `reason` when the checksum does not match. Only the connection that asked can pull a text; one cut off by a lost connection is asked for again.
+
+**Deleting.** `note_deleted` has `deleted: true` once the note is gone, by the same daemon call as the Mac's Delete. A note that no longer exists counts as deleted, so a retry after a lost answer succeeds. A note that is recording or paused is refused.
+
+**Asking.** `ask` goes to the daemon's `POST /v1/artifacts/notes/chat` with that note as its scope, answered by whichever provider the Mac's notes use, Claude or Codex. The daemon uses the 10 newest turns before the question and allows the provider 120 seconds. The question is at most 8,000 characters. The conversation lives on the phone; the Mac keeps none of it. An answer too long for one frame is cut and has `truncated: true`. Asking about the whole library is not offered.
+
+**Failures.** Every command is answered. A `note_detail`, `note_text`, `note_deleted` or `note_answer` that could not be served carries an `error` to show in place of its content: the note no longer exists, the notes service is not running or did not answer in time (8 seconds for reads, 30 for a delete), the note is still recording, there is nothing to copy, or why a question got no answer (time ran out, Claude is not signed in with a subscription, no CLI, too long). The sentences are the app's own; the daemon's error text, which can name a path, is never passed on.
+
+**Privacy boundary.** A list carries titles, never a summary, transcript or path. A summary, text or answer goes only to the connection that asked, for the note it named, and is never pushed. The Markdown of a note is sent as the Mac copies it, front matter included.
+
+**Older peers.** A Mac that answers `notes_command` says `notes: true` in every `session_state`, which a phone gets on either kind of channel as soon as it is established. A `session_state` with `app_running: true` and no `notes` is a Mac built before RR-669: the phone says at once that notes are not available there and never sends it the command. Should one be sent anyway, an attached bridge answers `unknown_type`. A phone built before RR-669 never sends the command and is sent none of the answers; it ignores `notes`.
+
+### Recordings from the phone
+
+RR-672: a meeting recorded with the phone's Notetaker is sent to the Mac as audio, and the Mac makes the note (user, 2026-12-27). The phone transcribes nothing. The transfer is [media](#media-from-agents) the other way round, with the same 24 KiB parts and window of 4.
+
+**The file.** One MPEG-4 audio file (`.m4a`) of AAC at 16 kHz mono, the format the Mac's own recorder keeps, at most 192 MiB (`RelayRemoteProtocol.maxRecordingBytes`, that recorder's budget), about 13 hours.
+
+**Frames.**
+
+- `recording_offer`, phone to Mac: `recording_id` (a UUID that names the recording for good), `byte_size`, `sha256` of the whole file, `started_at` (ISO 8601) and `duration_ms`, from start to Save with pauses included, which is what a note's duration means. It offers the recording, asks where it is, and retries it: the Mac's answer is always its present state.
+- `recording_chunk`, phone to Mac: `recording_id`, `part` (from 0), `parts` (`byte_size` divided by 24 KiB, rounded up) and `data`, base64 of exactly 24 KiB, or of what is left in the last part.
+- `recording_status`, Mac to phone, by `state`:
+
+| `state` | Meaning | Also carries |
+| --- | --- | --- |
+| `receiving` | The Mac holds every part before `next_part` and wants the rest. Sent for the offer and for each part taken | `next_part` |
+| `received` | The whole file is on the Mac's disk and its checksum matches; it waits its turn. The phone may delete its copy | |
+| `transcribing` | The Mac is making the note | |
+| `saved` | The note exists and the Mac has deleted the audio | `note_id`, its `id` in `notes_state` |
+| `refused` | The Mac does not have the file: it is over the limit, arrived damaged, has no readable start time, or could not be stored. The phone keeps its copy | `error`, a sentence to show |
+| `failed` | The Mac has the file but could not make the note: no speech model, unreadable audio, or the notes service failed | `error` |
+
+A status goes to the connections that offered that recording, and only to them.
+
+**Sending.** The phone sends no part until it is told which one is wanted, and keeps at most 4 ahead of the last `next_part`, one recording at a time, so an utterance or control waits behind at most 128 KiB. On the Mac the parts are written on a queue of their own, and the helper keeps taking the bridge's lines first, so `speech` and every other answer go out while a recording arrives.
+
+**On the phone (RR-671).** The phone records with its own microphone in closed 30-second segments of one AAC stream, in Application Support and out of backups, so a crash loses at most the open segment. Save joins them without encoding again. The file's length is what was heard; `duration_ms` also counts the pauses. The phone deletes its copy at `received` and keeps the offer until the note is in its list. It shows the recording as a card in the note's place, and leaves the card out as soon as `notes_state` has a note with that start time, because the list can arrive before `saved`.
+
+**Resuming.** The partial file is all the state there is. After a lost connection, or a restart of either side, the phone offers the recording again and the answer names the first part the Mac lacks. The Mac ignores a part it did not ask for. Beside a bridge the phone is not told that Relay Runner restarted, so when it hears nothing about its recordings for 30 seconds it offers them again. A file whose checksum is wrong is deleted, and a retry starts from the first part.
+
+**One note.** The id makes a repeat harmless. While the Mac works on a recording a second offer reports its state, and once the note is saved it answers `saved` with the same `note_id`, also after a restart, and also when the user has since deleted the note. The Mac writes down its request to the notes library before sending it and sends the very same one after a failure or a restart, which the library answers with the note it already made. An id the Mac has a stored recording or a note for is refused with any other checksum.
+
+**The note.** The Mac transcribes the file with the pass its own Notetaker uses after Stop (`MeetingRecordingTranscriber`, with the speech model in Settings) and creates one completed note in the global library, dated from `started_at` and ending `duration_ms` later. The daemon writes the title and summary as for any note. A recording with no speech is an empty note, as on the Mac. The Mac does not download a missing speech model for this; the recording fails with a reason instead.
+
+**Beside everything else.** This never goes through the Mac's Start Notetaker, which takes the Mac's microphone and silences speech: agents, the microphone and speech carry on. One recording is processed at a time, and none while the Mac's Notetaker is recording, paused, transcribing or saving; until then its state is `received`.
+
+**On disk.** Each recording has a folder in `~/Library/Application Support/relay-runner/remote-recordings`, readable only by the user and left out of backups. The audio and the transcript are deleted as soon as the note is saved; what stays is a small file with the offer and the note's id. After a failure the audio stays, for a retry from the phone or the next launch, when Relay Runner picks up every stored recording that has no note. A transfer that stopped part way is dropped at launch after 7 days; the phone still has that recording. Logs name the id and state, never the contents.
+
+**Older peers.** A Mac that takes recordings says `recordings: true` in every `session_state`. A `session_state` with `app_running: true` and no `recordings` is an older Mac: the phone offers it nothing and keeps the recording until the Mac is updated. An older phone never offers one, is sent no `recording_status`, and ignores `recordings`.
+
 ### Settings
 
 `settings_command` with `action: "get"` reads the Mac's settings; `action: "set"` changes only the keys it carries and leaves the rest alone. Either is answered with one `settings_state`. The keys are:
@@ -264,6 +364,39 @@ RR-588. An agent (Puck, Isabella, George or Sky) can put an image, GIF or video 
 
 **Older peers.** A phone built before RR-588 logs the unknown `media` type and continues; it never sends `media_ack`, so the Mac sends it no chunks and the tool answers `queued`. A Mac built before RR-588 never sends `media`, and the new phone sends `media_ack` only in answer to one.
 
+### The agents' chats
+
+The Mac's Agents chat is the source and the phone shows a copy of its rows (RR-668). Before it, the phone built a chat of its own from the frames that happened to reach it, and rows that had none were missing.
+
+**One row type.** `ChatRow` in `Sources/RelayRemoteProtocol/ChatRow.swift` is a row on both sides, and `ChatRowKind` names every kind the chat can show: `message_chat`, `message_voice`, `message_phone`, `message_terminal`, `reply` (the acknowledgement too, while the turn runs), `question`, `command_output`, `media`, `tools`, the quiet rows `progress`, `ticket`, `worker`, `notice`, `allowed`, `denied`, `answered` and `compaction`, and `other`. The Mac turns an `AgentChatMessage` into a `ChatRow` (`AgentChatRemote.swift`) and the phone draws one (`AgentChatFeed.row`), both with a `switch` that has no `default`. **A new kind of chat row goes through `ChatRowKind`, never through a new frame.** Tests hold the two together: on the Mac every field of `AgentChatMessage`, its media and its tool calls, read with `Mirror`, is carried or listed as left out with a reason; on the phone every kind draws something of its own.
+
+**The frame.** `chat_row` carries `agent`, `row_id` (the Mac row's id), an optional `after` (the id of the row above it) and one of three forms:
+
+```
+{"type":"chat_row","agent":"sky","row_id":"...","after":"...","row":{"id":"...","kind":"reply","date":1800000000,"text":"## Done...","command_seq":812,"acknowledgement":"On it."}}
+{"type":"chat_row","agent":"sky","row_id":"...","after":"...","transfer_id":"...","parts":9}
+{"type":"chat_row","agent":"sky","row_id":"...","transfer_id":"...","parts":9,"part":0,"data":"eyJ..."}
+```
+
+A row of up to 4 KiB of JSON (`ChatRowFrame.inlineBytes`) comes whole. A longer one is offered; the phone pulls it with `media_ack`, naming `transfer_id` as the `media_id`, exactly as it pulls media: the same 24 KiB parts, the same window of 4 ahead of the last acknowledgement, so speech waits behind no more than it does for a video. `transfer_id` is made from the content (the first 16 bytes of its SHA-256 as a UUID), so the phone checks what it put together and does not pull a version it holds again. The phone pulls one row at a time, the newest first (`ChatRowInbox`), and shows nothing of a row until it is whole. Text is never cut. A row cut off by a lost connection is offered again on the next one and starts over.
+
+**When.** On its half-second refresh the Mac sends each row whose content changed, and only those. A phone that connects gets the newest 40 rows of each agent (`ChatRowFrame.recentRows`) in the chat's order: two of the phone's pages of 20, so what it opens on and the first scroll up match the Mac. With the 4 KiB limit that is at most 640 KiB for four agents, under the 1 MiB at which the Mac drops a client that is not reading. Rows older than that which the phone missed while it was away stay missing. `chat_row` has no `seq`, is not replayed and never reaches the voice bridge, so the Rust twin has no copy of it.
+
+**Joining.** The phone also gets frames of its own for some rows, on another channel, so either can come first. `ChatCopy` makes the two one row and keeps the Mac's order:
+
+- By `row_id` when the phone has the row, also for a row of tool calls or a compaction it first saw in `agent_work`. Once the Mac has sent such a row, `agent_work` no longer changes it.
+- A message sent from the phone, by the command number `accepted` gave it (the utterance's `client_id` is the message's id), else by its text. It keeps the phone's own words and file names and reads "You"; the others read "You · Mac", "You · voice", "You · terminal", or "You · phone" for another phone's.
+- A spoken reply, by its command number, else as the newest turn's reply. The full message takes the spoken text's place, under the acknowledgement; the row keeps the `seq` of the `speech` frame, so Play, Stop, Replay and the beam act on it as before, and what is spoken stays the short version. Command numbers start again with each bridge, so a number counts only close in time and never past a newer turn with the same or a lower one.
+- A question, by its text. Spoken progress adds no row: the Mac shows the progress itself as a quiet row.
+- Media and snippets, by `media_id`. The output of a command the phone sent comes back as a snippet, and that snippet is its row.
+- Anything else goes under its `after` row, or by its time when that row is not on the phone.
+
+A `chat_row` posts no notification, plays nothing and never marks an agent unread. `agent_work` still carries the working row, the to-do list, context and the 5-hour limit.
+
+**Left out.** Previews of images attached to a message on the Mac (the phone shows the file names), "Preparing audio…", which is about the device that plays it, and a message spoken to the Mac that its agent has not taken yet, which becomes a row once it does.
+
+**Older peers.** A phone built before RR-668 logs the unknown type and never pulls a long row; every frame it had before is sent unchanged. A Mac built before it never sends a `chat_row`, and the phone's chat is then the one it builds itself, as before; the phone decides this from the frames that arrive and asks nothing, since an older bridge answers an unknown type with an error the phone reads as "no file uploads". A kind of row a later Mac adds decodes as `other` and shows its text as a quiet row. Chats saved by earlier versions load, and their messages join the Mac's rows.
+
 ### Snippets and link cards
 
 RR-617. An agent hands the user text to copy, which is never spoken, and web links get preview cards on the Mac and the phone.
@@ -291,11 +424,27 @@ RR-617. An agent hands the user text to copy, which is never spoken, and web lin
 - `RemoteSession.agents` and `MacSessionStatus.agents` (with `agent(_:)`) publish the Mac's per-agent state; empty from a Mac that does not report it, and in `MacSessionStatus` while the Mac is not reached.
 - `RemoteSession.requestWorkspace()` asks for the feed, which lands in `workspace`.
 - RR-551: `RemoteSession.requestWorkspaceTicket(projectID:ticketID:)` asks for one ticket's text; the reply lands in `workspaceTickets` (keyed by `SessionCore.ticketKey`) and stays until `forgetWorkspaceTicket(projectID:ticketID:)`. `ticketUnsupported` is set by a Mac that rejects `get`. `WorkspaceTicketReading` turns the tapped row, the latest list and the reply into the modal's header and body states, and `MarkdownBlocks.parse` splits a body into headings, paragraphs, lists (with task items) and code blocks.
+- RR-669: `RemoteSession.requestNotes()` asks for the notes library, which lands in `notes` and is asked for again on every new channel; `notesUnsupported` is true for a Mac that predates it. `noteDetail(_:)`, `noteText(_:format:)`, `deleteNote(_:)` and `askNote(_:messages:)` are `async` and throw a `NotesFailure`, whose `message` can be shown, when the Mac refuses, does not answer in time or is lost. `askNote` leaves out the oldest turns when the conversation does not fit one frame.
+- RR-672: `RecordingOffer(id:file:startedAt:duration:)` describes a saved recording, and `RemoteSession.sendRecording(_:file:)` sends it, now or once the Mac is reached; the same call retries one that is over, and picks one up after a launch. `recordings` holds each one's `RecordingProgress` by id, and `recordingsUnsupported` is true for a Mac that predates it.
 - `RemoteSession.requestSettings()` and `updateSettings(speechSpeedPercent:model:effort:sizing:)` read and change settings; the answer lands in `settings`, and a refusal's reason in `settingsError`, cleared by the next settings command.
 - `send(sessionCommand: .start, projectID: nil, agent:)` starts in the general-tasks project.
 - RR-588: `RemoteSession.media` holds each received item's state (`ReceivedMedia`: receiving with its parts, ready with its file, or failed), and `retryMedia(_:)` asks the Mac to send a failed one again.
 
 Each returns false when no channel is up, so a request the user made earlier is not sent later; they work on a bridge channel and on a session-control channel alike.
+
+### Recordings
+
+RR-673. While the user records a note, on the phone or on the Mac, nothing Relay says is heard on either. The speech service holds the rule ([Recordings](speech-service-protocol.md#recordings)); these frames tell each side what the other records.
+
+- **The phone records.** `recording_state` carries `recording` and, while it is true, `recording_seconds`: how long the recording has run, so the two clocks need not agree. The phone sends it when a recording starts and when it is saved or cancelled; a pause changes nothing. Every `hello` restates it as `recording_seconds`, absent when the phone records nothing, so a reconnect corrects whatever was missed. Seconds below zero are an `invalid_field`.
+- **The Mac records.** `session_state` says `recording: true` from the start of a note until Save or Cancel, a pause included, and leaves the key out otherwise. It is pushed when it changes. The phone counts it only while it is connected.
+- **Replies meanwhile.** The Mac sends every phone each reply as `speech` with `spoken_by: mac` and no audio, which a phone of any version shows and never voices. What a phone had not played yet is taken back with a `speech_control` `stop` whose reason is `recording`: the phone drops those frames, the ones waiting for Play included, because the Mac now holds them.
+- **Play is refused.** The phone refuses Play and Replay itself, from the dock and the ring, and its dock says "Taking notes" for two seconds. A `control` `play` or `replay` that reaches the Mac while another device records is answered with an `error` frame, code `taking_notes`, and shown the same way.
+- **Afterwards.** Nothing starts by itself. Replies from the recording wait: Replay plays that agent's oldest unheard one, and a reply the phone itself held waits for Play. The next new reply plays as usual.
+- **A phone that goes away.** The Mac stays quiet when a recording phone disconnects, until it is back and says it finished, or until 4 hours after the recording started. Meanwhile Play on the Mac ends the quiet. The bridge keeps the phones' recordings in a file beside its sockets, so a restarted bridge still counts them.
+- **Notifications.** Reply notifications still post, without a sound.
+
+A Mac built before this answers `recording_state` with `unknown_type`, which the phone logs and survives; the phone then keeps only itself silent. The phone's recorder (RR-671) sets its state; the Debug launch argument `--recording-note` sets it without recording.
 
 ### Session control
 
@@ -326,7 +475,7 @@ Relay Runner listens on `/tmp/relay_session_control-<uid>.sock` whenever the app
 
 **Keys.** The permanent device key is a Secure Enclave P-256 key wrapped by `NIOSSHPrivateKey(secureEnclaveP256Key:)`; the private key never leaves the phone and the public key is exported in OpenSSH `ecdsa-sha2-nistp256` form for `authorized_keys`. A Keychain-stored Ed25519 key is the fallback where the Secure Enclave is unavailable, such as the simulator.
 
-**Screens (RR-532 to RR-551).** The shipped app follows `docs/design/relay-remote-ios/README.md`. First launch walks splash, permissions (microphone, local network, camera, notifications), pairing (scan or paste, then compare the Mac's fingerprint) and a tutorial on the real dock; later launches open the app, or pairing when the phone is not paired. The app has three tabs. **Agents** has a tab per agent (Puck, Isabella, George, Sky), each with its own chat, glyph state and dock (message field, Talk, Stop, Replay). **Workspace** lists the Mac's open tickets by lane, filtered by project, and opens one in a modal that reads its text. **Settings** has Voice, Orchestrator, Mac and Pairing sections. There is no debug screen, no hands-free mode, no project picker and no page title on Workspace or Settings: the phone starts a session by messaging a stopped agent (a `start` frame with no project, which the Mac sends to general-tasks) and switches nothing else. The debug-launch arguments that reach each screen are listed in `ios/README.md`.
+**Screens (RR-532 to RR-551, RR-670).** The shipped app follows `docs/design/relay-remote-ios/README.md`. First launch walks splash, permissions (microphone, local network, camera, notifications), pairing (scan or paste, then compare the Mac's fingerprint) and a tutorial on the real dock; later launches open the app, or pairing when the phone is not paired. The app has four tabs. **Agents** has a tab per agent (Puck, Isabella, George, Sky), each with its own chat, glyph state and dock (message field, Talk, Stop, Replay). **Workspace** lists the Mac's open tickets by lane, filtered by project, and opens one in a modal that reads its text. **Notetaker** (RR-670) lists the Mac's notes, and opens one in a sheet that shows its summary, copies or deletes it, and answers questions about it. **Settings** has Voice, Orchestrator, Mac and Pairing sections. There is no debug screen, no hands-free mode, no project picker and no page title on Workspace, Notetaker or Settings: the phone starts a session by messaging a stopped agent (a `start` frame with no project, which the Mac sends to general-tasks) and switches nothing else. The debug-launch arguments that reach each screen are listed in `ios/README.md`.
 
 **Speech.** Two candidates per direction, chosen by the engine spike below. Since RR-457 the phone plays the Mac's own voice, so the TTS candidates only speak text frames that carry no audio:
 
@@ -364,7 +513,7 @@ Relay Runner listens on `/tmp/relay_session_control-<uid>.sock` whenever the app
 - Pairing keys expire by `expiry-time=` and are removed on completion; a permanent key is installed only after a click on the Mac that shows the device's fingerprint.
 - Relay never prints key material, tokens or fingerprints into logs, run logs or tickets. The QR payload is rendered once and is not persisted.
 - Enabling Remote Login exposes `sshd` password authentication for the Mac user by default. Relay Remote does not need it. The user guide shows the one-time, administrator-run drop-in `/etc/ssh/sshd_config.d/01-relay-remote.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, notes that macOS upgrades can reset `/etc/ssh/sshd_config` but keep the drop-in directory, and recommends leaving "Allow full disk access for remote users" off. The app does not edit `/etc`.
-- Privacy posture per `docs/privacy.md`: utterance and reply text transit only the user's SSH tunnel between the phone and the Mac. No new data leaves the Mac to any third party; the provider sees the same text it sees from the Mac microphone.
+- Privacy posture per `docs/privacy.md`: utterance and reply text, and a recording the user saved in the phone's Notetaker (RR-672), transit only the user's SSH tunnel between the phone and the Mac. No new data leaves the Mac to any third party; the provider sees the same text it sees from the Mac microphone.
 
 ## Provider parity
 
@@ -400,13 +549,15 @@ No iOS code, SSH prototype or model inference was run while preparing this spec.
 - The coordinator's remote sink records realization from device `ack` frames, keeps the Mac's speaker closed for remote-routed speech while streaming its synthesised audio, and cancels that synthesis on every stop, with the speech event log showing the sink and first-audio latency.
 - A per-user `sshd -D -f <temporary config> -p <high port>` with a temporary host key and `authorized_keys` runs the real helper end to end on a Mac, with no privileged setup.
 - On a physical iPhone: pair by QR, send an utterance, hear the reply in the Mac's voice, lock the phone during a reply, reconnect and receive the replayed frames; repeat over Tailscale from cellular.
+- RR-669: the Swift and Rust codecs share the notes vectors, valid and invalid; the daemon tests cover durations of new and existing notes, kept after a local copy is reclaimed; the app tests cover the list matching the Notetaker tab's notes and order with no summary, transcript or path in the frame, the frame budget, each failure, the stale list, a delete and its refusals, and, through the real socket, one push for each change and none otherwise, a list answered while a question waits, and both texts of a note over 200 KB arriving as the Mac copies them; the helper test covers the command reaching the app beside a bridge; the kit tests cover each call, an older Mac, and every way a request can end without an answer.
+- RR-672: the Swift and Rust codecs share the recording vectors, valid and invalid; the app tests cover, through the real socket, a recording becoming one note with its own times, a cut-off transfer resuming after a restart, a wrong checksum, a file over the limit, the same recording sent twice, a restart before the transcription, a lost answer from the library, the audio kept after a failure and gone after the note, a list answered while a large recording arrives, and recordings waiting for a busy Notetaker with no agent started or stopped; the helper test covers the parts reaching the app beside a bridge while speech overtakes them; the kit tests cover sending, resuming, a quiet Mac, a retry, the window and an older Mac.
 - RR-551: the Swift and Rust codecs share the `get` and `workspace_ticket` vectors, valid and invalid; the app tests cover a `get` answered with the body and no frontmatter, a body over the cap cut on a character boundary and marked `truncated`, a body that escapes large still fitting one frame, the error replies (unknown project, unknown ticket, daemon unreachable or silent), the list still carrying no body, and, through the real socket, a `get` answered without subscribing the phone; the helper test covers `get` reaching the app and `workspace_ticket` coming back; the kit tests cover the round trip, an older Mac's refusal, the modal's header and body states and the Markdown mapping.
 - RR-535: the app tests cover the lane mapping, owners, the 200-ticket cap with `truncated`, the frame budget, the privacy boundary (no body, branch, activity or path in the frame), the error replies for an unreachable and an unanswering daemon, and, through the real session-control socket, a `list` answered and a burst of board changes pushed once. The Swift and Rust codecs share the `truncated` vectors.
 - RR-532: the kit tests cover sending to a named agent, agent-tagged speech, per-agent state updates, a Workspace round trip and settings get and set including a refused set against the scripted Mac; the app tests cover each new command reaching its own handler with a well-formed reply and a start without a project; the helper test covers the new commands reaching the app beside a bridge; the bridge test covers an agent-tagged utterance and control being delivered as before.
 - RR-534: the bridge tests cover an agent-tagged item reaching the bridge with its agent, an unknown agent refused, tagged `accepted`, `speech`, `speech_audio` and scoped `speech_control` frames, and a held message to a stopped agent being started, delivered once when ready and in order, or expired; the speech service tests cover session keys on remote frames and session-scoped stops and skips that leave another session's frames alone; the app tests cover `agents` through off, starting, ready, working, playing and ready pushed without a poll, a background agent's own turn, a start naming an agent and no project beside a running session, the bridge's start request and the `__FOCUS__` `ready` flag.
 - Session control (RR-456): unit tests cover the app handler, the helper's socket order and the codec vectors, and a kit loopback test runs the real helper against a scripted session-control socket that brings up the real bridge module. On a physical iPhone, with Relay Runner running and no session: the phone lists the Mac's projects, Start shows starting then ready, the phone attaches by itself and a typed or spoken request is answered, Stop ends the session on the Mac, and with Relay Runner quit the phone says it is not running.
 
-Push notifications, a hosted relay, multi-user access, remote screen viewing or control, audio from the phone to the Mac, streaming of the Mac's microphone or speaker output, choosing the provider from the phone and waking a sleeping Mac are not capabilities of this proposal. Choosing the orchestrator model, effort and sub-agent sizing and the speech speed from the phone is in scope since RR-532 ([Settings](#settings)). Push notifications stay out; while the app is alive in the background with its audio session active it posts local notifications for replies instead.
+Push notifications, a hosted relay, multi-user access, remote screen viewing or control, audio from the phone to the Mac other than a recording the user saved in the phone's Notetaker ([Recordings from the phone](#recordings-from-the-phone)), streaming of the Mac's microphone or speaker output, choosing the provider from the phone and waking a sleeping Mac are not capabilities of this proposal. Choosing the orchestrator model, effort and sub-agent sizing and the speech speed from the phone is in scope since RR-532 ([Settings](#settings)). Push notifications stay out; while the app is alive in the background with its audio session active it posts local notifications for replies instead.
 
 ## Proposed ticket breakdown
 

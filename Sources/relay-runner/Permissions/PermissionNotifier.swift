@@ -65,7 +65,7 @@ final class PermissionNotifier {
         case .screenRecording:
             return "Relay Runner can't take Relay Vision screenshots — Screen Recording access was removed. Voice transcription and speech still work."
         case .camera:
-            return "True Whisper can't read your lips — Camera access was removed. Voice transcription and speech still work."
+            return "TrueWhisper can't read your lips — Camera access was removed. Voice transcription and speech still work."
         }
     }
 }

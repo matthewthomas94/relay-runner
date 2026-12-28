@@ -51,6 +51,14 @@ final class VoiceController {
     /// Replay was pressed and its audio has not started, or a reply's audio
     /// has not arrived yet: the dock reads "Preparing message".
     private(set) var isPreparing = false
+    /// RR-673: Play or Replay was pressed while a note is recorded; the dock
+    /// says "Taking notes" for a moment.
+    private(set) var isPlayRefused = false
+    /// RR-671: this phone is recording a note, which has the microphone, a
+    /// pause included.
+    @ObservationIgnored var isRecordingNote = false
+    /// Talk was pressed meanwhile; the dock says "Taking notes" for a moment.
+    private(set) var isTalkRefused = false
     private(set) var activity = Activity.idle
     private(set) var transcript = ""
     private(set) var isListening = false {
@@ -79,7 +87,7 @@ final class VoiceController {
     @ObservationIgnored var onListeningChange: ((Bool) -> Void)?
 
     @ObservationIgnored private let session: RemoteSession
-    @ObservationIgnored private let audio = AudioSessionController()
+    @ObservationIgnored private let audio: AudioSessionController
     @ObservationIgnored private let player = AudioQueueSpeechPlayer()
     @ObservationIgnored private let recognizer: SpeechRecognizer
     /// What the microphone hears, for the sound wave and the listening dots.
@@ -103,6 +111,8 @@ final class VoiceController {
         didSet { queueChanged() }
     }
     @ObservationIgnored private var replayTimeout: Task<Void, Never>?
+    @ObservationIgnored private var refusalNotice: Task<Void, Never>?
+    @ObservationIgnored private var talkRefusalNotice: Task<Void, Never>?
     /// RR-568: an interruption (a call, Siri) began while Background playback
     /// held the session. Replies that arrive meanwhile wait, and play once it ends.
     @ObservationIgnored private var interruptionHold = false {
@@ -113,9 +123,11 @@ final class VoiceController {
     @ObservationIgnored private var talkStart: OSSignpostIntervalState?
     @ObservationIgnored private var talkSend: OSSignpostIntervalState?
 
-    /// `phonon` is RR-558's Phonon 2; without it only Apple's recognizer is used.
-    init(session: RemoteSession, phonon: PhononModel? = nil) {
+    /// `phonon` is RR-558's Phonon 2; without it only Apple's recognizer is
+    /// used. `audio` is shared with the note recorder (RR-671).
+    init(session: RemoteSession, phonon: PhononModel? = nil, audio: AudioSessionController? = nil) {
         self.session = session
+        self.audio = audio ?? AudioSessionController()
         recognizer = SpeechRecognizer(phonon: phonon)
         // No synthesizer: the phone never speaks in its own voice. The Mac
         // has taken up to 9 s to voice a reply, so its audio gets 30 s.
@@ -129,8 +141,8 @@ final class VoiceController {
         recognizer.onVoiceLevel = { [weak self] level in self?.micLevel.update(level) }
         recognizer.onSilentInput = { [weak self] silent in self?.silentInputChanged(silent) }
         recognizer.onCaptureLost = { [weak self] in self?.captureLost() }
-        audio.onInterruption = { [weak self] interruption in self?.interrupted(interruption) }
-        audio.onRouteLost = { [weak self] in self?.routeLost() }
+        self.audio.onInterruption = { [weak self] interruption in self?.interrupted(interruption) }
+        self.audio.onRouteLost = { [weak self] in self?.routeLost() }
         Task { await recognizer.prepare(prompting: false) }
     }
 
@@ -155,7 +167,7 @@ final class VoiceController {
     /// microphone and the analyzer have started, and a press while the last
     /// utterance is still being transcribed is kept rather than ignored.
     func pressToTalkBegan(agent: String? = nil) {
-        guard remoteMode, !isListening else { return }
+        guard remoteMode, !isListening, admitTalk() else { return }
         talkStart = RelayPerf.begin("TalkStart")
         isListening = true
         closeWhenOpen = nil
@@ -176,7 +188,7 @@ final class VoiceController {
     /// activates the session for a transmission and `systemAudioActivated`
     /// opens the utterance.
     func beginSystemTalk(agent: String? = nil) {
-        guard remoteMode, !isListening else { return }
+        guard remoteMode, !isListening, admitTalk() else { return }
         talkStart = RelayPerf.begin("TalkStart")
         isListening = true
         closeWhenOpen = nil
@@ -227,6 +239,26 @@ final class VoiceController {
         finishTalking(send: false)
     }
 
+    /// RR-671: whether the microphone is free to talk; a refusal is shown for a moment.
+    func admitTalk() -> Bool {
+        guard isRecordingNote else { return true }
+        isTalkRefused = true
+        talkRefusalNotice?.cancel()
+        talkRefusalNotice = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.isTalkRefused = false
+        }
+        return false
+    }
+
+    /// RR-671: a note is about to be recorded: sends what is being said, and
+    /// returns once the microphone is free.
+    func giveUpMicrophone() async {
+        finishTalking(send: true)
+        while utteranceOpen || busy { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
     private func finishTalking(send: Bool) {
         guard isListening else { return }
         if send { talkSend = RelayPerf.begin("TalkSend") }
@@ -262,14 +294,18 @@ final class VoiceController {
         }
     }
 
-    /// The Play control in play-on-demand mode.
-    func play() {
+    /// The Play control. False when a note is being recorded.
+    @discardableResult
+    func play() -> Bool {
+        guard admitPlay() else { return false }
         queue.play()
         autoPlayPaused = false
+        return true
     }
 
     /// RR-540: plays one agent's waiting reply, skipping its older ones.
     func play(seq: Int, skipping: Set<Int>) {
+        guard admitPlay() else { return }
         queue.play(seq: seq, skipping: skipping)
         autoPlayPaused = false
     }
@@ -280,13 +316,42 @@ final class VoiceController {
         autoPlayPaused = true
     }
 
-    /// The replayed reply plays at once in either playback mode.
-    func replay(agent: String? = nil) {
+    // MARK: - Recordings (RR-673)
+
+    /// A note started or stopped being recorded, here or on the Mac.
+    func syncQuiet() {
+        queue.isQuiet = session.isTakingNotes
+        if !queue.isQuiet { isPlayRefused = false }
+        if !isRecordingNote { isTalkRefused = false }
+    }
+
+    /// Whether Play and Replay may speak; a refusal is shown for a moment.
+    func admitPlay() -> Bool {
+        guard queue.isQuiet else { return true }
+        showPlayRefused()
+        return false
+    }
+
+    private func showPlayRefused() {
+        isPlayRefused = true
+        refusalNotice?.cancel()
+        refusalNotice = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.isPlayRefused = false
+        }
+    }
+
+    /// The replayed reply plays at once in either playback mode. False when a
+    /// note is being recorded.
+    @discardableResult
+    func replay(agent: String? = nil) -> Bool {
+        guard admitPlay() else { return false }
         queue.playNextReply()
         autoPlayPaused = false
         session.send(control: .replay, agent: agent)
         // With Remote mode off the Mac plays the replay itself.
-        guard remoteMode else { return }
+        guard remoteMode else { return true }
         replayPending = true
         // The Mac sends the replay at once; nothing within 10 s means it had none.
         replayTimeout?.cancel()
@@ -295,6 +360,7 @@ final class VoiceController {
             guard !Task.isCancelled else { return }
             self?.replayPending = false
         }
+        return true
     }
 
     func cancel() {
@@ -307,6 +373,12 @@ final class VoiceController {
     func receive(_ frame: Frame) {
         if case .settingsState(let settings) = frame, let percent = settings.speechSpeedPercent {
             setSpeechSpeed(Double(percent) / 100)
+        }
+        if case .sessionState = frame { syncQuiet() }
+        if case .error(let error) = frame, error.code == "taking_notes" {
+            // The Mac refused: another phone is recording.
+            replayPending = false
+            showPlayRefused()
         }
         queue.receive(frame)
     }

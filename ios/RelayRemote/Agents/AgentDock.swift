@@ -56,6 +56,11 @@ struct AgentDock: View {
     /// A replay or reply has not started playing yet: the control reads
     /// "Preparing message", as on the desktop, and stops it.
     var isPreparing = false
+    /// RR-673: Play was pressed while a note is recorded: for a moment the
+    /// control says why nothing plays.
+    var isPlayRefused = false
+    /// RR-671: Talk was pressed while this phone records a note: likewise.
+    var isTalkRefused = false
     var canStop = true
     /// False while the agent is starting up: the text box, Send and the talk
     /// button are disabled, so nothing is sent by text or voice until it is
@@ -119,7 +124,7 @@ struct AgentDock: View {
                 .animation(RelayMotion.dockSwap, value: replayFace)
                 .opacity(dimmed.contains(.replay) ? 0.3 : 1)
                 .allowsHitTesting(!inert.contains(.replay))
-                DockTalkButton(mode: talkMode, isTalking: isTalking, onCommand: onTalk)
+                DockTalkButton(mode: talkMode, isTalking: isTalking, isRefused: isTalkRefused, onCommand: onTalk)
                     .opacity(dimmed.contains(.talk) || !canMessage ? 0.3 : 1)
                     .allowsHitTesting(!inert.contains(.talk) && canMessage)
                     .disabled(!canMessage)
@@ -135,7 +140,7 @@ struct AgentDock: View {
         .animation(RelayMotion.enter, value: commands.isEmpty)
     }
 
-    enum ReplayFace { case cancel, preparing, stop, play, replay }
+    enum ReplayFace { case cancel, preparing, stop, takingNotes, play, replay }
 
     @ViewBuilder
     private var replayLabel: some View {
@@ -144,6 +149,7 @@ struct AgentDock: View {
         // No stop square here: only Stop message carries it (user, 2026-11-28).
         case .preparing: Self.fitting("Preparing message", icon: nil)
         case .stop: Self.fitting("Stop message", icon: .square)
+        case .takingNotes: Self.fitting("Taking notes", icon: nil)
         case .play:
             // As much of "Play new message" as fits half the row.
             ViewThatFits(in: .horizontal) {
@@ -166,7 +172,7 @@ struct AgentDock: View {
 
     private var replayEnabled: Bool {
         switch replayFace {
-        case .cancel, .play: return true
+        case .cancel, .play, .takingNotes: return true
         case .stop, .preparing: return canStop
         case .replay: return canReplay
         }
@@ -176,18 +182,20 @@ struct AgentDock: View {
         switch replayFace {
         case .cancel: onCancel()
         case .stop, .preparing: onStop()
+        case .takingNotes: break
         case .play: onPlay()
         case .replay: onReplay()
         }
     }
 
     /// What the playback control reads: Cancel while talking, Preparing until
-    /// a replay or reply starts, Stop while one plays, Play while a reply
-    /// waits to be played, otherwise Replay.
+    /// a replay or reply starts, Stop while one plays, Taking notes when Play
+    /// was just refused, Play while a reply waits to be played, otherwise Replay.
     var replayFace: ReplayFace {
         if isTalking { return .cancel }
         if isPreparing { return .preparing }
         if isPlaying { return .stop }
+        if isPlayRefused { return .takingNotes }
         return canPlay ? .play : .replay
     }
 
@@ -295,13 +303,13 @@ struct AgentDock: View {
                         // always does something; the paperclip's close
                         // curves read heavier, so its line is a little finer
                         // to match the arrow (user, 2026-11-28).
-                        sendFace(.paperclip, lit: true, iconColor: RelayColor.neutral10, strokeWidth: 1.25)
+                        Self.sendFace(.paperclip, lit: true, iconColor: RelayColor.neutral10, strokeWidth: 1.25)
                     }
                     .accessibilityLabel("Paste, or attach a photo or file")
                     .transition(.relayDockSwap)
                 } else {
                     Button(action: sendIfPossible) {
-                        sendFace(.arrowUp, lit: canSend, iconColor: canSend ? RelayColor.neutral10 : RelayColor.neutral7)
+                        Self.sendFace(.arrowUp, lit: canSend, iconColor: canSend ? RelayColor.neutral10 : RelayColor.neutral7)
                     }
                     .buttonStyle(.relayPlain)
                     .disabled(!canSend)
@@ -317,7 +325,7 @@ struct AgentDock: View {
         }
     }
 
-    private func sendFace(_ icon: LucideIcon, lit: Bool, iconColor: Color, strokeWidth: CGFloat = 1.5) -> some View {
+    static func sendFace(_ icon: LucideIcon, lit: Bool, iconColor: Color, strokeWidth: CGFloat = 1.5) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return LucideImage(icon, size: 18, strokeWidth: strokeWidth)
             .foregroundStyle(iconColor)
@@ -327,7 +335,7 @@ struct AgentDock: View {
                     shape.fill(RelayGlass.selected.tint)
                         .overlay(RelayGlassRim(shape: shape, light: RelayGlass.selected.rimLight))
                 } else {
-                    shape.fill(Self.sendFill)
+                    shape.fill(sendFill)
                 }
             }
             .contentShape(shape)
@@ -357,6 +365,8 @@ struct AgentDock: View {
 struct DockTalkButton: View {
     let mode: TalkMode
     let isTalking: Bool
+    /// The microphone is recording a note: the button says so for a moment.
+    var isRefused = false
     let onCommand: (TalkGesture.Command) -> Void
     @State private var touching = false
     /// What the tap just asked for, shown at once instead of waiting for the
@@ -364,10 +374,10 @@ struct DockTalkButton: View {
     /// button was slow to respond). Cleared when the voice layer catches up.
     @State private var expected: Bool?
 
-    private enum Face { case talk, send }
+    private enum Face { case talk, send, refused }
 
     private var face: Face {
-        (expected ?? isTalking) || (mode == .hold && touching) ? .send : .talk
+        isRefused ? .refused : (expected ?? isTalking) || (mode == .hold && touching) ? .send : .talk
     }
 
     var body: some View {
@@ -428,7 +438,9 @@ struct DockTalkButton: View {
 
     @ViewBuilder
     private var label: some View {
-        if face == .send {
+        if face == .refused {
+            Text(title)
+        } else if face == .send {
             // The sound wave moves while the user talks.
             HStack(spacing: 8) {
                 TalkingWave(size: 20)
@@ -442,6 +454,7 @@ struct DockTalkButton: View {
 
     private var title: String {
         switch face {
+        case .refused: return "Taking notes"
         case .send: return mode == .hold ? "Release to send" : "Tap to send"
         case .talk: return mode == .hold ? "Hold to talk" : "Tap to talk"
         }

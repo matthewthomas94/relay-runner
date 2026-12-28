@@ -46,12 +46,7 @@ final class AgentWorkRemotePublisher {
         var work = AgentWork(agent: agent.slug)
         if let row = messages.last(where: { $0.tools?.isEmpty == false }), let tools = row.tools {
             work.rowId = row.id.uuidString.lowercased()
-            work.steps = tools.map { step in
-                WorkStep(id: step.id, verb: step.verb,
-                         target: AgentChatToolSummary.relative(step.target, to: workingDirectory),
-                         state: WorkStep.State(rawValue: step.state.rawValue) ?? .done,
-                         diff: step.diff, added: step.added, removed: step.removed)
-            }
+            work.steps = tools.map { $0.workStep(workingDirectory: workingDirectory) }
         }
         work.working = chat.working.contains(agent)
         if work.working {

@@ -495,6 +495,70 @@ final class RemoteSessionSpeechPlumbingTests: XCTestCase {
         session.stop()
     }
 
+    /// RR-673: the phone's recording rides every `hello` and each change is sent.
+    func testARecordingRidesEveryHelloAndItsStartAndEndAreSent() async throws {
+        let mac = FakeMac()
+        let session = Fixtures.session(transport: FakeTransport(mac: mac), clock: TestClock())
+        let started = Date(timeIntervalSince1970: 1_761_124_443 - 90)  // The test wall clock, 90 s ago.
+        session.start()
+        await eventually { session.state == .connected }
+        XCTAssertEqual(mac.hellos.map(\.recordingSeconds), [nil])
+        XCTAssertFalse(session.isTakingNotes)
+
+        session.setRecording(startedAt: started)
+        session.setRecording(startedAt: started)  // Unchanged: not sent again.
+        XCTAssertTrue(session.isTakingNotes)
+        await eventually { mac.recordings.count == 1 }
+        XCTAssertEqual(mac.recordings[0].recording, true)
+        XCTAssertEqual(mac.recordings[0].recordingSeconds, 90)
+        XCTAssertNotNil(UUID(uuidString: mac.recordings[0].clientId))
+
+        mac.dropConnection()
+        await eventually { mac.hellos.count == 2 && session.state == .connected }
+        XCTAssertEqual(mac.hellos.map(\.recordingSeconds), [nil, 90])
+
+        session.setRecording(startedAt: nil)
+        await eventually { mac.recordings.count == 2 }
+        XCTAssertEqual(mac.recordings[1].recording, false)
+        XCTAssertNil(mac.recordings[1].recordingSeconds)
+        XCTAssertFalse(session.isTakingNotes)
+
+        // Saved while offline: the next hello says so by leaving it out.
+        session.setRecording(startedAt: started)
+        session.stop()
+        session.setRecording(startedAt: nil)
+        session.start()
+        await eventually { mac.hellos.count == 3 }
+        XCTAssertNil(mac.hellos[2].recordingSeconds)
+        session.stop()
+    }
+
+    /// RR-673: what the Mac records counts while the phone is connected to it.
+    func testTheMacsRecordingCountsOnlyWhileConnected() async throws {
+        let mac = FakeMac()
+        mac.isRecording = true
+        let transport = FakeTransport(mac: mac, outcomes: [.connect, .fail(.unreachable), .connect])
+        let session = Fixtures.session(transport: transport, clock: TestClock())
+        var whileAway: [Bool] = []
+        session.onStateChange = { [weak session] state in
+            if case .waiting = state { whileAway.append(session?.isTakingNotes ?? true) }
+        }
+        session.start()
+        await eventually { session.isTakingNotes }
+
+        mac.isRecording = nil
+        mac.pushSessionState()
+        await eventually { !session.isTakingNotes }
+        mac.isRecording = true
+        mac.pushSessionState()
+        await eventually { session.isTakingNotes }
+
+        mac.dropConnection()
+        await eventually { whileAway.count == 2 && session.isTakingNotes }
+        XCTAssertEqual(whileAway, [false, false])
+        session.stop()
+    }
+
     /// RR-645: the Mac's wheel asks for Remote mode; the session tells the app,
     /// then answers with `remote_mode`, also when nothing changed and also on
     /// the app's own socket with no session running. An unknown frame type

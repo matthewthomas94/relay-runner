@@ -64,6 +64,34 @@ final class SessionSwitchNoticeTests: XCTestCase {
         XCTAssertEqual(second, ["Switched to · relay-runner"])
     }
 
+    func testTrueWhisperTurningOnSaysTheMicrophoneIsOff() {
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .trueWhisperOn),
+            ["TrueWhisper is on, microphone off"]
+        )
+        XCTAssertEqual(SessionSwitchNotice.trueWhisperOn.duration, SessionSwitchNotice.trueWhisperDisplayDuration)
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .voiceAndTrueWhisperOn),
+            ["Speak or mouth, both are on"]
+        )
+    }
+
+    func testAPersonalLipReaderTurningOnIsSaid() {
+        XCTAssertEqual(
+            NotchActivityLabelPlanner.labels(for: .idle, switchNotice: .personalLipReaderOn),
+            ["Your personal lip reader is on"]
+        )
+    }
+
+    func testAWheelChoiceThatDidNotComeOnSaysWhy() {
+        for (notice, label) in [(SessionSwitchNotice.cameraNeeded(for: .trueWhisper), "Lip reading needs the camera"),
+                                (.cameraNeeded(for: .both), "Both needs the camera"),
+                                (.trueWhisperDownloadFailed, "TrueWhisper download failed")] {
+            XCTAssertEqual(NotchActivityLabelPlanner.labels(for: .idle, switchNotice: notice), [label])
+            XCTAssertEqual(notice.duration, SessionSwitchNotice.leftoversDisplayDuration)
+        }
+    }
+
     func testStartingUpStillWinsOverTheNotice() {
         let presentation = NotchVisualLabelAllowlist.presentation(
             for: .idle,

@@ -16,11 +16,12 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::ports::{Speech, SpeechText};
+use super::ports::{Recording, Speech, SpeechText, phone_recording};
+use super::store;
 use crate::json::{self, Dict, Value, py_eq, py_is_space};
 use crate::remote::audio::{AUDIO_FORMAT, AudioPart, SAMPLE_RATE};
 use crate::remote::protocol::FrameError;
@@ -165,12 +166,23 @@ struct State {
     /// again: original utterance id -> its `speak` request, in queue order.
     queued: Vec<String>,
     held: Vec<(String, Dict)>,
+    /// RR-673: those among `queued` that wait for Play.
+    waiting: Vec<String>,
+    /// RR-673: the notes being recorded, by source.
+    recordings: Vec<NoteRecording>,
     /// What a service that stopped unexpectedly was still holding.
     lost: Vec<Dict>,
     /// Relay Remote devices as the coordinator knows them, for its calls,
     /// keyed by device id in Python's dict order.
     remote_sinks: Devices,
     remote_mirrors: Devices,
+}
+
+struct NoteRecording {
+    source: String,
+    started_at: f64,
+    /// Its phone is out of reach.
+    away: bool,
 }
 
 /// `_write_lock` and what it guards.
@@ -186,6 +198,8 @@ struct Inner {
     env: Vec<(String, String)>,
     on_reply_finished: OnReplyFinished,
     on_restart: OnRestart,
+    /// RR-673: where the phones' recordings are kept across bridges.
+    phone_recordings: OnceLock<String>,
     start_timeout: f64,
     request_timeout: f64,
     process: Mutex<Option<Child>>,
@@ -241,6 +255,7 @@ impl SpeechServiceClient {
             env,
             on_reply_finished,
             on_restart,
+            phone_recordings: OnceLock::new(),
             start_timeout,
             request_timeout,
             process: Mutex::new(None),
@@ -259,6 +274,27 @@ impl SpeechServiceClient {
             calls_inner.call_loop(call_queue)
         });
         Self { inner }
+    }
+
+    /// RR-673: remember the phones that record a note in this file, and take
+    /// up those a bridge before this one left there. Each is out of reach
+    /// until it says hello again. Call it before `start`.
+    pub fn keep_phone_recordings(&self, path: &str) {
+        if let Ok(data) = fs::read(path)
+            && let Some(Value::Dict(kept)) = json::parse_bytes(&data)
+        {
+            self.inner.lock().recordings = kept
+                .iter()
+                .filter_map(|(source, started_at)| {
+                    Some(NoteRecording {
+                        source: source.to_string(),
+                        started_at: started_at.py_float()?,
+                        away: true,
+                    })
+                })
+                .collect();
+        }
+        let _ = self.inner.phone_recordings.set(path.to_string());
     }
 
     /// `start`: start the service and wait until it has loaded its voice.
@@ -600,6 +636,47 @@ impl Speech for SpeechServiceClient {
         );
         truthy(&result, "known")
     }
+
+    fn set_recording(&self, source: &str, recording: Recording) {
+        let request = {
+            let mut state = self.inner.lock();
+            let known = state
+                .recordings
+                .iter()
+                .position(|known| known.source == source);
+            match (recording, known) {
+                (Recording::On { started_at }, Some(index)) => {
+                    let known = &mut state.recordings[index];
+                    known.started_at = started_at;
+                    known.away = false;
+                    recording_params(known)
+                }
+                (Recording::On { started_at }, None) => {
+                    state.recordings.push(NoteRecording {
+                        source: source.to_string(),
+                        started_at,
+                        away: false,
+                    });
+                    recording_params(&state.recordings[state.recordings.len() - 1])
+                }
+                (Recording::Away, Some(index)) => {
+                    state.recordings[index].away = true;
+                    recording_params(&state.recordings[index])
+                }
+                (Recording::Finished, Some(index)) => {
+                    state.recordings.remove(index);
+                    params([("source", source.into()), ("state", "finished".into())])
+                }
+                (Recording::Away | Recording::Finished, None) => return,
+            }
+        };
+        self.inner.save_phone_recordings();
+        self.inner.request("recording", request);
+    }
+
+    fn quiet(&self) -> bool {
+        self.status_flag("quiet")
+    }
 }
 
 impl Inner {
@@ -689,6 +766,7 @@ impl Inner {
             let mut state = self.lock();
             state.queued.clear();
             state.held.clear();
+            state.waiting.clear();
         }
         let read_inner = Arc::clone(self);
         spawn("speech-client-read", move || {
@@ -716,6 +794,14 @@ impl Inner {
             ));
         }
         self.lock().instance_id = hello.string("instance_id");
+        // RR-673: before anything it could say.
+        let recordings: Vec<Dict> = {
+            let state = self.lock();
+            state.recordings.iter().map(recording_params).collect()
+        };
+        for recording in recordings {
+            self.roundtrip("recording", recording, None, false)?;
+        }
         if restore {
             self.restore()?;
         }
@@ -1015,13 +1101,19 @@ impl Inner {
 
     /// `_note_state`.
     fn note_state(&self, event: &Dict) {
-        let queued: Vec<String> = event
+        let items: Vec<&Dict> = event
             .get("queue")
             .and_then(Value::as_list)
             .unwrap_or_default()
             .iter()
             .filter_map(Value::as_dict)
-            .map(|item| item.string("original_utterance_id"))
+            .collect();
+        let id = |item: &&Dict| item.string("original_utterance_id");
+        let queued: Vec<String> = items.iter().map(id).collect();
+        let waiting = items
+            .iter()
+            .filter(|item| truthy(item, "wait_for_play"))
+            .map(id)
             .collect();
         let mut state = self.lock();
         // Keep what is still queued, in the order it would play.
@@ -1036,6 +1128,7 @@ impl Inner {
         }
         state.held = held;
         state.queued = queued;
+        state.waiting = waiting;
     }
 
     /// `_connection_lost`.
@@ -1061,7 +1154,13 @@ impl Inner {
         state.lost = state
             .held
             .iter()
-            .map(|(_, request)| request.clone())
+            .map(|(id, request)| {
+                let mut request = request.clone();
+                if state.waiting.contains(id) {
+                    request.insert("wait_for_play", true);
+                }
+                request
+            })
             .collect();
         drop(state);
         eprintln!("[speech_client] Speech service stopped unexpectedly; restarting it.");
@@ -1082,10 +1181,39 @@ impl Inner {
                 } else {
                     reason.as_str()
                 });
+            } else if name.is_str("recordings_dropped") {
+                // RR-673: Play, or four hours, ended what an absent phone held.
+                let sources = event
+                    .get("sources")
+                    .and_then(Value::as_list)
+                    .unwrap_or_default();
+                self.lock().recordings.retain(|known| {
+                    !(known.away && sources.iter().any(|source| source.is_str(&known.source)))
+                });
+                self.save_phone_recordings();
             } else if name.is_str("error") {
                 let code = event.get("code").map_or("None".to_string(), Value::py_str);
                 eprintln!("[speech_client] Speech service error: {code}");
             }
+        }
+    }
+
+    /// Only the phones': the app restates the Mac's own recording itself.
+    fn save_phone_recordings(&self) {
+        let Some(path) = self.phone_recordings.get() else {
+            return;
+        };
+        let state = self.lock();
+        let mut kept = Dict::new();
+        for known in &state.recordings {
+            if known.source.starts_with(&phone_recording("")) {
+                kept.insert(known.source.as_str(), known.started_at);
+            }
+        }
+        if kept.is_empty() {
+            store::remove(path);
+        } else if let Err(error) = store::atomic_write_json(path, &kept) {
+            eprintln!("[speech_client] Could not keep the phones' recordings: {error}");
         }
     }
 
@@ -1199,6 +1327,18 @@ impl Inner {
         }
         Ok(result)
     }
+}
+
+/// The `recording` request that states `known`.
+fn recording_params(known: &NoteRecording) -> Dict {
+    params([
+        ("source", known.source.as_str().into()),
+        (
+            "state",
+            if known.away { "away" } else { "recording" }.into(),
+        ),
+        ("started_at", known.started_at.into()),
+    ])
 }
 
 /// RR-534: the agent of the session a remote call names, for its frame's tag.
@@ -2113,6 +2253,98 @@ mod tests {
 
         client.new_turn(4, "four");
         assert_eq!(fake.ops(2).last().unwrap(), "new_turn");
+    }
+
+    /// RR-673: a restarted service is told of the recordings before anything
+    /// it could say, and a reply that waited for Play goes on waiting.
+    #[test]
+    fn a_restarted_service_is_told_what_is_being_recorded() {
+        let folder = Folder::new();
+        let fake = Fake::start(&folder);
+        let observed = Arc::new(Observed::default());
+        let client = started(&folder, &observed);
+        client.set_recording("mac", Recording::On { started_at: 10.5 });
+        client.set_recording("phone:D1", Recording::On { started_at: 20.0 });
+        client.set_recording("phone:D1", Recording::Away);
+        // One that never recorded has nothing to finish.
+        client.set_recording("phone:D2", Recording::Finished);
+        client.attach_remote_sink(FakeDevice::new("phone"));
+        client.detach_remote_sink("phone", "closed");
+        assert!(client.submit_text(reply_text("First.", 1)));
+        fake.send(
+            r#"{"event":"state","quiet":true,"queue":[{"utterance_id":"u1-1","original_utterance_id":"u1-1","wait_for_play":true}]}"#,
+        );
+        wait_until(
+            || !client.inner.lock().waiting.is_empty(),
+            "the held reply to be known",
+        );
+        let recordings = |launch: usize| -> Vec<String> {
+            fake.lines(launch)
+                .iter()
+                .filter(|line| line.contains(r#""op":"recording""#))
+                .map(|line| without_id(line))
+                .collect()
+        };
+        assert_eq!(
+            recordings(1),
+            [
+                r#"{"op":"recording","source":"mac","state":"recording","started_at":10.5}"#,
+                r#"{"op":"recording","source":"phone:D1","state":"recording","started_at":20.0}"#,
+                r#"{"op":"recording","source":"phone:D1","state":"away","started_at":20.0}"#,
+            ]
+        );
+
+        fake.crash();
+        wait_until(
+            || client.instance_id() == "instance-2" && client.inner.lock().ready,
+            "the service to restart",
+        );
+        assert_eq!(fake.ops(2), ["hello", "recording", "recording", "speak"]);
+        assert_eq!(
+            recordings(2),
+            [
+                r#"{"op":"recording","source":"mac","state":"recording","started_at":10.5}"#,
+                r#"{"op":"recording","source":"phone:D1","state":"away","started_at":20.0}"#,
+            ]
+        );
+        assert!(fake.line(2, "speak").contains(r#""wait_for_play":true"#));
+
+        client.set_recording("mac", Recording::Finished);
+        assert_eq!(
+            recordings(2).last().unwrap(),
+            r#"{"op":"recording","source":"mac","state":"finished"}"#
+        );
+    }
+
+    /// RR-673: a phone that records while the bridge restarts still counts,
+    /// until Play or the time limit ends what an absent phone holds.
+    #[test]
+    fn phones_that_record_are_kept_across_bridges() {
+        let folder = Folder::new();
+        let kept = folder.path("recordings.json");
+        fs::write(&kept, r#"{"phone:D1":20.0,"phone:D2":30.0}"#).unwrap();
+        let fake = Fake::start(&folder);
+        let observed = Arc::new(Observed::default());
+        let client = client_for(&folder, service_command(&folder), &observed, 20.0);
+        client.keep_phone_recordings(&kept);
+        client.start().unwrap();
+        assert_eq!(fake.ops(1), ["hello", "recording", "recording"]);
+        assert!(fake.line(1, "recording").contains(r#""state":"away""#));
+
+        client.set_recording("mac", Recording::On { started_at: 1.0 });
+        client.set_recording("phone:D1", Recording::On { started_at: 21.0 });
+        fake.send(
+            r#"{"event":"recordings_dropped","sources":["phone:D1","phone:D2"],"reason":"play"}"#,
+        );
+        // D1 came back meanwhile, so only D2's is over; the Mac's own is the
+        // app's to restate.
+        wait_until(
+            || fs::read_to_string(&kept).is_ok_and(|text| !text.contains("D2")),
+            "the dropped recording to be forgotten",
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), r#"{"phone:D1": 21.0}"#);
+        client.set_recording("phone:D1", Recording::Finished);
+        assert!(!fs::exists(&kept).unwrap());
     }
 
     #[test]

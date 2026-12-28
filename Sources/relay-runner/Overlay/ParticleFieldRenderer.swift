@@ -180,6 +180,9 @@ final class ParticleFieldRenderer {
         default: return 0
         }
     }
+    /// RR-665: lip calibration's person, drawn instead of the orb; read every
+    /// frame. It minds Reduce Motion itself, because it still follows the user.
+    var personSource: ((CFTimeInterval) -> AgentPersonPose)?
     /// A frame is being drawn off the main thread; the next tick waits for it.
     private var orbFrameInFlight = false
     /// Bumped whenever the bitmaps are rebuilt, so a late frame is dropped.
@@ -266,7 +269,11 @@ final class ParticleFieldRenderer {
 
     /// One orb frame to draw on any thread, into cells of its own.
     private struct OrbDraw {
-        let frame: AgentOrbFrame
+        enum Body {
+            case orb(AgentOrbFrame)
+            case person(AgentPersonPose)
+        }
+        let body: Body
         let colors: [SIMD3<Double>]
         let grid: AgentOrbGrid
     }
@@ -639,12 +646,17 @@ final class ParticleFieldRenderer {
     /// The frame to draw at `time` on the orb's cells; nil before they exist.
     private func orbDraw(at time: CFTimeInterval) -> OrbDraw? {
         guard let cells = cellGrid, !cellContexts.isEmpty, fieldSize.width > 0, fieldSize.height > 0 else { return nil }
+        if let personSource {
+            let grid = AgentPersonBody.grid(columns: cells.cols, rows: cells.rows, pitch: Double(DotMatrixStyle.pitch),
+                                            originX: cells.originX, originY: cells.originY)
+            return OrbDraw(body: .person(personSource(time)), colors: paletteColors(.grey), grid: grid)
+        }
         let side = orbFit.side(in: fieldSize)
         let grid = AgentOrbGrid(columns: cells.cols, rows: cells.rows, pitch: Double(DotMatrixStyle.pitch),
                                 originX: cells.originX, originY: cells.originY,
                                 centreX: Double(fieldSize.width) / 2, centreY: Double(fieldSize.height) / 2,
                                 scale: Double(side) / AgentOrbBody.fitSpan)
-        return OrbDraw(frame: orbFrame(at: time), colors: orbColors(at: time), grid: grid)
+        return OrbDraw(body: .orb(orbFrame(at: time)), colors: orbColors(at: time), grid: grid)
     }
 
     private func showOrbCells(_ image: CGImage?) {
@@ -665,7 +677,10 @@ final class ParticleFieldRenderer {
         pixels.update(repeating: 0, count: bytesPerRow * ctx.height)
         var dots: [AgentOrbDot] = []
         dots.reserveCapacity(draw.grid.columns * draw.grid.rows / 2)
-        AgentOrbBody.render(draw.frame, grid: draw.grid, into: &dots)
+        switch draw.body {
+        case .orb(let frame): AgentOrbBody.render(frame, grid: draw.grid, into: &dots)
+        case .person(let pose): AgentPersonBody.render(pose, grid: draw.grid, into: &dots)
+        }
         let colors = draw.colors.map { rgb in
             (UInt8((max(0, min(1, rgb.x)) * 255).rounded()), UInt8((max(0, min(1, rgb.y)) * 255).rounded()),
              UInt8((max(0, min(1, rgb.z)) * 255).rounded()))

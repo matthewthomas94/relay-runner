@@ -5,7 +5,9 @@ struct STTSettingsTab: View {
     var migrationState: STTPhononMigration.State?
     var onRetryMigration: () -> Void = {}
     var cameraPermission: TrueWhisperCameraPermission
-    var onTrueWhisperTemplatesChanged: () -> Void = {}
+    var voiceInput: VoiceInputSwitch
+    var lipCalibration: LipCalibration
+    var onCalibrate: () -> Void
     var operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
 
     var body: some View {
@@ -67,9 +69,11 @@ struct STTSettingsTab: View {
             }
 
             TrueWhisperSettingsSection(
-                enabled: $config.true_whisper,
+                config: $config,
                 permission: cameraPermission,
-                onTemplatesChanged: onTrueWhisperTemplatesChanged
+                voiceInput: voiceInput,
+                calibration: lipCalibration,
+                onCalibrate: onCalibrate
             )
         }
     }

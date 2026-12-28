@@ -267,6 +267,13 @@ actor STTModelPreparation {
         AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: model.asrVersion), version: model.asrVersion)
     }
 
+    /// RR-672: whether `model` can be loaded without downloading anything.
+    static func isInstalled(_ model: STTModel) -> Bool {
+        guard model == .phonon2 else { return hasCachedParakeetAssets(model) }
+        let directory = AsrModels.defaultCacheDirectory(for: model.asrVersion)
+        return (try? PhononManifest.mismatchedFiles(PhononManifest.files, in: directory).isEmpty) == true
+    }
+
     // MARK: - Managers
 
     /// Prepares assets, loads a caller-owned manager and runs a local smoke

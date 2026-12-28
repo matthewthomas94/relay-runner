@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The app's three tabs, mirroring the desktop.
+/// The app's four tabs, mirroring the desktop.
 enum MainTab: String, CaseIterable, Identifiable {
-    case agents, workspace, settings
+    case agents, workspace, notetaker, settings
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         switch self {
         case .agents: return "Agents"
         case .workspace: return "Workspace"
+        case .notetaker: return "Notetaker"
         case .settings: return "Settings"
         }
     }
@@ -18,6 +19,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         switch self {
         case .agents: return .users
         case .workspace: return .squareKanban
+        case .notetaker: return .notebookText
         case .settings: return .settings
         }
     }

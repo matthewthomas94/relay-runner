@@ -518,14 +518,28 @@ enum NotchStatusSurfaceShape {
 /// What the notch says after a session wheel switch. Only a switch that
 /// happened is ever claimed as one. `leftoversStopped` is the one-line
 /// Start Session notice that the daemon stopped leftover processes (RR-508).
+/// `trueWhisperOn` says voice input moved to the camera by itself (RR-661),
+/// `voiceAndTrueWhisperOn` that it now uses both (RR-663), `personalLipReaderOn`
+/// that lip calibration made a reader that is used (RR-666), and the last two why
+/// a choice did not come on (RR-662).
 enum SessionSwitchNotice: Equatable {
     case switched(to: String)
     case nextRecording(to: String)
     case pending(to: String)
     case leftoversStopped(count: Int)
+    case trueWhisperOn
+    case voiceAndTrueWhisperOn
+    case personalLipReaderOn
+    case cameraNeeded(for: VoiceInput)
+    case trueWhisperDownloadFailed
+    /// RR-673: Play was refused because a note is being recorded.
+    case takingNotes
+    /// RR-674: the Mac's microphone was refused because a note owns it.
+    case finishNotesFirst
 
     static let displayDuration: TimeInterval = 2
     static let leftoversDisplayDuration: TimeInterval = 4
+    static let trueWhisperDisplayDuration: TimeInterval = 8
 
     /// Nil unless the cleanup stopped at least one process.
     init?(leftoversStopped count: Int) {
@@ -534,8 +548,11 @@ enum SessionSwitchNotice: Equatable {
     }
 
     var duration: TimeInterval {
-        if case .leftoversStopped = self { return Self.leftoversDisplayDuration }
-        return Self.displayDuration
+        switch self {
+        case .leftoversStopped, .cameraNeeded, .trueWhisperDownloadFailed: return Self.leftoversDisplayDuration
+        case .trueWhisperOn, .voiceAndTrueWhisperOn, .personalLipReaderOn: return Self.trueWhisperDisplayDuration
+        case .switched, .nextRecording, .pending, .takingNotes, .finishNotesFirst: return Self.displayDuration
+        }
     }
 
     init?(switchingTo name: String, focused: Bool, pending: Bool, recording: Bool) {
@@ -556,6 +573,13 @@ enum SessionSwitchNotice: Equatable {
         case .pending(let name): return "Switch pending · \(name)"
         case .leftoversStopped(let count):
             return "Stopped \(count) leftover \(count == 1 ? "process" : "processes")"
+        case .trueWhisperOn: return "TrueWhisper is on, microphone off"
+        case .voiceAndTrueWhisperOn: return "Speak or mouth, both are on"
+        case .personalLipReaderOn: return "Your personal lip reader is on"
+        case .cameraNeeded(let input): return "\(input.title) needs the camera"
+        case .trueWhisperDownloadFailed: return "TrueWhisper download failed"
+        case .takingNotes: return "Taking notes"
+        case .finishNotesFirst: return STTEngine.noteHoldsMicrophoneReason
         }
     }
 }

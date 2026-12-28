@@ -32,14 +32,14 @@ HOW PAIRING WORKS
 - At home the phone finds the Mac with Bonjour; away from home it connects through Tailscale if the user has it on both devices. No traffic goes through any server of ours.
 
 PERMISSIONS
-- Microphone: speech is transcribed on the iPhone; only text is sent to the user's Mac.
+- Microphone: what the user says to an agent is transcribed on the iPhone and sent to the user's Mac as text. Start Notetaker on the Notetaker tab records a meeting; when the user saves it, the recording is sent to the user's Mac, which makes the note.
 - Local network: finding and connecting to the Mac.
 - Camera: scanning the pairing code.
 - Notifications: optional local notifications for replies while the app is in the background. No push service.
 - Photos (add only): saving media an agent sent, when the user taps Save to Photos.
 
 BACKGROUND AUDIO
-UIBackgroundModes includes audio so a reply that is being read aloud finishes when the screen locks, and so the optional Background playback and Reply notifications settings (both user-enabled in Settings > Voice) can keep the connection to the Mac open and speak replies while the app is in the background. With both settings off, the app does not stay active in the background.
+UIBackgroundModes includes audio so a note the user is recording goes on when the screen locks, so a reply that is being read aloud finishes when the screen locks, and so the optional Background playback and Reply notifications settings (both user-enabled in Settings > Voice) can keep the connection to the Mac open and speak replies while the app is in the background. With both settings off, the app does not stay active in the background.
 
 SPEECH MODEL DOWNLOAD
 With the default Phonon 2 recognizer, the app downloads its on-device speech model (about 360 MB) once from Hugging Face after pairing. Apple's on-device recognizer is used until it is ready, or instead of it if the user chooses Apple in Settings.

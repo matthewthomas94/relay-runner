@@ -525,6 +525,15 @@ enum AgentChatCommandOutput {
         return text.isEmpty ? nil : text
     }
 
+    /// The same output filed as a user message, which has to start with the
+    /// tag: a person's own message can quote one. Nil for a command that
+    /// printed nothing, and for `/compact`, which has its own row.
+    static func userCommand(_ content: String) -> String? {
+        guard content.hasPrefix("<local-command-std"), let text = localCommand(content),
+              text != "(no content)", !text.hasPrefix("Compacted") else { return nil }
+        return text
+    }
+
     /// A panel or menu Claude Code opened that the chat cannot answer as a
     /// card (`/usage`, `/help`, `/mcp`, `/effort`…): its rows under the `▔`
     /// edge it draws above every panel, without its tab bar, scroll marks

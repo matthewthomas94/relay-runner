@@ -6,7 +6,7 @@ fingers lift; selection requires a click. Tap again or click outside to dismiss.
 Wheel actions and clicks in its gaps keep it open. Segments show only their icon.
 Hovering a segment or an outer control names, in the notch, the action a click takes,
 in one to three words (Open settings tab, Turn on autoplay, Keep Mac awake); a control
-that cannot act names why (Finish notes first). Nothing is drawn beside the pointer.
+that cannot act names why (Agent starting). Nothing is drawn beside the pointer.
 Near a display edge, the complete wheel and its outer controls move inside the usable
 screen area.
 
@@ -43,25 +43,33 @@ registered project.
   the normal text colour. Cancel is disabled without an active recording, and
   can retry a pending cancellation; capture and save transitions disable the
   other unavailable controls. These controls reuse the
-  app's recorder and its existing session restrictions without another capture
-  or provider process. The wheel remains open throughout.
-- Hover Settings to reveal one continuous curved **Particle intensity** slider
-  across the upper two thirds of its outer arc, nearest Terminal, and **Keep Awake**
-  and **Autoplay** in the lower third. Click or drag anywhere along the slider: the thumb follows the
-  pointer's travel around the wheel and stops at 10% and 100% instead of wrapping.
-  Hovering the slider animates in the message-playback particle field at the current
-  intensity, even when the overlay is idle, as a preview. It stays up while dragging,
-  including when the pointer drifts off the arc, and follows the value live. Leaving
-  the slider, releasing a drag elsewhere, or dismissing the wheel animates it away and
-  restores the real overlay. The preview only changes the particles: it shows no reply
-  pill, plays nothing, pauses no media, and never covers a real recording or playback
-  field, which keeps its own theme. It respects Reduce Motion and the Particle field
-  setting. The final value is saved to
-  `awareness.glow_intensity` (0.1–1.0 in 0.05 steps) when the drag ends, so
-  **Settings → Interface → Intensity** shows the same value at once, even while
-  Settings is open. A drag keeps the
-  submenu open wherever the pointer goes. The slider is disabled while the particle
-  field is off. VoiceOver exposes it as an adjustable control with a percentage.
+  app's recorder without another capture or provider process, and leave running
+  agents alone (see [Agents during a note](#agents-during-a-note)). The wheel
+  remains open throughout.
+- Hover Settings to reveal, from the end nearest Terminal, **Voice input**,
+  **Keep Awake**, **Autoplay** and **Remote mode**. Particle intensity is changed only in
+  **Settings → Interface → Particle Field**.
+- **Voice input** (RR-662) is what a recording listens to: **Voice** (a microphone),
+  **Lip reading** (a camera) or **Both** (a person speaking). Each click goes on to the
+  next one. It changes the same saved setting as
+  **Settings → Transcription → TrueWhisper → Voice input**, through
+  `VoiceInputSwitch`, so the two always agree. The icon is orange once voice input is in
+  that choice, and the notch says so (*Voice only*, *Lip reading only* or
+  *Full TrueWhisper*). Until then it is white, and the notch says what the choice waits for:
+  - The lip-reading model's download (*Downloading model*), or the end of the recording
+    running now (*After this recording*). Voice input stays as it was, and another click
+    goes on to the next choice.
+  - A warning icon when the download failed. The notch also says so when it happens.
+    Coming round to the choice again tries again.
+  - A raised hand when a choice made in Settings waits for the camera.
+
+  When macOS has not asked for the camera, a click closes the wheel, which would cover
+  the prompt, and macOS asks; the choice changes once it is allowed. When the camera is
+  denied a click on Voice changes nothing and the notch says the camera is needed. A
+  choice this Mac cannot hold is passed over. None is today: Both is offered on every
+  Mac, see [Voice input from both](specs/voice-input-both.md). VoiceOver reads the
+  choice as the tile's value, and the Settings segment has an action for each of the
+  others.
 - **Keep Awake** keeps the Mac awake, including idle periods and with the lid
   closed, until it is switched off or Relay Runner quits. While it is on and the lid
   is closed, the built-in display is dimmed to zero. It is the same control as
@@ -83,9 +91,8 @@ registered project.
   Play / Replay, Record or Stop controls on the wheel.
   - Click a stopped agent's name to **start** it, resuming its last conversation, and
     make it the active agent. With no session running this is how the wheel starts a
-    session. Starting does not open Workspace. While an agent is still starting, or a
-    note is recording, the notch names why a start must wait (*Agent starting*,
-    *Finish notes first*).
+    session. Starting does not open Workspace. While an agent is still starting,
+    the notch names why another start must wait (*Agent starting*).
   - Click a running agent's name to **switch** to it: voice turns, replies and TTS go
     to it, and the notch confirms the switch.
   - Stopping an agent is not offered on the wheel. The tab strip's x, Command-W and
@@ -102,9 +109,8 @@ registered project.
     not close or replay the submenu.
   - Every other start names its agent too (RR-523): Start Session and the tab
     strip's "+" open an agent menu, and `start_session` requires `agent`. Only a
-    Relay Remote start without `agent`, the double-tap session prompt and the
-    Notetaker hand-off they lead to start the most recently active agent, or Puck
-    if none has run. The conversation saved before agents existed is Puck's.
+    Relay Remote start without `agent` and the double-tap session prompt start the
+    most recently active agent, or Puck if none has run. The conversation saved before agents existed is Puck's.
 - Click **Agents** to open Workspace on the Agents tab, whether or not a session
   is running; with none running it shows its normal empty state. Its VoiceOver label
   names the active agent. The wheel stays open.
@@ -135,6 +141,25 @@ the gap so the controls remain reachable.
 
 Reduce Motion holds the four-dot glyph at rest and crossfades between the glyph,
 X and Back arrow instead of morphing.
+
+## Agents during a note
+
+Starting a note, from the wheel, the Notetaker tab or Relay App, leaves agents, their
+turns in progress and Relay Remote running (RR-674). Agents can be started, switched and
+stopped as usual, from the Mac or the phone. Until the note is saved or cancelled:
+
+- **Nothing is spoken.** Replies show in the chats, and the notch takes turns between
+  *Taking notes* and *Response ready*. Afterwards they wait for Play.
+- **The note has the Mac's microphone.** A command or dictation in progress is finished
+  and sent first. After that a record key, the menu's recording control and tap to talk
+  are refused with *Finish notes first*. Typing in the chat and talking from the phone
+  still work.
+- **Double-tap Option pauses and resumes the note** instead of playing a reply, and
+  double-tap Control does nothing. Double-tap Shift still opens the Workspace, and
+  Shift-Option and Shift-Control still switch agents.
+
+Voice input works again as soon as the note's recording has stopped, while it is still
+being transcribed, and after a note that could not start.
 
 ## Keep Awake
 
@@ -275,8 +300,8 @@ env -u SDKROOT swift test --filter 'FourFingerTapGestureTests|SessionWheelTests|
 ```
 
 Run `KeepAwakeControllerTests|KeepAwakePowerHelperTests|ConfigManagerTests|GeneralConfigTests`
-for Keep Awake and intensity persistence, and `OverlayPresentationMotionTests` for the
-slider's particle preview. Keep Awake tests use an in-memory pmset, helper
+for Keep Awake, and `VoiceInputSwitchTests|LipReadingModelInstallTests|TrueWhisperSettingsTests`
+for voice input. Keep Awake tests use an in-memory pmset, helper
 registration, lid, and display. The helper tests run its real XPC service on an
 in-process anonymous listener. They cover peer rejection, connection limits, leases
 released on disconnect, bounded replies, and approval reuse, denial and revocation.
@@ -297,8 +322,8 @@ and dismiss across displays, reject swipes and pinches, navigate to every outer
 control, start each agent from its plus with and without a session running, switch
 agents, stop them from their X and start them again to check each resumes its own conversation
 with each provider, and repeat after
-sleep or reconnecting a trackpad. Drag the intensity slider past
-both ends while watching the particle field, then reopen Settings.
+sleep or reconnecting a trackpad. Pick each voice
+input choice, also during a recording, and check that Settings shows the same one.
 Keep Awake requires its own manual checks on the installed app. Automated tests and
 rendered fixtures cover the controller, helper, and dimmer with fakes. They do not
 establish the macOS approval, privileged, closed-lid, brightness, or audible outcomes.

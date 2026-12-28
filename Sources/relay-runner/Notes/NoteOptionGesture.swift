@@ -57,7 +57,7 @@ struct NoteOptionDoubleTap {
     }
 }
 
-/// Keeps Workspace's Shift gesture available while the voice gesture monitor is stopped.
+/// Keeps Workspace's Shift gesture available while a note owns the voice gestures.
 struct NoteShiftDoubleTap {
     private let tapWindow: TimeInterval = BoardHotkeyGesture.defaultDoubleTapWindow
     private let holdLimit: TimeInterval = 0.5

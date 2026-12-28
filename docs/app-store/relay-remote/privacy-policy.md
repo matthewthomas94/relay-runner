@@ -18,6 +18,7 @@ Relay Remote is published by <PUBLISHER>. Contact: <CONTACT EMAIL>.
 ## What stays on your iPhone
 
 - **Your voice.** When you hold to talk, the microphone audio is transcribed on the iPhone, either by the Phonon 2 model running on the device or by Apple's on-device speech recognizer. The audio is not recorded to a file and is never sent anywhere.
+- **Notes you record.** When you tap Start Notetaker, the app records with the iPhone's microphone until you save or cancel, also while the phone is locked. The recording is kept in the app's own storage, left out of iCloud and device backups. Cancel deletes it. A saved one is deleted from the iPhone once your Mac has the whole recording.
 - **Your chats.** The most recent 200 messages with each agent are kept in the app's own storage so the chat is there when you return.
 - **Media from your agents.** Images, GIFs and videos your agents send are kept in the app's cache (up to 500 MB, oldest removed first). They are saved to Photos only when you choose Save to Photos, which uses add-only access.
 - **Pairing details.** The app keeps the paired Mac's name, user name, addresses and identity fingerprint, and its own sign-in key. The key is created on the iPhone, held in the Secure Enclave where available and otherwise in the Keychain, and never leaves the device. Keychain items are not synced or backed up to other devices.
@@ -49,7 +50,7 @@ Reply notifications are created on the iPhone by the app itself while it is runn
 
 | Permission | Used for |
 | --- | --- |
-| Microphone | Hearing your spoken requests, which are transcribed on the iPhone. |
+| Microphone | Hearing your spoken requests, which are transcribed on the iPhone, and recording a note when you tap Start Notetaker. |
 | Local Network | Finding and connecting to your Mac at home. |
 | Camera | Scanning the pairing code shown on your Mac. Nothing is recorded. |
 | Notifications | Reply notifications, if you turn them on. |
@@ -85,7 +86,8 @@ Each statement above, with the code that supports it, at the commit this file wa
 
 | Statement | Code |
 | --- | --- |
-| Speech is transcribed on the device; only text is sent | `ios/RelayRemote/Voice/SpeechRecognizer.swift` (`SpeechAnalyzer`/`SpeechTranscriber`, on device), `ios/RelayRemote/Voice/PhononUtterance.swift` (Phonon 2 on device), transcript sent through `RemoteSession.send(text:)` in `ios/RelayRemoteKit/Sources/RelayRemoteKit/RemoteSession.swift`; `NSMicrophoneUsageDescription` in `ios/RelayRemote/Info.plist` |
+| Speech to an agent is transcribed on the device and sent as text | `ios/RelayRemote/Voice/SpeechRecognizer.swift` (`SpeechAnalyzer`/`SpeechTranscriber`, on device), `ios/RelayRemote/Voice/PhononUtterance.swift` (Phonon 2 on device), transcript sent through `RemoteSession.send(text:)` in `ios/RelayRemoteKit/Sources/RelayRemoteKit/RemoteSession.swift`; `NSMicrophoneUsageDescription` in `ios/RelayRemote/Info.plist` |
+| A note is recorded only from Start Notetaker, kept out of backups, and deleted once the Mac has it | `ios/RelayRemote/Notes/NoteRecorder.swift`, `ios/RelayRemote/Notes/RecordingsModel.swift`, `ios/RelayRemoteKit/Sources/RelayRemoteKit/RecordingStore.swift` |
 | 200 messages per agent kept locally | `ios/RelayRemote/Agents/ChatStore.swift` |
 | Media cache, 500 MB | `ios/RelayRemoteKit/Sources/RelayRemoteKit/MediaInbox.swift` |
 | Save to Photos, add-only | `ios/RelayRemote/Agents/MediaBubble.swift` (`PHPhotoLibrary.requestAuthorization(for: .addOnly)`); `NSPhotoLibraryAddUsageDescription` |

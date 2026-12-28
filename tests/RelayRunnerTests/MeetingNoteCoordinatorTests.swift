@@ -86,6 +86,39 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
         )
     }
 
+    /// RR-674: the microphone is the note's while it can record, and voice
+    /// input's again once capture is closed or the start failed.
+    func testTheNoteOwnsTheMicrophoneOnlyWhileItsCaptureMayRun() {
+        func owns(_ phase: MeetingNoteCoordinatorPhase, error: String? = nil) -> Bool? {
+            MeetingNoteCoordinatorSnapshot(
+                phase: phase, noteID: nil, project: nil, liveHypothesisCount: 0, durableSegmentCount: 0,
+                syncState: nil, errorMessage: error
+            ).ownsMicrophone
+        }
+        for phase in [MeetingNoteCoordinatorPhase.preparing, .recording, .paused] {
+            XCTAssertEqual(owns(phase), true, "\(phase)")
+        }
+        for phase in [MeetingNoteCoordinatorPhase.idle, .transcribing, .saved, .interrupted, .error] {
+            XCTAssertEqual(owns(phase), false, "\(phase)")
+        }
+        // A failing capture is still closing; a note being saved closed it long ago.
+        XCTAssertNil(owns(.stopping))
+        XCTAssertNil(owns(.cancelling))
+        XCTAssertEqual(owns(.cancelling, error: "offline"), false)
+    }
+
+    /// RR-673: speech is silent from the start, through a pause, until Save or Cancel.
+    func testOnlyARecordingOrPausedNoteKeepsRelayQuiet() {
+        XCTAssertTrue(MeetingNoteCoordinatorPhase.recording.isRecordingNote)
+        XCTAssertTrue(MeetingNoteCoordinatorPhase.paused.isRecordingNote)
+        for phase in [MeetingNoteCoordinatorPhase.idle, .preparing, .stopping, .transcribing, .cancelling, .saved,
+                      .interrupted, .error] {
+            XCTAssertFalse(phase.isRecordingNote, "\(phase)")
+        }
+        XCTAssertEqual(AppState.noteRecordingMessage(true), #"__NOTE_RECORDING__:{"recording":true}"#)
+        XCTAssertEqual(AppState.noteRecordingMessage(false), #"__NOTE_RECORDING__:{"recording":false}"#)
+    }
+
     func testInterruptedSystemSourceShowsDegradedNoteStatusUntilRecovery() {
         let events = MeetingNoteEventBuffer()
         events.append(.source(.systemAudio, .capturing))
@@ -1154,9 +1187,8 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
         XCTAssertEqual(captures.count, 1, "completed recovery must not create a second capture owner")
     }
 
-    @MainActor
-    func testNoteToWorkBlocksOnFailedFinalASRAndRecoveryWritesTailExactlyOnce() async throws {
-        for pauseBeforeSwitch in [false, true] {
+    func testStopFailsOnFailedFinalASRAndRecoveryWritesTailExactlyOnce() async throws {
+        for pauseBeforeStop in [false, true] {
             let writer = FakeMeetingNoteWriter()
             let store = InMemoryMeetingNoteRecoveryStore()
             // Both attempts of the first Stop fail; recovery's batch succeeds.
@@ -1172,21 +1204,15 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
                 initiallyPaused: false
             )
             let originalNoteID = try XCTUnwrap(started.noteID)
-            if pauseBeforeSwitch {
+            if pauseBeforeStop {
                 await coordinator.setPaused(true)
                 let paused = await coordinator.snapshot()
                 XCTAssertEqual(paused.phase, .paused)
             }
 
-            var launchCount = 0
             do {
-                _ = try await AppState.finalizeMeetingNoteBeforeWorkSession(
-                    coordinator: coordinator
-                ) { _ in
-                    launchCount += 1
-                    return true
-                }
-                XCTFail("unresolved accepted audio must block the work session")
+                _ = try await coordinator.stop()
+                XCTFail("unresolved accepted audio must not count as saved")
             } catch {
                 XCTAssertTrue(error.localizedDescription.contains("Local transcription failed"))
             }
@@ -1204,7 +1230,6 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
             XCTAssertEqual(offers.first?.pendingAudioChunkCount, 1)
             XCTAssertEqual(firstCapture.stopCount, 1)
             XCTAssertFalse(firstCapture.isRunning)
-            XCTAssertEqual(launchCount, 0)
             XCTAssertFalse(failedUpdates.contains { $0.update.recordingState == .completed })
 
             let recovered = try await coordinator.resolveRecovery(
@@ -1230,8 +1255,7 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testNoteToWorkLaunchesAfterLocalSaveWhenRemoteSyncRemainsPending() async throws {
+    func testStopSavesLocallyWhenRemoteSyncRemainsPending() async throws {
         for initiallyPaused in [false, true] {
             let writer = FakeMeetingNoteWriter(syncState: "pending")
             let store = InMemoryMeetingNoteRecoveryStore()
@@ -1242,20 +1266,11 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
                 projectScopeToken: "scope-original",
                 initiallyPaused: initiallyPaused
             )
-            var launchedDestination: String?
-
-            let launched = try await AppState.finalizeMeetingNoteBeforeWorkSession(
-                coordinator: coordinator
-            ) { saved in
-                XCTAssertEqual(saved.phase, .saved)
-                XCTAssertEqual(saved.syncState, "pending")
-                launchedDestination = "/tmp/destination-project"
-                return true
-            }
+            let saved = try await coordinator.stop()
+            XCTAssertEqual(saved.phase, .saved)
+            XCTAssertEqual(saved.syncState, "pending")
 
             let repositories = await writer.repositories
-            XCTAssertTrue(launched)
-            XCTAssertEqual(launchedDestination, "/tmp/destination-project")
             XCTAssertTrue(repositories.allSatisfy { $0 == project.repositoryPath })
         }
     }
@@ -1897,26 +1912,17 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
             )
         }
         await writer.waitForSuspendedUpdate()
-        var launchCount = 0
-        var launchedPhase: MeetingNoteCoordinatorPhase?
-        let workTask = Task { @MainActor in
-            try await AppState.finalizeMeetingNoteBeforeWorkSession(
-                pendingRecovery: recoveryTask,
-                coordinator: coordinator
-            ) { snapshot in
-                launchCount += 1
-                launchedPhase = snapshot.phase
-                return true
-            }
+        let stopTask = Task {
+            _ = try await recoveryTask.value
+            return try await coordinator.stop()
         }
 
         await Task.yield()
         let pending = await coordinator.snapshot()
         XCTAssertEqual(pending.phase, .paused)
-        XCTAssertEqual(launchCount, 0)
 
         await writer.resumeSuspendedUpdate()
-        let launched = try await workTask.value
+        let stopped = try await stopTask.value
         let recovered = try await recoveryTask.value
         let final = await coordinator.snapshot()
         let capture = try XCTUnwrap(captures.latest())
@@ -1926,11 +1932,9 @@ final class MeetingNoteCoordinatorTests: XCTestCase {
         let updates = await writer.updates
         let storeIsEmpty = await store.isEmpty
 
-        XCTAssertTrue(launched)
+        XCTAssertEqual(stopped.phase, .saved)
         XCTAssertEqual(recovered.phase, .paused)
         XCTAssertEqual(final.phase, .saved)
-        XCTAssertEqual(launchCount, 1)
-        XCTAssertEqual(launchedPhase, .saved)
         XCTAssertEqual(startInitiallyPaused, true)
         XCTAssertEqual(resumeCount, 0)
         XCTAssertEqual(stopCount, 1)

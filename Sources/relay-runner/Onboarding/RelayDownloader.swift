@@ -29,9 +29,9 @@ enum RelayDownloadError: LocalizedError, Equatable {
             return "This download needs \(RelayDownloadError.size(needed)) of free space, and this Mac has "
                 + "\(RelayDownloadError.size(available)) free. Free up some space, then retry."
         case .checksumMismatch(let name):
-            return "\(name) didn't match its expected checksum after downloading twice. Retry setup."
+            return "\(name) didn't match its expected checksum after downloading twice. Retry."
         case .server(let name, let status):
-            return "The server refused \(name) (HTTP \(status)). Retry setup."
+            return "The server refused \(name) (HTTP \(status)). Retry."
         case .network(let name, let detail, _):
             return "\(name) couldn't be downloaded: \(detail) Check the internet connection, then retry; "
                 + "the download continues from where it stopped."
@@ -300,6 +300,7 @@ private final class AttemptDelegate: NSObject, URLSessionDataDelegate, @unchecke
     private let progress: @Sendable (Int64) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
+    private var completed = false
     private var handle: FileHandle?
     private var written: Int64 = 0
     private var reported: Int64 = 0
@@ -316,7 +317,16 @@ private final class AttemptDelegate: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     func begin(task: URLSessionDataTask, connectTimeout: TimeInterval, continuation: CheckedContinuation<Void, Error>) {
-        lock.withLock { self.continuation = continuation }
+        // A request cancelled before it began has completed already, and
+        // nothing else would answer.
+        let alreadyCompleted = lock.withLock {
+            if !completed { self.continuation = continuation }
+            return completed
+        }
+        guard !alreadyCompleted else {
+            continuation.resume(throwing: URLError(.cancelled))
+            return
+        }
         task.resume()
         DispatchQueue.global().asyncAfter(deadline: .now() + connectTimeout) { [weak self, weak task] in
             guard let self, !self.lock.withLock({ self.responded }) else { return }
@@ -404,6 +414,7 @@ private final class AttemptDelegate: NSObject, URLSessionDataDelegate, @unchecke
         try? handle?.synchronize()
         try? handle?.close()
         handle = nil
+        completed = true
         let current = written
         let result = failure ?? error
         let continuation = self.continuation

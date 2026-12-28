@@ -489,6 +489,93 @@ final class SpeechAudioPlaybackTests: XCTestCase {
         XCTAssertEqual(acks, [Ack(seq: 10, played: true), Ack(seq: 1, played: true)])
     }
 
+    // MARK: - Recordings (RR-673)
+
+    func testARecordingSilencesTheReplyWhichThenPlaysWholeWhenAsked() {
+        queue.receive(voiced(1, "Playing"))
+        queue.receive(part(1, 0, "aa"))
+        XCTAssertEqual(player.played, "aa")
+
+        queue.isQuiet = true
+        XCTAssertEqual(player.stops, 1)
+        XCTAssertEqual(queue.playbackState, .idle)
+        XCTAssertEqual(states, [true, false])
+        XCTAssertEqual(acks, [], "it was not heard to the end")
+        queue.receive(part(1, 1, "bb", last: true))
+        queue.play()
+        queue.play(seq: 1)
+        queue.playNextReply()
+        timers.fireAll(delay: 1.5)
+        timers.fireAll(delay: 15)
+        XCTAssertEqual(player.streams.count, 1, "Play is refused")
+
+        queue.isQuiet = false
+        XCTAssertEqual(queue.waitingSeqs, [1])
+        XCTAssertEqual(player.streams.count, 1, "nothing starts by itself")
+        queue.play(seq: 1)
+        XCTAssertEqual(player.played, "aabb")
+        player.finishCurrent()
+        XCTAssertEqual(acks, [Ack(seq: 1, played: true)])
+        XCTAssertEqual(synthesizer.spoken, [])
+    }
+
+    func testRepliesFromARecordingWaitAndTheNextOnePlaysByItself() {
+        for mode in PlaybackMode.allCases {
+            player = FakeAudioPlayer()
+            acks = []
+            queue = makeQueue(mode: mode)
+            queue.isQuiet = true
+            queue.receive(voiced(1, "During"))
+            queue.receive(part(1, 0, "aa", last: true))
+            queue.receive(.speech(Speech(seq: 2, kind: .final, source: .orchestrator, text: "Text only")))
+            XCTAssertEqual(queue.waitingSeqs, [1, 2])
+            queue.isQuiet = false
+            XCTAssertEqual(player.streams.count, 0)
+            XCTAssertEqual(queue.waitingReply, "Text only")
+
+            queue.receive(voiced(3, "After"))
+            queue.receive(part(3, 0, "cc", last: true))
+            if mode == .autoPlay {
+                XCTAssertEqual(player.played, "cc")
+                player.finishCurrent()
+                XCTAssertEqual(queue.waitingSeqs, [1, 2], "the earlier ones still wait")
+            } else {
+                XCTAssertEqual(queue.waitingSeqs, [1, 2, 3])
+            }
+            queue.play(seq: 1, skipping: [])
+            XCTAssertEqual(player.played, "aa")
+            queue.stopAll()
+        }
+        XCTAssertEqual(synthesizer.spoken, [])
+    }
+
+    /// The Mac takes back what it sent before the recording and plays it when
+    /// asked, so the phone must not keep a second copy waiting.
+    func testTheMacsRecordingStopTakesEveryEarlierReplyBack() {
+        queue = makeQueue(mode: .onDemand)
+        queue.receive(voiced(1, "Waiting"))
+        queue.receive(.speechControl(SpeechControl(seq: 2, action: .stop, reason: "superseded")))
+        XCTAssertEqual(queue.waitingSeqs, [1])
+        queue.receive(.speechControl(SpeechControl(seq: 3, action: .stop, reason: "recording")))
+        XCTAssertEqual(queue.waitingSeqs, [])
+        XCTAssertEqual(acks, [Ack(seq: 1, played: false), Ack(seq: 2, played: false), Ack(seq: 3, played: false)])
+    }
+
+    /// While the Mac records it sends text only, which any phone just shows.
+    func testAReplySentAsTextIsNeverSpokenByThePhone() {
+        for quiet in [false, true] {
+            acks = []
+            queue = makeQueue(mode: .autoPlay)
+            queue.isQuiet = quiet
+            queue.receive(.speech(Speech(seq: 1, kind: .final, source: .orchestrator, text: "Shown", spokenBy: .mac)))
+            XCTAssertEqual(acks, [Ack(seq: 1, played: true)])
+            XCTAssertEqual(queue.waitingSeqs, [])
+        }
+        XCTAssertEqual(player.streams.count, 0)
+        XCTAssertEqual(synthesizer.spoken, [])
+        XCTAssertEqual(states, [])
+    }
+
     func testPlaybackModePreferenceDefaultsToAutoPlayAndPersists() throws {
         let suite = "PlaybackModePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

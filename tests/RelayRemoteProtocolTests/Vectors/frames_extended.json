@@ -143,5 +143,25 @@
   "name": "workspace_ticket_error",
   "direction": "mac_to_phone",
   "line": "{\"error\":\"That ticket no longer exists.\",\"project_id\":\"6d23b5b1-6da7-4056-b328-7ea8167388c0\",\"ticket_id\":\"RR-999\",\"type\":\"workspace_ticket\"}"
+ },
+ {
+  "name": "hello_recording",
+  "direction": "phone_to_mac",
+  "line": "{\"app_version\":\"0.1\",\"device_id\":\"B6F1C0D2-77A4-4E1B-8C39-2A5D9E0F4B13\",\"device_name\":\"iPhone\",\"protocol\":1,\"recording_seconds\":754,\"remote_mode\":true,\"resume_after_seq\":41,\"type\":\"hello\"}"
+ },
+ {
+  "name": "recording_state_on",
+  "direction": "phone_to_mac",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"recording\":true,\"recording_seconds\":0,\"type\":\"recording_state\"}"
+ },
+ {
+  "name": "recording_state_off",
+  "direction": "phone_to_mac",
+  "line": "{\"client_id\":\"3f2b8a52-6c1e-4f0a-9d57-0b7a1c2e4d10\",\"recording\":false,\"type\":\"recording_state\"}"
+ },
+ {
+  "name": "session_state_recording",
+  "direction": "mac_to_phone",
+  "line": "{\"app_running\":true,\"recording\":true,\"session\":\"ready\",\"type\":\"session_state\"}"
  }
 ]

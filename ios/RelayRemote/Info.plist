@@ -35,7 +35,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Relay Remote saves the images and videos your agents send you to Photos when you choose Save to Photos.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Relay Remote listens to your spoken requests and transcribes them on this iPhone. Only the text is sent to your Mac.</string>
+	<string>Relay Remote listens to your spoken requests and transcribes them on this iPhone, and only the text is sent to your Mac. It also records a note when you tap Start Notetaker; when you save it, the recording is sent to your Mac.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>BaiJamjuree-Regular.ttf</string>

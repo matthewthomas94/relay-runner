@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use relay_artifacts::isotime;
 use relay_artifacts::store::{ArtifactStore, Mutation, Operation, StoreOptions};
 use relay_intents::json::{self, Dict, Value};
 use relay_intents::sha256;
@@ -28,6 +29,8 @@ use crate::{Error, Result};
 const IMPORT_INTERVAL: Duration = Duration::from_secs(30);
 const INDEX_PATH: &str = ".orchestrator/note-index.jsonl";
 const CONFIG_PATH: &str = ".orchestrator/config.toml";
+/// The personal storage setting that keeps computed durations.
+const DURATIONS_KEY: &str = "note_durations";
 
 /// `sources()`: each registered project's note manager, by repository path.
 pub type NoteSources = Box<dyn Fn() -> Vec<(String, Arc<dyn NoteManager>)> + Send + Sync>;
@@ -116,6 +119,8 @@ pub struct GlobalNoteLibrary {
     last_import: Mutex<Option<Instant>>,
     source_heads: Mutex<HashMap<String, String>>,
     personal_storage: Mutex<Option<Arc<PersonalFileStorage>>>,
+    /// Computed durations of a legacy library, by `artifact id:revision`.
+    durations: Mutex<Dict>,
 }
 
 impl GlobalNoteLibrary {
@@ -129,6 +134,7 @@ impl GlobalNoteLibrary {
             last_import: Mutex::new(None),
             source_heads: Mutex::new(HashMap::new()),
             personal_storage: Mutex::new(None),
+            durations: Mutex::new(Dict::new()),
         }
     }
 
@@ -537,12 +543,14 @@ impl GlobalNoteLibrary {
             Value::Null
         };
         let total = cards.len();
-        let page: Vec<Value> = cards
+        let mut page: Vec<Dict> = cards
             .into_iter()
             .skip(offset)
             .take(limit as usize)
-            .map(Value::Dict)
             .collect();
+        // A duration that cannot be worked out never fails the list.
+        let _ = self.add_durations(&mut page);
+        let page: Vec<Value> = page.into_iter().map(Value::Dict).collect();
         let mut result = Dict::new();
         result.insert("notes", Value::List(page));
         result.insert("artifact_commit", digest);
@@ -553,6 +561,114 @@ impl GlobalNoteLibrary {
         result.insert("sync", sync);
         Ok(result)
     }
+
+    /// RR-669: `duration_seconds` on each completed card. The catalog has no
+    /// end time, so each document is read once per version and the result
+    /// kept. Personal storage keeps it on disk, because a note's local copy
+    /// may later be reclaimed; one reclaimed before that has no duration
+    /// until something reads it again, as a list never downloads.
+    fn add_durations(&self, cards: &mut [Dict]) -> Result<()> {
+        let mut completed: Vec<(String, &mut Dict)> = cards
+            .iter_mut()
+            .filter(|card| {
+                card.get("recording_state")
+                    .is_some_and(|state| state.is_str("completed"))
+            })
+            .filter_map(|card| Some((content_key(card)?, card)))
+            .collect();
+        let known = match self.current()? {
+            Manager::Project(manager) => {
+                let mut known = guard(&self.durations);
+                let missing: Vec<(String, String)> = completed
+                    .iter()
+                    .filter(|(key, _)| known.get(key).is_none())
+                    .filter_map(|(key, _)| {
+                        let (_, blob) = key.split_once(':')?;
+                        Some((key.clone(), blob.to_string()))
+                    })
+                    .collect();
+                let blobs = manager
+                    .store
+                    .cat_blobs(missing.iter().map(|(_, blob)| blob.as_str()))?;
+                for (key, blob) in &missing {
+                    if let Some(value) = blobs.get(blob).and_then(|content| duration(content).ok())
+                    {
+                        known.insert(key, value);
+                    }
+                }
+                known.clone()
+            }
+            Manager::Personal(manager) => {
+                let storage = &manager.storage;
+                let _storage_lock = storage.lock.lock();
+                let mut known = storage
+                    .get(DURATIONS_KEY, Value::Null)?
+                    .as_dict()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut changed = false;
+                for (key, card) in &completed {
+                    let artifact_id = card.string("artifact_id");
+                    if known.get(key).is_some()
+                        || !storage
+                            .reference(&artifact_id, None)?
+                            .get("materialized")
+                            .is_some_and(Value::truthy)
+                    {
+                        continue;
+                    }
+                    let content = storage.read(&artifact_id, None);
+                    if let Some(value) = content.ok().and_then(|content| duration(&content).ok()) {
+                        known.insert(key, value);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    storage.set(DURATIONS_KEY, &Value::Dict(known.clone()))?;
+                    storage.db.commit()?;
+                }
+                known
+            }
+        };
+        for (key, card) in &mut completed {
+            if let Some(seconds @ Value::Int(_)) = known.get(key) {
+                card.insert("duration_seconds", seconds.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The name of a card's exact content: its artifact id and the document's
+/// SHA-256 (personal storage) or Git blob.
+fn content_key(card: &Dict) -> Option<String> {
+    let reference = card.get("reference").and_then(Value::as_dict)?;
+    let digest = reference
+        .get("sha256")
+        .or_else(|| reference.get("revision"))
+        .and_then(Value::as_str)?;
+    Some(format!("{}:{digest}", card.string("artifact_id")))
+}
+
+/// RR-669: whole seconds from a completed note's capture start to its end,
+/// pauses included. `Null` when its times say nothing sensible.
+fn duration(content: &[u8]) -> Result<Value> {
+    let document = parse_note_document(content)?;
+    let micros = |timestamp: &str| {
+        isotime::fromisoformat(&timestamp.replace('Z', "+00:00"))
+            .ok()?
+            .utc_micros()?
+            .ok()
+    };
+    let seconds = document
+        .update
+        .capture_ended_at
+        .as_deref()
+        .and_then(micros)
+        .zip(micros(&document.identity.capture_started_at))
+        .map(|(ended, started)| (ended - started) / 1_000_000)
+        .filter(|seconds| *seconds >= 0);
+    Ok(seconds.map_or(Value::Null, Value::Int))
 }
 
 fn resolve(path: &Path) -> PathBuf {

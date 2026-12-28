@@ -12,6 +12,7 @@ use relay_intents::pattern::{self, Regex};
 use super::context::Bridge;
 use super::controls;
 use super::finals;
+use super::ports::{MAC_RECORDING, Recording};
 use super::recovery;
 use super::settings::settings;
 use super::store;
@@ -23,6 +24,8 @@ const VOICE_REPLAY_PREFIX: &str = "__REPLAY__:";
 const VOICE_SESSION_PLAYBACK_PREFIX: &str = "__SESSION_PLAYBACK__:";
 /// A session that joined the running bridge greets in its agent's voice.
 const VOICE_GREET_PREFIX: &str = "__GREET__:";
+/// RR-673: the app's own note recording started, or was saved or cancelled.
+const NOTE_RECORDING_PREFIX: &str = "__NOTE_RECORDING__:";
 
 static RECOVERY_REPLY_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
     pattern::compile_full(r"/tmp/relay_recovery_recovery_[0-9a-f]{24}\.json", false)
@@ -103,6 +106,19 @@ fn handle(bridge: &'static Bridge, command: &str) {
     if let Some(raw) = command.strip_prefix(VOICE_SESSION_PLAYBACK_PREFIX) {
         if let Some(payload) = parse_object(raw) {
             controls::handle_session_playback(bridge, &payload);
+        }
+        return;
+    }
+    if let Some(raw) = command.strip_prefix(NOTE_RECORDING_PREFIX) {
+        if let Some(payload) = parse_object(raw) {
+            let recording = if payload.truthy("recording").is_some() {
+                Recording::On {
+                    started_at: crate::support::now(),
+                }
+            } else {
+                Recording::Finished
+            };
+            bridge.speech().set_recording(MAC_RECORDING, recording);
         }
         return;
     }

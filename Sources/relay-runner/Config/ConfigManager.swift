@@ -70,6 +70,13 @@ final class ConfigManager {
                 config.stt.phonon_migration_previous_model = v
             }
             if let v = tomlBool(stt, "true_whisper") { config.stt.true_whisper = v }
+            if let mode = tomlString(stt, "true_whisper_mode").flatMap(SttConfig.TrueWhisperMode.init) {
+                config.stt.true_whisper_mode = mode
+            } else {
+                // Saved for the removed mode of four enrolled words: back to the
+                // microphone, as sentences need a download nobody asked for.
+                config.stt.true_whisper = false
+            }
         }
 
         // TTS
@@ -178,6 +185,7 @@ final class ConfigManager {
         lines.append("phonon_migration = \"\(c.stt.phonon_migration)\"")
         lines.append("phonon_migration_previous_model = \"\(c.stt.phonon_migration_previous_model)\"")
         lines.append("true_whisper = \(c.stt.true_whisper)")
+        lines.append("true_whisper_mode = \"\(c.stt.true_whisper_mode.rawValue)\"")
         lines.append("")
 
         lines.append("[tts]")

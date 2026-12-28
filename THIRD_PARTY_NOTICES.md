@@ -2,7 +2,7 @@
 
 Relay Runner's original source, documentation, project artwork, and public product screenshots are distributed under the repository's [MIT License](LICENSE). Third-party components and downloaded models retain the terms below.
 
-This inventory reflects `Package.resolved`, `rust/Cargo.lock`, and the first-run download paths on 2026-08-06, updated for the Rust speech service on 2026-11-13 and for the removal of the Python services on 2026-11-15 (RR-487). A release artifact includes this file, Relay Runner's license, and the license files shipped by the resolved Swift packages.
+This inventory reflects `Package.resolved`, `rust/Cargo.lock`, and the first-run download paths on 2026-08-06, updated for the Rust speech service on 2026-11-13, for the removal of the Python services on 2026-11-15 (RR-487), and for the lip-reading service on 2026-12-23 (RR-657). A release artifact includes this file, Relay Runner's license, and the license files shipped by the resolved Swift packages and by the C++ sources of MLX.
 
 ## Compiled into the macOS app
 
@@ -35,11 +35,11 @@ Git is copyright Linus Torvalds and the Git contributors. Relay Runner runs it a
 
 ## Rust crates
 
-The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay Runner's own Rust helper, speech service and orchestrator daemon, in `Contents/MacOS`. The block below is generated from `rust/Cargo.lock` by `scripts/rust-licenses`, which also refuses any crate whose license is outside its allow list; GPL-family licenses are never on that list.
+The app bundle ships `relay-rs`, `relay-speech`, `relay-orchestrator` and `relay-lipread`, Relay Runner's own Rust helper, speech service, orchestrator daemon and lip-reading service, in `Contents/MacOS`. The block below is generated from `rust/Cargo.lock` by `scripts/rust-licenses`, which also refuses any crate whose license is outside its allow list; GPL-family licenses are never on that list.
 
 <!-- BEGIN GENERATED: Rust crates — run scripts/rust-licenses, do not edit here -->
 
-`relay-rs`, `relay-speech` and `relay-orchestrator` are built from the Cargo workspace in `rust/` with Rust 1.94.1 and statically link the Rust standard library, which is licensed under the Apache License 2.0 or the MIT License at the user's option; the Rust project's [COPYRIGHT](https://github.com/rust-lang/rust/blob/1.94.1/COPYRIGHT) file describes the third-party material it includes.
+`relay-rs`, `relay-speech`, `relay-orchestrator` and `relay-lipread` are built from the Cargo workspace in `rust/` with Rust 1.94.1 and statically link the Rust standard library, which is licensed under the Apache License 2.0 or the MIT License at the user's option; the Rust project's [COPYRIGHT](https://github.com/rust-lang/rust/blob/1.94.1/COPYRIGHT) file describes the third-party material it includes.
 
 `rust/Cargo.lock` resolves these crates for `aarch64-apple-darwin`:
 
@@ -49,17 +49,26 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 | [autocfg](https://crates.io/crates/autocfg/1.5.1) | 1.5.1 | Apache-2.0 OR MIT |
 | [base64](https://crates.io/crates/base64/0.23.1) | 0.23.1 | MIT OR Apache-2.0 |
 | [base64ct](https://crates.io/crates/base64ct/1.8.3) | 1.8.3 | Apache-2.0 OR MIT |
+| [bindgen](https://crates.io/crates/bindgen/0.72.1) | 0.72.1 | BSD-3-Clause |
 | [bit-set](https://crates.io/crates/bit-set/0.8.0) | 0.8.0 | Apache-2.0 OR MIT |
 | [bit-vec](https://crates.io/crates/bit-vec/0.8.0) | 0.8.0 | Apache-2.0 OR MIT |
 | [bitflags](https://crates.io/crates/bitflags/2.13.2) | 2.13.2 | MIT OR Apache-2.0 |
 | [bytes](https://crates.io/crates/bytes/1.12.1) | 1.12.1 | MIT |
 | [cc](https://crates.io/crates/cc/1.11.1) | 1.11.1 | MIT OR Apache-2.0 |
+| [cexpr](https://crates.io/crates/cexpr/0.6.0) | 0.6.0 | Apache-2.0/MIT |
 | [cfg-if](https://crates.io/crates/cfg-if/1.0.5) | 1.0.5 | MIT OR Apache-2.0 |
+| [clang-sys](https://crates.io/crates/clang-sys/1.9.1) | 1.9.1 | Apache-2.0 |
+| [cmake](https://crates.io/crates/cmake/0.1.58) | 0.1.58 | MIT OR Apache-2.0 |
 | [core-foundation](https://crates.io/crates/core-foundation/0.10.1) | 0.10.1 | MIT OR Apache-2.0 |
 | [core-foundation-sys](https://crates.io/crates/core-foundation-sys/0.8.7) | 0.8.7 | MIT OR Apache-2.0 |
 | [crc32fast](https://crates.io/crates/crc32fast/1.5.5) | 1.5.5 | MIT OR Apache-2.0 |
+| [darling](https://crates.io/crates/darling/0.24.1) | 0.24.1 | MIT |
+| [darling_core](https://crates.io/crates/darling_core/0.24.1) | 0.24.1 | MIT |
+| [darling_macro](https://crates.io/crates/darling_macro/0.24.1) | 0.24.1 | MIT |
 | [der](https://crates.io/crates/der/0.8.3) | 0.8.3 | Apache-2.0 OR MIT |
 | [displaydoc](https://crates.io/crates/displaydoc/0.2.7) | 0.2.7 | MIT OR Apache-2.0 |
+| [dyn-clone](https://crates.io/crates/dyn-clone/1.0.20) | 1.0.20 | MIT OR Apache-2.0 |
+| [either](https://crates.io/crates/either/1.19.0) | 1.19.0 | MIT OR Apache-2.0 |
 | [equivalent](https://crates.io/crates/equivalent/1.0.3) | 1.0.3 | Apache-2.0 OR MIT |
 | [errno](https://crates.io/crates/errno/0.3.15) | 0.3.15 | MIT OR Apache-2.0 |
 | [fallible-iterator](https://crates.io/crates/fallible-iterator/0.3.0) | 0.3.0 | MIT/Apache-2.0 |
@@ -69,53 +78,87 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 | [fastrand](https://crates.io/crates/fastrand/2.5.0) | 2.5.0 | Apache-2.0 OR MIT |
 | [find-msvc-tools](https://crates.io/crates/find-msvc-tools/0.1.15) | 0.1.15 | MIT OR Apache-2.0 |
 | [getrandom](https://crates.io/crates/getrandom/0.4.3) | 0.4.3 | MIT OR Apache-2.0 |
+| [glob](https://crates.io/crates/glob/0.3.4) | 0.3.4 | MIT OR Apache-2.0 |
+| [half](https://crates.io/crates/half/2.7.1) | 2.7.1 | MIT OR Apache-2.0 |
 | [hashbrown](https://crates.io/crates/hashbrown/0.17.1) | 0.17.1 | MIT OR Apache-2.0 |
+| [heck](https://crates.io/crates/heck/0.5.0) | 0.5.0 | MIT OR Apache-2.0 |
 | [hmac-sha256](https://crates.io/crates/hmac-sha256/1.1.15) | 1.1.15 | ISC |
 | [http](https://crates.io/crates/http/1.5.0) | 1.5.0 | MIT OR Apache-2.0 |
 | [httparse](https://crates.io/crates/httparse/1.10.1) | 1.10.1 | MIT OR Apache-2.0 |
+| [ident_case](https://crates.io/crates/ident_case/1.0.1) | 1.0.1 | MIT/Apache-2.0 |
 | [indexmap](https://crates.io/crates/indexmap/2.14.2) | 2.14.2 | Apache-2.0 OR MIT |
+| [itertools](https://crates.io/crates/itertools/0.13.0) | 0.13.0 | MIT OR Apache-2.0 |
+| [itertools](https://crates.io/crates/itertools/0.15.0) | 0.15.0 | MIT OR Apache-2.0 |
 | [itoa](https://crates.io/crates/itoa/1.0.19) | 1.0.19 | MIT OR Apache-2.0 |
 | [libc](https://crates.io/crates/libc/0.2.191) | 0.2.191 | MIT OR Apache-2.0 |
+| [libloading](https://crates.io/crates/libloading/0.8.9) | 0.8.9 | ISC |
 | [libm](https://crates.io/crates/libm/0.2.16) | 0.2.16 | MIT |
 | [libsqlite3-sys](https://crates.io/crates/libsqlite3-sys/0.40.0) | 0.40.0 | MIT |
+| [lock_api](https://crates.io/crates/lock_api/0.4.14) | 0.4.14 | MIT OR Apache-2.0 |
 | [log](https://crates.io/crates/log/0.4.35) | 0.4.35 | MIT OR Apache-2.0 |
 | [loqui-g2p](https://crates.io/crates/loqui-g2p/0.4.0) | 0.4.0 | MIT |
 | [lzma-rust2](https://crates.io/crates/lzma-rust2/0.15.8) | 0.15.8 | Apache-2.0 |
+| [mach-sys](https://crates.io/crates/mach-sys/0.5.4) | 0.5.4 | GPL-3.0 OR Apache-2.0 |
 | [matrixmultiply](https://crates.io/crates/matrixmultiply/0.3.11) | 0.3.11 | MIT/Apache-2.0 |
 | [memchr](https://crates.io/crates/memchr/2.8.3) | 2.8.3 | Unlicense OR MIT |
+| [minimal-lexical](https://crates.io/crates/minimal-lexical/0.2.1) | 0.2.1 | MIT/Apache-2.0 |
+| [mlx-internal-macros](https://crates.io/crates/mlx-internal-macros/0.34.0) | 0.34.0 | MIT OR Apache-2.0 |
+| [mlx-macros](https://crates.io/crates/mlx-macros/0.34.0) | 0.34.0 | MIT OR Apache-2.0 |
+| [mlx-rs](https://crates.io/crates/mlx-rs/0.34.0) | 0.34.0 | MIT OR Apache-2.0 |
+| [mlx-sys](https://crates.io/crates/mlx-sys/0.7.0) | 0.7.0 | MIT OR Apache-2.0 |
 | [native-tls](https://crates.io/crates/native-tls/0.2.18) | 0.2.18 | MIT OR Apache-2.0 |
 | [ndarray](https://crates.io/crates/ndarray/0.17.2) | 0.17.2 | MIT OR Apache-2.0 |
+| [nom](https://crates.io/crates/nom/7.1.3) | 7.1.3 | MIT |
 | [num-complex](https://crates.io/crates/num-complex/0.4.6) | 0.4.6 | MIT OR Apache-2.0 |
 | [num-integer](https://crates.io/crates/num-integer/0.1.47) | 0.1.47 | MIT OR Apache-2.0 |
 | [num-traits](https://crates.io/crates/num-traits/0.2.19) | 0.2.19 | MIT OR Apache-2.0 |
+| [num_enum](https://crates.io/crates/num_enum/0.7.6) | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
+| [num_enum_derive](https://crates.io/crates/num_enum_derive/0.7.6) | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | [once_cell](https://crates.io/crates/once_cell/1.21.4) | 1.21.4 | MIT OR Apache-2.0 |
 | [ort](https://crates.io/crates/ort/2.0.0-rc.15) | 2.0.0-rc.15 | MIT OR Apache-2.0 |
 | [ort-sys](https://crates.io/crates/ort-sys/2.0.0-rc.15) | 2.0.0-rc.15 | MIT OR Apache-2.0 |
+| [parking_lot](https://crates.io/crates/parking_lot/0.12.5) | 0.12.5 | MIT OR Apache-2.0 |
+| [parking_lot_core](https://crates.io/crates/parking_lot_core/0.9.12) | 0.9.12 | MIT OR Apache-2.0 |
+| [paste](https://crates.io/crates/paste/1.0.15) | 1.0.15 | MIT OR Apache-2.0 |
 | [pem-rfc7468](https://crates.io/crates/pem-rfc7468/1.0.0) | 1.0.0 | Apache-2.0 OR MIT |
 | [percent-encoding](https://crates.io/crates/percent-encoding/2.3.2) | 2.3.2 | MIT OR Apache-2.0 |
 | [pin-project-lite](https://crates.io/crates/pin-project-lite/0.2.17) | 0.2.17 | Apache-2.0 OR MIT |
 | [pkg-config](https://crates.io/crates/pkg-config/0.3.34) | 0.3.34 | MIT OR Apache-2.0 |
+| [prettyplease](https://crates.io/crates/prettyplease/0.2.37) | 0.2.37 | MIT OR Apache-2.0 |
+| [proc-macro-crate](https://crates.io/crates/proc-macro-crate/3.5.0) | 3.5.0 | MIT OR Apache-2.0 |
 | [proc-macro2](https://crates.io/crates/proc-macro2/1.0.107) | 1.0.107 | MIT OR Apache-2.0 |
 | [quote](https://crates.io/crates/quote/1.0.47) | 1.0.47 | MIT OR Apache-2.0 |
 | [rawpointer](https://crates.io/crates/rawpointer/0.2.1) | 0.2.1 | MIT/Apache-2.0 |
+| [regex](https://crates.io/crates/regex/1.13.1) | 1.13.1 | MIT OR Apache-2.0 |
 | [regex-automata](https://crates.io/crates/regex-automata/0.4.18) | 0.4.18 | MIT OR Apache-2.0 |
 | [regex-syntax](https://crates.io/crates/regex-syntax/0.8.11) | 0.8.11 | MIT OR Apache-2.0 |
 | [rusqlite](https://crates.io/crates/rusqlite/0.42.0) | 0.42.0 | MIT |
+| [rustc-hash](https://crates.io/crates/rustc-hash/2.1.5) | 2.1.5 | Apache-2.0 OR MIT |
 | [rustix](https://crates.io/crates/rustix/1.1.6) | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [rustls-pki-types](https://crates.io/crates/rustls-pki-types/1.16.0) | 1.16.0 | MIT OR Apache-2.0 |
+| [rustversion](https://crates.io/crates/rustversion/1.0.23) | 1.0.23 | MIT OR Apache-2.0 |
+| [scopeguard](https://crates.io/crates/scopeguard/1.2.0) | 1.2.0 | MIT OR Apache-2.0 |
 | [security-framework](https://crates.io/crates/security-framework/3.7.0) | 3.7.0 | MIT OR Apache-2.0 |
 | [security-framework-sys](https://crates.io/crates/security-framework-sys/2.17.0) | 2.17.0 | MIT OR Apache-2.0 |
 | [serde](https://crates.io/crates/serde/1.0.229) | 1.0.229 | MIT OR Apache-2.0 |
 | [serde_core](https://crates.io/crates/serde_core/1.0.229) | 1.0.229 | MIT OR Apache-2.0 |
 | [serde_derive](https://crates.io/crates/serde_derive/1.0.229) | 1.0.229 | MIT OR Apache-2.0 |
 | [serde_json](https://crates.io/crates/serde_json/1.0.154) | 1.0.154 | MIT OR Apache-2.0 |
+| [shlex](https://crates.io/crates/shlex/1.3.0) | 1.3.0 | MIT OR Apache-2.0 |
 | [shlex](https://crates.io/crates/shlex/2.0.1) | 2.0.1 | MIT OR Apache-2.0 |
 | [smallvec](https://crates.io/crates/smallvec/1.16.5) | 1.16.5 | MIT OR Apache-2.0 |
+| [strsim](https://crates.io/crates/strsim/0.11.1) | 0.11.1 | MIT |
+| [strum](https://crates.io/crates/strum/0.28.0) | 0.28.0 | MIT |
+| [strum_macros](https://crates.io/crates/strum_macros/0.28.0) | 0.28.0 | MIT |
+| [syn](https://crates.io/crates/syn/2.0.119) | 2.0.119 | MIT OR Apache-2.0 |
 | [syn](https://crates.io/crates/syn/3.0.10) | 3.0.10 | MIT OR Apache-2.0 |
 | [tempfile](https://crates.io/crates/tempfile/3.27.0) | 3.27.0 | MIT OR Apache-2.0 |
 | [thiserror](https://crates.io/crates/thiserror/2.0.21) | 2.0.21 | MIT OR Apache-2.0 |
 | [thiserror-impl](https://crates.io/crates/thiserror-impl/2.0.21) | 2.0.21 | MIT OR Apache-2.0 |
 | [tinyvec](https://crates.io/crates/tinyvec/1.13.3) | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| [toml_datetime](https://crates.io/crates/toml_datetime/1.1.3+spec-1.1.0) | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
+| [toml_edit](https://crates.io/crates/toml_edit/0.25.22+spec-1.1.0) | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 |
+| [toml_parser](https://crates.io/crates/toml_parser/1.1.7+spec-1.1.0) | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | [tracing](https://crates.io/crates/tracing/0.1.44) | 0.1.44 | MIT |
 | [tracing-core](https://crates.io/crates/tracing-core/0.1.36) | 0.1.36 | MIT |
 | [unicode-ident](https://crates.io/crates/unicode-ident/1.0.27) | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -125,6 +168,9 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 | [utf8-zero](https://crates.io/crates/utf8-zero/0.8.1) | 0.8.1 | MIT OR Apache-2.0 |
 | [vcpkg](https://crates.io/crates/vcpkg/0.2.15) | 0.2.15 | MIT/Apache-2.0 |
 | [webpki-root-certs](https://crates.io/crates/webpki-root-certs/1.0.12) | 1.0.12 | CDLA-Permissive-2.0 |
+| [winnow](https://crates.io/crates/winnow/1.0.5) | 1.0.5 | MIT |
+| [zerocopy](https://crates.io/crates/zerocopy/0.8.66) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| [zerocopy-derive](https://crates.io/crates/zerocopy-derive/0.8.66) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zeroize](https://crates.io/crates/zeroize/1.9.1) | 1.9.1 | Apache-2.0 OR MIT |
 | [zip](https://crates.io/crates/zip/2.4.2) | 2.4.2 | MIT |
 | [zmij](https://crates.io/crates/zmij/1.0.23) | 1.0.23 | MIT |
@@ -133,7 +179,7 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 
 `libsqlite3-sys` compiles in the [SQLite](https://sqlite.org/copyright.html) amalgamation, which is in the public domain.
 
-`webpki-root-certs` is used only by the `ort-sys` build script, which downloads ONNX Runtime while `relay-speech` is compiled; nothing of it is linked into or shipped with the app. `scripts/rust-licenses` allows its CDLA-Permissive-2.0 licence for that use only.
+`webpki-root-certs` is used only by the `ort-sys` build script, which downloads ONNX Runtime while `relay-speech` and `relay-lipread` are compiled; nothing of it is linked into or shipped with the app. `scripts/rust-licenses` allows its CDLA-Permissive-2.0 licence for that use only.
 
 `relay-speech` also links or embeds material that is not a Rust crate. None of it is GPL-licensed; the espeak-ng phonemiser of the earlier Python speech service is not part of it.
 
@@ -145,6 +191,96 @@ The app bundle ships `relay-rs`, `relay-speech` and `relay-orchestrator`, Relay 
 | English grapheme-to-phoneme models, embedded in `loqui-g2p` | [PeterReid/graphemes_to_phonemes_en_us](https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us) and `_en_gb` | Pronounces words outside the lexicon | Apache License 2.0 |
 
 `loqui-g2p`'s `NOTICE` at that commit is authoritative for its embedded data; its part-of-speech tagger weights are the crate authors' own, under the crate's MIT License. The Kokoro model `relay-speech` runs is downloaded to user storage and listed under [Downloaded speech models](#downloaded-speech-models).
+
+## Lip reading (relay-lipread)
+
+`rust/relay-lipread` is Relay Runner's Rust port of an open-vocabulary lip-reading model (RR-654). The app bundle ships it as `Contents/MacOS/relay-lipread` (RR-657); its crates are in the table above. Its models are neither in this repository nor in the app: the app downloads them when the user chooses to use TrueWhisper (RR-659), and they are listed under [Downloaded speech models](#downloaded-speech-models).
+
+The model code is ported from the Python engine of Speechless at commit `4daee8985574f964437d9e2fedc8a8fbed4e52a6`, which combines these works, except for the last two rows:
+
+| Ported code | Origin | License |
+| --- | --- | --- |
+| Incremental beam search; phrase detection, 25 fps resampling and preview scheduling; the punctuation stage and its guard | [Speechless](https://github.com/andytyler/speechless), Copyright (c) 2026 Andy Tyler | MIT License |
+| Transformer decoder and dictionary handling; face alignment, crops and anchor smoothing | [Ghostwriter](https://github.com/at-src/ghostwriter-kw/tree/9762f3bbbc4115a8cab107250399f33b22aa16bf), Copyright (c) 2026 Ghostwriter contributors | MIT License |
+| Encoder | [FLARE](https://github.com/jxzhanggg/FLARE), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
+| Encoder frontend | [ConvNeXt](https://github.com/facebookresearch/ConvNeXt), Copyright (c) Meta Platforms, Inc. and affiliates | MIT License |
+| Conformer layers | [Hugging Face Transformers](https://github.com/huggingface/transformers/tree/v4.42.4), Copyright 2018- The Hugging Face team, 2024 The Qwen team, Alibaba Group and the HuggingFace Inc. team, 2023 Mistral AI and the HuggingFace Inc. team, 2022 EleutherAI and the HuggingFace Inc. team. All rights reserved | Apache License 2.0; adapted by FLARE and rewritten in Rust for MLX here |
+| Training of the personal adapter: augmentation, loss, optimiser settings, learning-rate schedule and epochs | [Silent Dictation](https://github.com/KeWang0622/silent-dictation/blob/23e266193062e27692a6a5ebdc4398ecdc47589b/silentdict/train.py), Copyright 2026 Ke Wang and Silent Dictation contributors | Apache License 2.0; `silentdict/train.py` and `batch_loss` of `silentdict/flare/reader.py`, changed and rewritten in Rust for MLX here |
+| `src/pieces.tsv`, the tokenizer's pieces and scores | `spm_unigram1000.vocab` of [FLARE](https://github.com/jxzhanggg/FLARE/tree/7c8f76c788a01f9270a3badfd2eeab45a979c44a), Copyright (c) 2026 Jing-Xuan Zhang | MIT License |
+
+`mlx-sys` compiles in these C and C++ sources, which `rust/relay-lipread/native/mlx-pins.cmake` pins. MLX's compiled Metal shaders ship beside them as `Contents/Resources/mlx.metallib`. The packaging script copies each component's license file to `ThirdPartyLicenses`, except PocketFFT's, which has none of its own:
+
+| Component | Version | License |
+| --- | --- | --- |
+| [MLX](https://github.com/ml-explore/mlx) | 0.32.2 (`1f8e74e3`), Copyright © 2023 Apple Inc. | MIT License |
+| [mlx-c](https://github.com/ml-explore/mlx-c) | 0.7.0 (`a341b492`), Copyright (c) 2023 ml-explore | MIT License |
+| [metal-cpp](https://developer.apple.com/metal/cpp/) | macOS 26, Copyright © 2024 Apple Inc. | Apache License 2.0 |
+| [PocketFFT](https://gitlab.mpcdf.mpg.de/mtr/pocketfft), in MLX | as in MLX 0.32.2 | BSD 3-Clause License, below |
+| [{fmt}](https://github.com/fmtlib/fmt) | 12.1.0, Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors | MIT License, with an exception for compiled code |
+| [JSON for Modern C++](https://github.com/nlohmann/json) | 3.11.3, Copyright (c) 2013-2022 Niels Lohmann | MIT License |
+| [gguflib](https://github.com/antirez/gguf-tools) | `8fa6eb65`, Copyright (c) 2022 Georgi Gerganov; its `fp16.c` is from [FP16](https://github.com/Maratyszcza/FP16), Copyright (c) 2017 Facebook Inc. and Georgia Institute of Technology, Copyright 2019 Google LLC | MIT License |
+
+`relay-lipread` also links ONNX Runtime, the same static library as `relay-speech` and under the same terms (see [Rust crates](#rust-crates)). It runs the punctuation model.
+
+The Apache License 2.0 text is under [Rune Icons](#rune-icons). The MIT License text, for each copyright holder named above:
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+PocketFFT's notice:
+
+```text
+Copyright (C) 2010-2022 Max-Planck-Society
+Copyright (C) 2019-2020 Peter Bell
+
+For the odd-sized DCT-IV transforms:
+  Copyright (C) 2003, 2007-14 Matteo Frigo
+  Copyright (C) 2003, 2007-14 Massachusetts Institute of Technology
+
+Authors: Martin Reinecke, Peter Bell
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+* Neither the name of the copyright holder nor the names of its contributors may
+  be used to endorse or promote products derived from this software without
+  specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Python packages of earlier releases
 
@@ -158,6 +294,8 @@ Since RR-487 Relay Runner installs no Python packages and downloads no Python in
 | Parakeet TDT v2 Core ML | [FluidInference/parakeet-tdt-0.6b-v2-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml) | Creative Commons Attribution 4.0; converted by Fluid Inference from NVIDIA Parakeet |
 | Parakeet TDT v3 Core ML | [FluidInference/parakeet-tdt-0.6b-v3-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | Creative Commons Attribution 4.0; converted by Fluid Inference from NVIDIA Parakeet |
 | Kokoro v1.0 ONNX and voice data | [fastrtc/kokoro-onnx](https://huggingface.co/fastrtc/kokoro-onnx) and [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Preserve the download repository's notice and the upstream Kokoro Apache License 2.0 attribution |
+| FLARE Large lip-reading model: `encoder.safetensors`, `decoder.safetensors`, `manifest.json` and `dict.wrd.txt` | Hosted copy: [hidmat/relay-lipread](https://huggingface.co/hidmat/relay-lipread), revision `f7a1b3bc9e8ab3f31bd005cdb85cd580ea4e2a96`. Original weights: [Anony94/FLARE-checkpoints](https://huggingface.co/Anony94/FLARE-checkpoints), revision `4274a85d71186eda7ac425e13e0de27596b3265a`; code: [jxzhanggg/FLARE](https://github.com/jxzhanggg/FLARE) | MIT License, Copyright (c) 2026 Jing-Xuan Zhang. An unofficial conversion for Relay Runner: only the encoder and decoder weights, as 16-bit floats. Part of the video it was trained on (LRS2 and AVYT-talking) is licensed for non-commercial research only |
+| Punctuation model for lip reading: `english.onnx` and `english.model` (upstream `punct_cap_seg_en.onnx` and `spe_32k_lc_en.model`) | [1-800-BAD-CODE/punctuation_fullstop_truecase_english](https://huggingface.co/1-800-BAD-CODE/punctuation_fullstop_truecase_english), revision `b26fd1c40e88678859048898218ea4edcc24c84a`, downloaded from there unchanged | Apache License 2.0 |
 
 Models download to user storage and are not committed to this repository. Model cards are the authoritative source for use restrictions, attribution wording, and changes made after this inventory date.
 

@@ -83,6 +83,118 @@ final class BaseMacSetupHarnessTests: XCTestCase {
         XCTAssertTrue(mac.daemonHealthy())
     }
 
+    // MARK: - RR-661: TrueWhisper, from the choice in onboarding to Both
+
+    func testUsingTrueWhisperFetchesItsModelsLastAndTurnsItOnAfterOnboarding() throws {
+        // The camera is not allowed, and nothing waits for it.
+        try useTrueWhisper(camera: .denied) { intro in intro.pressContinueWithoutCamera() }
+    }
+
+    /// RR-666: with the camera allowed, lip calibration is offered before the
+    /// model is there. Skip goes on, and the rest is as without the camera.
+    func testSkippingLipCalibrationHoldsNothingUp() throws {
+        try useTrueWhisper(camera: .granted) { intro in
+            intro.continueThroughGranted()
+            XCTAssertEqual(intro.steps.last, "lipCalibration")
+            intro.moveOn?()
+        }
+    }
+
+    private func useTrueWhisper(camera: PermissionStatus, pastTheCamera: (OnboardingWalkPresenter) -> Void) throws {
+        OnboardingResumeState.clear()
+        defer { OnboardingResumeState.clear() }
+        let suite = "rr661-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // The first model's connection drops halfway.
+        mac.lipServer.plan = [.cutAfter(mac.lipBody.count / 2)]
+
+        let flags = mac.onboardingFlags
+        var config = SttConfig()
+        let model = LipReadingModelInstall(
+            environment: .init(
+                currentConfig: { config },
+                apply: { config = $0 },
+                stopService: {},
+                // As AppState has it: not before onboarding is finished.
+                canTurnOn: { !OnboardingController.sharedOnboardingInProgress(flagURLs: flags, usesProjectRegistryV2: true) },
+                defaults: defaults
+            ),
+            download: mac.lipDownload()
+        )
+        let readiness = SetupReadinessModel()
+        readiness.register(SetupReadinessItems.trueWhisperModel(install: { model }))
+        let lipReader = try FakeLipReader(in: mac.root.appendingPathComponent("lipread"))
+        let calibration = LipCalibration(environment: .init(
+            binary: lipReader.binary, variables: lipReader.variables,
+            isModelInstalled: { model.isInstalled }, stopService: {}, defaults: defaults))
+        let installer = mac.installer()
+        var othersWereInPlace: Bool?
+        let intro = OnboardingWalkPresenter()
+        let controller = OnboardingController(
+            permissions: PermissionsManager(),
+            flagURLs: flags,
+            usesProjectRegistryV2: true,
+            permissionStatus: { $0 == .camera ? camera : .granted },
+            permissionLikelyRestricted: { _ in false },
+            trueWhisper: OnboardingTrueWhisper(
+                isOn: { config.true_whisper },
+                use: { [mac] in
+                    othersWereInPlace = mac!.voiceFiles.allSatisfy { RelayDownloader.fileSize($0.destination) == $0.size }
+                        && FileManager.default.isExecutableFile(atPath: mac!.claudeBinary.path)
+                    model.choose(.both)
+                },
+                leaveOff: { model.turnOff() },
+                calibration: calibration
+            ),
+            makeIntroController: { intro },
+            makeSetupInstaller: { installer },
+            refreshSetupReadiness: { readiness.refresh(completion: $0) },
+            setupReadiness: { readiness.snapshot },
+            isAgentAuthenticated: { _ in true },
+            activateApp: {},
+            runtimePollInterval: 0.02,
+            introAdvanceDelay: 0,
+            reduceMotion: { true },
+            scheduleWorkspaceOpenAfterTutorialDismissal: { $0() }
+        )
+        readiness.refresh()
+        func wait(_ what: String, timeout: TimeInterval = 180, until condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            XCTAssertTrue(condition(), "\(what): \(installer.status)")
+        }
+
+        controller.showIfNeeded()
+        intro.continueThroughGranted()
+        intro.answer(.use)
+        pastTheCamera(intro)
+        XCTAssertEqual(intro.steps.last, "agentChoice")
+        XCTAssertTrue(mac.lipServer.requests.isEmpty)
+        intro.chooseAgent?()
+        wait("sign-in") { intro.steps.last == "login" }
+        XCTAssertEqual(installer.status, .succeeded)
+        XCTAssertEqual(othersWereInPlace, true, "the voice model and Claude Code came first")
+        XCTAssertTrue(intro.runtimePrompts.contains { prompt in
+            prompt.downloads.rows.contains { $0.id == .trueWhisperModel && $0.totalBytes == Int64(2 * self.mac.lipBody.count) }
+        }, "Getting ready lists it with its size")
+
+        wait("the models", timeout: 30) { model.isInstalled }
+        XCTAssertFalse(config.true_whisper, "the tutorial still teaches speaking")
+        XCTAssertEqual(mac.lipServer.requests.count, 3, "one file resumed, then the next")
+        XCTAssertEqual(mac.lipServer.requests.compactMap(\.range).count, 1)
+
+        intro.loginContinue?()
+        wait("the tutorial", timeout: 10) { intro.steps.last == "tutorial" }
+        intro.skip?()
+        wait("the end", timeout: 10) { FileManager.default.fileExists(atPath: flags.onboarded.path) }
+        model.resumeIfChosen()
+        XCTAssertEqual(config.voiceInput, .both, "the microphone stays, and the lips are read too")
+        for file in mac.lipFiles { XCTAssertEqual(try Data(contentsOf: file.destination), mac.lipBody) }
+        XCTAssertEqual(mac.lipServer.requests.count, 3)
+        mac.assertBaseMacUntouched()
+    }
+
     // MARK: - RR-571: the message names the step and the cause; Try again resumes
 
     func testLostNetworkNamesTheVoiceDownloadAndTryAgainResumes() throws {
@@ -191,6 +303,9 @@ final class BaseMac {
     let home: URL
     let voiceServer: LocalDownloadServer
     let claudeServer: LocalDownloadServer
+    /// RR-661: stands in for the host of TrueWhisper's models.
+    let lipServer: LocalDownloadServer
+    let lipBody = Data((0..<(1 << 18)).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 5) })
     let voiceBody = Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 29 &+ 3) })
     let claudeBody: Data
 
@@ -220,6 +335,41 @@ final class BaseMac {
         }
     }
 
+    /// Two small files where the app keeps the lip-reading model.
+    var lipFiles: [RelayDownloadFile] {
+        let digest = Self.sha256(lipBody)
+        return ["encoder.safetensors", "decoder.safetensors"].map { name in
+            RelayDownloadFile(
+                name: name,
+                url: lipServer.url(path: "/\(name)"),
+                destination: home.appendingPathComponent(
+                    "Library/Application Support/relay-runner/models/lipread/\(name)"),
+                size: Int64(lipBody.count),
+                sha256: digest
+            )
+        }
+    }
+
+    func lipDownload() -> VoiceModelDownload {
+        var policy = RelayDownloader.Policy()
+        policy.retryDelays = [0]
+        return VoiceModelDownload(files: lipFiles, downloader: RelayDownloader(
+            policy: policy, availableCapacity: { _ in nil }, sleep: { _ in }))
+    }
+
+    /// Onboarding's own flag files, in the fake home.
+    var onboardingFlags: OnboardingFlagURLs {
+        let support = home.appendingPathComponent("Library/Application Support/relay-runner")
+        return OnboardingFlagURLs(
+            onboarded: support.appendingPathComponent(".onboarded"),
+            architectureVersion: support.appendingPathComponent(".onboarding-architecture-version"),
+            started: support.appendingPathComponent(".onboarding-started"),
+            sessionRun: support.appendingPathComponent(".session-run"),
+            agentChoice: support.appendingPathComponent(".agent-choice-v1"),
+            manualRedo: support.appendingPathComponent(".onboarding-manual-redo")
+        )
+    }
+
     init() throws {
         let daemon = repository.appendingPathComponent("rust/target/debug/relay-orchestrator")
         guard FileManager.default.isExecutableFile(atPath: daemon.path) else {
@@ -244,6 +394,9 @@ final class BaseMac {
             + "# " + String(repeating: "0", count: 256 << 10) + "\n").utf8)
         voiceServer = try LocalDownloadServer(body: voiceBody)
         claudeServer = try LocalDownloadServer(body: claudeBody)
+        lipServer = try LocalDownloadServer(body: lipBody)
+        try FileManager.default.createDirectory(
+            at: onboardingFlags.onboarded.deletingLastPathComponent(), withIntermediateDirectories: true)
         try writeStubs()
         try writeApp()
     }
@@ -257,6 +410,7 @@ final class BaseMac {
         }
         voiceServer.stop()
         claudeServer.stop()
+        lipServer.stop()
         try? FileManager.default.setAttributes(
             [.posixPermissions: 0o700], ofItemAtPath: home.appendingPathComponent("Library/LaunchAgents").path
         )

@@ -63,11 +63,19 @@ public enum FrameCodec {
         return frame
     }
 
+    private static func requireElapsed(_ seconds: Int?) throws {
+        if let seconds, seconds < 0 { throw FrameError.invalidField("recording_seconds") }
+    }
+
     private static func validate(_ frame: Frame) throws {
         switch frame {
         case .utterance(let f): try requireUUID(f.clientId)
         case .control(let f): try requireUUID(f.clientId)
         case .remoteMode(let f): try requireUUID(f.clientId)
+        case .hello(let f): try requireElapsed(f.recordingSeconds)
+        case .recordingState(let f):
+            try requireUUID(f.clientId)
+            try requireElapsed(f.recordingSeconds)
         case .sessionCommand(let f): try requireUUID(f.clientId)
         case .workspaceCommand(let f): try requireUUID(f.clientId)
         case .settingsCommand(let f): try requireUUID(f.clientId)
@@ -87,9 +95,7 @@ public enum FrameCodec {
             guard (1...RelayRemoteProtocol.maxMediaVideoBytes).contains(f.byteSize) else {
                 throw FrameError.invalidField("byte_size")
             }
-            guard f.sha256.utf8.count == 64, f.sha256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
-                throw FrameError.invalidField("sha256")
-            }
+            guard RelayRemoteProtocol.isSHA256(f.sha256) else { throw FrameError.invalidField("sha256") }
         case .mediaChunk(let f):
             try requireMediaID(f.mediaId)
             guard f.parts > 0 else { throw FrameError.invalidField("parts") }
@@ -137,12 +143,31 @@ public enum FrameCodec {
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
         case .agentWork(let f):
             guard !f.agent.isEmpty else { throw FrameError.invalidField("agent") }
+        case .chatRow(let f):
+            guard f.isValid else { throw FrameError.invalidField("chat_row") }
+        case .notesCommand(let f):
+            try requireUUID(f.clientId)
+            if let field = f.invalidField { throw FrameError.invalidField(field) }
+        case .noteDetail(let f): try requireUUID(f.clientId)
+        case .noteText(let f):
+            try requireUUID(f.clientId)
+            if let field = f.invalidField { throw FrameError.invalidField(field) }
+        case .noteDeleted(let f): try requireUUID(f.clientId)
+        case .noteAnswer(let f): try requireUUID(f.clientId)
+        case .recordingOffer(let f): try requireRecording(f.recordingId, f.invalidField)
+        case .recordingChunk(let f): try requireRecording(f.recordingId, f.invalidField)
+        case .recordingStatus(let f): try requireRecording(f.recordingId, f.invalidField)
         default: break
         }
     }
 
     private static func requireMediaID(_ value: String) throws {
         guard UUID(uuidString: value) != nil else { throw FrameError.invalidField("media_id") }
+    }
+
+    private static func requireRecording(_ id: String, _ invalidField: String?) throws {
+        guard UUID(uuidString: id) != nil else { throw FrameError.invalidField("recording_id") }
+        if let invalidField { throw FrameError.invalidField(invalidField) }
     }
 
     /// RR-617: an absolute `http` or `https` URL of bounded length.

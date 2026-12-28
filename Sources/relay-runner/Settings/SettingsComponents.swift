@@ -73,15 +73,18 @@ struct SettingsRow<Content: View>: View {
 struct SettingsControlRow<Control: View>: View {
     let title: String
     let description: String?
+    let controlMaxWidth: CGFloat
     @ViewBuilder let control: Control
 
     init(
         _ title: String,
         description: String? = nil,
+        controlMaxWidth: CGFloat = SettingsLayout.controlMaxWidth,
         @ViewBuilder control: () -> Control
     ) {
         self.title = title
         self.description = description
+        self.controlMaxWidth = controlMaxWidth
         self.control = control()
     }
 
@@ -94,7 +97,7 @@ struct SettingsControlRow<Control: View>: View {
                 .labelsHidden()
                 .toggleStyle(SettingsSwitchStyle(showsLabel: false))
                 .controlSize(.small)
-                .frame(maxWidth: SettingsLayout.controlMaxWidth, alignment: .trailing)
+                .frame(maxWidth: controlMaxWidth, alignment: .trailing)
         }
     }
 }

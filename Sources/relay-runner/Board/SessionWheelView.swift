@@ -9,9 +9,7 @@ struct SessionWheelView: View {
     var performNoteAction: (SessionWheelNoteAction) -> Void = { _ in }
     var performWorkspaceAction: (SessionWheelWorkspaceAction) -> Void = { _ in }
     var hoverFeedback: (CGPoint?, SessionWheelHaptics.Target?) -> Void = { _, _ in }
-    var adjustIntensity: (CGPoint) -> Void = { _ in }
-    var finishIntensity: (CGPoint) -> Void = { _ in }
-    var stepIntensity: (Int) -> Void = { _ in }
+    var performVoiceInput: (VoiceInput) -> Void = { _ in }
     var performKeepAwake: () -> Void = {}
     var performRemoteMode: () -> Void = {}
     var performAutoPlay: () -> Void = {}
@@ -110,10 +108,10 @@ struct SessionWheelView: View {
                         .accessibilityHidden(!model.isHoveringWorkspace)
                         .transition(.identity)
                         .transaction { $0.animation = nil }
-                    } else if index == SessionWheelIntensity.slot,
+                    } else if index == SessionWheelShortcut.settings.rawValue,
                               menu.shortcut(at: index) == .settings, frame.progress > 0 {
                         ZStack {
-                            intensitySlider
+                            voiceInputButton
                             remoteModeButton
                             keepAwakeButton
                             autoPlayButton
@@ -164,8 +162,6 @@ struct SessionWheelView: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
-                // A slider drag owns the pointer: no hover changes or ticks until it ends.
-                guard !model.isAdjustingIntensity else { return }
                 model.hover(at: point)
                 updateHint(at: point)
                 var target = SessionWheelHaptics.target(at: point, model: model)
@@ -178,7 +174,6 @@ struct SessionWheelView: View {
                 }
                 hoverFeedback(point, target)
             case .ended:
-                guard !model.isAdjustingIntensity else { return }
                 model.clearHover()
                 NotchHoverDescriptor.hide(owner: hintOwner)
                 hoverFeedback(nil, nil)
@@ -231,7 +226,7 @@ struct SessionWheelView: View {
         .accessibilityHint(shortcut == .noteTaker
             ? "Open Notetaker. Move outward for recording controls."
             : shortcut == .workspace ? "Open Workspace. Move outward to create a ticket or a project, or add a project."
-            : shortcut == .settings ? "Open Settings. Move outward for Remote mode, voice autoplay, Keep Awake and particle intensity."
+            : shortcut == .settings ? "Open Settings. Move outward for voice input, Keep Awake, voice autoplay and Remote mode."
             : shortcut != nil ? "Open \(title)" : sessionHint)
         .accessibilityAction {
             selectSlot(index, false)
@@ -252,6 +247,11 @@ struct SessionWheelView: View {
                 }
             }
             if shortcut == .settings {
+                ForEach(VoiceInput.allCases, id: \.self) { input in
+                    if model.voiceInput.takesClicks(input) {
+                        Button(SessionWheelVoiceInput.actionTitle(input)) { performVoiceInput(input) }
+                    }
+                }
                 if model.remoteMode != .unavailable {
                     Button(model.remoteMode.actionTitle) { performRemoteMode() }
                 }
@@ -319,92 +319,29 @@ struct SessionWheelView: View {
         }
     }
 
-    private var intensitySlider: some View {
-        let slot = SessionWheelIntensity.slot
-        let enabled = model.particleFieldEnabled
-        let value = model.particleIntensity
-        let presentation = ProgramBoardInteractionPresentation.resolve(
-            surface: .control, isEnabled: enabled,
-            isHovered: model.hoveredSettingsControl == .intensity || model.isAdjustingIntensity,
-            reduceMotion: reduceMotion
-        )
-        let shape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                       outerRadius: geometry.actionOuterRadius,
-                                       subdivision: SessionWheelSettingsControl.intensity.rawValue,
-                                       span: SessionWheelSettingsControl.intensity.span,
-                                       subdivisions: SessionWheelSettingsControl.subdivisionCount)
-        // Slider angles are the wheel's own (`angle(at:)`), rotation taken out.
-        let thumb = SessionWheelIntensity.angle(for: value)
-        let highEnd = CGFloat(slot) * geometry.sliceAngle
-        let lowEnd = SessionWheelIntensity.lowEnd
-        // The value sits in the larger side of the thumb, so the two never overlap.
-        let edge = geometry.segmentGap / geometry.actionRadius
-        let labelAngle = value >= 0.55 ? (thumb + lowEnd - edge) / 2 : (thumb + highEnd + edge) / 2
-        let labelOffset = labelAngle - highEnd - geometry.sliceAngle / 2
-        let percent = SessionWheelIntensity.percent(value)
-        let foreground = enabled ? ProgramBoardStyle.primaryText
-            : (contrast == .increased ? ProgramBoardStyle.disabledText : ProgramBoardStyle.mutedText.opacity(0.5))
-        // The value fill is a glass cell of its own inside the track, rounded
-        // at both ends and stopping short of the thumb. At full it takes the
-        // whole track; too short to round, its corners tighten.
-        let isFull = value >= SessionWheelIntensity.range.upperBound
-        let fillFrom = isFull ? highEnd : thumb + 2 / geometry.actionRadius
-        let fillLength = (lowEnd - fillFrom) * geometry.actionRadius - geometry.segmentGap
-        let fillShape = SessionWheelSector(slot: slot, innerRadius: geometry.actionInnerRadius,
-                                           outerRadius: geometry.actionOuterRadius,
-                                           cornerRadius: min(SessionWheelGeometry.actionCornerRadius, max(0, fillLength / 2 - 0.5)),
-                                           arcStart: fillFrom - highEnd - geometry.sliceAngle / 2,
-                                           arcWidth: lowEnd - fillFrom)
-        return ZStack {
-            controlBackground(shape, presentation: presentation)
-            // Hovering or dragging shimmers the fill with the skeleton loader's dots.
-            if fillLength > 2 {
-                fillShape.fill(SettingsSlider.fillColor(contrast: contrast, isEnabled: enabled))
-                    .background(FluxDotsBackground(
-                        cornerRadius: 0,
-                        style: .standard,
-                        isVisible: enabled && (model.hoveredSettingsControl == .intensity || model.isAdjustingIntensity)
-                    ).clipShape(fillShape))
-                    .overlay(SessionWheelGlassRim(shape: fillShape, stops: BoardDarkSurfaceStyle.glassRimOnLightStops))
-            }
-            SessionWheelThumb(angle: thumb)
-                .stroke(foreground, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-            // The value sits on the fill from 55%, where it turns dark like the Settings slider's.
-            Text(percent)
-                .font(AppTypography.font(.caption))
-                .monospacedDigit()
-                .foregroundStyle(value >= 0.55 ? SettingsSlider.onFillColor(isEnabled: enabled)
-                                 : (enabled ? ProgramBoardStyle.mutedText : foreground))
-                .frame(width: 40, height: geometry.actionLabelSize.height)
-                .rotationEffect(.radians(geometry.labelRotation(slot: slot, offset: labelOffset)))
-                .position(geometry.position(slot: slot, radius: geometry.actionRadius, offset: labelOffset))
+    /// RR-662: one tile that goes round the choices, a click at a time.
+    private var voiceInputButton: some View {
+        let state = model.voiceInput
+        return submenuButton(index: SessionWheelSettingsControl.voiceInput.rawValue, slot: SessionWheelShortcut.settings.rawValue,
+                             title: "Voice input", help: "Change to \(state.next.title)",
+                             symbol: nil, enabled: true,
+                             hovered: model.hoveredSettingsControl == .voiceInput,
+                             destructive: false, voiceInput: state,
+                             subdivisions: SessionWheelSettingsControl.subdivisionCount) {
+            guard model.isHoveringSettings else { return }
+            performVoiceInput(state.next)
         }
-        .contentShape(shape)
-        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpace))
-            .onChanged {
-                adjustIntensity($0.location)
-                updateHint(at: $0.location)
-            }
-            .onEnded { finishIntensity($0.location) })
-        .allowsHitTesting(enabled)
-        .animation(presentation.animation, value: presentation)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Particle intensity")
-        .accessibilityValue(AwarenessSettingsTab.particleIntensityAccessibilityValue(value))
-        .accessibilityHint(enabled ? "Drag along the arc to adjust" : "Turn on Particle field in Settings to adjust")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: stepIntensity(1)
-            case .decrement: stepIntensity(-1)
-            @unknown default: break
-            }
+        .accessibilityValue(state.isInEffect ? state.shown.title : "\(state.shown.title), \(state.status)")
+        // The pointer rests on the tile while clicks change it.
+        .onChange(of: state.status) { _, status in
+            if model.hoveredSettingsControl == .voiceInput { NotchHoverDescriptor.show(status, owner: hintOwner) }
         }
     }
 
     /// RR-645: the phone's Remote mode, orange while on; dimmed with no phone.
     private var remoteModeButton: some View {
         let mode = model.remoteMode
-        return submenuButton(index: SessionWheelSettingsControl.remoteMode.rawValue, slot: SessionWheelIntensity.slot,
+        return submenuButton(index: SessionWheelSettingsControl.remoteMode.rawValue, slot: SessionWheelShortcut.settings.rawValue,
                              title: mode.actionTitle, help: mode.accessibilityHint,
                              symbol: .smartphone, enabled: mode != .unavailable,
                              hovered: model.hoveredSettingsControl == .remoteMode,
@@ -418,7 +355,7 @@ struct SessionWheelView: View {
 
     private var keepAwakeButton: some View {
         let state = model.keepAwake
-        return submenuButton(index: SessionWheelSettingsControl.keepAwake.rawValue, slot: SessionWheelIntensity.slot,
+        return submenuButton(index: SessionWheelSettingsControl.keepAwake.rawValue, slot: SessionWheelShortcut.settings.rawValue,
                              title: state.isPending ? state.status : state.actionTitle,
                              help: state.hoverAction,
                              symbol: SessionWheelKeepAwakeGlyph.Look(state).symbol,
@@ -432,12 +369,12 @@ struct SessionWheelView: View {
     }
 
     private var autoPlayButton: some View {
-        submenuButton(index: SessionWheelSettingsControl.autoPlay.rawValue, slot: SessionWheelIntensity.slot,
+        submenuButton(index: SessionWheelSettingsControl.autoPlay.rawValue, slot: SessionWheelShortcut.settings.rawValue,
                       title: model.autoPlayActionTitle,
                       help: model.autoPlay ? "Turn off autoplay" : "Turn on autoplay",
-                      symbol: .fastForward, enabled: true,
+                      symbol: nil, enabled: true,
                       hovered: model.hoveredSettingsControl == .autoPlay,
-                      destructive: false, isOn: model.autoPlay,
+                      destructive: false, showsAutoPlayIcon: true, isOn: model.autoPlay,
                       subdivisions: SessionWheelSettingsControl.subdivisionCount) {
             guard model.isHoveringSettings else { return }
             performAutoPlay()
@@ -450,6 +387,8 @@ struct SessionWheelView: View {
     private func submenuButton(index: Int, slot: Int, title: String, help: String, symbol: LucideIcon?,
                                enabled: Bool, hovered: Bool, destructive: Bool,
                                keepAwake: KeepAwakeState? = nil,
+                               voiceInput: SessionWheelVoiceInput? = nil,
+                               showsAutoPlayIcon: Bool = false,
                                isOn: Bool? = nil, subdivisions: Int = 3,
                                labelGlyphs: [SessionWheelGeometry.Glyph]? = nil,
                                selected: Bool = false, labelColor: Color? = nil,
@@ -483,6 +422,10 @@ struct SessionWheelView: View {
                     Group {
                         if let keepAwake {
                             SessionWheelKeepAwakeGlyph(state: keepAwake, size: Self.submenuIconSize)
+                        } else if let voiceInput {
+                            SessionWheelVoiceInputGlyph(state: voiceInput, size: Self.submenuIconSize)
+                        } else if showsAutoPlayIcon {
+                            SessionWheelAutoPlayGlyph(size: Self.submenuIconSize)
                         } else if let symbol {
                             LucideImage(symbol, size: Self.submenuIconSize)
                         }
@@ -589,8 +532,6 @@ struct SessionWheelSector: Shape {
     var subdivision: Int?
     var cornerRadius: CGFloat?
     var padding: CGFloat = 0
-    /// Adjacent subdivisions joined into one control.
-    var span = 1
     var subdivisions = 3
     /// RR-469: an explicit arc relative to the slot's centre, for the session
     /// submenu's agent segments. Overrides the subdivision.
@@ -611,7 +552,7 @@ struct SessionWheelSector: Shape {
             width = arcWidth
             start = centre + arcStart
         } else {
-            width = subdivision == nil ? step : subdivisionWidth * CGFloat(span)
+            width = subdivision == nil ? step : subdivisionWidth
             start = centre - step / 2 + CGFloat(subdivision ?? 0) * subdivisionWidth
         }
         let end = start + width
@@ -650,24 +591,3 @@ struct SessionWheelSector: Shape {
         return path
     }
 }
-
-/// The slider's radial thumb, inset from both edges of the outer arc.
-/// `angle` is the wheel's own, from `SessionWheelGeometry.angle(at:)`.
-struct SessionWheelThumb: Shape {
-    let angle: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let geometry = SessionWheelGeometry.self
-        let screen = geometry.screenAngle(slot: 0, offset: angle - geometry.sliceAngle / 2) - .pi / 2
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        func point(_ radius: CGFloat) -> CGPoint {
-            CGPoint(x: center.x + radius * cos(screen), y: center.y + radius * sin(screen))
-        }
-        var path = Path()
-        path.move(to: point(geometry.actionInnerRadius + 7))
-        path.addLine(to: point(geometry.actionOuterRadius - 7))
-        return path
-    }
-}
-
-

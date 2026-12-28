@@ -33,6 +33,10 @@ struct VoiceSnapshot: Equatable {
     var waitingSeqs: [Int] = []
     /// A replay or reply is on its way but its audio has not started.
     var isPreparing = false
+    /// RR-673: Play was pressed while a note is recorded.
+    var isPlayRefused = false
+    /// RR-671: Talk was pressed while this phone records a note.
+    var isTalkRefused = false
     /// RR-646: the microphone delivers only digital silence.
     var microphoneNotice: SilentMicrophoneNotice?
 }
@@ -77,6 +81,10 @@ struct AgentsScreenState: Equatable {
     var isPlaying: Bool
     /// The phone is waiting for a replay or a reply's audio: "Preparing message".
     var isPreparing: Bool
+    /// RR-673: Play was refused just now: the control says "Taking notes".
+    var isPlayRefused: Bool
+    /// RR-671: Talk was refused just now: the talk button says so too.
+    var isTalkRefused: Bool
     var waiting: WaitingReply?
     /// The selected agent is starting up: nothing can be sent to it yet.
     var isStarting: Bool
@@ -122,6 +130,8 @@ struct AgentsScreenState: Equatable {
         speakingSeq = playing == selected ? voice.playingSeq : nil
         isPlaying = voice.playingSeq != nil || agents.activities.values.contains(.playing)
         isPreparing = voice.isPreparing
+        isPlayRefused = voice.isPlayRefused
+        isTalkRefused = voice.isTalkRefused
         waiting = mine.last.map { WaitingReply(seq: $0, skipping: Set(mine.dropLast())) }
         isStarting = agents.isStarting(selected)
         notRunning = agents.isStopped(selected) && !voice.isTalking
