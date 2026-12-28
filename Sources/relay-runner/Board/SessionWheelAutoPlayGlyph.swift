@@ -24,12 +24,14 @@ struct SessionWheelAutoPlayShape: Shape {
         let center = CGPoint(x: 12, y: 12.75)
         let radius: CGFloat = 9.75
         let tipAngle = Angle.degrees(-108)
-        let tip = CGPoint(x: center.x + radius * cos(tipAngle.radians), y: center.y + radius * sin(tipAngle.radians))
+        // CGFloat throughout: Swift 6.1 on CI finds cos of a Double ambiguous here.
+        let tipRadians = CGFloat(tipAngle.radians)
+        let tip = CGPoint(x: center.x + radius * cos(tipRadians), y: center.y + radius * sin(tipRadians))
         var path = Path()
         // Clockwise from the gap at the top, round to the arrow's tip.
         path.addArc(center: center, radius: radius, startAngle: .degrees(-62), endAngle: tipAngle, clockwise: false)
-        for arm in [-45.0, 45.0] {
-            let angle = tipAngle.radians - .pi / 2 + arm * .pi / 180
+        for arm in [-45, 45] as [CGFloat] {
+            let angle = tipRadians - .pi / 2 + arm * .pi / 180
             path.move(to: tip)
             path.addLine(to: CGPoint(x: tip.x + 4 * cos(angle), y: tip.y + 4 * sin(angle)))
         }
