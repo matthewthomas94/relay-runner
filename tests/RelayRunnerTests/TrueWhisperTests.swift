@@ -46,8 +46,10 @@ final class TrueWhisperFaceAnchorsTests: XCTestCase {
 
     /// Turning, scaling and moving the face must move the corrected anchors with it.
     func testCorrectionFollowsTheFace() throws {
-        let turn = { (p: CGPoint) in
-            CGPoint(x: 300 + 0.5 * (p.x * cos(0.4) - p.y * sin(0.4)), y: 40 + 0.5 * (p.x * sin(0.4) + p.y * cos(0.4)))
+        let c = CGFloat(cos(0.4)), s = CGFloat(sin(0.4))
+        let turn: (CGPoint) -> CGPoint = { p in
+            let x = p.x * c - p.y * s, y = p.x * s + p.y * c
+            return CGPoint(x: 300 + 0.5 * x, y: 40 + 0.5 * y)
         }
         let upright = try XCTUnwrap(anchors()), turned = try XCTUnwrap(anchors(turn))
         assertEqual(turned.rightEye, turn(upright.rightEye))
