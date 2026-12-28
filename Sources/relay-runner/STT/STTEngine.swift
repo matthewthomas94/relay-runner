@@ -94,6 +94,11 @@ final class STTEngine: @unchecked Sendable {
         var fieldDictatedText: String? = nil
         /// RR-646: the microphone delivers only digital silence.
         var silentInputNotice: SilentInputNotice? = nil
+        /// RR-674: a note owns the microphone and the voice gestures.
+        var noteHoldsMicrophone: Bool = false
+        var noteRefusedVoice: Bool = false
+        /// Always-on listening owes one last pass before the note takes over.
+        var lastPassRequested: Bool = false
     }
 
     @ObservationIgnored private let publishedLock = NSLock()
@@ -222,6 +227,28 @@ final class STTEngine: @unchecked Sendable {
     var fieldDictatedText: String? {
         get { readPublished(\.fieldDictatedText, \.fieldDictatedText) }
         set { writePublished(\.fieldDictatedText, \.fieldDictatedText, newValue) }
+    }
+
+    /// RR-674: a note owns the microphone.
+    private(set) var noteHoldsMicrophone: Bool {
+        get { readPublished(\.noteHoldsMicrophone, \.noteHoldsMicrophone) }
+        set { writePublished(\.noteHoldsMicrophone, \.noteHoldsMicrophone, newValue) }
+    }
+    /// A record key was pressed while a note owned the microphone.
+    private(set) var noteRefusedVoice: Bool {
+        get { readPublished(\.noteRefusedVoice, \.noteRefusedVoice) }
+        set { writePublished(\.noteRefusedVoice, \.noteRefusedVoice, newValue) }
+    }
+    private var lastPassRequested: Bool {
+        get { readPublished(\.lastPassRequested, \.lastPassRequested) }
+        set { writePublished(\.lastPassRequested, \.lastPassRequested, newValue) }
+    }
+
+    /// Whether a note refused a recording since the last call.
+    func takeNoteRefusal() -> Bool {
+        guard noteRefusedVoice else { return false }
+        noteRefusedVoice = false
+        return true
     }
 
     /// Recording and dictation read together, so a recording is never seen
@@ -732,6 +759,8 @@ final class STTEngine: @unchecked Sendable {
 
     private func checkRemoteTakeover() {
         guard remoteDeviceSuspended, gesture.activationPending else { return }
+        // The note keeps the Mac's microphone, so the phone keeps its turn.
+        guard !noteHoldsMicrophone else { return refuseVoiceForNote() }
         onRemoteTakeover?()
     }
 
@@ -792,10 +821,69 @@ final class STTEngine: @unchecked Sendable {
         endFieldDictationCapture()
     }
 
+    // MARK: - Notes (RR-674)
+
+    /// What the microphone is refused with while a note owns it.
+    static let noteHoldsMicrophoneReason = "Finish notes first"
+
+    /// Something was being said when the note took over, and is not sent yet.
+    /// The microphone stays open for it.
+    var isFinishingBeforeNote: Bool {
+        noteHoldsMicrophone && (isRecording || isDictating || lastPassRequested)
+    }
+
+    /// A note takes the microphone. What is being said is finished and sent
+    /// (`finishBeforeNote`), a new recording is refused, and the voice
+    /// gestures do nothing: the note has its own Option and Shift. Agents can
+    /// still be switched. The speech model stays loaded.
+    func giveMicrophoneToNote() {
+        guard !noteHoldsMicrophone else { return }
+        if inputMode != "caps_lock_toggle", isCaptureReady() { lastPassRequested = true }
+        noteHoldsMicrophone = true
+        endDictation()
+    }
+
+    func takeMicrophoneBackFromNote() {
+        guard noteHoldsMicrophone else { return }
+        lastPassRequested = false
+        noteHoldsMicrophone = false
+    }
+
+    /// Returns once nothing is being recorded any more, or after `timeout`,
+    /// so a transcription that hangs cannot hold the note back for good.
+    func finishBeforeNote(timeout: TimeInterval = 20) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isFinishingBeforeNote, !isEngineStopped, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(pollMs))
+        }
+    }
+
+    /// The gesture loop's events while a note owns the microphone: the press in
+    /// progress ends, a new one is refused, and only an agent switch passes.
+    private func gestureEventDuringNote(currentSegment: String) -> CapsLockGesture.Event? {
+        if gesture.isActivationHeld { return gesture.finishPress(currentSegment: currentSegment) }
+        switch gesture.poll(currentSegment: currentSegment) {
+        case .startRecording:
+            refuseVoiceForNote()
+            return nil
+        case .cycleAgent(let direction):
+            return .cycleAgent(direction)
+        default:
+            return nil
+        }
+    }
+
+    private func refuseVoiceForNote() {
+        gesture.reset()
+        noteRefusedVoice = true
+        dependencies.log("[STTEngine] Activation refused: a note owns the microphone")
+    }
+
     // MARK: - Dictation (RR-633)
 
     /// Why tap to talk cannot start now, said to the user; nil when it can.
     var dictationUnavailableReason: String? {
+        if noteHoldsMicrophone { return Self.noteHoldsMicrophoneReason }
         if usesTrueWhisper { return "Tap to talk is off while TrueWhisper reads your lips." }
         if inputMode != "caps_lock_toggle" { return "Tap to talk needs Caps Lock input. Always-on listening is on." }
         if remoteDeviceSuspended { return "Your iPhone is using the microphone." }
@@ -1107,7 +1195,10 @@ final class STTEngine: @unchecked Sendable {
             if referenceAudioSuspended { checkRemoteTakeover(); continue }
             _ = takeCaptureInterruption()
             transcribeCounter += 1
-            if transcribeCounter < stepMs / pollMs { continue }
+            let isLastPass = lastPassRequested
+            defer { if isLastPass { lastPassRequested = false } }
+            if noteHoldsMicrophone, !isLastPass { continue }
+            if !isLastPass, transcribeCounter < stepMs / pollMs { continue }
             transcribeCounter = 0
 
             let audio = audioBuffer.get()
@@ -1200,7 +1291,7 @@ final class STTEngine: @unchecked Sendable {
                 checkRemoteTakeover()
                 // Double-Shift still opens the Workspace while the phone holds
                 // the microphone; only the recording gestures are suspended.
-                if gesture.takeBoardToggle() {
+                if gesture.takeBoardToggle(), !noteHoldsMicrophone {
                     requestBoardToggle()
                     NSLog("[STTEngine] Workspace toggle requested (double-tap Shift) while suspended")
                 }
@@ -1284,7 +1375,10 @@ final class STTEngine: @unchecked Sendable {
             }
 
             // Poll gesture detector
-            if let event = gesture.poll(currentSegment: transcript.transcript) {
+            let gestureEvent = noteHoldsMicrophone
+                ? gestureEventDuringNote(currentSegment: transcript.transcript)
+                : gesture.poll(currentSegment: transcript.transcript)
+            if let event = gestureEvent {
                 // RR-640: one dictation at a time. The dictation key does
                 // nothing while the chat's tap to talk is listening.
                 if dictation != nil, case .startRecording(.dictation) = event {

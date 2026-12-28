@@ -238,10 +238,15 @@ final class RelaySessionControlTests: XCTestCase {
         fake.snapshot = .init(launching: true)
         XCTAssertEqual(try XCTUnwrap(state(control.handle(line: command(.start, project: "p-relay")))).error,
                        "A session is already starting on this Mac.")
-        fake.snapshot = .init(startBlockedReason: "Relay Runner is taking notes on this Mac. Finish the note first.")
-        XCTAssertEqual(try XCTUnwrap(state(control.handle(line: command(.start, project: "p-relay")))).error,
-                       "Relay Runner is taking notes on this Mac. Finish the note first.")
         XCTAssertEqual(fake.started, [])
+    }
+
+    /// RR-674: the phone can start an agent while the Mac records a note.
+    func testANoteOnTheMacDoesNotBlockAStart() throws {
+        fake.snapshot = .init(recordingNote: true)
+        let reply = try XCTUnwrap(state(control.handle(line: command(.start, project: "p-relay"))))
+        XCTAssertNil(reply.error)
+        XCTAssertEqual(fake.started.count, 1)
     }
 
     /// RR-532: a start without a project uses the built-in general-tasks

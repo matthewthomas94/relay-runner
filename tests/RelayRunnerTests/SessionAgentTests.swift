@@ -119,17 +119,14 @@ final class SessionAgentTests: XCTestCase {
         XCTAssertTrue(surface.contains(".notchHint(unavailableReason ?? \"Add agent\")"))
     }
 
-    /// RR-523: only a Remote start without an agent and the session prompt,
-    /// and through them the Notetaker hand-off, start without a choice.
+    /// RR-523: only a Remote start without an agent and the session prompt
+    /// start without a choice.
     func testOnlyThePathsWithoutAMenuStartTheMostRecentlyActiveAgent() throws {
         let source = try appStateSource()
         XCTAssertEqual(source.components(separatedBy: "mostRecentlyActiveAgent").count - 1, 3, "Definition, Remote and session prompt")
         XCTAssertTrue(source.contains("agent: agent ?? self.mostRecentlyActiveAgent)"), "Relay Remote without agent")
         XCTAssertTrue(source.contains("agent: self.mostRecentlyActiveAgent)"), "Double-tap session prompt")
-        let note = try body(source, "    private func transitionFromNoteToSession(")
-        XCTAssertTrue(note.contains("        agent: SessionAgent\n    ) -> Bool {"))
-        XCTAssertTrue(note.contains("agent: agent"), "The Notetaker hand-off keeps the start's agent")
-        XCTAssertTrue(source.contains("        bypassesNoteTransition: Bool = false,\n        agent: SessionAgent\n    ) -> Bool {"),
+        XCTAssertTrue(source.contains("        setupRechecked: Bool = false,\n        agent: SessionAgent\n    ) -> Bool {"),
                       "newSession needs an agent")
         let open = try body(source, "    func openPMTab(agent: SessionAgent, showsTerminal: Bool = true) -> Bool {")
         XCTAssertTrue(open.contains("agent: agent)"))

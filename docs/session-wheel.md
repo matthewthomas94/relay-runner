@@ -6,7 +6,7 @@ fingers lift; selection requires a click. Tap again or click outside to dismiss.
 Wheel actions and clicks in its gaps keep it open. Segments show only their icon.
 Hovering a segment or an outer control names, in the notch, the action a click takes,
 in one to three words (Open settings tab, Turn on autoplay, Keep Mac awake); a control
-that cannot act names why (Finish notes first). Nothing is drawn beside the pointer.
+that cannot act names why (Agent starting). Nothing is drawn beside the pointer.
 Near a display edge, the complete wheel and its outer controls move inside the usable
 screen area.
 
@@ -43,8 +43,9 @@ registered project.
   the normal text colour. Cancel is disabled without an active recording, and
   can retry a pending cancellation; capture and save transitions disable the
   other unavailable controls. These controls reuse the
-  app's recorder and its existing session restrictions without another capture
-  or provider process. The wheel remains open throughout.
+  app's recorder without another capture or provider process, and leave running
+  agents alone (see [Agents during a note](#agents-during-a-note)). The wheel
+  remains open throughout.
 - Hover Settings to reveal, from the end nearest Terminal, **Voice input**,
   **Keep Awake**, **Autoplay** and **Remote mode**. Particle intensity is changed only in
   **Settings → Interface → Particle Field**.
@@ -90,9 +91,8 @@ registered project.
   Play / Replay, Record or Stop controls on the wheel.
   - Click a stopped agent's name to **start** it, resuming its last conversation, and
     make it the active agent. With no session running this is how the wheel starts a
-    session. Starting does not open Workspace. While an agent is still starting, or a
-    note is recording, the notch names why a start must wait (*Agent starting*,
-    *Finish notes first*).
+    session. Starting does not open Workspace. While an agent is still starting,
+    the notch names why another start must wait (*Agent starting*).
   - Click a running agent's name to **switch** to it: voice turns, replies and TTS go
     to it, and the notch confirms the switch.
   - Stopping an agent is not offered on the wheel. The tab strip's x, Command-W and
@@ -109,9 +109,8 @@ registered project.
     not close or replay the submenu.
   - Every other start names its agent too (RR-523): Start Session and the tab
     strip's "+" open an agent menu, and `start_session` requires `agent`. Only a
-    Relay Remote start without `agent`, the double-tap session prompt and the
-    Notetaker hand-off they lead to start the most recently active agent, or Puck
-    if none has run. The conversation saved before agents existed is Puck's.
+    Relay Remote start without `agent` and the double-tap session prompt start the
+    most recently active agent, or Puck if none has run. The conversation saved before agents existed is Puck's.
 - Click **Agents** to open Workspace on the Agents tab, whether or not a session
   is running; with none running it shows its normal empty state. Its VoiceOver label
   names the active agent. The wheel stays open.
@@ -142,6 +141,25 @@ the gap so the controls remain reachable.
 
 Reduce Motion holds the four-dot glyph at rest and crossfades between the glyph,
 X and Back arrow instead of morphing.
+
+## Agents during a note
+
+Starting a note, from the wheel, the Notetaker tab or Relay App, leaves agents, their
+turns in progress and Relay Remote running (RR-674). Agents can be started, switched and
+stopped as usual, from the Mac or the phone. Until the note is saved or cancelled:
+
+- **Nothing is spoken.** Replies show in the chats, and the notch takes turns between
+  *Taking notes* and *Response ready*. Afterwards they wait for Play.
+- **The note has the Mac's microphone.** A command or dictation in progress is finished
+  and sent first. After that a record key, the menu's recording control and tap to talk
+  are refused with *Finish notes first*. Typing in the chat and talking from the phone
+  still work.
+- **Double-tap Option pauses and resumes the note** instead of playing a reply, and
+  double-tap Control does nothing. Double-tap Shift still opens the Workspace, and
+  Shift-Option and Shift-Control still switch agents.
+
+Voice input works again as soon as the note's recording has stopped, while it is still
+being transcribed, and after a note that could not start.
 
 ## Keep Awake
 

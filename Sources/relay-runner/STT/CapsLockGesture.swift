@@ -412,6 +412,15 @@ final class CapsLockGesture {
     /// The agent key was pressed and no `poll` has consumed it yet.
     var activationPending: Bool { activeKey == nil && isOn(agentKey) && !previous(agentKey) }
 
+    /// RR-674: ends the press in progress as releasing its key would, so what
+    /// was said is finished. The key itself starts nothing until pressed again.
+    func finishPress(currentSegment: String) -> Event? {
+        let finishes = recording
+        reset()
+        guard finishes else { return nil }
+        return currentSegment.isEmpty ? .interrupt : .stopRecording(text: currentSegment)
+    }
+
     /// Ends any press in progress. A key still held, or a Caps Lock left on,
     /// starts nothing until it is released and pressed again.
     func reset() {

@@ -190,7 +190,7 @@ final class AssistantContextLifecycleTests: XCTestCase {
         let source = try String(contentsOf: root.appendingPathComponent("Sources/relay-runner/App/AppState.swift"), encoding: .utf8)
         let idleStart = try XCTUnwrap(source.range(of: "    private func reconcileAssistantContext("))
         let switchStart = try XCTUnwrap(source.range(of: "    func newSession(", range: idleStart.upperBound..<source.endIndex))
-        let switchEnd = try XCTUnwrap(source.range(of: "    private func transitionFromNoteToSession(", range: switchStart.upperBound..<source.endIndex))
+        let switchEnd = try XCTUnwrap(source.range(of: "    private func updateWorkspaceActivityPolling() {", range: switchStart.upperBound..<source.endIndex))
         let switching = source[switchStart.lowerBound..<switchEnd.lowerBound]
         XCTAssertTrue(switching.contains(".filter { !sessionRegistry.isLive($0.context.id) }"))
         XCTAssertTrue(switching.contains("switch sessionRegistry.admit(contextID: context.id)"))

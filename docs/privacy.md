@@ -7,7 +7,7 @@ Relay Runner keeps speech processing and project coordination on the Mac, while 
 ### Stays local by default
 
 - Raw microphone audio is captured by the app and passed to local Parakeet speech recognition.
-- When the user explicitly starts Note Taker, supported computer/meeting audio is also captured and transcribed locally. Bounded unfinished audio may be retained in app-owned recovery storage until RR-368 commits or discards it; raw audio is never written to project Git artifacts.
+- When the user explicitly starts Note Taker, supported computer/meeting audio is also captured and transcribed locally. Bounded unfinished audio may be retained in app-owned recovery storage until RR-368 commits or discards it; raw audio is never written to project Git artifacts. Agents keep running during a note, but they do not hear it: nothing it records is sent to them, and the Mac's microphone cannot be used to talk to them until the note is saved or cancelled.
 - A recording you start with Start Notetaker in the Relay Remote iPhone app and save is sent to your Mac as audio, only over the phone's paired SSH connection, and transcribed locally there. It is the only audio that goes from the phone to the Mac; what you say to an agent leaves the phone as text. See [Storage and deletion](#storage-and-deletion).
 - Kokoro synthesizes response audio locally and writes temporary playback files.
 - Provider session processes, the orchestrator daemon, and the messenger run as local processes.

@@ -717,12 +717,10 @@ final class RelayAppCommandsTests: XCTestCase {
         XCTAssertEqual(blocked, "Relay Runner could not start the Notetaker.")
     }
 
-    func testNotetakerStartEndingSessionsAndCancelNeedConfirm() async throws {
+    /// RR-674: a start leaves the agents running, so only cancel asks.
+    func testNotetakerStartsBesideAgentsAndOnlyCancelNeedsConfirm() async throws {
         app.snapshot = .init(live: [.init(projectID: "p-relay", name: "relay-runner", agent: .isabella)], activeAgent: .isabella)
-        let unconfirmed = await refused("notetaker", ["action": "start"])
-        XCTAssertTrue(unconfirmed.hasPrefix("Refused: starting a note ends every running agent session"), unconfirmed)
-        XCTAssertEqual(app.noteActions, [])
-        try await ok("notetaker", ["action": "start", "confirm": true])
+        try await ok("notetaker", ["action": "start"])
         XCTAssertEqual(app.noteActions, [.recording])
 
         app.notePhase = .recording

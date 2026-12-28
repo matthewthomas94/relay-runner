@@ -127,14 +127,6 @@ final class AppState {
         case externalTerminal
     }
 
-    enum MeetingNoteForegroundTransitionError: LocalizedError {
-        case teardownTimedOut
-
-        var errorDescription: String? {
-            "The current work session did not release its foreground resources in time."
-        }
-    }
-
     struct SessionLaunchRequest: Equatable {
         let config: AppConfig
         let destination: SessionLaunchDestination
@@ -218,6 +210,10 @@ final class AppState {
     @ObservationIgnored private var meetingNoteOptionGesture: NoteOptionGesture?
     @ObservationIgnored private var meetingNoteGestureGeneration = 0
     @ObservationIgnored private var meetingNoteTransitionID = 0
+    /// RR-674: a note owns the Mac's microphone and the Option and Shift
+    /// double-taps, from its start until Save, Cancel or a failure has closed
+    /// its capture. Agents run on, and only voice input waits.
+    private(set) var noteOwnsMicrophone = false
     /// Model changes apply at the next recording: a restart waits here while
     /// a command capture is still recording or finalizing.
     @ObservationIgnored private var pendingSTTRestartTask: Task<Void, Never>?
@@ -600,7 +596,7 @@ final class AppState {
         didSet {
             // A restarted bridge forgets every target but its startup session.
             if bridgeAliveCache { syncVoiceFocus() } else { sentVoiceFocus = [] }
-            syncNoteRecording(bridgeRestarted: bridgeAliveCache && !oldValue)
+            syncNoteRecording(bridgeMayBeNew: bridgeAliveCache && !oldValue)
             syncNotchStatusSurface()
             syncCommandCaptureOwnership()
             updateSTTPollTimer()
@@ -733,20 +729,20 @@ final class AppState {
     /// Session-level microphone owner policy. Command capture may run only for
     /// an active Claude or Codex voice session (embedded, external bridge, or a
     /// bridge retained through provider reconnect) or the projectless onboarding
-    /// voice tutorial. Note Taker owns its own capture, so command capture yields.
+    /// voice tutorial. A note owns the microphone, so command capture yields.
     /// A session that is still starting up has nothing ready to accept a command.
     static func commandCaptureAllowed(
         hasActiveSession: Bool,
         sessionControlsTutorialActive: Bool,
-        noteOwnsForeground: Bool,
+        noteOwnsMicrophone: Bool,
         sessionStartingUp: Bool = false
     ) -> Bool {
-        !noteOwnsForeground && (sessionControlsTutorialActive || (hasActiveSession && !sessionStartingUp))
+        !noteOwnsMicrophone && (sessionControlsTutorialActive || (hasActiveSession && !sessionStartingUp))
     }
 
     /// Whether a Settings reference recording may open the microphone now.
     var referenceRecordingAllowed: Bool {
-        hasActiveSession && !meetingNoteSnapshot.phase.ownsForeground
+        hasActiveSession && !noteOwnsMicrophone
     }
 
     private func syncCommandCaptureOwnership() {
@@ -754,7 +750,8 @@ final class AppState {
         engine.setCaptureAllowed(Self.commandCaptureAllowed(
             hasActiveSession: hasActiveSession,
             sessionControlsTutorialActive: onboardingTutorialSpeechActive,
-            noteOwnsForeground: meetingNoteSnapshot.phase.ownsForeground,
+            // RR-674: what was being said when the note started is sent first.
+            noteOwnsMicrophone: noteOwnsMicrophone && !engine.isFinishingBeforeNote,
             // Never drop a recording already in flight for another session.
             sessionStartingUp: bridgeStartingUp && !engine.isRecording
         ))
@@ -1028,6 +1025,35 @@ final class AppState {
         syncNotchActivitySurface()
     }
 
+    /// RR-674: the notch during a note. The note keeps the glyph and takes
+    /// turns with a waiting reply in the label; a notice shows alone while it
+    /// lasts. Once the note has given the microphone back, what voice is doing
+    /// shows instead (nil: the session's own presentation).
+    static func noteNotchPresentation(
+        _ note: (status: NotchSessionStatus, label: String?, pinsLabel: Bool)?,
+        ownsMicrophone: Bool,
+        state: OverlayState,
+        unheardReplies: Int,
+        notice: SessionSwitchNotice?
+    ) -> (status: NotchSessionStatus, labels: [String], pinsLabel: Bool)? {
+        guard let note else { return nil }
+        if let notice { return (note.status, [notice.label], true) }
+        if !ownsMicrophone {
+            switch state {
+            case .listening, .recording, .dictating, .dictated, .sent, .cancelled, .preparing, .speaking, .speechFailed:
+                return nil
+            default:
+                break
+            }
+        }
+        var replyWaits = unheardReplies > 0
+        if case .messageWaiting = state { replyWaits = true }
+        guard replyWaits, let waiting = NotchActivityLabelPlanner.label(for: .messageWaiting(preview: nil)) else {
+            return (note.status, note.label.map { [$0] } ?? [], note.pinsLabel)
+        }
+        return (note.status, [note.label, waiting].compactMap { $0 }, true)
+    }
+
     private func syncNotchActivitySurface() {
         if let presentation = Self.setupNotchPresentation(
             onboardingActive: onboardingNotchOverrideActive,
@@ -1041,11 +1067,17 @@ final class AppState {
             return
         }
 
-        if let note = meetingNoteSnapshot.notchPresentation {
+        if let note = Self.noteNotchPresentation(
+            meetingNoteSnapshot.notchPresentation,
+            ownsMicrophone: noteOwnsMicrophone,
+            state: stateMachine.state,
+            unheardReplies: stateMachine.speechQueueDepth,
+            notice: sessionSwitchNotice
+        ) {
             notchStatusController.setPresentation(
                 status: note.status,
-                activityLabels: note.label.map { [$0] } ?? [],
-                workingProgressLabel: note.label,
+                activityLabels: note.labels,
+                workingProgressLabel: note.labels.first,
                 pinsWorkingLabel: note.pinsLabel
             )
             return
@@ -1593,13 +1625,11 @@ final class AppState {
     }
 
     private func restartSTT(reason: String) {
-        guard !meetingNoteSnapshot.phase.ownsForeground else { return }
         sttEngine?.stop()
         startConfiguredSTT(reason: reason, failureLogPrefix: "STT restart (\(reason)) failed")
     }
 
     private func startConfiguredSTT(reason: String, failureLogPrefix: String) {
-        guard !meetingNoteSnapshot.phase.ownsForeground else { return }
         let engine = STTEngine(config: Self.engineConfig(
             config.stt, onboardingKeepsMicrophone: onboardingKeepsMicrophone))
         engine.tutorialActive = onboardingTutorialSpeechActive
@@ -1622,7 +1652,7 @@ final class AppState {
             }
         }
         if remoteDeviceSession.activeDeviceID != nil { engine.suspendForRemoteDevice() }
-        syncCommandCaptureOwnership()
+        syncNoteMicrophone()
         resetObservedTutorialSTTSerials()
         sttSetupStartedAt = Date()
         sttSetupSucceeded = false
@@ -1832,7 +1862,6 @@ final class AppState {
         if !sessionRegistry.hasLiveSessions { return "No session" }
         if agentsToAdd.isEmpty { return SessionAgent.allRunningReason }
         if pendingSessionLaunchID != nil { return "Agent starting" }
-        if meetingNoteSnapshot.phase.ownsForeground { return "Finish notes first" }
         return nil
     }
 
@@ -1892,7 +1921,7 @@ final class AppState {
             if showsTerminal { programBoardOverlay.showTerminal() }
             return true
         }
-        if sessionRegistry.isLive(contextID), allowsAppShellAccess, !meetingNoteSnapshot.phase.ownsForeground {
+        if sessionRegistry.isLive(contextID), allowsAppShellAccess {
             return focusLiveContext(context, showsTerminal: showsTerminal)
         }
         return newSession(workingDirectory: context.repositoryPath, showsWorkspaceOnLaunch: showsTerminal,
@@ -2216,7 +2245,10 @@ final class AppState {
         }
     }
 
-    /// Ends the existing work session, then starts project-independent note capture.
+    /// Starts project-independent note capture. RR-674: agents run on, silent
+    /// until Save or Cancel, and the note takes only the microphone and the
+    /// Option and Shift double-taps. Recording loads no speech model, so the
+    /// one for voice input stays loaded.
     @discardableResult
     func startNoteTaker(workingDirectory: String? = nil) -> Bool {
         guard allowsAppShellAccess else { return false }
@@ -2237,24 +2269,14 @@ final class AppState {
             syncState: nil,
             errorMessage: nil
         )
-        syncNotchActivitySurface()
-
-        // End Session is the single work-mode teardown owner. Stopping the
-        // awareness engine also removes its ordinary Caps Lock route before
-        // note capture reads the actual key state.
-        endSession()
-        sttEngine?.stop()
-        sttEngine = nil
-        sttSetupStartedAt = nil
-        sttSetupSucceeded = false
-        stopMeetingNoteOptionGesture()
+        setNoteOwnsMicrophone(true)
         startMeetingNoteOptionGesture()
+        syncNotchActivitySurface()
 
         let coordinator = meetingNoteCoordinator ?? makeMeetingNoteCoordinator()
         meetingNoteCoordinator = coordinator
         let task = Task { @MainActor [weak self] () throws -> MeetingNoteCoordinatorSnapshot in
-            guard let self else { throw MeetingNoteForegroundTransitionError.teardownTimedOut }
-            try await self.waitForWorkSessionTeardownBeforeNote()
+            await self?.finishVoiceBeforeNote()
             return try await coordinator.start(
                 project: context.binding,
                 projectScopeToken: context.scopeToken,
@@ -2262,6 +2284,8 @@ final class AppState {
             )
         }
         meetingNoteStartTask = task
+        // Before the first moment is recorded.
+        syncNoteRecording()
         Task { [weak self] in
             do {
                 let snapshot = try await task.value
@@ -2298,19 +2322,31 @@ final class AppState {
         return true
     }
 
-    private func waitForWorkSessionTeardownBeforeNote() async throws {
-        let deadline = Date().addingTimeInterval(5)
-        while sessionRegistry.hasLiveSessions || processManager.bridgeAlive() {
-            guard Date() < deadline else {
-                throw MeetingNoteForegroundTransitionError.teardownTimedOut
-            }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+    /// A command or dictation in progress is finished and sent, then the
+    /// microphone closes for the note.
+    private func finishVoiceBeforeNote() async {
+        await sttEngine?.finishBeforeNote()
+        syncCommandCaptureOwnership()
     }
 
-    /// Explicit note teardown without launching a provider. A successful save
-    /// restores ordinary awareness/Caps Lock routing; failure leaves recovery
-    /// ownership intact and does not restart the microphone.
+    private func setNoteOwnsMicrophone(_ owns: Bool) {
+        noteOwnsMicrophone = owns
+        syncNoteMicrophone()
+    }
+
+    /// Tells the current speech engine who owns the microphone.
+    private func syncNoteMicrophone() {
+        if noteOwnsMicrophone {
+            sttEngine?.giveMicrophoneToNote()
+        } else {
+            sttEngine?.takeMicrophoneBackFromNote()
+        }
+        overlayController?.noteOwnsVoiceGestures = noteOwnsMicrophone
+        syncCommandCaptureOwnership()
+    }
+
+    /// Saves the note. Voice input has the microphone back once the note's
+    /// capture is closed; a failure leaves recovery ownership intact.
     func stopNoteTaker() {
         if meetingNoteSnapshot.phase == .cancelling {
             cancelNoteTaker()
@@ -2323,7 +2359,9 @@ final class AppState {
         meetingNoteTransitionID &+= 1
         let transitionID = meetingNoteTransitionID
         stopMeetingNoteOptionGesture()
-        applyMeetingNoteSnapshot(Self.stoppingMeetingNoteSnapshot(from: meetingNoteSnapshot))
+        // The capture closes only once the coordinator has stopped it.
+        applyMeetingNoteSnapshot(Self.stoppingMeetingNoteSnapshot(from: meetingNoteSnapshot),
+                                 ownsMicrophone: noteOwnsMicrophone)
         startMeetingNoteOptionGesture()
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2341,6 +2379,7 @@ final class AppState {
             } catch {
                 let snapshot = await coordinator.snapshot()
                 guard transitionID == self.meetingNoteTransitionID else { return }
+                self.meetingNoteStartTask = nil
                 self.meetingNoteRecoveryTask = nil
                 self.applyMeetingNoteSnapshot(snapshot)
             }
@@ -2405,16 +2444,12 @@ final class AppState {
             syncState: nil,
             errorMessage: nil
         )
-        applyMeetingNoteSnapshot(reservedSnapshot)
-        endSession()
-        sttEngine?.stop()
-        sttEngine = nil
+        // RR-674: only a recovery that goes on recording needs the microphone.
+        applyMeetingNoteSnapshot(reservedSnapshot, ownsMicrophone: resolution == .recoverPaused)
         startMeetingNoteOptionGesture()
 
         let task = Task { @MainActor [weak self] () throws -> MeetingNoteCoordinatorSnapshot in
-            guard let self else {
-                throw MeetingNoteForegroundTransitionError.teardownTimedOut
-            }
+            guard let self else { throw MeetingNoteCoordinatorError.recoveryNotFound }
             let offer = try await coordinator.recoveryOffers().first {
                 $0.sessionID == sessionID
             }
@@ -2427,7 +2462,7 @@ final class AppState {
                 throw MeetingNoteCoordinatorError.projectIdentityChanged
             }
 
-            try await self.waitForWorkSessionTeardownBeforeNote()
+            await self.finishVoiceBeforeNote()
             return try await coordinator.resolveRecovery(
                 sessionID: sessionID,
                 projectScopeToken: context.scopeToken,
@@ -2532,11 +2567,13 @@ final class AppState {
         )
     }
 
-    private func applyMeetingNoteSnapshot(_ snapshot: MeetingNoteCoordinatorSnapshot) {
+    /// `ownsMicrophone` says who has the microphone when the phase alone does not.
+    private func applyMeetingNoteSnapshot(_ snapshot: MeetingNoteCoordinatorSnapshot, ownsMicrophone: Bool? = nil) {
         meetingNoteSnapshot = snapshot
         syncNoteRecording()
+        setNoteOwnsMicrophone(ownsMicrophone ?? snapshot.ownsMicrophone ?? noteOwnsMicrophone)
         sessionWheel.model.notePhase = snapshot.phase
-        if snapshot.phase.ownsForeground {
+        if noteOwnsMicrophone {
             meetingNoteOptionGesture?.setOptionEnabled(
                 snapshot.phase == .recording || snapshot.phase == .paused
             )
@@ -2560,16 +2597,24 @@ final class AppState {
 
     /// RR-673: tells the speech service, through the bridge, and the phones
     /// when a note starts and ends, so nothing is heard while it records. A
-    /// bridge that just started knows nothing of it yet.
-    private func syncNoteRecording(bridgeRestarted: Bool = false) {
-        let recording = meetingNoteSnapshot.phase.isRecordingNote
+    /// bridge that just started knows nothing of it yet. RR-674: a bridge can
+    /// start or be replaced during a note, so `bridgeMayBeNew` says it again.
+    private func syncNoteRecording(bridgeMayBeNew: Bool = false) {
+        let recording = noteKeepsRelayQuiet
         if recording != noteRecordingShown {
             noteRecordingShown = recording
             sessionControlServer?.pushChangedState()
         }
-        guard recording != noteRecordingSent || (bridgeRestarted && recording) else { return }
+        guard recording != noteRecordingSent || (bridgeMayBeNew && recording) else { return }
         // Without a bridge nothing speaks, and the next one is told when it is up.
         noteRecordingSent = SocketClient.bridgeSend(Self.noteRecordingMessage(recording)) && recording
+    }
+
+    /// Quiet from the press on Start until Save or Cancel. `.preparing` alone
+    /// may be the recovery of a note that records nothing.
+    private var noteKeepsRelayQuiet: Bool {
+        meetingNoteSnapshot.phase.isRecordingNote
+            || (meetingNoteSnapshot.phase == .preparing && meetingNoteStartTask != nil)
     }
 
     static func noteRecordingMessage(_ recording: Bool) -> String {
@@ -2622,9 +2667,7 @@ final class AppState {
 
     private func startMeetingNoteOptionGesture() {
         stopMeetingNoteOptionGesture()
-        guard meetingNoteSnapshot.phase.ownsForeground, sttEngine == nil else {
-            return
-        }
+        guard noteOwnsMicrophone else { return }
         let transitionID = meetingNoteTransitionID
         let gestureGeneration = meetingNoteGestureGeneration
         let gesture = NoteOptionGesture(onToggle: { [weak self] in
@@ -2639,8 +2682,7 @@ final class AppState {
         }, onWorkspaceToggle: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, transitionID == self.meetingNoteTransitionID,
-                      gestureGeneration == self.meetingNoteGestureGeneration,
-                      self.meetingNoteSnapshot.phase.ownsForeground else { return }
+                      gestureGeneration == self.meetingNoteGestureGeneration else { return }
                 _ = self.toggleBoard(recognizedAt: CACurrentMediaTime())
             }
         })
@@ -3105,7 +3147,6 @@ final class AppState {
         else { approval = false }
         return AssistantSessionStore.canReplace(
             recording: sttEngine?.isRecording == true,
-            noteCapture: meetingNoteSnapshot.phase.ownsForeground,
             foregroundTurn: ProcessManager.foregroundProviderTurnActive(),
             pendingCommand: delivery == .waiting || delivery == .claimed || delivery == .timedOut
                 || embeddedTerminal.hasUnsubmittedInput || stateMachine.state == .speaking || stateMachine.state == .preparing,
@@ -3141,8 +3182,8 @@ final class AppState {
             catch { contextSwitchMessage = "Continuation could not be saved: \(error.localizedDescription)"; return false }
         }
         // RR-394: another context's session starts beside this one, so only a
-        // forwarded continuation or a busy note capture waits.
-        if continuationID != nil || (!canReplaceContextProvider && meetingNoteSnapshot.phase.ownsForeground) {
+        // forwarded continuation waits.
+        if continuationID != nil {
             pendingContextSelection = context
             pendingContextSelectionShowsTerminal = showsTerminal
             contextSwitchMessage = "Switching to \(context.displayName) after the current recording, command or approval finishes."
@@ -3332,7 +3373,6 @@ final class AppState {
         recoveryGeneration: String? = nil,
         preservesVoiceBridge: Bool = false,
         setupRechecked: Bool = false,
-        bypassesNoteTransition: Bool = false,
         agent: SessionAgent
     ) -> Bool {
         // RR-565: a session starts only once every required setup item is
@@ -3352,7 +3392,6 @@ final class AppState {
                         showsWorkspaceOnLaunch: showsWorkspaceOnLaunch,
                         suppressesStartupGreeting: suppressesStartupGreeting,
                         setupRechecked: true,
-                        bypassesNoteTransition: bypassesNoteTransition,
                         agent: agent
                     )
                 }
@@ -3363,18 +3402,6 @@ final class AppState {
                 openSetup(at: step)
                 return false
             }
-        }
-        if !bypassesNoteTransition, meetingNoteSnapshot.phase.ownsForeground {
-            return transitionFromNoteToSession(
-                workingDirectory: workingDirectory,
-                destination: destination,
-                allowDuringFirstRun: allowDuringFirstRun,
-                showsWorkspaceOnLaunch: showsWorkspaceOnLaunch,
-                suppressesStartupGreeting: suppressesStartupGreeting,
-                recoveryGeneration: recoveryGeneration,
-                preservesVoiceBridge: preservesVoiceBridge,
-                agent: agent
-            )
         }
         if !preservesVoiceBridge {
             pendingContinuityProviderReady = nil
@@ -3704,83 +3731,6 @@ final class AppState {
         return menuSessionActive
     }
 
-    private func transitionFromNoteToSession(
-        workingDirectory: String?,
-        destination: SessionLaunchDestination,
-        allowDuringFirstRun: Bool,
-        showsWorkspaceOnLaunch: Bool,
-        suppressesStartupGreeting: Bool,
-        recoveryGeneration: String?,
-        preservesVoiceBridge: Bool,
-        agent: SessionAgent
-    ) -> Bool {
-        guard let coordinator = meetingNoteCoordinator else { return false }
-        // The destination path is captured now. Later Workspace selection
-        // changes cannot redirect the source note or this requested session.
-        let destinationProject = (workingDirectory ?? projectRegistryV2?.generalTasksDirectory.path
-            ?? AssistantSessionStore.filesDirectory.path)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingStartTask = meetingNoteStartTask
-        let pendingRecoveryTask = meetingNoteRecoveryTask
-        meetingNoteTransitionID &+= 1
-        let transitionID = meetingNoteTransitionID
-        stopMeetingNoteOptionGesture()
-        applyMeetingNoteSnapshot(Self.stoppingMeetingNoteSnapshot(from: meetingNoteSnapshot))
-        startMeetingNoteOptionGesture()
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                if let startTask = pendingStartTask {
-                    _ = try await startTask.value
-                }
-                _ = try await Self.finalizeMeetingNoteBeforeWorkSession(
-                    pendingRecovery: pendingRecoveryTask,
-                    coordinator: coordinator
-                ) { saved in
-                    guard transitionID == self.meetingNoteTransitionID else { return false }
-                    self.applyMeetingNoteSnapshot(saved)
-                    self.meetingNoteCoordinator = nil
-                    self.meetingNoteCoordinatorNotificationID = nil
-                    self.meetingNoteStartTask = nil
-                    self.meetingNoteRecoveryTask = nil
-                    return self.newSession(
-                        workingDirectory: destinationProject,
-                        destination: destination,
-                        allowDuringFirstRun: allowDuringFirstRun,
-                        showsWorkspaceOnLaunch: showsWorkspaceOnLaunch,
-                        suppressesStartupGreeting: suppressesStartupGreeting,
-                        recoveryGeneration: recoveryGeneration,
-                        preservesVoiceBridge: preservesVoiceBridge,
-                        bypassesNoteTransition: true,
-                        agent: agent
-                    )
-                }
-            } catch {
-                guard transitionID == self.meetingNoteTransitionID else { return }
-                self.meetingNoteRecoveryTask = nil
-                let snapshot = await coordinator.snapshot()
-                self.applyMeetingNoteSnapshot(snapshot)
-                // A failed local save deliberately leaves STT stopped and does
-                // not launch either provider or silently resume capture.
-            }
-        }
-        return true
-    }
-
-    @MainActor
-    static func finalizeMeetingNoteBeforeWorkSession(
-        pendingRecovery: Task<MeetingNoteCoordinatorSnapshot, Error>? = nil,
-        coordinator: MeetingNoteCoordinator,
-        launch: (MeetingNoteCoordinatorSnapshot) -> Bool
-    ) async throws -> Bool {
-        if let pendingRecovery {
-            _ = try await pendingRecovery.value
-        }
-        let saved = try await coordinator.stop()
-        return launch(saved)
-    }
-
     private func updateWorkspaceActivityPolling() {
         let shouldPoll = notchActivityPollingActive
         if shouldPoll, workspaceActivityTimer == nil {
@@ -3969,6 +3919,10 @@ final class AppState {
             permissions.requestMicrophonePrompt { _ in }
             return
         }
+        guard !noteOwnsMicrophone else {
+            showSessionSwitchNotice(.finishNotesFirst)
+            return
+        }
         remoteDeviceSession.userTookOver()
         sttEngine?.toggleRecording()
     }
@@ -4007,8 +3961,6 @@ final class AppState {
         model.canCreateTicket = programBoardOverlay.canCreateTicket
         if pendingSessionLaunchID != nil {
             model.startUnavailableReason = "Agent starting"
-        } else if meetingNoteSnapshot.phase.ownsForeground {
-            model.startUnavailableReason = "Finish notes first"
         } else {
             model.startUnavailableReason = nil
         }
@@ -4601,6 +4553,7 @@ final class AppState {
 
     private func refreshBridgeWatchdog() {
         wakeSTTPoll()
+        syncNoteRecording(bridgeMayBeNew: true)
         guard isRunning, bridgeWatchdogTask == nil else { return }
         let processManager = processManager
         let fallbackConfig = bridgeRecoveryFallbackConfig
@@ -5170,6 +5123,7 @@ final class AppState {
 
     private func sendStartupGreeting(contextID: String, key: String) {
         guard sessionRegistry.spool(for: contextID)?.key == key else { return }
+        syncNoteRecording(bridgeMayBeNew: true)
         _ = SocketClient.bridgeSend("__GREET__:" + key)
     }
 
@@ -5477,6 +5431,7 @@ final class AppState {
         // Overlay controller (panel + glow + pill)
         let oc = OverlayController(config: config.awareness)
         oc.holdsToTalk = config.stt.holdsToTalk
+        oc.noteOwnsVoiceGestures = noteOwnsMicrophone
         oc.start(stateMachine: stateMachine)
         overlayController = oc
 
@@ -5485,7 +5440,7 @@ final class AppState {
         // other apps also needs a global key grant: Input Monitoring or, for
         // existing installs, Accessibility (RR-517). The double-tap Shift
         // board trigger is emitted by the STT gesture monitor in voice mode
-        // and by the note gesture monitor while taking notes.
+        // and by the note gesture monitor while a note owns the microphone.
         programBoardOverlay.installKeyMonitors(
             keyMonitoring: PermissionKind.keyMonitoringStatus(permissions.status(for:))
         )
@@ -5535,6 +5490,8 @@ final class AppState {
             guard let self, let engine = self.sttEngine else { return }
             // Re-assert live ownership, never infer it from a retained tutorial screen.
             self.syncCommandCaptureOwnership()
+
+            if engine.takeNoteRefusal() { self.showSessionSwitchNotice(.finishNotesFirst) }
 
             // RR-640: a finished dictation is typed at the cursor here, on the
             // main thread. Its text is published before its recording ends,
@@ -6306,8 +6263,8 @@ final class AppState {
     var relayAppAgents: [SessionAgent.Status] { agentStatuses }
 
     /// RR-523: the agent a start that cannot show a menu launches (an older
-    /// phone's Remote start, the double-tap session prompt, and through them
-    /// the Notetaker hand-off): the most recently active agent, or Puck.
+    /// phone's Remote start, the double-tap session prompt): the most recently
+    /// active agent, or Puck.
     var mostRecentlyActiveAgent: SessionAgent {
         SessionAgent.mostRecentlyActive(activeContext: assistantSessionStore.activeContext)
     }
@@ -6426,14 +6383,11 @@ final class AppState {
                                                        agent: SessionAgent(context: $0),
                                                        ready: contextProviderReady($0.id)) }
         // RR-523: a named agent may start beside the running ones; the
-        // four-agent limit refuses through newSession's message. A note in
-        // progress refuses here.
+        // four-agent limit refuses through newSession's message.
         return .init(live: live, activeAgent: agentStatuses.first(where: \.isActive)?.agent,
                      launching: pendingSessionLaunchID != nil || pendingContextSelection != nil,
-                     startBlockedReason: meetingNoteSnapshot.phase.ownsForeground
-                        ? "Relay Runner is taking notes on this Mac. Finish the note first." : nil,
                      activity: remoteAgentActivity,
-                     recordingNote: meetingNoteSnapshot.phase.isRecordingNote)
+                     recordingNote: noteKeepsRelayQuiet)
     }
 
     /// RR-534: a live context's provider has finished starting.

@@ -534,6 +534,8 @@ enum SessionSwitchNotice: Equatable {
     case trueWhisperDownloadFailed
     /// RR-673: Play was refused because a note is being recorded.
     case takingNotes
+    /// RR-674: the Mac's microphone was refused because a note owns it.
+    case finishNotesFirst
 
     static let displayDuration: TimeInterval = 2
     static let leftoversDisplayDuration: TimeInterval = 4
@@ -549,7 +551,7 @@ enum SessionSwitchNotice: Equatable {
         switch self {
         case .leftoversStopped, .cameraNeeded, .trueWhisperDownloadFailed: return Self.leftoversDisplayDuration
         case .trueWhisperOn, .voiceAndTrueWhisperOn, .personalLipReaderOn: return Self.trueWhisperDisplayDuration
-        case .switched, .nextRecording, .pending, .takingNotes: return Self.displayDuration
+        case .switched, .nextRecording, .pending, .takingNotes, .finishNotesFirst: return Self.displayDuration
         }
     }
 
@@ -577,6 +579,7 @@ enum SessionSwitchNotice: Equatable {
         case .cameraNeeded(let input): return "\(input.title) needs the camera"
         case .trueWhisperDownloadFailed: return "TrueWhisper download failed"
         case .takingNotes: return "Taking notes"
+        case .finishNotesFirst: return STTEngine.noteHoldsMicrophoneReason
         }
     }
 }
