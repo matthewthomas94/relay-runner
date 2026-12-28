@@ -893,7 +893,7 @@ private final class SpeechHost: @unchecked Sendable {
             engine.setCaptureAllowed(AppState.commandCaptureAllowed(
                 hasActiveSession: false,
                 sessionControlsTutorialActive: true,
-                noteOwnsForeground: false
+                noteOwnsMicrophone: false
             ))
             Task { [weak self] in
                 try await engine.start()

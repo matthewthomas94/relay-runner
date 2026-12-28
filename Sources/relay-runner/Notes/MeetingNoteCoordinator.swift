@@ -86,6 +86,18 @@ struct MeetingNoteCoordinatorSnapshot: Equatable, Sendable {
     /// Capture ended on its own while recording or paused, not through Stop.
     var captureInterrupted = false
 
+    /// RR-674: whether the note has the Mac's microphone. Nil while a capture
+    /// may still be closing, and while a note is saved after it closed: the
+    /// answer is then what it was.
+    var ownsMicrophone: Bool? {
+        switch phase {
+        case .preparing, .recording, .paused: return true
+        case .stopping: return nil
+        case .cancelling: return errorMessage == nil ? nil : false
+        case .idle, .transcribing, .saved, .interrupted, .error: return false
+        }
+    }
+
     var captureStatusMessage: String? {
         guard phase == .recording else { return nil }
         if unhealthySourceIDs.contains(.microphone), unhealthySourceIDs.contains(.systemAudio) {

@@ -106,6 +106,14 @@ final class OverlayController {
     /// Hold Control and Option to talk, rather than the Caps Lock toggle.
     /// Only changes the key the pill's hints name.
     var holdsToTalk = false
+    /// RR-674: Option pauses the note, so a waiting reply is not offered for
+    /// Play until the note has given the voice gestures back.
+    var noteOwnsVoiceGestures = false {
+        didSet {
+            // The waiting reply's pill is drawn again with the right hint.
+            if noteOwnsVoiceGestures != oldValue { lastPreview = nil }
+        }
+    }
 
     static func sendHint(holdsToTalk: Bool) -> String {
         holdsToTalk ? "Release Control and Option to send" : "Press Caps Lock to stop and send"
@@ -330,8 +338,10 @@ final class OverlayController {
         return actionHint
     }
 
-    static func waitingActionHint(for state: OverlayState) -> String? {
+    static func waitingActionHint(for state: OverlayState, duringNote: Bool = false) -> String? {
         switch state {
+        case .messageWaiting where duringNote, .replayWaiting where duringNote:
+            return "Finish notes to play"
         case .messageWaiting:
             return "Double tap Option to play"
         case .replayWaiting:
@@ -514,7 +524,7 @@ final class OverlayController {
                 messagePreviewEnabled: config.message_preview
             ) {
                 if preview != lastPreview || state != lastAppliedState,
-                   let actionHint = Self.waitingActionHint(for: state),
+                   let actionHint = Self.waitingActionHint(for: state, duringNote: noteOwnsVoiceGestures),
                    let title = Self.fullPillTitle(for: state, actionHint: actionHint) {
                     pill.showFull(title: title, body: preview, theme: .tts)
                 }
@@ -534,7 +544,7 @@ final class OverlayController {
                 messagePreviewEnabled: config.message_preview
             ) {
                 if preview != lastPreview || state != lastAppliedState,
-                   let actionHint = Self.waitingActionHint(for: state),
+                   let actionHint = Self.waitingActionHint(for: state, duringNote: noteOwnsVoiceGestures),
                    let title = Self.fullPillTitle(for: state, actionHint: actionHint) {
                     pill.showFull(title: title, body: preview, theme: .tts)
                 }

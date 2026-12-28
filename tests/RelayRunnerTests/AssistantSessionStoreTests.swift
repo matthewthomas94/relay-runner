@@ -171,11 +171,11 @@ final class AssistantSessionStoreTests: XCTestCase {
     }
 
     func testEveryActiveObligationProtectsProviderReplacement() {
-        XCTAssertTrue(AssistantSessionStore.canReplace(recording: false, noteCapture: false, foregroundTurn: false, pendingCommand: false, approval: false, launching: false))
-        for index in 0..<6 {
-            var flags = Array(repeating: false, count: 6)
+        XCTAssertTrue(AssistantSessionStore.canReplace(recording: false, foregroundTurn: false, pendingCommand: false, approval: false, launching: false))
+        for index in 0..<5 {
+            var flags = Array(repeating: false, count: 5)
             flags[index] = true
-            XCTAssertFalse(AssistantSessionStore.canReplace(recording: flags[0], noteCapture: flags[1], foregroundTurn: flags[2], pendingCommand: flags[3], approval: flags[4], launching: flags[5]))
+            XCTAssertFalse(AssistantSessionStore.canReplace(recording: flags[0], foregroundTurn: flags[1], pendingCommand: flags[2], approval: flags[3], launching: flags[4]))
         }
     }
 

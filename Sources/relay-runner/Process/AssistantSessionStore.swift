@@ -572,9 +572,9 @@ final class AssistantSessionStore {
                                           text: publicUserText(entry.text), createdAt: entry.createdAt)
     }
 
-    static func canReplace(recording: Bool, noteCapture: Bool, foregroundTurn: Bool,
+    static func canReplace(recording: Bool, foregroundTurn: Bool,
                            pendingCommand: Bool, approval: Bool, launching: Bool) -> Bool {
-        !recording && !noteCapture && !foregroundTurn && !pendingCommand && !approval && !launching
+        !recording && !foregroundTurn && !pendingCommand && !approval && !launching
     }
 
     static func shouldDeferReplacement(hasEmbeddedProvider: Bool,

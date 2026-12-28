@@ -1116,7 +1116,7 @@ final class SessionWheelTests: XCTestCase {
         for item in model.sessionItems {
             captions += [model.caption(for: item.labelAction)]
         }
-        captions += ["Agent starting", "Finish notes first"]
+        captions += ["Agent starting", SessionSwitchNotice.finishNotesFirst.label]
         for caption in captions {
             XCTAssertTrue(NotchHoverDescriptor.isValid(caption), caption)
         }
@@ -1213,8 +1213,8 @@ final class SessionWheelTests: XCTestCase {
         XCTAssertEqual(hint(slot: sessionSlot), "Open agents tab")
         model.hover(at: labelPoint(0))
         XCTAssertEqual(model.hoverDescriptor(at: labelPoint(0)), "Start Puck")
-        model.startUnavailableReason = "Finish notes first"
-        XCTAssertEqual(model.hoverDescriptor(at: labelPoint(0)), "Finish notes first")
+        model.startUnavailableReason = "Agent starting"
+        XCTAssertEqual(model.hoverDescriptor(at: labelPoint(0)), "Agent starting")
         model.startUnavailableReason = nil
         model.refresh(sessions: [.init(id: "a", name: "general")])
         mockupAgents(model)
@@ -1235,7 +1235,7 @@ final class SessionWheelTests: XCTestCase {
         let outside = CGPoint(x: -30, y: -30)
         model.hover(at: outside)
         XCTAssertNil(model.hoverDescriptor(at: outside))
-        for hint in ["Open agents tab", "Finish notes first", "Turn on autoplay", "Keep Mac awake",
+        for hint in ["Open agents tab", "Agent starting", "Turn on autoplay", "Keep Mac awake",
                      "No phone connected", "Turn on Remote", "Turn off Remote"] {
             XCTAssertTrue(NotchHoverDescriptor.isValid(hint), hint)
         }
@@ -1473,7 +1473,7 @@ final class SessionWheelTests: XCTestCase {
                 model.reset(at: geometry.center)
                 model.refresh(sessions: [])
                 model.startUnavailableReason = nil
-            case "start-unavailable": model.startUnavailableReason = "Finish taking notes first"
+            case "start-unavailable": model.startUnavailableReason = "Agent starting"
             case "notes-idle", "notes-recording", "notes-paused", "notes-saving":
                 model.notePhase = state == "notes-recording" ? .recording
                     : state == "notes-paused" ? .paused

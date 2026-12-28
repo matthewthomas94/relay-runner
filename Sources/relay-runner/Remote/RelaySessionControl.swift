@@ -46,8 +46,6 @@ struct RelaySessionControlHost {
         var activeAgent: SessionAgent?
         /// `newSession` accepted a launch that has not produced a live session yet.
         var launching = false
-        /// Why Start is unavailable right now, worded as the session wheel words it.
-        var startBlockedReason: String?
         /// RR-534: per-agent activity for `session_state.agents`.
         var activity = Activity()
         /// RR-673: the Mac is recording a note.
@@ -263,8 +261,8 @@ final class RelaySessionControl {
                 return state(error: "\(running.name) is already running on this Mac. Stop it before starting \(project.name).")
             }
         }
-        if let reason = snapshot.startBlockedReason ?? (snapshot.launching ? "A session is already starting on this Mac." : nil) {
-            return state(error: reason)
+        if snapshot.launching {
+            return state(error: "A session is already starting on this Mac.")
         }
         failure = nil
         stopRequested = false

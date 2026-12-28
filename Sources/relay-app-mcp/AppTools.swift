@@ -227,10 +227,10 @@ enum AppTools {
             ),
             AppTool(
                 name: "notetaker",
-                description: "Drive the Notetaker as the Workspace and session wheel do: start a note, pause or resume it, save it (stop and keep it), or cancel it (discard it). Starting a note ends every running agent session, this one included, so it needs confirm: true while any agent runs; cancel always needs confirm: true. Idempotent where it can be: pausing a paused note changes nothing. Returns the phase (idle, preparing, recording, paused, transcribing, stopping, cancelling, saved, interrupted, error); poll app_status as it moves on.",
+                description: "Drive the Notetaker as the Workspace and session wheel do: start a note, pause or resume it, save it (stop and keep it), or cancel it (discard it). Agents keep running during a note: nothing Relay says is heard and the Mac's microphone cannot be used to talk to them until it is saved or cancelled, while typed and phone messages still arrive. cancel needs confirm: true. Idempotent where it can be: pausing a paused note changes nothing. Returns the phase (idle, preparing, recording, paused, transcribing, stopping, cancelling, saved, interrupted, error); poll app_status as it moves on.",
                 properties: [
                     "action": ["type": "string", "enum": ["start", "pause", "resume", "save", "cancel"]],
-                    "confirm": ["type": "boolean", "description": "Needed for cancel, and for start while an agent runs. Pass it only when the user asked for that effect."],
+                    "confirm": ["type": "boolean", "description": "Needed for cancel. Pass it only when the user asked to discard the note."],
                 ],
                 required: ["action"],
                 client: client

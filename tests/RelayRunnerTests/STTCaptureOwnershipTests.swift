@@ -141,12 +141,13 @@ final class STTCaptureOwnershipTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeEngine(gate: ModelGate? = nil) -> STTEngine {
+    private func makeEngine(gate: ModelGate? = nil, inputMode: String = "caps_lock_toggle") -> STTEngine {
         let backend = backend!
         let output = output!
         let recognizer = recognizer!
         var config = SttConfig()
         config.activation_key = "f13"
+        config.input_mode = inputMode
         let engine = STTEngine(config: config, dependencies: STTEngineDependencies(
             loadModel: { _, _ in
                 await gate?.wait()
@@ -580,12 +581,174 @@ final class STTCaptureOwnershipTests: XCTestCase {
         try await assertInterruptedFinalIsDropped { $0.stop() }
     }
 
-    func testSwitchingToNotesDuringFinalInferenceDeliversNothing() async throws {
-        try await assertInterruptedFinalIsDropped { engine in
-            engine.setCaptureAllowed(AppState.commandCaptureAllowed(
-                hasActiveSession: true, sessionControlsTutorialActive: false, noteOwnsForeground: true
-            ))
+    // MARK: - RR-674: a note owns the microphone
+
+    /// What AppState's poll does twenty times a second.
+    private func syncOwnership(_ engine: STTEngine, noteOwnsMicrophone: Bool) {
+        engine.setCaptureAllowed(AppState.commandCaptureAllowed(
+            hasActiveSession: true, sessionControlsTutorialActive: false,
+            noteOwnsMicrophone: noteOwnsMicrophone && !engine.isFinishingBeforeNote
+        ))
+    }
+
+    func testACommandBeingSpokenWhenANoteStartsIsFinishedAndSentThenTheMicrophoneCloses() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        recognizer.text = "Dispatch the ready ticket."
+        try await startRecording(engine)
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+
+        engine.giveMicrophoneToNote()
+        syncOwnership(engine, noteOwnsMicrophone: true)
+        XCTAssertTrue(backend.isRunning, "The microphone stays open for the command")
+        await engine.finishBeforeNote()
+        syncOwnership(engine, noteOwnsMicrophone: true)
+
+        XCTAssertEqual(deliveries(of: "Dispatch the ready ticket."), 1)
+        XCTAssertFalse(output.lines.contains("__CANCEL__"))
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertFalse(backend.isRunning, "The note has the microphone to itself")
+    }
+
+    func testARecordKeyIsRefusedDuringANoteAndWorksRightAfterIt() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        engine.giveMicrophoneToNote()
+        await engine.finishBeforeNote()
+        syncOwnership(engine, noteOwnsMicrophone: true)
+        let linesBefore = output.lines
+
+        engine.toggleRecording()
+        try await waitUntil { engine.noteRefusedVoice }
+        XCTAssertTrue(engine.takeNoteRefusal())
+        XCTAssertFalse(engine.takeNoteRefusal(), "One press is refused once")
+        XCTAssertEqual(engine.dictationUnavailableReason, "Finish notes first")
+        XCTAssertFalse(engine.beginDictation())
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertFalse(backend.isRunning)
+        XCTAssertEqual(engine.captureOwnerRequestedSerial, 0, "Not the missing-session prompt")
+        XCTAssertEqual(output.lines, linesBefore)
+
+        engine.takeMicrophoneBackFromNote()
+        syncOwnership(engine, noteOwnsMicrophone: false)
+        XCTAssertTrue(backend.isRunning)
+        XCTAssertNil(engine.dictationUnavailableReason)
+        recognizer.text = "Open the board."
+        try await startRecording(engine)
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { engine.speechDetectedSerial >= 1 }
+        engine.toggleRecording()
+        try await waitUntil { engine.deliveredTranscriptSerial == 1 }
+        XCTAssertEqual(deliveries(of: "Open the board."), 1, "The loaded model is still there")
+    }
+
+    func testChatDictationKeepsItsWordsWhenANoteStarts() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        recognizer.text = "Half a thought"
+        XCTAssertTrue(engine.beginDictation())
+        try await Task.sleep(for: .milliseconds(150))
+        feed?(speech(seconds: 1.2))
+        engine.giveMicrophoneToNote()
+        await engine.finishBeforeNote()
+        XCTAssertFalse(engine.isDictating)
+        XCTAssertEqual(engine.dictationTranscript, "Half a thought")
+    }
+
+    func testAlwaysOnListeningSendsWhatItHeardBeforeANote() async throws {
+        let engine = makeEngine(inputMode: "always_on")
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        try await waitUntil { engine.isMicrophoneCaptureReady }
+        recognizer.text = "Last words"
+        feed?(speech(seconds: 1.2))
+        engine.giveMicrophoneToNote()
+        await engine.finishBeforeNote()
+        XCTAssertEqual(deliveries(of: "Last words"), 1)
+        feed?(speech(seconds: 1.2))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(deliveries(of: "Last words"), 1, "Nothing more is heard during the note")
+    }
+
+    func testAHungTranscriptionDoesNotHoldTheNoteBackForGood() async throws {
+        let engine = makeEngine()
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        recognizer.text = "Stuck"
+        try await startRecording(engine)
+        recognizer.holding = true
+        feed?(speech(seconds: 1.2))
+        try await waitUntil { self.recognizer.parkedCount == 1 }
+        engine.giveMicrophoneToNote()
+        await engine.finishBeforeNote(timeout: 0.2)
+        XCTAssertTrue(engine.isFinishingBeforeNote)
+        recognizer.holding = false
+        recognizer.releaseParked()
+        await engine.finishBeforeNote()
+        XCTAssertFalse(engine.isFinishingBeforeNote)
+    }
+
+    /// Option and Shift belong to the note's own monitor; Control does nothing.
+    func testVoiceGesturesDoNotFireDuringANoteButAgentsStillSwitch() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.capsLock, keys: keys)
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        engine.giveMicrophoneToNote()
+        await engine.finishBeforeNote()
+        syncOwnership(engine, noteOwnsMicrophone: true)
+        let linesBefore = output.lines
+
+        for (flag, code) in [(NSEvent.ModifierFlags.option, UInt16(58)), (.control, 59), (.shift, 56)] {
+            for flags in [flag, [], flag, []] { sendFlags(flags, keyCode: code, keys) }
+            try await Task.sleep(for: .milliseconds(200))
         }
+        XCTAssertNil(engine.takePlayRequest())
+        XCTAssertNil(engine.takeBoardToggleRequest())
+        XCTAssertFalse(engine.takeCancellation())
+        XCTAssertEqual(output.lines, linesBefore, "No play and no cancel reaches the bridge")
+
+        sendFlags([.shift], keyCode: 56, keys)
+        sendFlags([.shift, .option], keyCode: 58, keys)
+        sendFlags([], keyCode: 56, keys)
+        try await waitUntil { engine.agentCycleRequested == .forward }
+
+        // The other record key, dictation at the cursor, is refused too.
+        keys.flags = [.control, .option]
+        try await waitUntil { engine.noteRefusedVoice }
+        XCTAssertFalse(engine.isFieldDictating)
+        XCTAssertFalse(backend.isRunning)
+    }
+
+    /// The phone keeps its turn: a refused press does not take it over.
+    func testARefusedPressDoesNotTakeOverFromThePhone() async throws {
+        let keys = Keys()
+        let engine = makeDictationEngine(activationMode: SttConfig.ActivationMode.capsLock, keys: keys)
+        var takeovers = 0
+        engine.onRemoteTakeover = { takeovers += 1 }
+        try await engine.start()
+        engine.setCaptureAllowed(true)
+        engine.suspendForRemoteDevice()
+        engine.giveMicrophoneToNote()
+        syncOwnership(engine, noteOwnsMicrophone: true)
+        keys.capsLock = true
+        try await waitUntil { engine.noteRefusedVoice }
+        XCTAssertEqual(takeovers, 0)
+        engine.resumeAfterRemoteDevice()
+        XCTAssertFalse(backend.isRunning, "The note still has the microphone")
+    }
+
+    private func sendFlags(_ flags: NSEvent.ModifierFlags, keyCode: UInt16, _ keys: Keys) {
+        _ = keys.local?(NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode
+        )!)
     }
 
     func testDeviceChangeDuringFinalInferenceDeliversNothing() async throws {
@@ -717,7 +880,7 @@ final class STTCaptureOwnershipTests: XCTestCase {
             engine.setCaptureAllowed(AppState.commandCaptureAllowed(
                 hasActiveSession: providerSessionActive,
                 sessionControlsTutorialActive: true,
-                noteOwnsForeground: false
+                noteOwnsMicrophone: false
             ))
             XCTAssertTrue(backend.isRunning)
 
@@ -728,7 +891,7 @@ final class STTCaptureOwnershipTests: XCTestCase {
                 engine.setCaptureAllowed(AppState.commandCaptureAllowed(
                     hasActiveSession: providerSessionActive,
                     sessionControlsTutorialActive: false,
-                    noteOwnsForeground: false
+                    noteOwnsMicrophone: false
                 ))
                 XCTAssertEqual(backend.isRunning, providerSessionActive)
             }
@@ -740,25 +903,25 @@ final class STTCaptureOwnershipTests: XCTestCase {
     func testCommandCapturePolicyTreatsEverySessionOwnerAlike() {
         // Embedded and external bridge sessions, and the retained bridge during
         // provider reconnect, all reach AppState as an active session.
-        XCTAssertTrue(AppState.commandCaptureAllowed(hasActiveSession: true, sessionControlsTutorialActive: false, noteOwnsForeground: false))
-        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: false, noteOwnsForeground: false))
+        XCTAssertTrue(AppState.commandCaptureAllowed(hasActiveSession: true, sessionControlsTutorialActive: false, noteOwnsMicrophone: false))
+        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: false, noteOwnsMicrophone: false))
     }
 
     func testCommandCapturePolicyNeverOverlapsNoteCapture() {
-        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: true, sessionControlsTutorialActive: false, noteOwnsForeground: true))
-        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: true, noteOwnsForeground: true))
+        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: true, sessionControlsTutorialActive: false, noteOwnsMicrophone: true))
+        XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: true, noteOwnsMicrophone: true))
     }
 
     func testCommandCapturePolicyAllowsOnlyTheSessionControlsTutorialWhileIdle() {
-        XCTAssertTrue(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: true, noteOwnsForeground: false))
+        XCTAssertTrue(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: true, noteOwnsMicrophone: false))
     }
 
     func testCommandCapturePolicyRefusesASessionStillStartingUp() {
         // Nothing is ready to accept a command until the session's bridge is seen.
         XCTAssertFalse(AppState.commandCaptureAllowed(hasActiveSession: true, sessionControlsTutorialActive: false,
-                                                      noteOwnsForeground: false, sessionStartingUp: true))
+                                                      noteOwnsMicrophone: false, sessionStartingUp: true))
         XCTAssertTrue(AppState.commandCaptureAllowed(hasActiveSession: false, sessionControlsTutorialActive: true,
-                                                     noteOwnsForeground: false, sessionStartingUp: true))
+                                                     noteOwnsMicrophone: false, sessionStartingUp: true))
     }
 }
 

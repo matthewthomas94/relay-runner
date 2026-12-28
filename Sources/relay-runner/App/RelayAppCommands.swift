@@ -691,9 +691,6 @@ final class RelayAppCommands {
         let wheel: SessionWheelNoteAction?
         switch (action, phase) {
         case ("start", .idle), ("start", .saved):
-            if session.perform(.state).session != .noSession {
-                try a.requireConfirm("starting a note ends every running agent session, this one included, as the Workspace's Start Notetaker does")
-            }
             wheel = .recording
         case ("start", .preparing), ("start", .recording), ("start", .paused),
              ("pause", .paused), ("resume", .recording),
